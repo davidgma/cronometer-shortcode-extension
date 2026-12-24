@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cronometer Shortcode Companion</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body {
+      width: 420px;
+      margin: 0;
+      padding: 0;
+      background-color: #0f172a;
+      color: #f8fafc;
+      font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    header {
+      background-color: #1e293b;
+      padding: 14px 16px;
+      border-bottom: 1px solid #334155;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      color: #4caf50;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .version-badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      background-color: #334155;
+      border-radius: 4px;
+      color: #94a3b8;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .container {
+      padding: 16px;
+    }
+    .form-group {
+      margin-bottom: 12px;
+    }
+    label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: #94a3b8;
+      margin-bottom: 4px;
+    }
+    input, select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 12px;
+      border-radius: 6px;
+      border: 1px solid #475569;
+      background-color: #0f172a;
+      color: #f8fafc;
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus {
+      border-color: #4caf50;
+    }
+    .inline-group {
+      display: flex;
+      gap: 12px;
+    }
+    .inline-group > div {
+      flex: 1;
+    }
+    button.primary {
+      background-color: #4caf50;
+      color: #ffffff;
+      border: none;
+      padding: 10px 16px;
+      border-radius: 6px;
+      font-weight: 600;
+      cursor: pointer;
+      width: 100%;
+      font-size: 13px;
+    }
+    button.primary:hover {
+      background-color: #43a047;
+    }
+    .toggle-btn {
+      background-color: #0284c7;
+      color: #ffffff;
+      border: none;
+      padding: 10px 14px;
+      border-radius: 6px;
+      font-weight: 600;
+      cursor: pointer;
+      width: 100%;
+      font-size: 13px;
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: background-color 0.2s;
+    }
+    .toggle-btn:hover {
+      background-color: #0369a1;
+    }
+    .status-banner {
+      display: none;
+      margin-bottom: 12px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    .status-banner.info {
+      display: block;
+      background-color: rgba(76, 175, 80, 0.16);
+      border: 1px solid rgba(76, 175, 80, 0.45);
+      color: #86efac;
+    }
+    .status-banner.error {
+      display: block;
+      background-color: rgba(220, 38, 38, 0.18);
+      border: 1px solid rgba(248, 113, 113, 0.45);
+      color: #fca5a5;
+    }
+    .shortcode-list {
+      margin-top: 16px;
+      border-top: 1px solid #334155;
+      padding-top: 14px;
+      max-height: 250px;
+      overflow-y: auto;
+    }
+    .shortcode-item {
+      background-color: #1e293b;
+      padding: 10px;
+      border-radius: 6px;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      border-left: 3px solid #4caf50;
+    }
+    .shortcode-info {
+      flex: 1;
+      min-width: 0;
+    }
+    .shortcode-name {
+      font-size: 12px;
+      color: #cbd5e1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .shortcode-meta {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      color: #4caf50;
+      font-weight: 600;
+    }
+    .edit-btn {
+      background: none;
+      border: none;
+      color: #38bdf8;
+      border-radius: 4px;
+      font-size: 14px;
+      cursor: pointer;
+      padding: 4px 6px;
+      line-height: 1;
+    }
+    .edit-btn:hover {
+      background-color: #334155;
+    }
+    .delete-btn {
+      background: none;
+      border: none;
+      color: #ef4444;
+      border-radius: 4px;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      padding: 4px 6px;
+      line-height: 1;
+    }
+    .delete-btn:hover {
+      background-color: #334155;
+    }
+    .delete-btn.confirming {
+      background: #dc2626;
+      color: #ffffff;
+      font-size: 11px;
+      padding: 4px 8px;
+    }
+    .delete-btn.confirming:hover {
+      background: #b91c1c;
+    }
+    .footer {
+      padding: 12px;
+      text-align: center;
+      font-size: 11px;
+      color: #94a3b8;
+      border-top: 1px solid #334155;
+      background-color: #0b1120;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1><span>🍎</span> Shortcode Input Sidebar</h1>
+    <span id="popup-version" class="version-badge">v1.335</span>
+  </header>
+
+  <div class="container">
+    <button id="toggle-tab-sidebar-btn" type="button" class="toggle-btn">
+      <span>⚡</span> Toggle Companion Sidebar in Current Tab
+    </button>
+
+    <div id="popup-status" class="status-banner" role="status" aria-live="polite"></div>
+
+    <div style="font-size: 12px; color: #94a3b8; margin-bottom: 14px;">
+      Define shortcodes to trigger fast food entries on <strong>cronometer.com</strong>, or toggle the order writer on <strong>waitrose.com</strong> and <strong>ocado.com</strong>.
+    </div>
+
+    <div style="background-color: #1e293b; padding: 12px; border-radius: 8px; border: 1px solid #334155;">
+      <h3 id="form-header" style="margin: 0 0 10px 0; font-size: 13px; font-weight: 600; color: #e2e8f0;">Register New Shortcode</h3>
+
+      <div class="inline-group">
+        <div class="form-group" style="flex: 0 0 84px;">
+          <label for="code">Code</label>
+          <input type="text" id="code" placeholder="pb" style="font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;">
+        </div>
+        <div class="form-group">
+          <label for="foodName">Cronometer Food Query Name</label>
+          <input type="text" id="foodName" placeholder="Peanut Butter, Smooth">
+        </div>
+      </div>
+
+      <div class="inline-group">
+        <div class="form-group">
+          <label for="quantity">Default Qty</label>
+          <input type="number" id="quantity" value="1" step="any">
+        </div>
+        <div class="form-group">
+          <label for="unit">Default Unit</label>
+          <input type="text" id="unit" placeholder="g" value="g">
+        </div>
+      </div>
+
+      <div style="display: flex; gap: 8px; margin-top: 10px;">
+        <button id="cancel-edit-btn" type="button" style="display: none; background-color: #475569; color: #ffffff; border: none; padding: 10px 12px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13px; flex: 1;">Cancel</button>
+        <button id="save-sc-btn" type="button" class="primary" style="flex: 2;">Save Shortcode</button>
+      </div>
+    </div>
+
+    <div class="shortcode-list" id="code-list">
+      <label>Registered Codes</label>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div>Supports <strong>cronometer.com</strong>, <strong>waitrose.com</strong>, and <strong>ocado.com</strong>.</div>
+    <div style="margin-top: 4px; color: #64748b;">GPL-3.0-or-later · © 2026 David Ma</div>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

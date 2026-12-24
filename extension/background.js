@@ -1,0 +1,1310 @@
+// extension-src/shared/chromeEnv.ts
+function getChromeApi() {
+  const globalObj = globalThis;
+  return globalObj.chrome ?? null;
+}
+
+// extension-src/shared/errors.ts
+var ValidationError = class extends Error {
+  constructor(message, field) {
+    super(message);
+    this.name = "ValidationError";
+    this.field = field;
+  }
+};
+var StorageError = class extends Error {
+  constructor(message, operation = "storage", causeError) {
+    super(message);
+    this.name = "StorageError";
+    this.operation = operation;
+    this.causeError = causeError;
+  }
+};
+var NetworkError = class extends Error {
+  constructor(message, url, status) {
+    super(message);
+    this.name = "NetworkError";
+    this.url = url;
+    this.status = status;
+  }
+};
+var ExtensionContextInvalidatedError = class extends Error {
+  constructor(message = "Chrome extension context was invalidated. Reload the page to reconnect.") {
+    super(message);
+    this.name = "ExtensionContextInvalidatedError";
+  }
+};
+var H2BridgeError = class extends Error {
+  constructor(message, details = {}) {
+    super(message);
+    this.name = "H2BridgeError";
+    this.reasonCode = details.reasonCode ?? null;
+    this.currentRevision = details.currentRevision;
+    this.exists = details.exists;
+    this.modifiedMs = details.modifiedMs;
+    this.sizeBytes = details.sizeBytes;
+    this.maxPayloadBytes = details.maxPayloadBytes;
+  }
+};
+function isContextInvalidatedMessage(message) {
+  return /extension context invalidated|receiving end does not exist/i.test(message);
+}
+
+// extension-src/shared/exclusions.ts
+var DEFAULT_EXCLUSIONS = [
+  "*toilet roll*",
+  "*toilet block*",
+  "*sanitary*",
+  "*kitchen roll*"
+];
+function mergeUniqueExclusions(...lists) {
+  const seen = /* @__PURE__ */ new Set();
+  const merged = [];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(trimmed);
+      }
+    }
+  }
+  return merged;
+}
+
+// extension-src/shared/validation.ts
+var ALLOWED_IMAGE_HOST_SUFFIXES = [
+  "waitrose.com",
+  "wtrecom.com",
+  "scene7.com",
+  "ocado.com",
+  "filedn.com",
+  "cronometer.com"
+];
+function validateSafeUrl(rawUrl, options = {}) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    throw new ValidationError("URL must be a non-empty string.", "url");
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new ValidationError(`Invalid URL format: "${rawUrl}"`, "url");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new ValidationError(`Only HTTPS URLs are permitted (got "${parsed.protocol}").`, "url");
+  }
+  if (options.allowlistHosts) {
+    const hostname = parsed.hostname.toLowerCase();
+    const isAllowed = ALLOWED_IMAGE_HOST_SUFFIXES.some(
+      (suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`)
+    );
+    if (!isAllowed) {
+      throw new ValidationError(`Host "${hostname}" is not in the allowed image domain list.`, "url");
+    }
+  }
+  return parsed.toString();
+}
+
+// extension-src/shared/version.ts
+var APP_VERSION = "1.335";
+var APP_AUTHOR = "David Ma";
+var APP_COPYRIGHT_YEAR = "2026";
+var APP_LICENSE_SPDX = "GPL-3.0-or-later";
+var APP_LICENSE_SUMMARY = `${APP_LICENSE_SPDX} \xB7 \xA9 ${APP_COPYRIGHT_YEAR} ${APP_AUTHOR}`;
+var TARGET_DIRECTORY = "cronometer-helper";
+var DEPLOY_SCRIPT_VERSION = "1.000";
+function toManifestVersion(displayVersion) {
+  const match = String(displayVersion).trim().match(/^(\d+)\.(\d)(\d)(\d)$/);
+  if (!match) {
+    throw new ValidationError(
+      `Version "${displayVersion}" must follow major.XYZ format (e.g. "1.301").`
+    );
+  }
+  const [, major, d1, d2, d3] = match;
+  return `${Number(major)}.${Number(d1)}.${Number(d2)}.${Number(d3)}`;
+}
+function getDeployScriptFileName(targetDirectory = TARGET_DIRECTORY, scriptVersion = DEPLOY_SCRIPT_VERSION) {
+  toManifestVersion(scriptVersion);
+  return `deploy-${targetDirectory}_v${scriptVersion}.sh`;
+}
+var MANIFEST_VERSION = toManifestVersion(APP_VERSION);
+var DEPLOY_SCRIPT_FILE_NAME = getDeployScriptFileName();
+
+// extension-src/infrastructure/h2BridgeClient.ts
+var CLOCKIE_H2_EXTENSION_ID = "kcbcgpniicljdpdopknnncgcnbkbcmnd";
+var H2_PROTOCOL = "H2_CLOUD_BRIDGE";
+var H2_PROTOCOL_VERSION = "1.6";
+var H2_CLIENT_NAME = "Cronometer Shortcode Companion";
+var H2_SESSION_STORAGE_KEY = "h2_bridge_session_id";
+var CLOUD_DRIVE_PROVIDERS = ["pcloud", "gdrive", "dropbox"];
+function isCloudDriveProvider(value) {
+  return value === "pcloud" || value === "gdrive" || value === "dropbox";
+}
+function getConnectedCloudDrives(drives) {
+  if (!drives || typeof drives !== "object") return [];
+  return CLOUD_DRIVE_PROVIDERS.filter((provider) => Boolean(drives[provider]?.connected));
+}
+function normalizeCloudRelativePath(rawPath) {
+  const normalized = String(rawPath ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!normalized) {
+    throw new ValidationError("Cloud file path must not be empty.", "relativePath");
+  }
+  const segments = normalized.split("/");
+  for (const segment of segments) {
+    if (!segment || segment === "." || segment === "..") {
+      throw new ValidationError(
+        `Invalid cloud path "${rawPath}": path traversal and empty segments are not allowed.`,
+        "relativePath"
+      );
+    }
+  }
+  if (segments.length > 1 && segments[0].toLowerCase().includes("crypto")) {
+    throw new ValidationError(
+      'Root-level cloud folders containing "crypto" are blocked by Clockie H2 Bridge.',
+      "relativePath"
+    );
+  }
+  return segments.join("/");
+}
+function extractParentFolderPath(normalizedRelativePath) {
+  const idx = normalizedRelativePath.lastIndexOf("/");
+  return idx > 0 ? normalizedRelativePath.slice(0, idx) : "";
+}
+function normalizeCloudFolderPath(rawPath) {
+  const trimmed = String(rawPath ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!trimmed) return "";
+  return normalizeCloudRelativePath(trimmed);
+}
+function parseH2ListFolderResponse(provider, requestedBasePath, res) {
+  const basePath = typeof res.basePath === "string" ? res.basePath.replace(/^\/+|\/+$/g, "") : requestedBasePath;
+  const folders = [];
+  const files = [];
+  if (Array.isArray(res.folders)) {
+    for (const raw of res.folders) {
+      if (!raw || typeof raw !== "object") continue;
+      const obj = raw;
+      const name = typeof obj.name === "string" ? obj.name : "";
+      const relativePath = typeof obj.relativePath === "string" ? obj.relativePath.replace(/^\/+|\/+$/g, "") : basePath ? `${basePath}/${name}` : name;
+      if (!name || !relativePath) continue;
+      folders.push({
+        itemType: "folder",
+        name,
+        relativePath,
+        parentRelativePath: typeof obj.parentRelativePath === "string" ? obj.parentRelativePath : basePath,
+        folderId: typeof obj.folderId === "string" ? obj.folderId : void 0,
+        parentFolderId: typeof obj.parentFolderId === "string" ? obj.parentFolderId : void 0,
+        childrenLoaded: typeof obj.childrenLoaded === "boolean" ? obj.childrenLoaded : false,
+        modifiedMs: typeof obj.modifiedMs === "number" ? obj.modifiedMs : void 0
+      });
+    }
+  }
+  if (Array.isArray(res.files)) {
+    for (const raw of res.files) {
+      if (!raw || typeof raw !== "object") continue;
+      const obj = raw;
+      const name = typeof obj.name === "string" ? obj.name : typeof obj.filename === "string" ? obj.filename : "";
+      const relativePath = typeof obj.relativePath === "string" ? obj.relativePath.replace(/^\/+|\/+$/g, "") : basePath ? `${basePath}/${name}` : name;
+      if (!name || !relativePath) continue;
+      files.push({
+        itemType: "file",
+        name,
+        relativePath,
+        parentRelativePath: typeof obj.parentRelativePath === "string" ? obj.parentRelativePath : basePath,
+        fileId: typeof obj.fileId === "string" ? obj.fileId : void 0,
+        parentFolderId: typeof obj.parentFolderId === "string" ? obj.parentFolderId : void 0,
+        mimeType: typeof obj.mimeType === "string" ? obj.mimeType : void 0,
+        contentType: typeof obj.contentType === "string" ? obj.contentType : void 0,
+        encoding: typeof obj.encoding === "string" ? obj.encoding : void 0,
+        revision: typeof obj.revision === "string" ? obj.revision : null,
+        sizeBytes: typeof obj.sizeBytes === "number" ? obj.sizeBytes : void 0,
+        modifiedMs: typeof obj.modifiedMs === "number" ? obj.modifiedMs : void 0
+      });
+    }
+  }
+  folders.sort((a, b) => a.name.localeCompare(b.name, void 0, { sensitivity: "base" }));
+  files.sort((a, b) => a.name.localeCompare(b.name, void 0, { sensitivity: "base" }));
+  return {
+    provider,
+    basePath,
+    baseFolderId: typeof res.baseFolderId === "string" ? res.baseFolderId : void 0,
+    rootName: typeof res.rootName === "string" ? res.rootName : void 0,
+    folders,
+    files
+  };
+}
+function buildH2RequestEnvelope(type, requestId, payload = {}, sessionId) {
+  const envelope = {
+    protocol: H2_PROTOCOL,
+    protocolVersion: H2_PROTOCOL_VERSION,
+    requestId,
+    type,
+    ...payload
+  };
+  if (sessionId) {
+    envelope.sessionId = sessionId;
+  }
+  return envelope;
+}
+function createDisconnectedH2Status(extensionOrigin = null, reasonCode = "UNREACHABLE", error = null) {
+  return {
+    connected: false,
+    checking: false,
+    reasonCode,
+    error,
+    extensionOrigin,
+    negotiatedVersion: null,
+    accessMode: null,
+    drives: {},
+    connectedCloudDrives: [],
+    capabilities: []
+  };
+}
+var H2ExtensionBridgeClient = class {
+  constructor(chromeApi = getChromeApi(), targetExtensionId = CLOCKIE_H2_EXTENSION_ID, clientName = H2_CLIENT_NAME) {
+    this.connectInFlight = null;
+    this.lastSessionId = null;
+    this.lastStatus = null;
+    this.requestCounter = 0;
+    this.chromeApi = chromeApi;
+    this.targetExtensionId = targetExtensionId;
+    this.clientName = clientName;
+  }
+  getExtensionOrigin() {
+    const id = this.chromeApi?.runtime?.id;
+    return id ? `chrome-extension://${id}` : null;
+  }
+  async getStatus(forceReconnect = false) {
+    if (!forceReconnect && this.lastStatus?.connected && this.lastSessionId) {
+      return this.lastStatus;
+    }
+    return this.connect(forceReconnect);
+  }
+  async listFolder(provider, basePath = "", baseFolderId) {
+    if (!isCloudDriveProvider(provider)) {
+      throw new ValidationError(`Unsupported cloud provider "${String(provider)}".`, "provider");
+    }
+    const safeBasePath = normalizeCloudFolderPath(basePath);
+    const payload = {
+      provider,
+      driveRoot: true,
+      basePath: safeBasePath,
+      maxDepth: 1
+    };
+    if (baseFolderId) {
+      payload.baseFolderId = baseFolderId;
+    }
+    const res = await this.sendSessionRequest("H2_LIST_FOLDER_REQ", payload);
+    return parseH2ListFolderResponse(provider, safeBasePath, res);
+  }
+  async createFolder(provider, relativePath) {
+    if (!isCloudDriveProvider(provider)) {
+      throw new ValidationError(`Unsupported cloud provider "${String(provider)}".`, "provider");
+    }
+    const safePath = normalizeCloudRelativePath(relativePath);
+    const res = await this.sendSessionRequest("H2_CREATE_FOLDER_REQ", {
+      provider,
+      driveRoot: true,
+      relativePath: safePath
+    });
+    const fallbackName = safePath.split("/").pop() ?? safePath;
+    return {
+      created: res.created !== false,
+      provider,
+      folderId: typeof res.folderId === "string" ? res.folderId : void 0,
+      folderName: typeof res.folderName === "string" ? res.folderName : fallbackName,
+      relativePath: typeof res.relativePath === "string" ? res.relativePath : safePath,
+      parentRelativePath: typeof res.parentRelativePath === "string" ? res.parentRelativePath : extractParentFolderPath(safePath)
+    };
+  }
+  async statFile(provider, relativePath) {
+    if (!isCloudDriveProvider(provider)) {
+      throw new ValidationError(`Unsupported cloud provider "${String(provider)}".`, "provider");
+    }
+    const safePath = normalizeCloudRelativePath(relativePath);
+    const res = await this.sendSessionRequest("H2_STAT_FILE_REQ", {
+      provider,
+      driveRoot: true,
+      relativePath: safePath
+    });
+    return {
+      exists: Boolean(res.exists),
+      revision: typeof res.revision === "string" ? res.revision : null,
+      modifiedMs: typeof res.modifiedMs === "number" ? res.modifiedMs : void 0,
+      sizeBytes: typeof res.sizeBytes === "number" ? res.sizeBytes : void 0,
+      fileId: typeof res.fileId === "string" ? res.fileId : void 0
+    };
+  }
+  async readTextFile(provider, relativePath, fileId) {
+    if (!isCloudDriveProvider(provider)) {
+      throw new ValidationError(`Unsupported cloud provider "${String(provider)}".`, "provider");
+    }
+    const safePath = normalizeCloudRelativePath(relativePath);
+    const payload = {
+      provider,
+      driveRoot: true,
+      relativePath: safePath,
+      encoding: "utf-8"
+    };
+    if (fileId) {
+      payload.fileId = fileId;
+    }
+    const res = await this.sendSessionRequest("H2_READ_FILE_REQ", payload);
+    if (typeof res.content !== "string") {
+      throw new H2BridgeError("Clockie H2 returned an empty or non-text file response.", {
+        reasonCode: res.reasonCode
+      });
+    }
+    return {
+      content: res.content,
+      revision: typeof res.revision === "string" ? res.revision : null,
+      modifiedMs: typeof res.modifiedMs === "number" ? res.modifiedMs : void 0,
+      sizeBytes: typeof res.sizeBytes === "number" ? res.sizeBytes : void 0,
+      fileId: typeof res.fileId === "string" ? res.fileId : void 0
+    };
+  }
+  async saveTextFile(provider, relativePath, content, options = {}) {
+    if (!isCloudDriveProvider(provider)) {
+      throw new ValidationError(`Unsupported cloud provider "${String(provider)}".`, "provider");
+    }
+    const safePath = normalizeCloudRelativePath(relativePath);
+    await this.ensureParentFoldersExist(provider, safePath);
+    const payload = {
+      provider,
+      driveRoot: true,
+      relativePath: safePath,
+      mimeType: options.mimeType ?? "application/json",
+      contentType: "text",
+      encoding: "utf-8",
+      content
+    };
+    if (options.expectedRevision) {
+      payload.expectedRevision = options.expectedRevision;
+    }
+    if (options.fileId) {
+      payload.fileId = options.fileId;
+    }
+    const res = await this.sendSessionRequest("H2_SAVE_FILE_REQ", payload);
+    return {
+      revision: typeof res.revision === "string" ? res.revision : null,
+      modifiedMs: typeof res.modifiedMs === "number" ? res.modifiedMs : void 0,
+      sizeBytes: typeof res.sizeBytes === "number" ? res.sizeBytes : void 0,
+      fileId: typeof res.fileId === "string" ? res.fileId : void 0
+    };
+  }
+  async disconnect() {
+    const sessionId = await this.readPersistedSessionId();
+    this.lastSessionId = null;
+    this.lastStatus = null;
+    await this.clearPersistedSessionId();
+    if (!sessionId) return;
+    try {
+      const envelope = buildH2RequestEnvelope("H2_DISCONNECT_REQ", this.nextRequestId(), {}, sessionId);
+      await this.sendExternalRaw(envelope);
+    } catch {
+    }
+  }
+  dispose() {
+    this.connectInFlight = null;
+    this.lastSessionId = null;
+    this.lastStatus = null;
+  }
+  async ensureParentFoldersExist(provider, normalizedFilePath) {
+    const parent = extractParentFolderPath(normalizedFilePath);
+    if (!parent) return;
+    const segments = parent.split("/");
+    let currentPath = "";
+    for (const seg of segments) {
+      currentPath = currentPath ? `${currentPath}/${seg}` : seg;
+      try {
+        await this.sendSessionRequest("H2_CREATE_FOLDER_REQ", {
+          provider,
+          driveRoot: true,
+          relativePath: currentPath
+        });
+      } catch (err) {
+        if (err instanceof H2BridgeError) {
+          if (err.reasonCode === "ORIGIN_NOT_AUTHORIZED" || err.reasonCode === "READONLY_ACCESS" || err.reasonCode === "BRIDGE_DISABLED") {
+            throw err;
+          }
+        }
+      }
+    }
+  }
+  async connect(forceReconnect = false) {
+    if (this.connectInFlight && !forceReconnect) {
+      return this.connectInFlight;
+    }
+    const origin = this.getExtensionOrigin();
+    const task = (async () => {
+      const previousSessionId = forceReconnect ? null : await this.readPersistedSessionId();
+      const payload = {
+        clientName: this.clientName,
+        supportedVersions: [H2_PROTOCOL_VERSION]
+      };
+      if (previousSessionId) {
+        payload.previousSessionId = previousSessionId;
+      }
+      const envelope = buildH2RequestEnvelope("H2_CONNECT_REQ", this.nextRequestId(), payload);
+      try {
+        const res = await this.sendExternalRaw(envelope);
+        if (!res || !res.success || !res.sessionId) {
+          this.lastSessionId = null;
+          await this.clearPersistedSessionId();
+          const snapshot2 = createDisconnectedH2Status(
+            origin,
+            res?.reasonCode ?? "CONNECT_FAILED",
+            res?.error ?? "Clockie H2 Bridge rejected the connection request."
+          );
+          this.lastStatus = snapshot2;
+          return snapshot2;
+        }
+        const drives = res.drives ?? {};
+        const connectedCloudDrives = getConnectedCloudDrives(drives);
+        const snapshot = {
+          connected: true,
+          checking: false,
+          reasonCode: null,
+          error: null,
+          extensionOrigin: origin,
+          negotiatedVersion: res.negotiatedVersion ?? H2_PROTOCOL_VERSION,
+          accessMode: res.accessMode ?? "readwrite",
+          drives,
+          connectedCloudDrives,
+          capabilities: Array.isArray(res.capabilities) ? res.capabilities : []
+        };
+        this.lastSessionId = res.sessionId;
+        this.lastStatus = snapshot;
+        await this.persistSessionId(res.sessionId);
+        return snapshot;
+      } catch (err) {
+        this.lastSessionId = null;
+        await this.clearPersistedSessionId();
+        const message = err instanceof Error ? err.message : String(err);
+        const snapshot = createDisconnectedH2Status(
+          origin,
+          "UNREACHABLE",
+          `Clockie H2 extension not detected (${message}).`
+        );
+        this.lastStatus = snapshot;
+        return snapshot;
+      }
+    })();
+    this.connectInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.connectInFlight === task) {
+        this.connectInFlight = null;
+      }
+    }
+  }
+  async ensureSessionId() {
+    if (this.lastSessionId) return this.lastSessionId;
+    const persisted = await this.readPersistedSessionId();
+    if (persisted) {
+      this.lastSessionId = persisted;
+      return persisted;
+    }
+    const status = await this.connect(false);
+    if (!status.connected || !this.lastSessionId) {
+      throw new H2BridgeError(status.error ?? "Clockie H2 Bridge is not connected.", {
+        reasonCode: status.reasonCode
+      });
+    }
+    return this.lastSessionId;
+  }
+  async sendSessionRequest(type, payload, retried = false) {
+    const sessionId = await this.ensureSessionId();
+    const envelope = buildH2RequestEnvelope(type, this.nextRequestId(), payload, sessionId);
+    const res = await this.sendExternalRaw(envelope);
+    if (res && res.success) {
+      return res;
+    }
+    if (res?.reasonCode === "SESSION_EXPIRED" && !retried) {
+      this.lastSessionId = null;
+      await this.clearPersistedSessionId();
+      const reconnected = await this.connect(true);
+      if (reconnected.connected && this.lastSessionId) {
+        return this.sendSessionRequest(type, payload, true);
+      }
+    }
+    throw new H2BridgeError(
+      res?.error ?? `Clockie H2 request ${type} failed.`,
+      {
+        reasonCode: res?.reasonCode ?? "REQUEST_FAILED",
+        currentRevision: res?.currentRevision ?? null,
+        exists: res?.exists,
+        modifiedMs: res?.modifiedMs,
+        sizeBytes: res?.sizeBytes,
+        maxPayloadBytes: res?.maxPayloadBytes
+      }
+    );
+  }
+  sendExternalRaw(envelope) {
+    const runtime = this.chromeApi?.runtime;
+    if (!runtime?.sendMessage) {
+      return Promise.reject(
+        new H2BridgeError("Chrome runtime messaging is unavailable.", { reasonCode: "UNAVAILABLE" })
+      );
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        runtime.sendMessage(
+          this.targetExtensionId,
+          envelope,
+          (response) => {
+            const errMsg = runtime.lastError?.message;
+            if (errMsg) {
+              reject(new H2BridgeError(errMsg, { reasonCode: "UNREACHABLE" }));
+              return;
+            }
+            resolve(response);
+          }
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        reject(new H2BridgeError(msg, { reasonCode: "UNREACHABLE" }));
+      }
+    });
+  }
+  nextRequestId() {
+    this.requestCounter += 1;
+    const rand = Math.random().toString(36).slice(2, 8);
+    return `csc_${Date.now()}_${this.requestCounter}_${rand}`;
+  }
+  readPersistedSessionId() {
+    const sessionArea = this.chromeApi?.storage?.session;
+    if (!sessionArea) return Promise.resolve(this.lastSessionId);
+    return new Promise((resolve) => {
+      try {
+        sessionArea.get([H2_SESSION_STORAGE_KEY], (items) => {
+          const val = items?.[H2_SESSION_STORAGE_KEY];
+          resolve(typeof val === "string" && val.length > 0 ? val : null);
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  persistSessionId(sessionId) {
+    const sessionArea = this.chromeApi?.storage?.session;
+    if (!sessionArea) return Promise.resolve();
+    return new Promise((resolve) => {
+      try {
+        sessionArea.set({ [H2_SESSION_STORAGE_KEY]: sessionId }, () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }
+  clearPersistedSessionId() {
+    const sessionArea = this.chromeApi?.storage?.session;
+    if (!sessionArea) return Promise.resolve();
+    return new Promise((resolve) => {
+      try {
+        sessionArea.remove(H2_SESSION_STORAGE_KEY, () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }
+};
+
+// extension-src/cronometer/iconEngine.ts
+var LUCIDE_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+var SAFE_SVG_TAGS = /* @__PURE__ */ new Set([
+  "path",
+  "circle",
+  "rect",
+  "line",
+  "polyline",
+  "polygon",
+  "ellipse"
+]);
+var SAFE_SVG_ATTRS = /* @__PURE__ */ new Set([
+  "d",
+  "cx",
+  "cy",
+  "r",
+  "rx",
+  "ry",
+  "x",
+  "y",
+  "x1",
+  "y1",
+  "x2",
+  "y2",
+  "width",
+  "height",
+  "points",
+  "fill"
+]);
+function isValidLucideIconName(name) {
+  return typeof name === "string" && name.length > 0 && name.length <= 80 && LUCIDE_NAME_RE.test(name);
+}
+function sanitizeLucideInnerSvg(rawSvg) {
+  if (typeof rawSvg !== "string") return null;
+  const stripped = rawSvg.replace(/<!--[\s\S]*?-->/g, "").trim();
+  const innerMatch = stripped.match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/i);
+  const body = (innerMatch ? innerMatch[1] : stripped).trim();
+  if (!body || /<script|on[a-z]+\s*=|javascript:|href\s*=/i.test(body)) {
+    return null;
+  }
+  const tagRegex = /<([a-z]+)\b([^>]*?)\s*\/?>/gi;
+  const sanitizedParts = [];
+  let match;
+  while ((match = tagRegex.exec(body)) !== null) {
+    const tag = match[1].toLowerCase();
+    if (!SAFE_SVG_TAGS.has(tag)) return null;
+    const rawAttrs = match[2];
+    const attrRegex = /([a-z][a-z0-9-]*)\s*=\s*"([^"]*)"/gi;
+    const cleanAttrs = [];
+    let attrMatch;
+    while ((attrMatch = attrRegex.exec(rawAttrs)) !== null) {
+      const attrName = attrMatch[1].toLowerCase();
+      const attrVal = attrMatch[2].trim();
+      if (!SAFE_SVG_ATTRS.has(attrName)) continue;
+      if (attrName === "fill") {
+        if (attrVal !== "none" && attrVal !== "currentColor") continue;
+      } else if (!/^[0-9a-zA-Z.,\s+\-]+$/.test(attrVal)) {
+        return null;
+      }
+      cleanAttrs.push(`${attrName}="${attrVal}"`);
+    }
+    if (cleanAttrs.length === 0) return null;
+    sanitizedParts.push(`<${tag} ${cleanAttrs.join(" ")} />`);
+  }
+  if (sanitizedParts.length === 0) return null;
+  return sanitizedParts.join("");
+}
+
+// extension-src/infrastructure/messageBus.ts
+function isExtensionMessage(raw) {
+  if (!raw || typeof raw !== "object") return false;
+  const obj = raw;
+  const action = obj.action;
+  if (action === "toggle_sidebar" || action === "toggle_waitrose_panel" || action === "toggle_ocado_panel" || action === "h2_bridge_disconnect" || action === "fetch_lucide_tags") {
+    return true;
+  }
+  if (action === "fetch_lucide_svg") {
+    return typeof obj.name === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(obj.name);
+  }
+  if (action === "fetch_image_blob") {
+    return typeof obj.url === "string";
+  }
+  if (action === "h2_bridge_status") {
+    return obj.forceReconnect === void 0 || typeof obj.forceReconnect === "boolean";
+  }
+  if (action === "h2_bridge_list_folder") {
+    return isCloudDriveProvider(obj.provider) && typeof obj.basePath === "string" && (obj.baseFolderId === void 0 || typeof obj.baseFolderId === "string");
+  }
+  if (action === "h2_bridge_create_folder" || action === "h2_bridge_stat_file") {
+    return isCloudDriveProvider(obj.provider) && typeof obj.relativePath === "string";
+  }
+  if (action === "h2_bridge_read_file") {
+    return isCloudDriveProvider(obj.provider) && typeof obj.relativePath === "string" && (obj.fileId === void 0 || typeof obj.fileId === "string");
+  }
+  if (action === "h2_bridge_save_file") {
+    return isCloudDriveProvider(obj.provider) && typeof obj.relativePath === "string" && typeof obj.content === "string" && (obj.expectedRevision === void 0 || typeof obj.expectedRevision === "string") && (obj.mimeType === void 0 || typeof obj.mimeType === "string") && (obj.fileId === void 0 || typeof obj.fileId === "string");
+  }
+  return false;
+}
+var ChromeMessageBus = class {
+  constructor(chromeApi = getChromeApi()) {
+    this.registeredListeners = [];
+    this.chromeApi = chromeApi;
+  }
+  sendRuntimeMessage(message) {
+    if (!isExtensionMessage(message)) {
+      return Promise.reject(new ValidationError("Invalid extension message payload.", "message"));
+    }
+    const runtime = this.chromeApi?.runtime;
+    if (!runtime) {
+      return Promise.reject(new ExtensionContextInvalidatedError());
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        runtime.sendMessage(message, (response) => {
+          const errMsg = runtime.lastError?.message;
+          if (errMsg) {
+            if (isContextInvalidatedMessage(errMsg)) {
+              reject(new ExtensionContextInvalidatedError(errMsg));
+            } else {
+              reject(new Error(errMsg));
+            }
+            return;
+          }
+          resolve(response);
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        reject(
+          isContextInvalidatedMessage(msg) ? new ExtensionContextInvalidatedError(msg) : err
+        );
+      }
+    });
+  }
+  sendTabMessage(tabId, message) {
+    if (!Number.isInteger(tabId) || tabId < 0) {
+      return Promise.reject(new ValidationError("tabId must be a non-negative integer.", "tabId"));
+    }
+    const tabs = this.chromeApi?.tabs;
+    const runtime = this.chromeApi?.runtime;
+    if (!tabs) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      tabs.sendMessage(tabId, message, (response) => {
+        if (runtime?.lastError) {
+          console.warn("[MessageBus] Tab message failed:", runtime.lastError.message);
+          resolve(null);
+          return;
+        }
+        resolve(response ?? null);
+      });
+    });
+  }
+  queryActiveTab() {
+    const tabs = this.chromeApi?.tabs;
+    if (!tabs) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      tabs.query({ active: true, currentWindow: true }, (results) => {
+        resolve(results && results.length > 0 ? results[0] : null);
+      });
+    });
+  }
+  openTab(url) {
+    const tabs = this.chromeApi?.tabs;
+    if (!tabs) return;
+    tabs.create({ url });
+  }
+  onMessage(handler) {
+    const runtime = this.chromeApi?.runtime;
+    if (!runtime?.onMessage) {
+      return () => void 0;
+    }
+    const listener = (rawMessage, sender, sendResponse) => {
+      if (!isExtensionMessage(rawMessage)) return void 0;
+      const outcome = handler(rawMessage, sender);
+      if (outcome === void 0) return void 0;
+      if (outcome instanceof Promise) {
+        outcome.then((res) => sendResponse(res)).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendResponse({ success: false, error: msg });
+        });
+        return true;
+      }
+      sendResponse(outcome);
+      return false;
+    };
+    runtime.onMessage.addListener(listener);
+    this.registeredListeners.push(listener);
+    return () => {
+      runtime.onMessage.removeListener(listener);
+      const idx = this.registeredListeners.indexOf(listener);
+      if (idx >= 0) this.registeredListeners.splice(idx, 1);
+    };
+  }
+  dispose() {
+    const runtime = this.chromeApi?.runtime;
+    if (runtime?.onMessage) {
+      for (const listener of this.registeredListeners) {
+        runtime.onMessage.removeListener(listener);
+      }
+    }
+    this.registeredListeners.length = 0;
+  }
+};
+
+// extension-src/infrastructure/storageRepository.ts
+var ChromeStorageRepository = class {
+  constructor(chromeApi = getChromeApi()) {
+    this.listeners = [];
+    this.chromeApi = chromeApi;
+  }
+  get(keys) {
+    const storage = this.chromeApi?.storage?.local;
+    const runtime = this.chromeApi?.runtime;
+    if (!storage) {
+      return Promise.resolve({});
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        storage.get(keys, (result) => {
+          const errMsg = runtime?.lastError?.message;
+          if (errMsg) {
+            reject(
+              isContextInvalidatedMessage(errMsg) ? new ExtensionContextInvalidatedError(errMsg) : new StorageError(errMsg, "get")
+            );
+            return;
+          }
+          resolve(result ?? {});
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        reject(
+          isContextInvalidatedMessage(msg) ? new ExtensionContextInvalidatedError(msg) : new StorageError(msg, "get", err)
+        );
+      }
+    });
+  }
+  set(values) {
+    const storage = this.chromeApi?.storage?.local;
+    const runtime = this.chromeApi?.runtime;
+    if (!storage) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        storage.set(values, () => {
+          const errMsg = runtime?.lastError?.message;
+          if (errMsg) {
+            reject(
+              isContextInvalidatedMessage(errMsg) ? new ExtensionContextInvalidatedError(errMsg) : new StorageError(errMsg, "set")
+            );
+            return;
+          }
+          resolve();
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        reject(
+          isContextInvalidatedMessage(msg) ? new ExtensionContextInvalidatedError(msg) : new StorageError(msg, "set", err)
+        );
+      }
+    });
+  }
+  remove(keys) {
+    const storage = this.chromeApi?.storage?.local;
+    const runtime = this.chromeApi?.runtime;
+    if (!storage) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        storage.remove(keys, () => {
+          const errMsg = runtime?.lastError?.message;
+          if (errMsg) {
+            reject(new StorageError(errMsg, "remove"));
+            return;
+          }
+          resolve();
+        });
+      } catch (err) {
+        reject(new StorageError(err instanceof Error ? err.message : String(err), "remove", err));
+      }
+    });
+  }
+  /**
+   * Loads the unified 'exclusions' list, migrating any legacy per-site keys
+   * ('wtr_exclusions', 'ocd_exclusions') once and removing them afterward.
+   */
+  async loadOrMigrateExclusions(fallbackDefaults = DEFAULT_EXCLUSIONS) {
+    const raw = await this.get(["exclusions", "wtr_exclusions", "ocd_exclusions", "exclusions_migrated_v1"]);
+    const hasAnyStoredList = Array.isArray(raw.exclusions) || Array.isArray(raw.wtr_exclusions) || Array.isArray(raw.ocd_exclusions);
+    if (!raw.exclusions_migrated_v1 && hasAnyStoredList) {
+      const merged = mergeUniqueExclusions(
+        raw.exclusions,
+        raw.wtr_exclusions,
+        raw.ocd_exclusions
+      );
+      await this.set({ exclusions: merged, exclusions_migrated_v1: true });
+      if (raw.wtr_exclusions !== void 0 || raw.ocd_exclusions !== void 0) {
+        await this.remove(["wtr_exclusions", "ocd_exclusions"]);
+      }
+      return merged;
+    }
+    if (Array.isArray(raw.exclusions)) {
+      return mergeUniqueExclusions(raw.exclusions);
+    }
+    const seeded = mergeUniqueExclusions(fallbackDefaults);
+    await this.set({ exclusions: seeded, exclusions_migrated_v1: true });
+    return seeded;
+  }
+  async saveExclusions(exclusions) {
+    const cleaned = mergeUniqueExclusions(exclusions);
+    await this.set({ exclusions: cleaned, exclusions_migrated_v1: true });
+    return cleaned;
+  }
+  onChange(listener) {
+    const onChanged = this.chromeApi?.storage?.onChanged;
+    if (!onChanged) return () => void 0;
+    const wrapped = (changes, areaName) => {
+      if (areaName === "local") {
+        listener(changes);
+      }
+    };
+    onChanged.addListener(wrapped);
+    this.listeners.push(wrapped);
+    return () => {
+      onChanged.removeListener(wrapped);
+      const idx = this.listeners.indexOf(wrapped);
+      if (idx >= 0) this.listeners.splice(idx, 1);
+    };
+  }
+  dispose() {
+    const onChanged = this.chromeApi?.storage?.onChanged;
+    if (onChanged) {
+      for (const listener of this.listeners) {
+        onChanged.removeListener(listener);
+      }
+    }
+    this.listeners.length = 0;
+  }
+};
+
+// extension-src/background/index.ts
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 32768;
+  const parts = [];
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength))));
+  }
+  return btoa(parts.join(""));
+}
+function resolveToggleActionForUrl(url) {
+  if (!url) return null;
+  if (url.includes("cronometer.com")) return "toggle_sidebar";
+  if (url.includes("waitrose.com")) return "toggle_waitrose_panel";
+  if (url.includes("ocado.com")) return "toggle_ocado_panel";
+  return null;
+}
+var BackgroundServiceWorker = class {
+  constructor(chromeApi, messageBus, storage, h2Bridge) {
+    this.unsubscribeMessages = null;
+    this.chromeApi = chromeApi;
+    this.messageBus = messageBus;
+    this.storage = storage;
+    this.h2Bridge = h2Bridge;
+  }
+  start() {
+    this.chromeApi?.action?.onClicked.addListener((tab) => {
+      void this.handleToolbarClick(tab);
+    });
+    this.unsubscribeMessages = this.messageBus.onMessage((message) => {
+      if (message.action === "fetch_image_blob") {
+        return this.handleFetchImage(message.url);
+      }
+      if (message.action === "h2_bridge_status") {
+        return this.handleH2Status(Boolean(message.forceReconnect));
+      }
+      if (message.action === "h2_bridge_list_folder") {
+        return this.handleH2ListFolder(message.provider, message.basePath, message.baseFolderId);
+      }
+      if (message.action === "h2_bridge_create_folder") {
+        return this.handleH2CreateFolder(message.provider, message.relativePath);
+      }
+      if (message.action === "h2_bridge_stat_file") {
+        return this.handleH2StatFile(message.provider, message.relativePath);
+      }
+      if (message.action === "h2_bridge_read_file") {
+        return this.handleH2ReadFile(message.provider, message.relativePath, message.fileId);
+      }
+      if (message.action === "h2_bridge_save_file") {
+        return this.handleH2SaveFile(
+          message.provider,
+          message.relativePath,
+          message.content,
+          message.expectedRevision,
+          message.mimeType,
+          message.fileId
+        );
+      }
+      if (message.action === "h2_bridge_disconnect") {
+        return this.h2Bridge.disconnect().then(() => ({ success: true }));
+      }
+      if (message.action === "fetch_lucide_tags") {
+        return this.handleFetchLucideTags();
+      }
+      if (message.action === "fetch_lucide_svg") {
+        return this.handleFetchLucideSvg(message.name);
+      }
+      return void 0;
+    });
+    this.chromeApi?.runtime?.onInstalled.addListener(() => {
+      void this.seedDefaultDataOnInstall();
+    });
+  }
+  async handleToolbarClick(tab) {
+    const action = resolveToggleActionForUrl(tab?.url);
+    if (action && typeof tab.id === "number") {
+      await this.messageBus.sendTabMessage(tab.id, { action });
+      return;
+    }
+    this.messageBus.openTab("https://cronometer.com");
+  }
+  async handleFetchImage(rawUrl) {
+    try {
+      const safeUrl = validateSafeUrl(rawUrl, { allowlistHosts: true });
+      const response = await fetch(safeUrl);
+      if (!response.ok) {
+        throw new NetworkError(
+          `HTTP ${response.status} ${response.statusText}`,
+          safeUrl,
+          response.status
+        );
+      }
+      const contentType = response.headers.get("content-type") || "image/jpeg";
+      const buffer = await response.arrayBuffer();
+      const base64 = arrayBufferToBase64(buffer);
+      return {
+        success: true,
+        dataUrl: `data:${contentType};base64,${base64}`,
+        contentType
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error("[Background] fetch_image_blob failed:", message);
+      return { success: false, error: message };
+    }
+  }
+  async handleFetchLucideTags() {
+    const url = "https://cdn.jsdelivr.net/npm/lucide-static@latest/tags.json";
+    try {
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) {
+        throw new NetworkError(
+          `HTTP ${response.status} ${response.statusText}`,
+          url,
+          response.status
+        );
+      }
+      const raw = await response.json();
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("Unexpected tags.json format from jsDelivr.");
+      }
+      const sanitized = {};
+      for (const [name, tags] of Object.entries(raw)) {
+        if (!isValidLucideIconName(name)) continue;
+        sanitized[name] = Array.isArray(tags) ? tags.filter((t) => typeof t === "string") : [];
+      }
+      return {
+        success: true,
+        tags: sanitized,
+        fetchedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error("[Background] fetch_lucide_tags failed:", message);
+      return { success: false, error: message };
+    }
+  }
+  async handleFetchLucideSvg(name) {
+    if (!isValidLucideIconName(name)) {
+      return { success: false, error: "Invalid Lucide icon name." };
+    }
+    const url = `https://cdn.jsdelivr.net/npm/lucide-static@latest/icons/${name}.svg`;
+    try {
+      const response = await fetch(url);
+      if (!response.ok) {
+        throw new NetworkError(
+          `HTTP ${response.status} ${response.statusText}`,
+          url,
+          response.status
+        );
+      }
+      const rawSvg = await response.text();
+      const innerSvg = sanitizeLucideInnerSvg(rawSvg);
+      if (!innerSvg) {
+        throw new Error(`Icon "${name}" did not contain valid Lucide SVG geometry.`);
+      }
+      return {
+        success: true,
+        name,
+        innerSvg
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error("[Background] fetch_lucide_svg failed:", message);
+      return { success: false, error: message };
+    }
+  }
+  async handleH2Status(forceReconnect) {
+    try {
+      const status = await this.h2Bridge.getStatus(forceReconnect);
+      return { success: true, status };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+  async handleH2ListFolder(provider, basePath, baseFolderId) {
+    try {
+      const result = await this.h2Bridge.listFolder(provider, basePath, baseFolderId);
+      return { success: true, result };
+    } catch (err) {
+      return {
+        success: false,
+        reasonCode: err instanceof H2BridgeError ? err.reasonCode : null,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+  async handleH2CreateFolder(provider, relativePath) {
+    try {
+      const result = await this.h2Bridge.createFolder(provider, relativePath);
+      return { success: true, result };
+    } catch (err) {
+      return {
+        success: false,
+        reasonCode: err instanceof H2BridgeError ? err.reasonCode : null,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+  async handleH2StatFile(provider, relativePath) {
+    try {
+      const result = await this.h2Bridge.statFile(provider, relativePath);
+      return { success: true, result };
+    } catch (err) {
+      return {
+        success: false,
+        reasonCode: err instanceof H2BridgeError ? err.reasonCode : null,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+  async handleH2ReadFile(provider, relativePath, fileId) {
+    try {
+      const result = await this.h2Bridge.readTextFile(provider, relativePath, fileId);
+      return { success: true, result };
+    } catch (err) {
+      return {
+        success: false,
+        reasonCode: err instanceof H2BridgeError ? err.reasonCode : null,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+  async handleH2SaveFile(provider, relativePath, content, expectedRevision, mimeType, fileId) {
+    try {
+      const result = await this.h2Bridge.saveTextFile(provider, relativePath, content, {
+        expectedRevision,
+        mimeType,
+        fileId
+      });
+      return { success: true, result };
+    } catch (err) {
+      return {
+        success: false,
+        reasonCode: err instanceof H2BridgeError ? err.reasonCode : null,
+        currentRevision: err instanceof H2BridgeError ? err.currentRevision : null,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+  async fetchBundledJson(fileName) {
+    const url = this.chromeApi?.runtime?.getURL(fileName);
+    if (!url) {
+      throw new NetworkError(`Cannot resolve extension asset URL for ${fileName}.`);
+    }
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new NetworkError(`Failed to load ${fileName} (HTTP ${res.status}).`, url, res.status);
+    }
+    return await res.json();
+  }
+  async seedDefaultDataOnInstall() {
+    try {
+      const stored = await this.storage.get([
+        "shortcodes",
+        "mappings",
+        "drinks",
+        "endings",
+        "exclusions",
+        "wtr_exclusions",
+        "ocd_exclusions",
+        "exclusions_migrated_v1",
+        "extension_version"
+      ]);
+      const isNewVersion = stored.extension_version !== APP_VERSION;
+      const tasks = [];
+      if (!stored.shortcodes || isNewVersion) {
+        tasks.push(
+          this.fetchBundledJson("shortcodes.json").then(
+            (defaults) => this.storage.set({
+              shortcodes: { ...stored.shortcodes ?? {}, ...defaults },
+              extension_version: APP_VERSION
+            })
+          )
+        );
+      }
+      if (!stored.mappings || isNewVersion) {
+        tasks.push(
+          this.fetchBundledJson("mappings.json").then(
+            (defaults) => this.storage.set({
+              mappings: { ...stored.mappings ?? {}, ...defaults }
+            })
+          )
+        );
+      }
+      if (!stored.drinks || isNewVersion) {
+        tasks.push(
+          this.fetchBundledJson("drinks.json").then(
+            (defaults) => this.storage.set({ drinks: defaults })
+          )
+        );
+      }
+      if (!stored.endings || isNewVersion) {
+        tasks.push(
+          this.fetchBundledJson("endings.json").then(
+            (defaults) => this.storage.set({ endings: defaults })
+          )
+        );
+      }
+      if (!stored.exclusions_migrated_v1 || !Array.isArray(stored.exclusions)) {
+        tasks.push(
+          this.fetchBundledJson("exclusions.json").then(async (defaults) => {
+            const hasAnyStoredList = Array.isArray(stored.exclusions) || Array.isArray(stored.wtr_exclusions) || Array.isArray(stored.ocd_exclusions);
+            const unified = hasAnyStoredList ? mergeUniqueExclusions(
+              stored.exclusions,
+              stored.wtr_exclusions,
+              stored.ocd_exclusions
+            ) : mergeUniqueExclusions(defaults);
+            await this.storage.set({
+              exclusions: unified,
+              exclusions_migrated_v1: true
+            });
+            if (stored.wtr_exclusions !== void 0 || stored.ocd_exclusions !== void 0) {
+              await this.storage.remove(["wtr_exclusions", "ocd_exclusions"]);
+            }
+          })
+        );
+      }
+      const settled = await Promise.allSettled(tasks);
+      settled.forEach((result) => {
+        if (result.status === "rejected") {
+          console.error("[Background] Config seed task failed:", result.reason);
+        }
+      });
+    } catch (err) {
+      console.error("[Background] Error seeding initial config:", err);
+    }
+  }
+  dispose() {
+    this.unsubscribeMessages?.();
+    this.unsubscribeMessages = null;
+    this.h2Bridge.dispose();
+    this.messageBus.dispose();
+    this.storage.dispose();
+  }
+};
+function createBackgroundServices() {
+  const chromeApi = getChromeApi();
+  const messageBus = new ChromeMessageBus(chromeApi);
+  const storage = new ChromeStorageRepository(chromeApi);
+  const h2Bridge = new H2ExtensionBridgeClient(chromeApi);
+  return new BackgroundServiceWorker(chromeApi, messageBus, storage, h2Bridge);
+}
+createBackgroundServices().start();
+export {
+  BackgroundServiceWorker
+};

@@ -1,0 +1,2449 @@
+/**
+ * Purpose: Node/TSX unit test suite verifying pure shared helpers, security
+ * validators, grocery date/price/XLSX engines, Cronometer parsers, manifest
+ * version/key integrity, and styling constraints.
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import JSZip from 'jszip';
+
+import {
+  APP_VERSION,
+  DEPLOY_SCRIPT_FILE_NAME,
+  DEPLOY_SCRIPT_VERSION,
+  getExtensionZipFileName,
+  MANIFEST_VERSION,
+  TARGET_DIRECTORY,
+  toManifestVersion,
+  ZIP_BASE_NAME,
+} from '../extension-src/shared/version.ts';
+import { H2BridgeError, ValidationError } from '../extension-src/shared/errors.ts';
+import type { ChromeApiLike } from '../extension-src/shared/chromeEnv.ts';
+import {
+  buildH2RequestEnvelope,
+  CLOCKIE_H2_EXTENSION_ID,
+  DEFAULT_CLOUD_PREFS_PATH,
+  ensureJsonFileName,
+  extractParentFolderPath,
+  getConnectedCloudDrives,
+  H2_PROTOCOL,
+  H2_PROTOCOL_VERSION,
+  H2ExtensionBridgeClient,
+  joinCloudPath,
+  normalizeCloudFolderPath,
+  normalizeCloudRelativePath,
+  parseH2ListFolderResponse,
+  resolveCloudDriveEnabledState,
+  splitCloudFilePath,
+} from '../extension-src/infrastructure/h2BridgeClient.ts';
+import {
+  sanitizeFileName,
+  validateSafeUrl,
+  validateStringArray,
+  validateStringMap,
+} from '../extension-src/shared/validation.ts';
+import { isTermExcluded, mergeUniqueExclusions } from '../extension-src/shared/exclusions.ts';
+import { runWithConcurrency } from '../extension-src/shared/concurrency.ts';
+import {
+  extractDateStr,
+  formatDeliveryTitleWithYear,
+  resolveRelativeDateTerms,
+  toProperCase,
+} from '../extension-src/grocery/dateParser.ts';
+import { parseRawPriceValue, recalculateTotalCost } from '../extension-src/grocery/priceParser.ts';
+import { buildOrderCalculationXlsx } from '../extension-src/grocery/xlsxBuilder.ts';
+import { parseShortcodeCommands } from '../extension-src/cronometer/shortcodeEngine.ts';
+import {
+  buildDiarySummary,
+  normalizeFoodName,
+  parseCronometerDateText,
+} from '../extension-src/cronometer/diaryExporter.ts';
+import { extractLastTokenPrefix } from '../extension-src/cronometer/listRenderers.ts';
+import { sanitizeSummaryPath } from '../extension-src/cronometer/cronometerSidebar.ts';
+import {
+  buildGetDayInfoPayload,
+  buildUpdateDiaryPayload,
+  extractUserIdFromApiUrl,
+  packGroupOrder,
+  parseGwtRpcContextFromBody,
+  parseYyyyMmDdParts,
+  selectBestFoodSearchResult,
+  selectBestMeasureId,
+  unpackGroupOrder,
+} from '../extension-src/cronometer/directRpcProtocol.ts';
+import {
+  buildDayViewNutrientsCss,
+  buildDayViewNutrientsSectionHtml,
+} from '../extension-src/cronometer/dayViewNutrients.ts';
+import {
+  computeDayNutrientSummary,
+  evaluateNutrientBarStatus,
+  extractFoodNutrientProfile,
+  formatNutrientPercent,
+  formatNutrientQuantity,
+  parseGetDayInfoResponse,
+  resolveFoodNutrientPer100,
+} from '../extension-src/cronometer/nutrientEngine.ts';
+import { IndexedDbFoodNutrientCache } from '../extension-src/infrastructure/foodNutrientCache.ts';
+import {
+  findCronometerDateNavButtons,
+  resolveTargetGroupAndOrder,
+} from '../extension-src/cronometer/directApiClient.ts';
+import {
+  applyTraceToApiProfiles,
+  buildFoodDataUrl,
+  buildFoodSearchUrl,
+  classifyCronometerTrace,
+  createDefaultApiProfiles,
+  extractGwtRpcMethodName,
+  mergeStoredApiProfiles,
+  redactGwtRpcBody,
+  redactTrace,
+} from '../extension-src/cronometer/apiProfiles.ts';
+import {
+  areDayViewNutrientsDefault,
+  areDayViewNutrientsEqual,
+  countEnabledNutrients,
+  createDefaultDayViewNutrients,
+  getNutrientCatalogEntry,
+  getNutrientsByGroup,
+  normalizeDayViewNutrients,
+  NUTRIENT_CATALOG,
+  NUTRIENT_GROUPS,
+  parseCronometerNutrientTargetsHtml,
+  parseOptionalNutrientLimit,
+  resolveNutrientApiId,
+} from '../extension-src/cronometer/nutrientCatalog.ts';
+import {
+  areDayViewColorsDefault,
+  areDayViewColumnWidthsDefault,
+  buildUnifiedPreferencesExport,
+  clampDayViewColumnWidth,
+  createDefaultDayViewColors,
+  createDefaultDayViewColumnWidths,
+  createDefaultPreferences,
+  DAY_VIEW_COLUMN_BOUNDS,
+  normalizeDayViewColors,
+  normalizeDayViewColumnWidths,
+  normalizeHexColor,
+  normalizePreferences,
+  parseUnifiedPreferencesImport,
+  shouldDisplayToast,
+} from '../extension-src/cronometer/preferencesSchema.ts';
+import {
+  ACTIVITY_BAR_WIDTH,
+  buildCronometerFixedChromeCss,
+  buildCronometerModalViewportCss,
+  buildPageOverlayHideCss,
+  buildSidebarThemeCss,
+  buildWorkbenchLayoutCss,
+  clampWorkbenchSideWidth,
+  closeMainTabState,
+  DEFAULT_WORKBENCH_SIDE_WIDTH,
+  getMainTabMeta,
+  getWorkbenchLeftOffset,
+  isToggleViewShortcut,
+  MENU_BAR_HEIGHT,
+  openMainTabState,
+  parseDayMainTabId,
+  STATUS_BAR_HEIGHT,
+  TAB_BAR_HEIGHT,
+  toDayMainTabId,
+} from '../extension-src/cronometer/workbenchShell.ts';
+import {
+  addMonths,
+  buildCalendarPanelCss,
+  buildMonthGrid,
+  diffDaysUtc,
+  formatLiveClockLabel,
+  formatShortDisplayDate,
+  formatThreeMonthRangeTitle,
+  normalizeDateRange,
+  parseIsoDateKey,
+  resolvePinnedFutureMonth,
+  toIsoDateKey,
+} from '../extension-src/cronometer/calendarPanel.ts';
+import {
+  classifyDiaryRow,
+  computeMonthNavSteps,
+  DayFoodItem,
+  extractEnergyAndUnit,
+  findStableDiaryObserverRoot,
+  isExtensionUiElementId,
+  isGwtDatePickerFocusTrap,
+  isNodeInsideExtensionUi,
+  normalizeCalorieUnitLabel,
+  parseCronometerDateToCalendarDate,
+  parseGetDayInfoDateFromRpcBody,
+  parseGwtDatePickerMonthLabel,
+  shouldFinishDomPollEarly,
+} from '../extension-src/cronometer/daySyncController.ts';
+import {
+  buildDayViewCss,
+  computeDayViewSummary,
+  computeTotalTableWidth,
+  filterDayFoodItems,
+  formatCompactMetric,
+  formatFullDisplayDate,
+  sortDayFoodItems,
+} from '../extension-src/cronometer/dayView.ts';
+import {
+  areDayViewIconsEqual,
+  BUILTIN_LUCIDE_INNER_SVGS,
+  createDefaultDayViewIcons,
+  normalizeDayViewIcons,
+  renderIconSpecHtml,
+  resolveEntryIcon,
+  sanitizeIconUrl,
+  sanitizeLucideInnerSvg,
+  testIconRegexMatch,
+  validateIconRegexPattern,
+} from '../extension-src/cronometer/iconEngine.ts';
+import {
+  filterEmojiEntries,
+  filterLucideEntries,
+  IconCatalogService,
+} from '../extension-src/cronometer/iconCatalogService.ts';
+import { validateDeployScriptSource } from '../src/domain/deployScript.ts';
+import { parseManifestMetadata } from '../src/domain/extensionManifest.ts';
+import { BrowserExtensionPackager } from '../src/services/extensionPackager.ts';
+
+let passed = 0;
+
+async function test(name: string, fn: () => void | Promise<void>): Promise<void> {
+  await fn();
+  passed++;
+  console.log(`  PASS  ${name}`);
+}
+
+async function runAll(): Promise<void> {
+  console.log('Running Cronometer Shortcode Companion unit tests...');
+
+  await test('toManifestVersion converts major.XYZ to 4-part MV3 version', () => {
+    assert.equal(toManifestVersion('1.305'), '1.3.0.5');
+    assert.equal(toManifestVersion('3.261'), '3.2.6.1');
+    assert.equal(MANIFEST_VERSION, toManifestVersion(APP_VERSION));
+    assert.throws(() => toManifestVersion('1.30'), ValidationError);
+    assert.throws(() => toManifestVersion('v1.305'), ValidationError);
+  });
+
+  await test('validateSafeUrl enforces HTTPS and allowlisted image hosts', () => {
+    assert.equal(
+      validateSafeUrl('https://ecom-su-static-prod.wtrecom.com/images/123.jpg', {
+        allowlistHosts: true,
+      }),
+      'https://ecom-su-static-prod.wtrecom.com/images/123.jpg'
+    );
+    assert.equal(
+      validateSafeUrl('https://www.ocado.com/productImages/456.jpg', { allowlistHosts: true }),
+      'https://www.ocado.com/productImages/456.jpg'
+    );
+    assert.throws(
+      () => validateSafeUrl('http://www.ocado.com/productImages/456.jpg', { allowlistHosts: true }),
+      ValidationError
+    );
+    assert.throws(
+      () => validateSafeUrl('https://evil.example.com/pixel.png', { allowlistHosts: true }),
+      ValidationError
+    );
+  });
+
+  await test('sanitizeFileName and JSON schema validators reject bad boundaries', () => {
+    assert.equal(sanitizeFileName('../../etc/passwd'), 'passwd');
+    assert.equal(sanitizeFileName('20261012: groceries*.html'), '20261012_ groceries_.html');
+    assert.deepEqual(validateStringArray(['  water ', 'tea'], 'drinks'), ['water', 'tea']);
+    assert.deepEqual(
+      validateStringArray([', raw', ' (cooked) '], 'endings', { preserveWhitespace: true }),
+      [', raw', ' (cooked) ']
+    );
+    assert.throws(() => validateStringArray([123], 'drinks'), ValidationError);
+    assert.deepEqual(validateStringMap({ Apple: 'Apples' }, 'mappings'), { Apple: 'Apples' });
+    assert.throws(() => validateStringMap(['not-an-object'], 'mappings'), ValidationError);
+  });
+
+  await test('exclusions wildcard matching and case-insensitive deduplication', () => {
+    const terms = mergeUniqueExclusions(['*toilet roll*', 'Toilet Block'], ['*TOILET ROLL*', '*sanitary*']);
+    assert.deepEqual(terms, ['*toilet roll*', 'Toilet Block', '*sanitary*']);
+    assert.equal(isTermExcluded('Waitrose Essential Toilet Roll 9 Pack', terms), true);
+    assert.equal(isTermExcluded('Organic Bananas', terms), false);
+  });
+
+  await test('runWithConcurrency bounds parallelism, preserves order, and isolates failures', async () => {
+    let active = 0;
+    let peak = 0;
+    const results = await runWithConcurrency([10, 20, 30, 40, 50], 2, async (item) => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 15));
+      active--;
+      if (item === 30) throw new Error('boom');
+      return item * 2;
+    });
+
+    assert.ok(peak <= 2, `Expected peak concurrency <= 2, got ${peak}`);
+    assert.equal(results.length, 5);
+    assert.equal(results[0].value, 20);
+    assert.equal(results[2].status, 'rejected');
+    assert.equal(results[4].value, 100);
+  });
+
+  await test('grocery dateParser resolves Today, infers missing years, and formats Proper Case', () => {
+    const ref = new Date(2026, 0, 12); // 12 Jan 2026
+    assert.equal(resolveRelativeDateTerms('Today 10:00am - 11:00am', ref), '12 Jan 2026 10:00am - 11:00am');
+    assert.equal(extractDateStr('Today', ref), '20260112');
+    assert.equal(toProperCase('FRIDAY 30 OCTOBER 10:00AM'), 'Friday 30 October 10:00am');
+    assert.equal(
+      formatDeliveryTitleWithYear('DELIVERY FOR FRIDAY 30 OCTOBER 10:00AM - 11:00AM', new Date(2026, 9, 25)),
+      'Delivery for Friday 30 October 2026 10:00am - 11:00am'
+    );
+  });
+
+  await test('grocery priceParser converts pence to pounds and recalculates totals accurately', () => {
+    assert.equal(parseRawPriceValue('57p'), 0.57);
+    assert.equal(parseRawPriceValue('57 p'), 0.57);
+    assert.equal(parseRawPriceValue('£1.43'), 1.43);
+    assert.equal(parseRawPriceValue('£0.05'), 0.05);
+    assert.equal(
+      recalculateTotalCost([{ totalPrice: '57p' }, { totalPrice: '£1.43' }, { price: '5p' }]),
+      '£2.05'
+    );
+  });
+
+  await test('buildOrderCalculationXlsx creates a valid 2-sheet OOXML workbook with XML escaping', async () => {
+    const bytes = buildOrderCalculationXlsx({
+      rawDateText: '12 Jan 2026',
+      dateStr: '20260112',
+      htmlFileName: '20260112 groceries w.html',
+      orderNumber: 'WTR-12345',
+      status: 'Delivered',
+      deliveryDateTime: 'Delivery for 12 Jan 2026',
+      totalCost: '£2.00',
+      totalOriginalCount: 3,
+      totalExcludedCount: 1,
+      excludedItems: [
+        {
+          name: 'Essential Toilet Roll',
+          size: '9 roll',
+          quantity: '1',
+          price: '£4.00',
+          totalPrice: '£4.00',
+          imageUrl: '',
+          imageFileName: '',
+          productUrl: '',
+          category: 'Household',
+        },
+      ],
+      categoryGroups: [
+        {
+          categoryName: 'Fruit & Veg',
+          items: [
+            {
+              name: 'Apples & Pears',
+              size: '500g',
+              quantity: '1',
+              price: '57p',
+              totalPrice: '57p',
+              imageUrl: '',
+              imageFileName: '',
+              productUrl: '',
+            },
+            {
+              name: 'Bananas',
+              size: '6 pack',
+              quantity: '1',
+              price: '£1.43',
+              totalPrice: '£1.43',
+              imageUrl: '',
+              imageFileName: '',
+              productUrl: '',
+            },
+          ],
+        },
+      ],
+    });
+
+    const zip = await JSZip.loadAsync(bytes);
+    const sheet1 = await zip.file('xl/worksheets/sheet1.xml')?.async('string');
+    const sheet2 = await zip.file('xl/worksheets/sheet2.xml')?.async('string');
+    assert.ok(sheet1 && sheet1.includes('Apples &amp; Pears'), 'sheet1 should escape &');
+    assert.ok(sheet1 && sheet1.includes('<v>0.57</v>'), 'sheet1 should convert 57p to 0.57');
+    assert.ok(sheet1 && sheet1.includes('SUM(B2:B3)'), 'sheet1 should include SUM formula');
+    assert.ok(sheet2 && sheet2.includes('Essential Toilet Roll'), 'sheet2 should list excluded items');
+  });
+
+  await test('Cronometer shortcode parser and diary summary builder compute exact output', () => {
+    const sc = {
+      e: { foodName: 'Egg, Whole, Raw', baseQuantity: 1, defaultQuantity: 2, unit: 'large' },
+      pb: { foodName: 'Peanut Butter', baseQuantity: 15, defaultQuantity: 15, unit: 'g' },
+    };
+    const parsed = parseShortcodeCommands('3e pb 1.5e bad!', sc);
+    assert.equal(parsed.commands.length, 3);
+    assert.equal(parsed.commands[0].quantity, 3);
+    assert.equal(parsed.commands[1].quantity, 15);
+    assert.equal(parsed.commands[2].quantity, 1.5);
+    assert.equal(parsed.errors.length, 1);
+
+    assert.equal(
+      normalizeFoodName('Almonds, Raw', { Almonds: 'Almonds' }, [', Raw']),
+      'Almonds'
+    );
+    assert.equal(parseCronometerDateText('Today', new Date(2026, 0, 12)), '20260112');
+
+    const summary = buildDiarySummary(
+      [
+        { meal: 'Breakfast', time: '08:00', type: 'food', name: 'Oats', value: 50, unit: 'g', calories: 190 },
+        { meal: 'Breakfast', time: '08:00', type: 'food', name: 'Water', value: 250, unit: 'ml', calories: 0 },
+        { meal: 'Breakfast', time: '08:00', type: 'food', name: 'Negative Adjustment', value: 10, unit: 'g', calories: 0 },
+        { meal: 'Exercise', time: '12:00', type: 'exercise', name: 'Walking', value: 30, unit: 'min', calories: -120 },
+      ],
+      ['Water'],
+      { fatPercent: '25%', carbsPercent: '50%', proteinPercent: '25%', saturatedFat: '4g' }
+    );
+
+    assert.equal(summary.weightEaten, 40);
+    assert.equal(summary.caloriesEaten, 190);
+    assert.equal(summary.totalExercise, 120);
+    assert.equal(summary.netCalories, 70);
+    assert.ok(summary.text.includes('Weight eaten: 40 g'));
+    assert.ok(summary.text.includes('Net calories: 70 kCal'));
+
+    assert.equal(extractLastTokenPrefix('3e pb'), 'pb');
+    assert.equal(extractLastTokenPrefix('3e pb '), '');
+    assert.equal(extractLastTokenPrefix('2.5oat'), 'oat');
+    assert.equal(extractLastTokenPrefix('pb!'), '');
+
+    assert.equal(sanitizeSummaryPath('C:\\Downloads\\Health\\2026'), 'Health\\2026');
+    assert.equal(sanitizeSummaryPath('C:/Downloads'), '');
+    assert.equal(sanitizeSummaryPath('MySummaries'), 'MySummaries');
+  });
+
+  await test('Cronometer Direct GWT-RPC protocol parses live context, matches units, and builds exact updateDiary payloads', () => {
+    assert.equal(packGroupOrder(1, 1), 65537);
+    assert.equal(packGroupOrder(2, 1), 131073);
+    assert.equal(packGroupOrder(2, 2), 131074);
+    assert.deepEqual(unpackGroupOrder(131074), { group: 2, order: 2 });
+
+    assert.equal(
+      extractUserIdFromApiUrl(
+        'https://cronometer.com/api/v3/user/7862/food-search/string?query=curry'
+      ),
+      7862
+    );
+
+    const sampleRecipePayload =
+      '7|0|13|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|updateDiary|java.lang.String/2004016611|I|java.util.List|baaf71e013d4cfe6e45a62ad5b25ebee|java.util.Collections$SingletonList/1586180994|com.cronometer.shared.entries.changes.AddEntryChange/3949104564|com.cronometer.shared.entries.models.Serving/2895043750|com.cronometer.shared.entries.models.Day/782579793|com.cronometer.shared.entries.models.Time/1552252503|1|2|3|4|3|5|6|7|8|7862|9|10|1|1|11|12|24|12|2026|1|1|0|131074|13|12|52|0|0|15.349|73536176|A|261869679|0|';
+
+    const parsedCtx = parseGwtRpcContextFromBody(sampleRecipePayload);
+    assert.equal(parsedCtx.userId, 7862);
+    assert.equal(parsedCtx.authToken, 'baaf71e013d4cfe6e45a62ad5b25ebee');
+    assert.equal(parsedCtx.gwtStrongName, 'C52D2FBC7F9F1326C3AAC17D1EC705B5');
+    assert.equal(parsedCtx.lastGroup, 2);
+    assert.equal(parsedCtx.lastOrder, 2);
+
+    const rebuilt = buildUpdateDiaryPayload({
+      authToken: 'baaf71e013d4cfe6e45a62ad5b25ebee',
+      userId: 7862,
+      foodId: 73536176,
+      measureId: 261869679,
+      quantity: 15.349,
+      day: 24,
+      month: 12,
+      year: 2026,
+      hour: 12,
+      minute: 52,
+      second: 0,
+      group: 2,
+      order: 2,
+    });
+    assert.equal(rebuilt, sampleRecipePayload);
+
+    const bestHit = selectBestFoodSearchResult(
+      [
+        { id: 449684, name: 'Curry Sauce, Prepared With Water' },
+        { id: 450538, name: 'Curry Powder' },
+      ],
+      'Curry Powder'
+    );
+    assert.equal(bestHit?.id, 450538);
+
+    const pepperMeasures = [
+      { id: 285735447, name: 'oz' },
+      { id: 285735956, name: 'tbsp, ground' },
+      { id: 285735958, name: 'tsp, ground' },
+      { id: 285735446, name: 'g' },
+      { id: 285735959, name: 'dash' },
+    ];
+    assert.equal(selectBestMeasureId(pepperMeasures, 'g', 285735958), 285735446);
+    assert.equal(selectBestMeasureId(pepperMeasures, 'grams', 285735958), 285735446);
+    assert.equal(selectBestMeasureId(pepperMeasures, 'tsp', 285735446), 285735958);
+    assert.deepEqual(parseYyyyMmDdParts('20261224'), { day: 24, month: 12, year: 2026 });
+
+    const prevStub = { className: 'diary-date-previous' } as unknown as HTMLElement;
+    const nextStub = { className: 'diary-date-next' } as unknown as HTMLElement;
+    const mockDoc = {
+      querySelector(selector: string) {
+        if (selector.includes('diary-date-previous')) return prevStub;
+        if (selector.includes('diary-date-next')) return nextStub;
+        return null;
+      },
+    } as unknown as Document;
+    const nav = findCronometerDateNavButtons(mockDoc);
+    assert.equal(nav?.prevBtn, prevStub);
+    assert.equal(nav?.nextBtn, nextStub);
+
+    // Verify 0-based meal group indexing (first group header = 0, second = 1, third = 2)
+    const groupedRows = [
+      { isGroupHeader: true, isSelected: false }, // group 0
+      { isGroupHeader: false, isSelected: true }, // food in group 0
+      { isGroupHeader: true, isSelected: false }, // group 1
+      { isGroupHeader: false, isSelected: false }, // food in group 1
+      { isGroupHeader: false, isSelected: false }, // food in group 1
+      { isGroupHeader: true, isSelected: false }, // group 2
+    ];
+    assert.deepEqual(resolveTargetGroupAndOrder(groupedRows), { group: 0, order: 2 });
+
+    const secondGroupSelected = groupedRows.map((r, i) => ({ ...r, isSelected: i === 2 }));
+    assert.deepEqual(resolveTargetGroupAndOrder(secondGroupSelected), { group: 1, order: 3 });
+
+    const thirdGroupSelected = groupedRows.map((r, i) => ({ ...r, isSelected: i === 5 }));
+    assert.deepEqual(resolveTargetGroupAndOrder(thirdGroupSelected), { group: 2, order: 1 });
+
+    // Unheaded rows before first group header occupy group 0; first header becomes group 1
+    const unheadedThenGrouped = [
+      { isGroupHeader: false, isSelected: false }, // group 0
+      { isGroupHeader: true, isSelected: true }, // group 1
+    ];
+    assert.deepEqual(resolveTargetGroupAndOrder(unheadedThenGrouped), { group: 1, order: 1 });
+  });
+
+  await test('Workbench shell helpers clamp width, manage closeable main tabs, match Ctrl+Shift+K, and frame layout CSS', () => {
+    assert.equal(clampWorkbenchSideWidth(100), 180);
+    assert.equal(clampWorkbenchSideWidth(900), 720);
+    assert.equal(clampWorkbenchSideWidth(380.4), 380);
+    assert.equal(clampWorkbenchSideWidth(Number.NaN), DEFAULT_WORKBENCH_SIDE_WIDTH);
+
+    assert.equal(getWorkbenchLeftOffset(false, 360), ACTIVITY_BAR_WIDTH);
+    assert.equal(getWorkbenchLeftOffset(true, 360), ACTIVITY_BAR_WIDTH + 360);
+
+    // Main-panel tab open/close transitions
+    const openedPrefs = openMainTabState(['cronometer'], 'preferences');
+    assert.deepEqual(openedPrefs, {
+      openMainTabs: ['cronometer', 'preferences'],
+      activeMainTab: 'preferences',
+    });
+    const closedCrono = closeMainTabState(openedPrefs.openMainTabs, openedPrefs.activeMainTab, 'cronometer');
+    assert.deepEqual(closedCrono, {
+      openMainTabs: ['preferences'],
+      activeMainTab: 'preferences',
+    });
+    const closedLast = closeMainTabState(closedCrono.openMainTabs, closedCrono.activeMainTab, 'preferences');
+    assert.deepEqual(closedLast, {
+      openMainTabs: [],
+      activeMainTab: null,
+    });
+    const reopenedCrono = openMainTabState(closedLast.openMainTabs, 'cronometer');
+    assert.deepEqual(reopenedCrono, {
+      openMainTabs: ['cronometer'],
+      activeMainTab: 'cronometer',
+    });
+
+    assert.equal(
+      isToggleViewShortcut({ ctrlKey: true, metaKey: false, shiftKey: true, altKey: false, key: 'K' }),
+      true
+    );
+    assert.equal(
+      isToggleViewShortcut({ ctrlKey: false, metaKey: true, shiftKey: true, altKey: false, key: 'k' }),
+      true
+    );
+    assert.equal(
+      isToggleViewShortcut({ ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, key: 'k' }),
+      false
+    );
+    assert.equal(
+      isToggleViewShortcut({ ctrlKey: true, metaKey: false, shiftKey: true, altKey: true, key: 'k' }),
+      false
+    );
+    assert.equal(
+      isToggleViewShortcut({ ctrlKey: true, metaKey: false, shiftKey: true, altKey: false, key: 'j' }),
+      false
+    );
+
+    const classicUnpinned = buildWorkbenchLayoutCss({
+      viewMode: 'classic',
+      theme: 'light',
+      classicOpen: false,
+      classicPinned: false,
+      classicPosition: 'right',
+      classicWidth: 380,
+      workbenchSideOpen: true,
+      workbenchSideWidth: 340,
+      activeTab: 'log',
+      openMainTabs: ['cronometer'],
+      activeMainTab: 'cronometer',
+      watchTarget: null,
+      watchCaptureCount: 0,
+      hideCookiePreferencesButton: true,
+      hideSupportButton: true,
+    });
+    assert.ok(classicUnpinned.includes(`margin-top: ${MENU_BAR_HEIGHT}px !important;`));
+    assert.ok(classicUnpinned.includes('width: 100% !important;'));
+    assert.ok(classicUnpinned.includes('#cronometer-sc-sidebar[data-theme="light"]'));
+    assert.ok(classicUnpinned.includes('button.CookiebotWidget-logo'));
+    assert.ok(classicUnpinned.includes('iframe#launcher'));
+
+    assert.equal(buildPageOverlayHideCss(false, false), '');
+    assert.ok(buildPageOverlayHideCss(true, false).includes('CookiebotWidget-logo'));
+    assert.equal(buildPageOverlayHideCss(true, false).includes('iframe#launcher'), false);
+    assert.ok(buildPageOverlayHideCss(false, true).includes('button[data-testid="launcher"][aria-label="Support"]'));
+    assert.equal(buildPageOverlayHideCss(false, true).includes('CookiebotWidget-logo'), false);
+
+    assert.equal(buildSidebarThemeCss('dark'), '');
+    const lightCss = buildSidebarThemeCss('light');
+    assert.ok(lightCss.includes('background-color: #ffffff !important;'));
+    assert.ok(lightCss.includes('.sc-glossary-name'));
+    assert.ok(lightCss.includes('.sc-glossary-qty'));
+
+    const classicPinnedRight = buildWorkbenchLayoutCss({
+      viewMode: 'classic',
+      theme: 'dark',
+      classicOpen: true,
+      classicPinned: true,
+      classicPosition: 'right',
+      classicWidth: 400,
+      workbenchSideOpen: true,
+      workbenchSideWidth: 340,
+      activeTab: 'log',
+      openMainTabs: ['cronometer'],
+      activeMainTab: 'cronometer',
+      watchTarget: 'foodData',
+      watchCaptureCount: 0,
+      hideCookiePreferencesButton: false,
+      hideSupportButton: false,
+    });
+    assert.ok(classicPinnedRight.includes('width: calc(100% - 400px) !important;'));
+    assert.ok(classicPinnedRight.includes('margin-right: 400px !important;'));
+    assert.ok(classicPinnedRight.includes(`margin-top: ${MENU_BAR_HEIGHT}px !important;`));
+    assert.ok(classicPinnedRight.includes(`padding-bottom: ${STATUS_BAR_HEIGHT}px !important;`));
+    assert.equal(classicPinnedRight.includes('[data-theme="light"]'), false);
+    assert.equal(classicPinnedRight.includes('CookiebotWidget-logo'), false);
+    assert.equal(classicPinnedRight.includes('iframe#launcher'), false);
+
+    const classicPinnedLeft = buildWorkbenchLayoutCss({
+      viewMode: 'classic',
+      theme: 'light',
+      classicOpen: true,
+      classicPinned: true,
+      classicPosition: 'left',
+      classicWidth: 360,
+      workbenchSideOpen: true,
+      workbenchSideWidth: 340,
+      activeTab: 'manage',
+      openMainTabs: ['cronometer'],
+      activeMainTab: 'cronometer',
+      watchTarget: null,
+      watchCaptureCount: 0,
+      hideCookiePreferencesButton: true,
+      hideSupportButton: false,
+    });
+    assert.ok(classicPinnedLeft.includes('margin-left: 360px !important;'));
+    assert.ok(classicPinnedLeft.includes('margin-right: 0px !important;'));
+
+    const workbenchOpen = buildWorkbenchLayoutCss({
+      viewMode: 'workbench',
+      theme: 'light',
+      classicOpen: false,
+      classicPinned: false,
+      classicPosition: 'right',
+      classicWidth: 380,
+      workbenchSideOpen: true,
+      workbenchSideWidth: 350,
+      activeTab: 'log',
+      openMainTabs: ['cronometer'],
+      activeMainTab: 'cronometer',
+      watchTarget: null,
+      watchCaptureCount: 0,
+      hideCookiePreferencesButton: true,
+      hideSupportButton: true,
+    });
+    const expectedOpenLeft = ACTIVITY_BAR_WIDTH + 350;
+    const expectedTop = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT;
+    assert.ok(workbenchOpen.includes(`width: calc(100% - ${expectedOpenLeft}px) !important;`));
+    assert.ok(workbenchOpen.includes(`margin-left: ${expectedOpenLeft}px !important;`));
+    assert.ok(workbenchOpen.includes(`margin-top: ${expectedTop}px !important;`));
+    assert.ok(workbenchOpen.includes(`padding-bottom: ${STATUS_BAR_HEIGHT}px !important;`));
+    assert.ok(workbenchOpen.includes('button.CookiebotWidget-logo'));
+    assert.ok(workbenchOpen.includes('iframe#launcher'));
+    assert.ok(workbenchOpen.includes('.gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"])'));
+    assert.ok(workbenchOpen.includes(`left: calc(${expectedOpenLeft}px + (100vw - ${expectedOpenLeft}px) / 2) !important;`));
+
+    const modalPinnedRight = buildCronometerModalViewportCss({
+      left: 0,
+      right: 360,
+      top: MENU_BAR_HEIGHT,
+      bottom: 0,
+    });
+    assert.ok(modalPinnedRight.includes('right: 360px !important;'));
+    assert.ok(modalPinnedRight.includes('width: calc(100vw - 360px) !important;'));
+    assert.ok(modalPinnedRight.includes('left: calc(0px + (100vw - 360px) / 2) !important;'));
+    assert.ok(modalPinnedRight.includes('overflow-y: auto !important;'));
+    assert.ok(modalPinnedRight.includes('.dynamic-add-exercise-container'));
+    assert.ok(modalPinnedRight.includes('.top-level-scroll-container'));
+    assert.ok(modalPinnedRight.includes('.modal-body'));
+
+    // Cronometer semantic sidebar, sticky calendar, and Crono Coach framing CSS
+    const fixedChromeWb = buildCronometerFixedChromeCss({
+      left: expectedOpenLeft,
+      right: 0,
+      top: expectedTop,
+      bottom: STATUS_BAR_HEIGHT,
+    });
+    const expectedVert = expectedTop + STATUS_BAR_HEIGHT;
+    assert.ok(fixedChromeWb.includes('#sidebar > .sidebar-content'));
+    assert.ok(fixedChromeWb.includes(`top: ${expectedTop}px !important;`));
+    assert.ok(fixedChromeWb.includes(`height: calc(100vh - ${expectedVert}px) !important;`));
+    assert.ok(fixedChromeWb.includes('#sidebar .logo-container'));
+    assert.ok(fixedChromeWb.includes('#sidebar .logo-container button.sidebar-toggle'));
+    assert.ok(fixedChromeWb.includes('#sidebar .sidebar-link-container'));
+    assert.ok(fixedChromeWb.includes(`.sticky-xxl-top`));
+    assert.ok(fixedChromeWb.includes(`top: ${expectedTop + 16}px !important;`));
+    assert.ok(fixedChromeWb.includes(`.coach-chat-shell`));
+    assert.ok(fixedChromeWb.includes(`bottom: ${STATUS_BAR_HEIGHT}px !important;`));
+    assert.ok(workbenchOpen.includes('#sidebar > .sidebar-content'));
+    assert.ok(workbenchOpen.includes('#sidebar .sidebar-link-container'));
+
+    const workbenchCollapsed = buildWorkbenchLayoutCss({
+      viewMode: 'workbench',
+      theme: 'dark',
+      classicOpen: false,
+      classicPinned: false,
+      classicPosition: 'right',
+      classicWidth: 380,
+      workbenchSideOpen: false,
+      workbenchSideWidth: 350,
+      activeTab: 'spreadsheet',
+      openMainTabs: ['cronometer', 'preferences'],
+      activeMainTab: 'preferences',
+      watchTarget: null,
+      watchCaptureCount: 0,
+      hideCookiePreferencesButton: false,
+      hideSupportButton: true,
+    });
+    assert.ok(workbenchCollapsed.includes(`margin-left: ${ACTIVITY_BAR_WIDTH}px !important;`));
+    assert.ok(workbenchCollapsed.includes(`width: calc(100% - ${ACTIVITY_BAR_WIDTH}px) !important;`));
+    assert.ok(workbenchCollapsed.includes('overflow: hidden !important;'));
+  });
+
+  await test('Preferences schema filters toasts and round-trips unified and legacy JSON files', () => {
+    const defaults = createDefaultPreferences();
+    assert.equal(defaults.directMode, false);
+    assert.equal(defaults.directAutoRefresh, true);
+    assert.equal(defaults.onlyShowErrorMessages, false);
+    assert.equal(defaults.theme, 'light');
+    assert.equal(defaults.useCloudDrive, false);
+    assert.equal(defaults.hideCookiePreferencesButton, true);
+    assert.equal(defaults.hideSupportButton, true);
+    assert.equal(defaults.calendarPinnedMode, 'relativeYear');
+    assert.equal(defaults.calendarPinnedYearOffset, 1);
+    assert.equal(defaults.calendarPinnedFixedMonth, 1);
+    assert.equal(defaults.calendarPinnedFixedYear, 2030);
+    assert.deepEqual(defaults.dayViewColors, createDefaultDayViewColors());
+    assert.equal(defaults.dayViewColors.light.groupHeaderBg, '#dbeafe');
+    assert.equal(defaults.dayViewColors.light.noteRowBg, '#fef9c3');
+    assert.equal(defaults.dayViewColors.light.exerciseRowBg, '#dcfce7');
+    assert.equal(defaults.dayViewColors.dark.groupHeaderBg, '#172554');
+    assert.equal(defaults.dayViewColors.dark.noteRowBg, '#2e2611');
+    assert.equal(defaults.dayViewColors.dark.exerciseRowBg, '#052e16');
+    assert.equal(areDayViewColorsDefault(defaults.dayViewColors), true);
+    assert.equal(areDayViewColumnWidthsDefault(defaults.dayViewColumnWidths), true);
+    assert.equal(normalizeHexColor('#ABC', '#000000'), '#aabbcc');
+    assert.equal(normalizeHexColor('#12AB34', '#000000'), '#12ab34');
+    assert.equal(normalizeHexColor('not-a-color', '#dbeafe'), '#dbeafe');
+    assert.equal(clampDayViewColumnWidth('time', 20), 56);
+    assert.equal(clampDayViewColumnWidth('name', 2000), 900);
+    assert.equal(
+      normalizeDayViewColors({ light: { groupHeaderBg: '#E0F2FE', noteRowBg: 'invalid' } }).light.noteRowBg,
+      '#fef9c3'
+    );
+    assert.equal(normalizeDayViewColumnWidths({ name: 520, weight: 10 }).name, 520);
+    assert.equal(normalizeDayViewColumnWidths({ name: 520, weight: 10 }).weight, 64);
+
+    assert.equal(shouldDisplayToast('success', false), true);
+    assert.equal(shouldDisplayToast('info', false), true);
+    assert.equal(shouldDisplayToast('success', true), false);
+    assert.equal(shouldDisplayToast('info', true), false);
+    assert.equal(shouldDisplayToast('error', true), true);
+    assert.equal(shouldDisplayToast('warning', true), true);
+
+    const normalized = normalizePreferences({
+      directMode: true,
+      onlyShowErrorMessages: true,
+      theme: 'dark',
+      hideCookiePreferencesButton: false,
+      calendarPinnedMode: 'fixed',
+      calendarPinnedFixedMonth: 3,
+      calendarPinnedFixedYear: 2031,
+      dayViewColors: {
+        light: { groupHeaderBg: '#cfe8ff', noteRowBg: '#fff8c5', exerciseRowBg: '#d1fae5' },
+        dark: { groupHeaderBg: '#1e3a8a', noteRowBg: '#3b2f10', exerciseRowBg: '#064e3b' },
+      },
+      dayViewColumnWidths: {
+        time: 96,
+        name: 480,
+        weight: 100,
+        weightType: 120,
+        calories: 104,
+        calorieType: 118,
+      },
+    });
+    assert.equal(normalized.directMode, true);
+    assert.equal(normalized.onlyShowErrorMessages, true);
+    assert.equal(normalized.theme, 'dark');
+    assert.equal(normalized.directAutoRefresh, true);
+    assert.equal(normalized.hideCookiePreferencesButton, false);
+    assert.equal(normalized.hideSupportButton, true);
+    assert.equal(normalized.calendarPinnedMode, 'fixed');
+    assert.equal(normalized.calendarPinnedFixedMonth, 3);
+    assert.equal(normalized.calendarPinnedFixedYear, 2031);
+    assert.equal(normalized.dayViewColors.light.groupHeaderBg, '#cfe8ff');
+    assert.equal(normalized.dayViewColors.dark.exerciseRowBg, '#064e3b');
+    assert.equal(normalized.dayViewColumnWidths.name, 480);
+    assert.equal(areDayViewColorsDefault(normalized.dayViewColors), false);
+    assert.equal(areDayViewColumnWidthsDefault(normalized.dayViewColumnWidths), false);
+
+    const baseSnapshot = {
+      preferences: normalized,
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: { e: { foodName: 'Eggs', baseQuantity: 2, defaultQuantity: 2, unit: 'large' } },
+      mappings: { 'Eggs, Raw': 'Eggs' },
+      drinks: ['Water'],
+      endings: [', raw'],
+      exclusions: ['*soap*'],
+    };
+
+    const exported = buildUnifiedPreferencesExport(baseSnapshot, '2026-12-22T18:30:00.000Z');
+    const reimported = parseUnifiedPreferencesImport(JSON.stringify(exported), {
+      ...baseSnapshot,
+      preferences: defaults,
+      shortcodes: {},
+    });
+    assert.equal(reimported.snapshot.preferences.directMode, true);
+    assert.equal(reimported.snapshot.preferences.onlyShowErrorMessages, true);
+    assert.equal(reimported.snapshot.preferences.hideCookiePreferencesButton, false);
+    assert.equal(reimported.snapshot.preferences.hideSupportButton, true);
+    assert.equal(reimported.snapshot.preferences.calendarPinnedMode, 'fixed');
+    assert.equal(reimported.snapshot.preferences.calendarPinnedFixedMonth, 3);
+    assert.equal(reimported.snapshot.preferences.calendarPinnedFixedYear, 2031);
+    assert.equal(reimported.snapshot.preferences.dayViewColors.light.groupHeaderBg, '#cfe8ff');
+    assert.equal(reimported.snapshot.preferences.dayViewColors.dark.noteRowBg, '#3b2f10');
+    assert.equal(reimported.snapshot.preferences.dayViewColumnWidths.name, 480);
+    assert.equal(reimported.snapshot.preferences.dayViewColumnWidths.time, 96);
+    assert.equal(reimported.snapshot.shortcodes.e.foodName, 'Eggs');
+    assert.deepEqual(reimported.snapshot.endings, [', raw']);
+    assert.ok(reimported.importedSections.includes('preferences'));
+    assert.ok(reimported.importedSections.includes('apiProfiles'));
+
+    // Backwards-compatible legacy config-only JSON import
+    const legacyImport = parseUnifiedPreferencesImport(
+      JSON.stringify({ drinks: ['Coffee'], endings: [' (cooked)'] }),
+      baseSnapshot
+    );
+    assert.deepEqual(legacyImport.snapshot.drinks, ['Coffee']);
+    assert.deepEqual(legacyImport.snapshot.endings, [' (cooked)']);
+    assert.equal(legacyImport.snapshot.preferences.onlyShowErrorMessages, true);
+
+    assert.throws(() => parseUnifiedPreferencesImport('{bad json', baseSnapshot), ValidationError);
+    assert.throws(() => parseUnifiedPreferencesImport('{}', baseSnapshot), ValidationError);
+  });
+
+  await test('Calendar panel helpers compute 42-cell Monday-first grids, DST-safe UTC ranges, and 4th pinned month', () => {
+    // December 2026 starts on Tuesday -> Monday Nov 30 is cell[0], Dec 1 is cell[1]
+    const dec2026 = buildMonthGrid(2026, 12);
+    assert.equal(dec2026.length, 42);
+    assert.equal(dec2026[0].isoKey, '2026-11-30');
+    assert.equal(dec2026[0].inCurrentMonth, false);
+    assert.equal(dec2026[1].isoKey, '2026-12-01');
+    assert.equal(dec2026[1].inCurrentMonth, true);
+    assert.equal(dec2026[31].isoKey, '2026-12-31');
+    assert.equal(dec2026[31].inCurrentMonth, true);
+    assert.equal(dec2026[32].isoKey, '2027-01-01');
+    assert.equal(dec2026[32].inCurrentMonth, false);
+
+    // DST spring-forward boundary in UK/Europe (28 Mar 2026 -> 30 Mar 2026 = exact 2 UTC days)
+    assert.equal(
+      diffDaysUtc({ year: 2026, month: 3, day: 28 }, { year: 2026, month: 3, day: 30 }),
+      2
+    );
+    // Reverse-order Shift-click normalizes chronologically
+    const range = normalizeDateRange(
+      { year: 2026, month: 12, day: 25 },
+      { year: 2026, month: 12, day: 20 }
+    );
+    assert.equal(toIsoDateKey(range.start), '2026-12-20');
+    assert.equal(toIsoDateKey(range.end), '2026-12-25');
+    assert.equal(range.dayDiff, 5);
+
+    assert.deepEqual(addMonths(2026, 12, 1), { year: 2027, month: 1 });
+    assert.deepEqual(addMonths(2026, 1, -1), { year: 2025, month: 12 });
+    assert.equal(formatThreeMonthRangeTitle(2026, 12), 'November 2026 – January 2027');
+    assert.equal(formatShortDisplayDate({ year: 2026, month: 12, day: 21 }), 'Mon 21/12/2026');
+    assert.equal(parseIsoDateKey('2026-02-30'), null);
+    assert.deepEqual(parseIsoDateKey('2027-12-02'), { year: 2027, month: 12, day: 2 });
+
+    // 4th card defaults to +1 year ahead of centre month, or fixed month/year when configured
+    const rel = resolvePinnedFutureMonth(2026, 12, {
+      mode: 'relativeYear',
+      yearOffset: 1,
+      fixedMonth: 1,
+      fixedYear: 2030,
+    });
+    assert.deepEqual(rel, { year: 2027, month: 12, badgeLabel: '+1 year ahead' });
+    const fixed = resolvePinnedFutureMonth(2026, 12, {
+      mode: 'fixed',
+      yearOffset: 1,
+      fixedMonth: 1,
+      fixedYear: 2030,
+    });
+    assert.deepEqual(fixed, { year: 2030, month: 1, badgeLabel: 'Pinned month' });
+
+    const clockStr = formatLiveClockLabel(new Date(2026, 11, 23, 8, 5, 9));
+    assert.equal(clockStr, 'Today: Wed 23/12/2026 · 08:05:09');
+
+    const calCss = buildCalendarPanelCss();
+    assert.ok(calCss.includes('container-type: inline-size;'));
+    assert.ok(calCss.includes('@container sc-calendar (max-width: 239px)'));
+    assert.ok(calCss.includes('font-variant-numeric: tabular-nums;'));
+    assert.ok(calCss.includes('user-select: text;'));
+  });
+
+  await test('Day tab sync, GWT DatePicker step math, getDayInfo date parsing, and Day View food table helpers work accurately', () => {
+    // 1. Dynamic day:YYYY-MM-DD main-tab IDs and labels
+    const targetDate = { year: 2027, month: 12, day: 2 };
+    const dayTabId = toDayMainTabId(targetDate);
+    assert.equal(dayTabId, 'day:2027-12-02');
+    assert.deepEqual(parseDayMainTabId(dayTabId), targetDate);
+    assert.equal(parseDayMainTabId('cronometer'), null);
+    assert.equal(parseDayMainTabId('preferences'), null);
+    assert.deepEqual(getMainTabMeta(dayTabId), { icon: '📅', label: 'Thu 02/12/2027' });
+
+    const openedDay = openMainTabState(['cronometer'], dayTabId);
+    assert.deepEqual(openedDay, {
+      openMainTabs: ['cronometer', 'day:2027-12-02'],
+      activeMainTab: 'day:2027-12-02',
+    });
+    // Focusing an existing day tab preserves order and avoids duplicates
+    const focusedSame = openMainTabState(openedDay.openMainTabs, dayTabId);
+    assert.deepEqual(focusedSame, openedDay);
+
+    // 2. Cronometer header date parsing
+    const refNow = new Date(2026, 11, 23, 9, 0, 0);
+    assert.deepEqual(parseCronometerDateToCalendarDate('Today', refNow), {
+      year: 2026,
+      month: 12,
+      day: 23,
+    });
+    assert.deepEqual(parseCronometerDateToCalendarDate('Yesterday', refNow), {
+      year: 2026,
+      month: 12,
+      day: 22,
+    });
+    assert.deepEqual(parseCronometerDateToCalendarDate('Tomorrow', refNow), {
+      year: 2026,
+      month: 12,
+      day: 24,
+    });
+    assert.deepEqual(parseCronometerDateToCalendarDate('Dec 2, 2027', refNow), {
+      year: 2027,
+      month: 12,
+      day: 2,
+    });
+    assert.deepEqual(parseCronometerDateToCalendarDate('2 December 2027', refNow), {
+      year: 2027,
+      month: 12,
+      day: 2,
+    });
+    assert.deepEqual(parseCronometerDateToCalendarDate('2027-12-02', refNow), {
+      year: 2027,
+      month: 12,
+      day: 2,
+    });
+
+    // 3. GWT DatePicker month header parsing & minimal click path math
+    assert.deepEqual(parseGwtDatePickerMonthLabel('2026 Dec'), { year: 2026, month: 12 });
+    assert.deepEqual(parseGwtDatePickerMonthLabel('December 2027'), { year: 2027, month: 12 });
+    assert.deepEqual(parseGwtDatePickerMonthLabel('2027-01'), { year: 2027, month: 1 });
+    assert.equal(parseGwtDatePickerMonthLabel('invalid'), null);
+
+    // Exactly +1 year ahead = 1 year click, 0 month clicks
+    assert.deepEqual(computeMonthNavSteps({ year: 2026, month: 12 }, { year: 2027, month: 12 }), {
+      yearClicks: 1,
+      monthClicks: 0,
+    });
+    // +11 months optimizes to +1 year, -1 month (2 clicks instead of 11)
+    assert.deepEqual(computeMonthNavSteps({ year: 2026, month: 12 }, { year: 2027, month: 11 }), {
+      yearClicks: 1,
+      monthClicks: -1,
+    });
+    // -11 months optimizes to -1 year, +1 month (2 clicks instead of 11)
+    assert.deepEqual(computeMonthNavSteps({ year: 2027, month: 11 }, { year: 2026, month: 12 }), {
+      yearClicks: -1,
+      monthClicks: 1,
+    });
+    // Dec 2026 -> Jan 2027 is just +1 month
+    assert.deepEqual(computeMonthNavSteps({ year: 2026, month: 12 }, { year: 2027, month: 1 }), {
+      yearClicks: 0,
+      monthClicks: 1,
+    });
+
+    // 4. Energy & unit extraction
+    assert.deepEqual(extractEnergyAndUnit('142.5 kcal'), { calories: 142.5, calorieType: 'kcal' });
+    assert.deepEqual(extractEnergyAndUnit('600 kJ'), { calories: 600, calorieType: 'kJ' });
+    assert.deepEqual(extractEnergyAndUnit('245'), { calories: 245, calorieType: 'kcal' });
+    assert.deepEqual(extractEnergyAndUnit('-120 kcal'), { calories: -120, calorieType: 'kcal' });
+
+    // 5. Cronometer getDayInfo GWT-RPC request date parsing
+    const sampleGetDayInfo =
+      '7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getDayInfo|java.lang.String/2004016611|com.cronometer.shared.entries.models.Day/782579793|I|0123456789abcdef0123456789abcdef|1|2|3|4|3|5|6|7|8|6|2|12|2027|123456|';
+    assert.deepEqual(parseGetDayInfoDateFromRpcBody(sampleGetDayInfo), {
+      year: 2027,
+      month: 12,
+      day: 2,
+    });
+
+    // 5b. DOM poll must NOT finish early when GWT synchronously clears rows to 0 before getDayInfo returns
+    assert.equal(
+      shouldFinishDomPollEarly({
+        dateMatchesTarget: true,
+        msSinceDateMatched: 150,
+        currentFoodRowCount: 0,
+        currentFoodSignature: '0||',
+        beforeFoodSignature: '5|Oats|Milk',
+      }),
+      false
+    );
+    // Cached non-empty day already rendered in DOM finishes immediately
+    assert.equal(
+      shouldFinishDomPollEarly({
+        dateMatchesTarget: true,
+        msSinceDateMatched: 100,
+        currentFoodRowCount: 3,
+        currentFoodSignature: '3|Banana|Yogurt',
+        beforeFoodSignature: '5|Oats|Milk',
+      }),
+      true
+    );
+    // Genuinely empty cached day finishes only after the generous empty-day quiet window
+    assert.equal(
+      shouldFinishDomPollEarly({
+        dateMatchesTarget: true,
+        msSinceDateMatched: 1600,
+        currentFoodRowCount: 0,
+        currentFoodSignature: '0||',
+        beforeFoodSignature: '5|Oats|Milk',
+      }),
+      true
+    );
+    // When getDayInfo RPC is actively in flight, never resolve early with 0 rows even after emptyWait
+    assert.equal(
+      shouldFinishDomPollEarly({
+        dateMatchesTarget: true,
+        msSinceDateMatched: 2200,
+        currentFoodRowCount: 0,
+        currentFoodSignature: '0||',
+        beforeFoodSignature: '5|Oats|Milk',
+        rpcInFlight: true,
+      }),
+      false
+    );
+
+    // 5c. Extension UI mutation filter & stable diary observer root (never .crono-table)
+    assert.equal(isExtensionUiElementId('cronometer-wb-day-view'), true);
+    assert.equal(isExtensionUiElementId('cronometer-sc-sidebar'), true);
+    assert.equal(isExtensionUiElementId('cronometerApp'), false);
+
+    const extRootNode = { nodeType: 1, id: 'cronometer-wb-calendar', parentNode: null };
+    const extChildText = { nodeType: 3, parentNode: extRootNode };
+    const appRootNode = { nodeType: 1, id: 'cronometerApp', parentNode: null };
+    const appRowNode = { nodeType: 1, id: '', parentNode: appRootNode };
+    assert.equal(isNodeInsideExtensionUi(extChildText as unknown as Node), true);
+    assert.equal(isNodeInsideExtensionUi(appRowNode as unknown as Node), false);
+
+    const fakeAppRoot = { id: 'cronometerApp' } as unknown as HTMLElement;
+    const fakeDoc = {
+      querySelector: (selector: string) =>
+        selector.includes('#cronometerApp') && !selector.includes('.crono-table') ? fakeAppRoot : null,
+      body: { id: 'body' } as unknown as HTMLElement,
+      documentElement: { id: 'html' } as unknown as HTMLElement,
+    } as unknown as Document;
+    assert.equal(findStableDiaryObserverRoot(fakeDoc), fakeAppRoot);
+
+    const gwtDayCell = {
+      tagName: 'DIV',
+      closest: (sel: string) => (sel.includes('.datePickerDay') ? {} : null),
+      getAttribute: () => null,
+    } as unknown as Element;
+    const gwtHiddenInput = {
+      tagName: 'INPUT',
+      closest: () => null,
+      getAttribute: (attr: string) => (attr === 'aria-hidden' ? 'true' : null),
+    } as unknown as Element;
+    const normalFilterInput = {
+      tagName: 'INPUT',
+      closest: () => null,
+      getAttribute: () => null,
+    } as unknown as Element;
+    assert.equal(isGwtDatePickerFocusTrap(gwtDayCell), true);
+    assert.equal(isGwtDatePickerFocusTrap(gwtHiddenInput), true);
+    assert.equal(isGwtDatePickerFocusTrap(normalFilterInput), false);
+    assert.equal(isGwtDatePickerFocusTrap(null), false);
+
+    // 5d. Cronometer Note, Exercise, Food, and Biometric row classification + calorie unit normalization
+    assert.equal(
+      classifyDiaryRow(
+        '<td class="diary-time"><div>07:00 </div></td><td><div class="gwt-HTML"><i class="icon-notes"></i></div></td><td><div class="gwt-HTML">Wednesday</div></td>',
+        'even-row'
+      ),
+      'note'
+    );
+    assert.equal(
+      classifyDiaryRow(
+        '<td class="diary-time"><div>22:00 </div></td><td><div class="gwt-HTML"><i class="icon-exercise"><i></i></i></div></td><td><div class="gwt-HTML">General Walking, Light</div></td><td><div>30</div></td><td><div>minutes</div></td><td class="exercise fw-bold"><div>-61.8</div></td><td><div>kcal</div></td>',
+        ''
+      ),
+      'exercise'
+    );
+    assert.equal(
+      classifyDiaryRow('<td><i class="icon-add-biometric"></i></td><td>Weight</td>', ''),
+      'biometric'
+    );
+    assert.equal(
+      classifyDiaryRow('<td><div>08:15</div></td><td><div>Banana, Fresh</div></td>', ''),
+      'food'
+    );
+    assert.equal(normalizeCalorieUnitLabel('kcal'), 'kcal');
+    assert.equal(normalizeCalorieUnitLabel('kJ'), 'kJ');
+    assert.equal(normalizeCalorieUnitLabel(''), '');
+
+    // 6. Day View formatting, filtering, sorting (including inline notes & exercise), and CSS rules
+    assert.equal(formatFullDisplayDate({ year: 2027, month: 12, day: 2 }), 'Thursday, 2 December 2027');
+    assert.equal(formatCompactMetric(1485), '1,485');
+    assert.equal(formatCompactMetric(12.5), '12.5');
+    assert.equal(formatCompactMetric(12.04), '12');
+
+    const sampleFoods: DayFoodItem[] = [
+      { kind: 'note', meal: 'Breakfast', time: '07:00', name: 'Wednesday', weight: null, weightType: '', calories: null, calorieType: '' },
+      { kind: 'food', meal: 'Lunch', time: '13:00', name: 'Waitrose Organic Oats', weight: 60, weightType: 'g', calories: 225, calorieType: 'kcal' },
+      { kind: 'food', meal: 'Breakfast', time: '08:15', name: 'Banana, Fresh', weight: 120, weightType: 'g', calories: 107, calorieType: 'kcal' },
+      { kind: 'exercise', meal: 'Dinner', time: '22:00', name: 'General Walking, Light', weight: 30, weightType: 'minutes', calories: -61.8, calorieType: 'kcal' },
+      { kind: 'food', meal: 'Dinner', time: '', name: 'Almond Milk', weight: 250, weightType: 'ml', calories: 33, calorieType: 'kcal' },
+    ];
+    assert.equal(filterDayFoodItems(sampleFoods, 'oats').length, 1);
+    assert.equal(filterDayFoodItems(sampleFoods, 'ml').length, 1);
+    assert.equal(filterDayFoodItems(sampleFoods, 'note').length, 1);
+    assert.equal(filterDayFoodItems(sampleFoods, 'exercise').length, 1);
+    assert.equal(filterDayFoodItems(sampleFoods, '').length, 5);
+
+    // Notes (null calories) always stay at the bottom when sorting by calories asc or desc
+    const byCalDesc = sortDayFoodItems(sampleFoods, 'calories', 'desc');
+    assert.deepEqual(
+      byCalDesc.map((f) => f.name),
+      ['Waitrose Organic Oats', 'Banana, Fresh', 'Almond Milk', 'General Walking, Light', 'Wednesday']
+    );
+    const byCalAsc = sortDayFoodItems(sampleFoods, 'calories', 'asc');
+    assert.deepEqual(
+      byCalAsc.map((f) => f.name),
+      ['General Walking, Light', 'Almond Milk', 'Banana, Fresh', 'Waitrose Organic Oats', 'Wednesday']
+    );
+    const byTimeAsc = sortDayFoodItems(sampleFoods, 'time', 'asc');
+    assert.deepEqual(
+      byTimeAsc.map((f) => f.name),
+      ['Wednesday', 'Banana, Fresh', 'Waitrose Organic Oats', 'General Walking, Light', 'Almond Milk']
+    );
+
+    const dayViewCss = buildDayViewCss();
+    assert.ok(dayViewCss.includes('font-variant-numeric: tabular-nums;'));
+    assert.ok(dayViewCss.includes('user-select: text;'));
+    assert.equal(dayViewCss.includes('user-select: none'), false);
+    assert.ok(dayViewCss.includes('flex-shrink: 0;'));
+    assert.equal(dayViewCss.includes('position: sticky;'), false);
+    assert.equal(dayViewCss.includes('width: max-content;'), false);
+    assert.ok(dayViewCss.includes('overflow-x: auto;'));
+    assert.ok(dayViewCss.includes('overflow-x: hidden;'));
+    assert.ok(dayViewCss.includes('--dv-group-bg: #dbeafe;'));
+    assert.ok(dayViewCss.includes('--dv-note-bg: #fef9c3;'));
+    assert.ok(dayViewCss.includes('--dv-exercise-bg: #dcfce7;'));
+    assert.ok(dayViewCss.includes('.sc-dv-col-resizer'));
+    assert.ok(dayViewCss.includes('.sc-dv-summary-grid'));
+    assert.equal(computeTotalTableWidth(createDefaultDayViewColumnWidths()), 870);
+
+    // 7. Column labels and Generate Summary parity (drinks exclusion, endings/mappings, kcal/g, macros, saturated fat)
+    assert.equal(DAY_VIEW_COLUMN_BOUNDS.time.label, 'Time');
+    assert.equal(DAY_VIEW_COLUMN_BOUNDS.name.label, 'Food Name');
+    assert.equal(DAY_VIEW_COLUMN_BOUNDS.weight.label, 'Amount');
+    assert.equal(DAY_VIEW_COLUMN_BOUNDS.weightType.label, 'Amount Unit');
+    assert.equal(DAY_VIEW_COLUMN_BOUNDS.calories.label, 'Calories');
+    assert.equal(DAY_VIEW_COLUMN_BOUNDS.calorieType.label, 'Calories Unit');
+
+    const daySummary = computeDayViewSummary({
+      items: [
+        { kind: 'note', meal: 'Group 1', time: '07:00', name: 'Wednesday', weight: null, weightType: '', calories: null, calorieType: '' },
+        { kind: 'food', meal: 'Group 1', time: '08:00', name: 'Oats, Raw', weight: 100, weightType: 'g', calories: 380, calorieType: 'kcal' },
+        { kind: 'food', meal: 'Group 1', time: '08:30', name: 'Coffee, Black', weight: 600, weightType: 'g', calories: 6, calorieType: 'kcal' },
+        { kind: 'food', meal: 'Group 1', time: '09:00', name: 'Negative Adjustment', weight: 20, weightType: 'g', calories: 40, calorieType: 'kcal' },
+        { kind: 'exercise', meal: 'Group 1', time: '15:00', name: 'General Walking, Light', weight: 60, weightType: 'minutes', calories: -126.7, calorieType: 'kcal' },
+      ],
+      drinks: ['Coffee'],
+      mappings: { 'Coffee, Black': 'Coffee' },
+      endings: [', Raw'],
+      macros: {
+        fatPercent: '24%',
+        carbsPercent: '52%',
+        proteinPercent: '24%',
+        saturatedFat: '11.4g',
+      },
+      calorieType: 'kcal',
+    });
+    assert.equal(daySummary.foodCount, 3);
+    assert.equal(daySummary.exerciseCount, 1);
+    assert.equal(daySummary.noteCount, 1);
+    assert.equal(daySummary.excludedDrinkCount, 1);
+    assert.equal(daySummary.weightEaten, 80); // 100g Oats - 20g Negative Adj (600g Coffee excluded)
+    assert.equal(daySummary.caloriesEaten, 346); // 380 + 6 - 40
+    assert.equal(daySummary.kcalPerG, (346 / 80).toFixed(1)); // '4.3'
+    assert.equal(daySummary.totalExercise, 126.7);
+    assert.equal(Math.round((daySummary.netCalories) * 10) / 10, 219.3);
+    assert.equal(daySummary.macros.fatPercent, '24%');
+    assert.equal(daySummary.macros.carbsPercent, '52%');
+    assert.equal(daySummary.macros.proteinPercent, '24%');
+    assert.equal(daySummary.macros.saturatedFat, '11.4g');
+  });
+
+  await test('Clockie H2 Bridge v1.6 validates paths, defaults Use cloud drive when available, and handles SESSION_EXPIRED / CONFLICT / ORIGIN_NOT_AUTHORIZED', async () => {
+    // 1. Pure helpers: cloud drive filtering & default-on rule
+    const drives = {
+      pcloud: { connected: true, visible: true },
+      gdrive: { connected: false, visible: true },
+      dropbox: { connected: true, visible: true },
+      local: { connected: true, visible: true },
+    };
+    assert.deepEqual(getConnectedCloudDrives(drives), ['pcloud', 'dropbox']);
+    assert.deepEqual(getConnectedCloudDrives({ local: { connected: true } }), []);
+
+    // When no cloud drives available -> disabled & forced false
+    assert.deepEqual(resolveCloudDriveEnabledState([], null), {
+      canUseCloudDrive: false,
+      effectiveUseCloudDrive: false,
+    });
+    assert.deepEqual(resolveCloudDriveEnabledState([], true), {
+      canUseCloudDrive: false,
+      effectiveUseCloudDrive: false,
+    });
+    // When >= 1 cloud drive available & no explicit choice -> enabled & defaults to true
+    assert.deepEqual(resolveCloudDriveEnabledState(['pcloud'], null), {
+      canUseCloudDrive: true,
+      effectiveUseCloudDrive: true,
+    });
+    // Explicit user override is respected when connected
+    assert.deepEqual(resolveCloudDriveEnabledState(['pcloud'], false), {
+      canUseCloudDrive: true,
+      effectiveUseCloudDrive: false,
+    });
+
+    // 2. Path normalization & H2 security rules
+    assert.equal(
+      normalizeCloudRelativePath(' /CronometerHelper\\preferences.json '),
+      DEFAULT_CLOUD_PREFS_PATH
+    );
+    assert.equal(extractParentFolderPath('CronometerHelper/preferences.json'), 'CronometerHelper');
+    assert.equal(extractParentFolderPath('preferences.json'), '');
+    assert.equal(normalizeCloudFolderPath(' /Backups\\Cronometer/ '), 'Backups/Cronometer');
+    assert.equal(normalizeCloudFolderPath(' / '), '');
+    assert.equal(joinCloudPath('Backups/2026', 'prefs.json'), 'Backups/2026/prefs.json');
+    assert.equal(joinCloudPath('', 'prefs.json'), 'prefs.json');
+    assert.deepEqual(splitCloudFilePath('CronometerHelper/sub/my-prefs.json'), {
+      folderPath: 'CronometerHelper/sub',
+      fileName: 'my-prefs.json',
+    });
+    assert.deepEqual(splitCloudFilePath('preferences.json'), {
+      folderPath: '',
+      fileName: 'preferences.json',
+    });
+    assert.equal(ensureJsonFileName('backup-2026'), 'backup-2026.json');
+    assert.equal(ensureJsonFileName('backup-2026.JSON'), 'backup-2026.JSON');
+    assert.throws(() => ensureJsonFileName('nested/file.json'), ValidationError);
+    assert.throws(() => normalizeCloudRelativePath('../secret.json'), ValidationError);
+    assert.throws(() => normalizeCloudRelativePath('my-crypto-vault/prefs.json'), ValidationError);
+    assert.throws(() => normalizeCloudRelativePath('   '), ValidationError);
+
+    // 2b. Verify v1.6 H2_LIST_FOLDER_RES response parsing
+    const parsedListing = parseH2ListFolderResponse('pcloud', 'CronometerHelper', {
+      basePath: 'CronometerHelper',
+      baseFolderId: 'fld_root_1',
+      rootName: 'pCloud',
+      folders: [
+        {
+          itemType: 'folder',
+          name: 'Archive',
+          relativePath: 'CronometerHelper/Archive',
+          parentRelativePath: 'CronometerHelper',
+          folderId: 'fld_2',
+          parentFolderId: 'fld_root_1',
+          childrenLoaded: false,
+          modifiedMs: 1734890000000,
+        },
+      ],
+      files: [
+        {
+          itemType: 'file',
+          name: 'preferences.json',
+          relativePath: 'CronometerHelper/preferences.json',
+          parentRelativePath: 'CronometerHelper',
+          fileId: 'fil_9',
+          parentFolderId: 'fld_root_1',
+          mimeType: 'application/json',
+          contentType: 'application/json',
+          encoding: 'utf-8',
+          revision: 'rev-7',
+          sizeBytes: 2048,
+          modifiedMs: 1734891000000,
+        },
+      ],
+    });
+    assert.equal(parsedListing.folders.length, 1);
+    assert.equal(parsedListing.folders[0].folderId, 'fld_2');
+    assert.equal(parsedListing.files.length, 1);
+    assert.equal(parsedListing.files[0].fileId, 'fil_9');
+    assert.equal(parsedListing.files[0].revision, 'rev-7');
+    assert.equal(parsedListing.files[0].sizeBytes, 2048);
+
+    const env = buildH2RequestEnvelope('H2_READ_FILE_REQ', 'req-1', { provider: 'pcloud' }, 'sess-1');
+    assert.equal(env.protocol, H2_PROTOCOL);
+    assert.equal(env.protocolVersion, H2_PROTOCOL_VERSION);
+    assert.equal(env.sessionId, 'sess-1');
+
+    // 3. Mock Chrome runtime verifying H2_CONNECT_REQ, SESSION_EXPIRED single reconnect, and CONFLICT
+    const sessionStore: Record<string, unknown> = {};
+    const sentMessages: Array<{ extId: string; msg: Record<string, unknown> }> = [];
+    let connectCount = 0;
+    let expireNextRead = true;
+
+    const mockChrome: ChromeApiLike = {
+      runtime: {
+        id: 'abcdefghijklmnopabcdefghijklmnop',
+        getURL: (p: string) => p,
+        onMessage: { addListener: () => undefined, removeListener: () => undefined },
+        onInstalled: { addListener: () => undefined },
+        sendMessage(
+          arg1: unknown,
+          arg2?: unknown,
+          arg3?: (res: unknown) => void
+        ): void {
+          const extId = String(arg1);
+          const msg = arg2 as Record<string, unknown>;
+          const cb = arg3!;
+          sentMessages.push({ extId, msg });
+
+          if (msg.type === 'H2_CONNECT_REQ') {
+            connectCount += 1;
+            cb({
+              success: true,
+              sessionId: `sess_${connectCount}`,
+              negotiatedVersion: '1.6',
+              accessMode: 'readwrite',
+              drives: { pcloud: { connected: true, visible: true } },
+              capabilities: ['stat', 'read', 'save', 'create_folder'],
+            });
+            return;
+          }
+          if (msg.type === 'H2_READ_FILE_REQ') {
+            if (expireNextRead) {
+              expireNextRead = false;
+              cb({ success: false, reasonCode: 'SESSION_EXPIRED', error: 'Session expired' });
+              return;
+            }
+            cb({
+              success: true,
+              content: '{"preferences":{"theme":"dark"}}',
+              revision: 'rev-42',
+            });
+            return;
+          }
+          if (msg.type === 'H2_LIST_FOLDER_REQ') {
+            cb({
+              success: true,
+              provider: msg.provider,
+              basePath: msg.basePath ?? '',
+              baseFolderId: 'fld_1',
+              rootName: 'pCloud',
+              rootFolderId: '0',
+              folders: [
+                {
+                  itemType: 'folder',
+                  name: 'CronometerHelper',
+                  relativePath: 'CronometerHelper',
+                  parentRelativePath: '',
+                  folderId: 'fld_2',
+                  parentFolderId: '0',
+                  childrenLoaded: false,
+                  modifiedMs: 1734890000000,
+                },
+              ],
+              files: [
+                {
+                  itemType: 'file',
+                  name: 'preferences.json',
+                  relativePath: 'CronometerHelper/preferences.json',
+                  parentRelativePath: 'CronometerHelper',
+                  fileId: 'fil_1',
+                  parentFolderId: 'fld_2',
+                  mimeType: 'application/json',
+                  revision: 'rev-42',
+                  sizeBytes: 1024,
+                  modifiedMs: 1734890500000,
+                },
+              ],
+            });
+            return;
+          }
+          if (msg.type === 'H2_CREATE_FOLDER_REQ') {
+            cb({
+              success: true,
+              created: true,
+              provider: msg.provider,
+              folderId: 'fld_new',
+              folderName: 'Backups',
+              relativePath: msg.relativePath,
+              parentRelativePath: 'CronometerHelper',
+            });
+            return;
+          }
+          if (msg.type === 'H2_SAVE_FILE_REQ') {
+            if (msg.expectedRevision === 'stale-rev') {
+              cb({
+                success: false,
+                reasonCode: 'CONFLICT',
+                currentRevision: 'rev-99',
+                error: 'Revision mismatch',
+              });
+              return;
+            }
+            cb({ success: true, revision: 'rev-100' });
+            return;
+          }
+          cb({ success: true });
+        },
+      },
+      storage: {
+        local: {
+          get: (_k, cb) => cb({}),
+          set: (_i, cb) => cb?.(),
+          remove: (_k, cb) => cb?.(),
+        },
+        session: {
+          get: (_k, cb) => cb({ ...sessionStore }),
+          set: (items, cb) => {
+            Object.assign(sessionStore, items);
+            cb?.();
+          },
+          remove: (keys, cb) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) delete sessionStore[k];
+            cb?.();
+          },
+        },
+        onChanged: { addListener: () => undefined, removeListener: () => undefined },
+      },
+    };
+
+    const client = new H2ExtensionBridgeClient(mockChrome);
+    const status = await client.getStatus();
+    assert.equal(status.connected, true);
+    assert.equal(status.extensionOrigin, 'chrome-extension://abcdefghijklmnopabcdefghijklmnop');
+    assert.deepEqual(status.connectedCloudDrives, ['pcloud']);
+    assert.equal(sentMessages[0].extId, CLOCKIE_H2_EXTENSION_ID);
+    assert.equal(sessionStore.h2_bridge_session_id, 'sess_1');
+
+    // Read triggers SESSION_EXPIRED -> auto reconnect -> succeeds on retry
+    const readRes = await client.readTextFile('pcloud', 'CronometerHelper/preferences.json');
+    assert.equal(readRes.revision, 'rev-42');
+    assert.equal(connectCount, 2);
+    assert.equal(sessionStore.h2_bridge_session_id, 'sess_2');
+
+    // Save with stale expectedRevision surfaces H2BridgeError with CONFLICT metadata
+    let conflictErr: unknown = null;
+    try {
+      await client.saveTextFile('pcloud', 'CronometerHelper/preferences.json', '{}', {
+        expectedRevision: 'stale-rev',
+      });
+    } catch (err) {
+      conflictErr = err;
+    }
+    assert.ok(conflictErr instanceof H2BridgeError);
+    assert.equal(conflictErr.reasonCode, 'CONFLICT');
+    assert.equal(conflictErr.currentRevision, 'rev-99');
+
+    // Save with valid revision succeeds after ensuring parent folder exists
+    const saveRes = await client.saveTextFile('pcloud', 'CronometerHelper/preferences.json', '{}', {
+      expectedRevision: 'rev-99',
+    });
+    assert.equal(saveRes.revision, 'rev-100');
+
+    // List folder and create folder via H2_LIST_FOLDER_REQ / H2_CREATE_FOLDER_REQ
+    const listRes = await client.listFolder('pcloud', '');
+    assert.equal(listRes.folders.length, 1);
+    assert.equal(listRes.folders[0].relativePath, 'CronometerHelper');
+    assert.equal(listRes.files[0].fileId, 'fil_1');
+    const createRes = await client.createFolder('pcloud', 'CronometerHelper/Backups');
+    assert.equal(createRes.created, true);
+    assert.equal(createRes.folderId, 'fld_new');
+    assert.equal(createRes.relativePath, 'CronometerHelper/Backups');
+
+    // 4. ORIGIN_NOT_AUTHORIZED returns disconnected status preserving extensionOrigin
+    const unauthChrome: ChromeApiLike = {
+      ...mockChrome,
+      runtime: {
+        ...mockChrome.runtime!,
+        sendMessage(_extId: unknown, _msg: unknown, cb?: (res: unknown) => void): void {
+          cb?.({
+            success: false,
+            reasonCode: 'ORIGIN_NOT_AUTHORIZED',
+            error: 'Origin not in allowlist',
+          });
+        },
+      },
+    };
+    const unauthClient = new H2ExtensionBridgeClient(unauthChrome);
+    const unauthStatus = await unauthClient.getStatus();
+    assert.equal(unauthStatus.connected, false);
+    assert.equal(unauthStatus.reasonCode, 'ORIGIN_NOT_AUTHORIZED');
+    assert.equal(
+      unauthStatus.extensionOrigin,
+      'chrome-extension://abcdefghijklmnopabcdefghijklmnop'
+    );
+    client.dispose();
+    unauthClient.dispose();
+  });
+
+  await test('API Watcher classifies Cronometer traces, redacts auth tokens, and updates learned API profiles', () => {
+    let profiles = createDefaultApiProfiles();
+    assert.equal(
+      buildFoodSearchUrl(profiles.foodSearch, 7862, 'Curry Powder'),
+      'https://cronometer.com/api/v3/user/7862/food-search/string?query=Curry+Powder&maxResults=50&sources=All&categoryId=0&selectedTab=ALL&type=All'
+    );
+    assert.equal(buildFoodDataUrl(profiles.foodData, 78973032), 'https://cronometer.com/api/v3/food/78973032');
+
+    // Simulate Cronometer upgrading Food Search to /api/v4 with param "q"
+    const searchTrace = {
+      id: 't1',
+      timestamp: '2026-12-22T17:00:00.000Z',
+      transport: 'fetch' as const,
+      method: 'GET',
+      url: 'https://cronometer.com/api/v4/user/7862/food-search/string?q=Salt&maxResults=40&sources=All',
+      status: 200,
+      requestHeaders: { accept: 'application/json', authorization: 'Bearer secret-token' },
+      responsePreview: '[{"id":450486,"name":"Salt","source":"NCCDB"}]',
+    };
+    assert.equal(classifyCronometerTrace(searchTrace), 'foodSearch');
+    const redactedSearch = redactTrace(searchTrace);
+    assert.equal('authorization' in redactedSearch.requestHeaders, false);
+
+    const afterSearch = applyTraceToApiProfiles(profiles, searchTrace, 'foodSearch');
+    assert.equal(afterSearch.updated, true);
+    assert.equal(afterSearch.matchedKind, 'foodSearch');
+    profiles = afterSearch.nextProfiles;
+    assert.equal(
+      buildFoodSearchUrl(profiles.foodSearch, 1234, 'Butter'),
+      'https://cronometer.com/api/v4/user/1234/food-search/string?q=Butter&maxResults=40&sources=All'
+    );
+
+    // Simulate Food Data upgrade to /api/v4/food/{foodId}
+    const foodTrace = {
+      id: 't2',
+      timestamp: '2026-12-22T17:01:00.000Z',
+      transport: 'fetch' as const,
+      method: 'GET',
+      url: 'https://cronometer.com/api/v4/food/78973032',
+      status: 200,
+      requestHeaders: { accept: 'application/json' },
+      responsePreview: '{"id":78973032,"name":"Black Pepper","measures":[],"nutrients":[]}',
+    };
+    assert.equal(classifyCronometerTrace(foodTrace), 'foodData');
+    // Targeted foodData watcher ignores unrelated search trace
+    assert.equal(applyTraceToApiProfiles(profiles, searchTrace, 'foodData').updated, false);
+    const afterFood = applyTraceToApiProfiles(profiles, foodTrace, 'foodData');
+    assert.equal(afterFood.updated, true);
+    profiles = afterFood.nextProfiles;
+    assert.equal(buildFoodDataUrl(profiles.foodData, 999), 'https://cronometer.com/api/v4/food/999');
+
+    // Simulate GWT-RPC updateDiary with rotated permutation and class hash, verifying authToken redaction
+    const rawRpcBody =
+      '7|0|13|https://cronometer.com/cronometer/|ABCDEF0123456789ABCDEF0123456789|com.cronometer.shared.rpc.CronometerService|updateDiary|java.lang.String/2004016611|I|java.util.List|baaf71e013d4cfe6e45a62ad5b25ebee|java.util.Collections$SingletonList/1586180994|com.cronometer.shared.entries.changes.AddEntryChange/9999999999|com.cronometer.shared.entries.models.Serving/8888888888|com.cronometer.shared.entries.models.Day/782579793|com.cronometer.shared.entries.models.Time/1552252503|1|2|3|4|3|5|6|7|8|7862|9|10|1|1|11|12|24|12|2026|1|1|0|65537|13|12|7|0|0|1|450538|A|997118|0|';
+    assert.equal(extractGwtRpcMethodName(rawRpcBody), 'updateDiary');
+    const redactedRpc = redactGwtRpcBody(rawRpcBody);
+    assert.equal(redactedRpc.includes('baaf71e013d4cfe6e45a62ad5b25ebee'), false);
+    assert.ok(redactedRpc.includes('<REDACTED_AUTH_TOKEN>'));
+
+    const addTrace = {
+      id: 't3',
+      timestamp: '2026-12-22T17:02:00.000Z',
+      transport: 'xhr' as const,
+      method: 'POST',
+      url: 'https://cronometer.com/cronometer/app',
+      status: 200,
+      requestHeaders: {
+        'x-gwt-permutation': 'AAAABBBBCCCCDDDDEEEEFFFF00001111',
+        'x-gwt-module-base': 'https://cronometer.com/cronometer/',
+      },
+      requestBody: rawRpcBody,
+      responsePreview: '//OK[1,["ok"],0,7]',
+    };
+    const afterAdd = applyTraceToApiProfiles(profiles, addTrace, 'addServing');
+    assert.equal(afterAdd.updated, true);
+    profiles = afterAdd.nextProfiles;
+    assert.equal(profiles.addServing.gwtStrongName, 'ABCDEF0123456789ABCDEF0123456789');
+    assert.equal(profiles.addServing.gwtPermutation, 'AAAABBBBCCCCDDDDEEEEFFFF00001111');
+    assert.equal(
+      profiles.addServing.servingType,
+      'com.cronometer.shared.entries.models.Serving/8888888888'
+    );
+    assert.equal(
+      profiles.addServing.sampleBodyRedacted?.includes('baaf71e013d4cfe6e45a62ad5b25ebee'),
+      false
+    );
+
+    // Simulate getDayInfo RPC capture via Watch All (matching Cronometer's live day fetch)
+    const dayRpcBody =
+      '7|0|8|https://cronometer.com/cronometer/|ABCDEF0123456789ABCDEF0123456789|com.cronometer.shared.rpc.CronometerService|getDayInfo|java.lang.String/2004016611|com.cronometer.shared.entries.models.Day/782579793|I|baaf71e013d4cfe6e45a62ad5b25ebee|1|2|3|4|3|5|6|7|8|6|2|12|2027|7862|';
+    const dayTrace = {
+      id: 't4',
+      timestamp: '2026-12-22T17:03:00.000Z',
+      transport: 'xhr' as const,
+      method: 'POST',
+      url: 'https://cronometer.com/cronometer/app',
+      status: 200,
+      requestHeaders: { 'x-gwt-permutation': 'AAAABBBBCCCCDDDDEEEEFFFF00001111' },
+      requestBody: dayRpcBody,
+      responsePreview: '//OK[...]',
+    };
+    assert.equal(classifyCronometerTrace(dayTrace), 'dayData');
+    const afterDay = applyTraceToApiProfiles(profiles, dayTrace, 'all');
+    assert.equal(afterDay.updated, true);
+    assert.equal(afterDay.nextProfiles.dayData.rpcMethod, 'getDayInfo');
+    assert.equal(
+      afterDay.nextProfiles.dayData.sampleBodyRedacted?.includes('baaf71e013d4cfe6e45a62ad5b25ebee'),
+      false
+    );
+
+    // Verify mergeStoredApiProfiles round-trips cleanly
+    const merged = mergeStoredApiProfiles(afterDay.nextProfiles);
+    assert.equal(merged.foodSearch.queryParam, 'q');
+    assert.equal(merged.recentCaptures.length, 4);
+  });
+
+  await test('manifest.json keeps pinned RSA-2048 key, MAIN-world RPC sniffer, and matches APP_VERSION', () => {
+    const manifestPath = path.resolve(process.cwd(), 'extension/manifest.json');
+    const raw = fs.readFileSync(manifestPath, 'utf8');
+    const parsed = JSON.parse(raw) as {
+      version: string;
+      version_name: string;
+      key?: string;
+      background?: { type?: string };
+      content_scripts?: Array<{ js?: string[]; world?: string; run_at?: string }>;
+    };
+
+    assert.equal(parsed.version_name, APP_VERSION);
+    assert.equal(parsed.version, MANIFEST_VERSION);
+    assert.equal(parsed.background?.type, 'module');
+    assert.ok(parsed.key && parsed.key.startsWith('MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA'));
+    assert.ok(
+      parsed.content_scripts?.some(
+        (cs) =>
+          cs.world === 'MAIN' &&
+          cs.run_at === 'document_start' &&
+          cs.js?.includes('cronometer_rpc_sniffer.js')
+      ),
+      'manifest.json must register cronometer_rpc_sniffer.js in MAIN world at document_start'
+    );
+
+    const meta = parseManifestMetadata(raw);
+    assert.equal(meta.version, APP_VERSION);
+    assert.equal(meta.zipFileName, getExtensionZipFileName(APP_VERSION));
+  });
+
+  await test('Day View two-layer icon engine, security sanitizers, search ranking, JSON round-trip, and bundled catalogs work', async () => {
+    // 1. Canonical Layer 1 entry-type defaults
+    const defaultIcons = createDefaultDayViewIcons();
+    assert.equal(defaultIcons.defaults.food.kind, 'lucide');
+    assert.equal(defaultIcons.defaults.food.value, 'apple');
+    assert.equal(defaultIcons.defaults.food.lightColor, '#16a34a');
+    assert.equal(defaultIcons.defaults.exercise.kind, 'lucide');
+    assert.equal(defaultIcons.defaults.exercise.value, 'person-walking');
+    assert.equal(defaultIcons.defaults.exercise.lightColor, '#15803d');
+    assert.equal(defaultIcons.defaults.note.kind, 'lucide');
+    assert.equal(defaultIcons.defaults.note.value, 'square-pen');
+    assert.equal(defaultIcons.defaults.note.lightColor, '#a16207');
+    assert.equal(defaultIcons.rules.length, 0);
+
+    // 2. Two-layer priority resolution (first matching rule wins, respecting target)
+    const customIcons = normalizeDayViewIcons({
+      defaults: defaultIcons.defaults,
+      rules: [
+        {
+          id: 'r-coffee',
+          name: 'Coffee',
+          target: 'food',
+          pattern: 'coffee|espresso',
+          icon: { kind: 'lucide', value: 'coffee', lightColor: '#7c2d12', darkColor: '#fdba74' },
+        },
+        {
+          id: 'r-walk',
+          name: 'Walking',
+          target: 'exercise',
+          pattern: 'walk',
+          icon: { kind: 'emoji', value: '🚶' },
+        },
+        {
+          id: 'r-any-note',
+          name: 'Weekday Note',
+          target: 'any',
+          pattern: '^(monday|tuesday|wednesday)$',
+          icon: { kind: 'url', value: 'https://cdn.example.com/day.png' },
+        },
+      ],
+    });
+    assert.equal(customIcons.rules.length, 3);
+    assert.equal(resolveEntryIcon({ kind: 'food', name: 'Flat White Coffee' }, customIcons).value, 'coffee');
+    // Rule targeted to 'food' must not override a note mentioning coffee
+    assert.equal(resolveEntryIcon({ kind: 'note', name: 'Bought coffee beans' }, customIcons).value, 'square-pen');
+    assert.equal(resolveEntryIcon({ kind: 'exercise', name: 'General Walking, Light' }, customIcons).value, '🚶');
+    assert.equal(resolveEntryIcon({ kind: 'note', name: 'Wednesday' }, customIcons).kind, 'url');
+    assert.equal(resolveEntryIcon({ kind: 'food', name: 'Organic Oats' }, customIcons).value, 'apple');
+
+    // 3. Regex validation & test matcher
+    assert.equal(validateIconRegexPattern('coffee|tea').valid, true);
+    assert.equal(validateIconRegexPattern('[unclosed').valid, false);
+    assert.equal(validateIconRegexPattern('   ').valid, false);
+    assert.equal(testIconRegexMatch('^egg', 'Egg, Whole, Raw'), true);
+    assert.equal(testIconRegexMatch('^egg', 'Hard-Boiled Egg'), false);
+
+    // 4. URL & SVG boundary sanitization
+    assert.equal(sanitizeIconUrl('https://example.com/icon.png'), 'https://example.com/icon.png');
+    assert.ok(sanitizeIconUrl('data:image/png;base64,iVBORw0KGgo='));
+    assert.equal(sanitizeIconUrl('http://example.com/insecure.png'), null);
+    assert.equal(sanitizeIconUrl('javascript:alert(1)'), null);
+    assert.equal(sanitizeIconUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='), null);
+    assert.equal(sanitizeIconUrl('data:text/html;base64,PHNjcmlwdD4='), null);
+
+    const safeSvg = sanitizeLucideInnerSvg(
+      '<svg xmlns="http://www.w3.org/2000/svg"><path d="M1 2" /><circle cx="14" cy="4" r="1" fill="currentColor" /></svg>'
+    );
+    assert.ok(safeSvg && safeSvg.includes('fill="currentColor"'));
+    assert.equal(sanitizeLucideInnerSvg('<svg><script>alert(1)</script></svg>'), null);
+    assert.equal(sanitizeLucideInnerSvg('<svg><path d="M0 0" onload="alert(1)" /></svg>'), null);
+
+    // 5. Inline icon HTML rendering
+    const renderedLucide = renderIconSpecHtml(defaultIcons.defaults.exercise, {
+      theme: 'light',
+      resolveLucideSvg: (name) => BUILTIN_LUCIDE_INNER_SVGS[name] ?? null,
+    });
+    assert.ok(renderedLucide.includes('color: #15803d'));
+    assert.ok(renderedLucide.includes('fill="currentColor"'));
+
+    const renderedUrl = renderIconSpecHtml(
+      { kind: 'url', value: 'https://example.com/icon.png' },
+      {
+        theme: 'light',
+        resolveLucideSvg: (name) => BUILTIN_LUCIDE_INNER_SVGS[name] ?? null,
+        fallbackSpec: defaultIcons.defaults.food,
+      }
+    );
+    assert.ok(renderedUrl.includes('referrerpolicy="no-referrer"'));
+    assert.ok(renderedUrl.includes('data-sc-icon-fallback-html='));
+
+    // 6. Multi-token ranked catalog search
+    const lucideSearch = filterLucideEntries(
+      [
+        { name: 'coffee', tags: 'drink caffeine morning', searchText: 'coffee drink caffeine morning', fromCdnOnly: false },
+        { name: 'cup-soda', tags: 'drink beverage', searchText: 'cup-soda drink beverage', fromCdnOnly: false },
+        { name: 'person-walking', tags: 'walk exercise steps', searchText: 'person-walking walk exercise steps', fromCdnOnly: false },
+      ],
+      'walk exercise'
+    );
+    assert.equal(lucideSearch.totalMatches, 1);
+    assert.equal(lucideSearch.items[0].name, 'person-walking');
+
+    const emojiSearch = filterEmojiEntries(
+      [
+        { unicode: '🍎', label: 'red apple', tags: 'fruit food', searchText: '🍎 red apple fruit food' },
+        { unicode: '☕', label: 'hot beverage', tags: 'coffee tea drink', searchText: '☕ hot beverage coffee tea drink' },
+      ],
+      'coffee drink'
+    );
+    assert.equal(emojiSearch.totalMatches, 1);
+    assert.equal(emojiSearch.items[0].unicode, '☕');
+
+    // 7. Unified Preferences JSON export/import round-trip preserves dayViewIcons
+    const basePrefs = createDefaultPreferences();
+    const withIcons = normalizePreferences({ ...basePrefs, dayViewIcons: customIcons });
+    assert.equal(areDayViewIconsEqual(withIcons.dayViewIcons, customIcons), true);
+    const snapshot = {
+      preferences: withIcons,
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    };
+    const exported = buildUnifiedPreferencesExport(snapshot, '2026-12-23T12:00:00.000Z');
+    const reimported = parseUnifiedPreferencesImport(JSON.stringify(exported), {
+      ...snapshot,
+      preferences: basePrefs,
+    });
+    assert.equal(areDayViewIconsEqual(reimported.snapshot.preferences.dayViewIcons, customIcons), true);
+
+    // 8. Verify generated offline Lucide & Emoji JSON catalogs in extension/data/
+    const lucidePath = path.resolve(process.cwd(), 'extension/data/lucide-catalog.json');
+    const emojiPath = path.resolve(process.cwd(), 'extension/data/emoji-catalog.json');
+    assert.equal(fs.existsSync(lucidePath), true, 'extension/data/lucide-catalog.json must exist');
+    assert.equal(fs.existsSync(emojiPath), true, 'extension/data/emoji-catalog.json must exist');
+
+    const lucideJson = JSON.parse(fs.readFileSync(lucidePath, 'utf8')) as {
+      version: string;
+      icons: Array<[string, string, string]>;
+    };
+    assert.ok(lucideJson.icons.length > 2000, `Expected >2000 Lucide icons, got ${lucideJson.icons.length}`);
+    const lucideNames = new Set(lucideJson.icons.map((row) => row[0]));
+    assert.equal(lucideNames.has('apple'), true);
+    assert.equal(lucideNames.has('person-walking'), true);
+    assert.equal(lucideNames.has('square-pen'), true);
+
+    const emojiJson = JSON.parse(fs.readFileSync(emojiPath, 'utf8')) as {
+      emojis: Array<[string, string, string]>;
+    };
+    assert.ok(emojiJson.emojis.length > 1500, `Expected >1500 emojis, got ${emojiJson.emojis.length}`);
+    assert.equal(lucideNames.has('vegan'), true, 'Lucide catalog must include vegan icon');
+
+    // 9. Verify public/extension/data/ and BrowserExtensionPackager ZIP output include both catalogs
+    const publicLucidePath = path.resolve(process.cwd(), 'public/extension/data/lucide-catalog.json');
+    const publicEmojiPath = path.resolve(process.cwd(), 'public/extension/data/emoji-catalog.json');
+    assert.equal(fs.existsSync(publicLucidePath), true, 'public/extension/data/lucide-catalog.json must exist');
+    assert.equal(fs.existsSync(publicEmojiPath), true, 'public/extension/data/emoji-catalog.json must exist');
+
+    const packager = new BrowserExtensionPackager(async (url) => {
+      if (url === '/extension/data/lucide-catalog.json') {
+        const text = fs.readFileSync(publicLucidePath, 'utf8');
+        return { ok: true, status: 200, text: async () => text, blob: async () => Buffer.from(text) };
+      }
+      if (url === '/extension/data/emoji-catalog.json') {
+        const text = fs.readFileSync(publicEmojiPath, 'utf8');
+        return { ok: true, status: 200, text: async () => text, blob: async () => Buffer.from(text) };
+      }
+      return { ok: false, status: 404, text: async () => '', blob: async () => new Uint8Array() };
+    });
+    const packagedBlob = await packager.createZipBlob({ 'manifest.json': '{"manifest_version":3}' });
+    const packagedZip = await JSZip.loadAsync(await packagedBlob.arrayBuffer());
+    assert.ok(packagedZip.file('data/lucide-catalog.json'), 'Packaged ZIP must include data/lucide-catalog.json');
+    assert.ok(packagedZip.file('data/emoji-catalog.json'), 'Packaged ZIP must include data/emoji-catalog.json');
+
+    // Packager must fail loudly if a required catalog asset is missing
+    const brokenPackager = new BrowserExtensionPackager(async () => ({
+      ok: false,
+      status: 404,
+      text: async () => '',
+      blob: async () => new Uint8Array(),
+    }));
+    await assert.rejects(
+      () => brokenPackager.createZipBlob({ 'manifest.json': '{}' }),
+      /Failed to include required extension asset/
+    );
+
+    // 10. Verify web_accessible_resources explicitly covers both *.cronometer.com and apex cronometer.com
+    const manifestJson = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'extension/manifest.json'), 'utf8')
+    ) as {
+      web_accessible_resources?: Array<{ resources?: string[]; matches?: string[] }>;
+    };
+    const war = manifestJson.web_accessible_resources?.[0];
+    assert.ok(war?.resources?.includes('data/lucide-catalog.json'));
+    assert.ok(war?.resources?.includes('data/emoji-catalog.json'));
+    assert.ok(war?.matches?.includes('*://cronometer.com/*'));
+    assert.ok(war?.matches?.includes('*://*.cronometer.com/*'));
+
+    // 11. Verify IconCatalogService records lucideError / emojiError instead of hanging silently on failure
+    const stubStorage = {
+      get: async () => ({}),
+      set: async () => {},
+      remove: async () => {},
+      loadOrMigrateExclusions: async () => [],
+      saveExclusions: async (items: string[]) => items,
+      onChange: () => () => {},
+      dispose: () => {},
+    };
+    const stubBus = {
+      sendRuntimeMessage: async <Res = unknown>() => ({ success: false }) as Res,
+      sendTabMessage: async <Res = unknown>() => null as Res | null,
+      queryActiveTab: async () => null,
+      openTab: () => {},
+      onMessage: () => () => {},
+      dispose: () => {},
+    };
+    const catalogSvc = new IconCatalogService(stubStorage, stubBus);
+    await catalogSvc.ensureLucideLoaded();
+    await catalogSvc.ensureEmojiLoaded();
+    assert.equal(catalogSvc.getStatus().lucideLoaded, false);
+    assert.ok(catalogSvc.getStatus().lucideError, 'lucideError must be populated when catalog load fails');
+    assert.equal(catalogSvc.getStatus().emojiLoaded, false);
+    assert.ok(catalogSvc.getStatus().emojiError, 'emojiError must be populated when catalog load fails');
+    catalogSvc.dispose();
+  });
+
+  await test('nutrient catalog, preferences normalization, Cronometer Nutrient Targets HTML importer, and unified JSON round-trip', () => {
+    // 1. Catalog structure across the 5 groups
+    assert.deepEqual(
+      NUTRIENT_GROUPS.map((g) => g.id),
+      ['carbohydrates', 'lipids', 'vitamins', 'protein', 'minerals']
+    );
+    assert.equal(NUTRIENT_CATALOG.length, 87);
+    assert.equal(new Set(NUTRIENT_CATALOG.map((e) => e.key)).size, 87);
+    assert.equal(getNutrientsByGroup('carbohydrates').length, 16);
+    assert.equal(getNutrientsByGroup('lipids').length, 14);
+    assert.equal(getNutrientsByGroup('vitamins').length, 23);
+    assert.equal(getNutrientsByGroup('protein').length, 20);
+    assert.equal(getNutrientsByGroup('minerals').length, 14);
+
+    // 2. Unit-aware Cronometer API ID resolution (Vitamin A & Vitamin D)
+    const vitA = getNutrientCatalogEntry('vitamin_a')!;
+    const vitD = getNutrientCatalogEntry('vitamin_d')!;
+    assert.equal(resolveNutrientApiId(vitA, 'µg'), 320);
+    assert.equal(resolveNutrientApiId(vitA, 'IU'), 318);
+    assert.equal(resolveNutrientApiId(vitD, 'IU'), 324);
+    assert.equal(resolveNutrientApiId(vitD, 'µg'), 328);
+
+    // 3. Defaults & normalization safety
+    const defaults = createDefaultDayViewNutrients();
+    assert.equal(areDayViewNutrientsDefault(defaults), true);
+    assert.equal(countEnabledNutrients(defaults), 58);
+    assert.equal(countEnabledNutrients(defaults, 'carbohydrates'), 6);
+    assert.equal(countEnabledNutrients(defaults, 'lipids'), 10);
+    assert.equal(countEnabledNutrients(defaults, 'vitamins'), 13);
+    assert.equal(countEnabledNutrients(defaults, 'protein'), 20);
+    assert.equal(countEnabledNutrients(defaults, 'minerals'), 9);
+
+    assert.equal(parseOptionalNutrientLimit('-'), null);
+    assert.equal(parseOptionalNutrientLimit(''), null);
+    assert.equal(parseOptionalNutrientLimit(-5), null);
+    assert.equal(parseOptionalNutrientLimit('30.0'), 30);
+    assert.equal(parseOptionalNutrientLimit('1,500.5'), 1500.5);
+
+    const normalized = normalizeDayViewNutrients({
+      fiber: { enabled: false, rda: '35', max: '120', unit: 'g' },
+      vitamin_d: { enabled: true, rda: 25, max: 100, unit: 'ug' },
+      iron: { enabled: true, rda: -10, max: 'bad', unit: 'kg' },
+    });
+    assert.deepEqual(normalized.fiber, { enabled: false, rda: 35, max: 120, unit: 'g' });
+    assert.deepEqual(normalized.vitamin_d, { enabled: true, rda: 25, max: 100, unit: 'µg' });
+    assert.deepEqual(normalized.iron, { enabled: true, rda: null, max: null, unit: 'mg' });
+    assert.equal(areDayViewNutrientsDefault(normalized), false);
+
+    // 4. Parse real Cronometer Nutrient Targets HTML capture
+    const notFound = parseCronometerNutrientTargetsHtml('<div>No targets here</div>');
+    assert.equal(notFound.found, false);
+    assert.equal(notFound.matchedCount, 0);
+
+    const sampleTargetsPath = path.resolve(
+      process.cwd(),
+      'public/assets/aistudio/Paste_December_23__2026_-_8_39PM_1228a8b3'
+    );
+    if (fs.existsSync(sampleTargetsPath)) {
+      const sampleHtml = fs.readFileSync(sampleTargetsPath, 'utf8');
+      // Start from inverted state to prove every field is actually imported from HTML
+      const inverted = createDefaultDayViewNutrients();
+      for (const entry of NUTRIENT_CATALOG) {
+        inverted[entry.key] = { enabled: false, rda: 999, max: 999, unit: entry.defaultUnit };
+      }
+      const imported = parseCronometerNutrientTargetsHtml(sampleHtml, inverted);
+      assert.equal(imported.found, true);
+      assert.equal(imported.matchedCount, 87);
+      assert.equal(imported.enabledCount, 58);
+      assert.deepEqual(imported.groupsFound, [
+        'carbohydrates',
+        'lipids',
+        'vitamins',
+        'protein',
+        'minerals',
+      ]);
+      assert.deepEqual(imported.preferences.fiber, { enabled: true, rda: 30, max: 150, unit: 'g' });
+      assert.deepEqual(imported.preferences.omega_3, { enabled: true, rda: 0.3, max: 20, unit: 'g' });
+      assert.deepEqual(imported.preferences.saturated, { enabled: true, rda: 20, max: 20, unit: 'g' });
+      assert.deepEqual(imported.preferences.vitamin_a, { enabled: true, rda: 700, max: 90000, unit: 'µg' });
+      assert.deepEqual(imported.preferences.vitamin_d, { enabled: false, rda: 1000, max: 8000, unit: 'IU' });
+      assert.deepEqual(imported.preferences.protein, { enabled: true, rda: 54, max: 150, unit: 'g' });
+      assert.deepEqual(imported.preferences.histidine, { enabled: true, rda: 0.8, max: null, unit: 'g' });
+      assert.deepEqual(imported.preferences.iron, { enabled: true, rda: 8.7, max: 45, unit: 'mg' });
+      assert.deepEqual(imported.preferences.iodine, { enabled: false, rda: 140, max: null, unit: 'µg' });
+      assert.equal(areDayViewNutrientsEqual(imported.preferences, defaults), true);
+    }
+
+    // 5. Unified Preferences JSON export/import round-trip preserves dayViewNutrients
+    const basePrefs = createDefaultPreferences();
+    const withNutrients = normalizePreferences({ ...basePrefs, dayViewNutrients: normalized });
+    assert.equal(areDayViewNutrientsEqual(withNutrients.dayViewNutrients, normalized), true);
+    const snapshot = {
+      preferences: withNutrients,
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    };
+    const exported = buildUnifiedPreferencesExport(snapshot, '2026-12-23T21:00:00.000Z');
+    const reimported = parseUnifiedPreferencesImport(JSON.stringify(exported), {
+      ...snapshot,
+      preferences: basePrefs,
+    });
+    assert.equal(
+      areDayViewNutrientsEqual(reimported.snapshot.preferences.dayViewNutrients, normalized),
+      true
+    );
+  });
+
+  await test('getDayInfo RPC payload/parser, food nutrient cache, first-principles nutrient engine, and Day View nutrient cards', async () => {
+    // 1. Exact GWT-RPC getDayInfo payload format matches real Cronometer capture
+    const builtPayload = buildGetDayInfoPayload({
+      authToken: '55a42e07fa53608a742265c14b435639',
+      userId: 7862,
+      day: 8,
+      month: 12,
+      year: 2026,
+    });
+    assert.equal(
+      builtPayload,
+      '7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getDayInfo|java.lang.String/2004016611|com.cronometer.shared.entries.models.Day/782579793|I|55a42e07fa53608a742265c14b435639|1|2|3|4|3|5|6|7|8|6|8|12|2026|7862|'
+    );
+    assert.throws(
+      () =>
+        buildGetDayInfoPayload({
+          authToken: 'short',
+          userId: 7862,
+          day: 8,
+          month: 12,
+          year: 2026,
+        }),
+      ValidationError
+    );
+
+    // 2. Parse real full-day getDayInfo capture (2026-12-08)
+    const dayInfoPath = path.resolve(
+      process.cwd(),
+      'public/assets/aistudio/getDayInfo-20261208_116bfc95.json'
+    );
+    if (fs.existsSync(dayInfoPath)) {
+      const rawFile = fs.readFileSync(dayInfoPath, 'utf8');
+      const startMarker = rawFile.indexOf('Response:\n[');
+      const endMarker = rawFile.indexOf('\n\nSummary for that day:');
+      assert.ok(startMarker >= 0 && endMarker > startMarker);
+      const rawArray = rawFile.slice(startMarker + 'Response:\n'.length, endMarker).trim();
+
+      const parsed = parseGetDayInfoResponse(`//OK${rawArray}`);
+      assert.deepEqual(parsed.date, { year: 2026, month: 12, day: 8 });
+      assert.equal(parsed.servings.length, 56);
+
+      const qtyForFood = (foodId: number): number =>
+        parsed.servings
+          .filter((s) => s.foodId === foodId)
+          .reduce((sum, s) => sum + s.quantity, 0);
+
+      assert.equal(qtyForFood(450678), 600); // Coffee 600g
+      assert.equal(qtyForFood(464823), 20); // Oat flour 3g + 17g = 20g
+      assert.equal(qtyForFood(455522), 154); // Tomato 65g + 89g = 154g
+    }
+
+    // 3. Parse real non-gram serving capture (2 extra large eggs + 3 cod liver oil softgels)
+    const nonGramPath = path.resolve(
+      process.cwd(),
+      'public/assets/aistudio/Non-gram_serving_behavior_23d3ea09.json'
+    );
+    if (fs.existsSync(nonGramPath)) {
+      const rawFile = fs.readFileSync(nonGramPath, 'utf8');
+      const arrStart = rawFile.indexOf('\n[');
+      assert.ok(arrStart >= 0);
+      const parsed = parseGetDayInfoResponse(rawFile.slice(arrStart + 1));
+      assert.deepEqual(parsed.date, { year: 2026, month: 12, day: 31 });
+      assert.equal(parsed.servings.length, 2);
+      const byFood = new Map(parsed.servings.map((s) => [s.foodId, s]));
+      assert.equal(byFood.get(464674)?.quantity, 112); // 2 extra-large eggs
+      assert.equal(byFood.get(32579930)?.quantity, 300); // 3 softgels
+    }
+
+    // Empty / invalid response safety
+    assert.deepEqual(parseGetDayInfoResponse(''), { date: null, servings: [] });
+    assert.deepEqual(parseGetDayInfoResponse('//EX[1,2,3]'), { date: null, servings: [] });
+
+    // 4. First-principles nutrient computation against real Salmon & Oat Flour API responses
+    const salmonPath = path.resolve(process.cwd(), 'public/assets/aistudio/salmon_dd980c5c.json');
+    const oatPath = path.resolve(process.cwd(), 'public/assets/aistudio/oat-flour_e60bd255.json');
+    if (fs.existsSync(salmonPath) && fs.existsSync(oatPath)) {
+      const salmonProfile = extractFoodNutrientProfile(
+        JSON.parse(fs.readFileSync(salmonPath, 'utf8'))
+      );
+      const oatProfile = extractFoodNutrientProfile(JSON.parse(fs.readFileSync(oatPath, 'utf8')));
+      assert.ok(salmonProfile && oatProfile);
+      assert.equal(salmonProfile.foodId, 53508);
+      assert.equal(oatProfile.foodId, 464823);
+
+      // Salmon omits 10001/10002 -> Omega-3 & Omega-6 sum fatty acid components
+      const omega3Entry = getNutrientCatalogEntry('omega_3')!;
+      const omega6Entry = getNutrientCatalogEntry('omega_6')!;
+      const vitAEntry = getNutrientCatalogEntry('vitamin_a')!;
+      const vitDEntry = getNutrientCatalogEntry('vitamin_d')!;
+
+      const salmonOmega3 = resolveFoodNutrientPer100(omega3Entry, 'g', salmonProfile.nutrients);
+      assert.ok(salmonOmega3 > 1.5, `Expected salmon Omega-3 fallback > 1.5g/100g, got ${salmonOmega3}`);
+      assert.equal(resolveFoodNutrientPer100(omega3Entry, 'g', oatProfile.nutrients), 0.104);
+      assert.equal(resolveFoodNutrientPer100(omega6Entry, 'g', oatProfile.nutrients), 2.36);
+
+      // Unit-aware Vitamin A & Vitamin D
+      assert.equal(resolveFoodNutrientPer100(vitAEntry, 'µg', salmonProfile.nutrients), 15);
+      assert.equal(resolveFoodNutrientPer100(vitAEntry, 'IU', salmonProfile.nutrients), 50);
+      assert.equal(resolveFoodNutrientPer100(vitDEntry, 'IU', salmonProfile.nutrients), 241);
+      assert.equal(resolveFoodNutrientPer100(vitDEntry, 'µg', salmonProfile.nutrients), 6);
+
+      // Cache round-trip (in-memory fallback in Node)
+      const cache = new IndexedDbFoodNutrientCache();
+      await cache.putMany([salmonProfile, oatProfile]);
+      assert.equal(await cache.count(), 2);
+      const fetchedProfiles = await cache.getMany([53508, 464823, 999999]);
+      assert.equal(fetchedProfiles.size, 2);
+
+      // Compute day totals for 200g Salmon + 50g Oat Flour + 1 uncached food ID
+      const prefs = createDefaultDayViewNutrients();
+      const computation = computeDayNutrientSummary(
+        [
+          { servingId: 's1', foodId: 53508, measureId: 1, quantity: 200, group: 0, order: 1, time: '12:00' },
+          { servingId: 's2', foodId: 464823, measureId: 1, quantity: 50, group: 0, order: 2, time: '18:00' },
+          { servingId: 's3', foodId: 999999, measureId: 1, quantity: 100, group: 0, order: 3, time: '18:30' },
+        ],
+        fetchedProfiles,
+        prefs
+      );
+
+      assert.equal(computation.servingCount, 3);
+      assert.equal(computation.uniqueFoodCount, 3);
+      assert.deepEqual(computation.missingFoodIds, [999999]);
+      assert.deepEqual(
+        computation.groups.map((g) => g.id),
+        ['carbohydrates', 'lipids', 'vitamins', 'protein', 'minerals']
+      );
+
+      const allRows = new Map(
+        computation.groups.flatMap((g) => g.rows.map((r) => [r.key, r] as const))
+      );
+      const netCarbs = allRows.get('net_carbs')!;
+      // 50g of oat flour (-1205 = 59.42/100g) = 29.71g
+      assert.ok(Math.abs(netCarbs.amount - 29.71) < 0.05);
+      const cleared = await cache.clear();
+      assert.equal(cleared, 2);
+      assert.equal(await cache.count(), 0);
+      cache.dispose();
+
+      // 5. Render Day View nutrient cards HTML & CSS
+      const html = buildDayViewNutrientsSectionHtml({ loading: false, computation }, true);
+      assert.ok(html.includes('data-dv-nutrient-group="carbohydrates"'));
+      assert.ok(html.includes('data-dv-nutrient-group="lipids"'));
+      assert.ok(html.includes('data-dv-nutrient-group="vitamins"'));
+      assert.ok(html.includes('data-dv-nutrient-group="protein"'));
+      assert.ok(html.includes('data-dv-nutrient-group="minerals"'));
+      assert.ok(html.includes('data-dv-action="open-nutrient-prefs"'));
+      assert.ok(html.includes('1 food unavailable from Cronometer food API'));
+
+      const css = buildDayViewNutrientsCss();
+      assert.ok(css.includes('width: fit-content;'));
+      assert.ok(css.includes('.sc-dv-nut-bar-fill.is-met'));
+      assert.ok(css.includes('.sc-dv-nut-bar-fill.is-over'));
+      assert.ok(css.includes('.sc-dv-nut-bar-fill.is-under'));
+    }
+
+    // 6. Status classification rules (grey < 100%, green >= 100% up to max, red > max, muted no target)
+    assert.deepEqual(evaluateNutrientBarStatus(50, 100, 200), {
+      percentRda: 50,
+      barPercent: 50,
+      status: 'under',
+    });
+    assert.deepEqual(evaluateNutrientBarStatus(100, 100, 200), {
+      percentRda: 100,
+      barPercent: 100,
+      status: 'met',
+    });
+    assert.deepEqual(evaluateNutrientBarStatus(200, 100, 200), {
+      percentRda: 200,
+      barPercent: 100,
+      status: 'met',
+    });
+    assert.deepEqual(evaluateNutrientBarStatus(200.1, 100, 200), {
+      percentRda: 200.1,
+      barPercent: 100,
+      status: 'overMax',
+    });
+    assert.deepEqual(evaluateNutrientBarStatus(30, null, 20), {
+      percentRda: null,
+      barPercent: 100,
+      status: 'overMax',
+    });
+    assert.deepEqual(evaluateNutrientBarStatus(10, null, null), {
+      percentRda: null,
+      barPercent: 0,
+      status: 'noTarget',
+    });
+    assert.equal(formatNutrientQuantity(0.001), '0');
+    assert.equal(formatNutrientQuantity(0.27), '0.27');
+    assert.equal(formatNutrientQuantity(12.34), '12.3');
+    assert.equal(formatNutrientPercent(null), '—');
+    assert.equal(formatNutrientPercent(104.6), '105%');
+  });
+
+  await test('deploy script passes domain validation, Unix LF check, bash -n, and sandboxed E2E execution', async () => {
+    const scriptPath = path.resolve(process.cwd(), `scripts/deploy-${TARGET_DIRECTORY}.sh`);
+    const rawScript = fs.readFileSync(scriptPath, 'utf8');
+
+    assert.equal(rawScript.includes('\r\n'), false, 'Deploy script must use Unix LF endings');
+
+    const validated = validateDeployScriptSource(rawScript);
+    assert.equal(validated.scriptVersion, DEPLOY_SCRIPT_VERSION);
+    assert.equal(validated.targetDirectory, TARGET_DIRECTORY);
+    assert.equal(validated.zipBaseName, ZIP_BASE_NAME);
+    assert.equal(validated.fileName, DEPLOY_SCRIPT_FILE_NAME);
+
+    assert.throws(
+      () =>
+        validateDeployScriptSource(rawScript, {
+          scriptVersion: '9.999',
+          targetDirectory: TARGET_DIRECTORY,
+          zipBaseName: ZIP_BASE_NAME,
+        }),
+      ValidationError
+    );
+
+    // Syntax check via bash -n
+    execFileSync('bash', ['-n', scriptPath], { stdio: 'pipe' });
+
+    // End-to-end sandbox test with mocked HOME
+    const sandboxHome = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-script-e2e-'));
+    try {
+      const downloadsDir = path.join(sandboxHome, 'pCloudDrive/2026/downloads');
+      const localTargetDir = path.join(sandboxHome, 'local/setup/chrome', TARGET_DIRECTORY);
+      const pcloudBaseDir = path.join(sandboxHome, 'pCloudDrive/2026/subjects/computers/setup/chrome');
+      const pcloudTargetDir = path.join(pcloudBaseDir, TARGET_DIRECTORY);
+
+      fs.mkdirSync(downloadsDir, { recursive: true });
+      fs.mkdirSync(localTargetDir, { recursive: true });
+      fs.mkdirSync(pcloudTargetDir, { recursive: true });
+
+      // Seed stale files to confirm clean --delete syncing
+      fs.writeFileSync(path.join(localTargetDir, 'stale.txt'), 'old-local');
+      fs.writeFileSync(path.join(pcloudTargetDir, 'stale.txt'), 'old-pcloud');
+
+      const writeZip = async (fileName: string, marker: string, mtimeSec: number): Promise<string> => {
+        const zip = new JSZip();
+        zip.file('manifest.json', JSON.stringify({ name: 'Test', version_name: marker }));
+        zip.file('marker.txt', marker);
+        const buf = await zip.generateAsync({ type: 'nodebuffer' });
+        const fullPath = path.join(downloadsDir, fileName);
+        fs.writeFileSync(fullPath, buf);
+        const ts = new Date(mtimeSec * 1000);
+        fs.utimesSync(fullPath, ts, ts);
+        return fullPath;
+      };
+
+      const baseSec = Math.floor(Date.now() / 1000) - 600;
+      const zipOldVerNewTime = await writeZip(`${ZIP_BASE_NAME}_v1.3.0.zip`, '1.3.0', baseSec + 300);
+      const zipCurrentFirst = await writeZip(`${ZIP_BASE_NAME}_v${APP_VERSION}.zip`, 'first', baseSec + 100);
+      const zipCurrentDup = await writeZip(`${ZIP_BASE_NAME}_v${APP_VERSION} (1).zip`, 'duplicate-newest', baseSec + 200);
+      await writeZip(`${ZIP_BASE_NAME}_v9.999_backup.zip`, 'ignored-backup', baseSec + 400);
+
+      const stdout = execFileSync('bash', [scriptPath], {
+        env: { ...process.env, HOME: sandboxHome },
+        encoding: 'utf8',
+      });
+
+      assert.ok(stdout.includes(`Deploy script version: ${DEPLOY_SCRIPT_VERSION}`));
+      assert.ok(stdout.includes(`${ZIP_BASE_NAME}_v${APP_VERSION} (1).zip`));
+      assert.ok(stdout.includes(localTargetDir));
+      assert.ok(stdout.includes(pcloudTargetDir));
+
+      // Verify newest version + mtime tie-breaker archive was unpacked into both targets
+      assert.equal(fs.readFileSync(path.join(localTargetDir, 'marker.txt'), 'utf8'), 'duplicate-newest');
+      assert.equal(fs.readFileSync(path.join(pcloudTargetDir, 'marker.txt'), 'utf8'), 'duplicate-newest');
+      assert.equal(fs.existsSync(path.join(localTargetDir, 'stale.txt')), false);
+      assert.equal(fs.existsSync(path.join(pcloudTargetDir, 'stale.txt')), false);
+
+      // Verify no .zip was copied into target or pCloud folders and originals remain in downloads
+      assert.equal(fs.readdirSync(localTargetDir).some((f) => f.endsWith('.zip')), false);
+      assert.equal(fs.readdirSync(pcloudTargetDir).some((f) => f.endsWith('.zip')), false);
+      assert.equal(fs.existsSync(zipOldVerNewTime), true);
+      assert.equal(fs.existsSync(zipCurrentFirst), true);
+      assert.equal(fs.existsSync(zipCurrentDup), true);
+
+      // Verify unmounted pCloud check aborts safely before wiping local target
+      fs.rmSync(pcloudBaseDir, { recursive: true, force: true });
+      let failedOnMissingPcloud = false;
+      try {
+        execFileSync('bash', [scriptPath], {
+          env: { ...process.env, HOME: sandboxHome },
+          stdio: 'pipe',
+        });
+      } catch {
+        failedOnMissingPcloud = true;
+      }
+      assert.equal(failedOnMissingPcloud, true, 'Script must abort when pCloud base directory is missing');
+      assert.equal(fs.readFileSync(path.join(localTargetDir, 'marker.txt'), 'utf8'), 'duplicate-newest');
+    } finally {
+      fs.rmSync(sandboxHome, { recursive: true, force: true });
+    }
+  });
+
+  await test('codebase contains zero user-select: none and zero text-transform: uppercase', () => {
+    const dirs = ['src', 'extension-src', 'extension'];
+    const forbidden = [/user-select\s*:\s*none/i, /text-transform\s*:\s*uppercase/i];
+
+    const walk = (dir: string): void => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (/\.(ts|tsx|js|css|html)$/.test(entry.name) && entry.name !== 'defaultFiles.ts') {
+          const content = fs.readFileSync(full, 'utf8');
+          for (const regex of forbidden) {
+            assert.equal(
+              regex.test(content),
+              false,
+              `Forbidden CSS rule ${regex} found in ${full}`
+            );
+          }
+        }
+      }
+    };
+
+    for (const d of dirs) walk(path.resolve(process.cwd(), d));
+  });
+
+  await test('all built extension files pass strict Chromium UTF-8 validation (no BOM, NUL, or noncharacters)', () => {
+    const extDir = path.resolve(process.cwd(), 'extension');
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+
+    const walk = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full);
+          continue;
+        }
+        if (!/\.(js|css|html|json)$/.test(entry.name)) continue;
+
+        const bytes = fs.readFileSync(full);
+        // Reject UTF-8 BOM
+        assert.equal(
+          bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf,
+          false,
+          `Unexpected UTF-8 BOM in ${full}`
+        );
+
+        // Reject NUL bytes
+        assert.equal(bytes.includes(0x00), false, `Unexpected NUL byte in ${full}`);
+
+        // Strict UTF-8 decoding (rejects overlong sequences, truncated bytes, lone surrogates)
+        const decoded = decoder.decode(bytes);
+
+        // Reject Unicode noncharacters rejected by Chromium's base::IsStringUTF8 (U+FDD0..U+FDEF, xFFFE, xFFFF)
+        for (const ch of decoded) {
+          const cp = ch.codePointAt(0)!;
+          const isNoncharacter =
+            (cp >= 0xfdd0 && cp <= 0xfdef) || (cp & 0xfffe) === 0xfffe;
+          assert.equal(
+            isNoncharacter,
+            false,
+            `Unicode noncharacter U+${cp.toString(16).toUpperCase()} found in ${full}`
+          );
+        }
+      }
+    };
+
+    walk(extDir);
+  });
+
+  await test('GPL-3.0-or-later license, third-party notices, metadata, ZIP bundle, and SPDX headers are intact', async () => {
+    const rootLicense = fs.readFileSync(path.resolve(process.cwd(), 'LICENSE'), 'utf8');
+    const extLicense = fs.readFileSync(path.resolve(process.cwd(), 'extension/LICENSE'), 'utf8');
+    assert.ok(rootLicense.includes('GNU GENERAL PUBLIC LICENSE'));
+    assert.ok(rootLicense.includes('Version 3, 29 June 2007'));
+    assert.equal(extLicense, rootLicense, 'extension/LICENSE must match root LICENSE verbatim');
+
+    const rootNotices = fs.readFileSync(
+      path.resolve(process.cwd(), 'THIRD_PARTY_NOTICES.txt'),
+      'utf8'
+    );
+    const extNotices = fs.readFileSync(
+      path.resolve(process.cwd(), 'extension/THIRD_PARTY_NOTICES.txt'),
+      'utf8'
+    );
+    assert.equal(extNotices, rootNotices, 'extension/THIRD_PARTY_NOTICES.txt must match root notices');
+    for (const credit of ['lucide-static', 'emojibase-data', 'jszip', 'jspdf', 'html2canvas']) {
+      assert.ok(rootNotices.includes(credit), `THIRD_PARTY_NOTICES.txt must credit ${credit}`);
+    }
+
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+      author?: string;
+      license?: string;
+    };
+    assert.equal(pkg.author, 'David Ma');
+    assert.equal(pkg.license, 'GPL-3.0-or-later');
+
+    const manifest = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'extension/manifest.json'), 'utf8')
+    ) as { author?: string };
+    assert.equal(manifest.author, 'David Ma');
+
+    const zipBytes = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        'public/assets/aistudio/cronometer_shortcode_companion_0f67f9f1.zip'
+      )
+    );
+    const builtZip = await JSZip.loadAsync(zipBytes);
+    assert.ok(builtZip.file('LICENSE'), 'Built extension ZIP must contain LICENSE');
+    assert.ok(
+      builtZip.file('THIRD_PARTY_NOTICES.txt'),
+      'Built extension ZIP must contain THIRD_PARTY_NOTICES.txt'
+    );
+
+    const checkSpdx = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          checkSpdx(full);
+        } else if (/\.(ts|tsx)$/.test(entry.name)) {
+          const text = fs.readFileSync(full, 'utf8');
+          assert.ok(
+            text.startsWith(
+              '// Copyright (C) 2026 David Ma\n// SPDX-License-Identifier: GPL-3.0-or-later'
+            ),
+            `Missing SPDX GPL-3.0-or-later header in ${full}`
+          );
+        }
+      }
+    };
+    checkSpdx(path.resolve(process.cwd(), 'extension-src'));
+    checkSpdx(path.resolve(process.cwd(), 'src'));
+  });
+
+  console.log(`\nAll ${passed} unit test groups passed.`);
+}
+
+runAll().catch((err) => {
+  console.error('\nTest suite failed:', err);
+  process.exit(1);
+});

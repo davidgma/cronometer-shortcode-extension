@@ -1,0 +1,6 @@
+{
+  "name": "Cronometer Shortcode Companion Studio",
+  "description": "Development workbench, interactive simulator, dictionary manager, and build studio for the Cronometer Shortcode Companion Chrome Extension and Waitrose Order Saver.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

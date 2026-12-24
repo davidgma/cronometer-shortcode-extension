@@ -1,0 +1,559 @@
+// Copyright (C) 2026 David Ma
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/**
+ * Purpose: Modular Preferences -> Nutrients sub-tab controller for configuring
+ * which nutrients appear in the Day View nutrient cards, their RDA and Maximum
+ * targets, importing live settings from Cronometer's Nutrient Targets page,
+ * and clearing the cached food nutrient store.
+ * Docs:
+ * - MDN HTMLInputElement: https://developer.mozilla.org/en-US/docs/Web/API/HTMLInputElement
+ * - MDN Document.querySelectorAll: https://developer.mozilla.org/en-US/docs/Web/API/Document/querySelectorAll
+ */
+
+import { escapeHtml } from '../shared/validation.ts';
+import {
+  areDayViewNutrientsDefault,
+  cloneDayViewNutrients,
+  countEnabledNutrients,
+  createDefaultDayViewNutrients,
+  formatNutrientLimitInput,
+  getNutrientsByGroup,
+  NUTRIENT_CATALOG,
+  NUTRIENT_GROUPS,
+  NutrientCatalogEntry,
+  parseOptionalNutrientLimit,
+  scrapeCronometerNutrientTargets,
+} from './nutrientCatalog.ts';
+import { DayViewNutrientPreferences, NutrientGroupId, ThemeMode } from './types.ts';
+
+export interface NutrientsTabPalette {
+  surface: string;
+  headerBg: string;
+  cardBg: string;
+  codeBg: string;
+  border: string;
+  textPrimary: string;
+  textMuted: string;
+  accentGreen: string;
+  accentBlue: string;
+  accentRed: string;
+  btnSecondaryBg: string;
+  btnSecondaryText: string;
+  toggleBg: string;
+  toggleBorder: string;
+}
+
+export interface NutrientsTabRenderContext {
+  theme: ThemeMode;
+  nutrients: DayViewNutrientPreferences;
+  palette: NutrientsTabPalette;
+  nutrientCacheCount: number;
+}
+
+export interface NutrientsTabCallbacks {
+  onUpdateNutrientsDraft(next: DayViewNutrientPreferences, rerender: boolean): void;
+  onClearNutrientCache(): Promise<number>;
+  onStatusBanner(text: string, tone: 'success' | 'error' | 'info'): void;
+  onRequestRerender(): void;
+}
+
+type GroupFilter = 'all' | NutrientGroupId;
+
+export class PreferencesNutrientsTab {
+  private selectedGroup: GroupFilter = 'all';
+  private searchQuery = '';
+  private showVisibleOnly = false;
+  private cacheClearing = false;
+
+  public buildHtml(ctx: NutrientsTabRenderContext): string {
+    const { nutrients, palette, theme } = ctx;
+    const totalCount = NUTRIENT_CATALOG.length;
+    const totalEnabled = countEnabledNutrients(nutrients);
+    const isDefault = areDayViewNutrientsDefault(nutrients);
+
+    const groupFilterButtonsHtml = [
+      { id: 'all' as GroupFilter, label: `All (${totalEnabled}/${totalCount})` },
+      ...NUTRIENT_GROUPS.map((group) => {
+        const items = getNutrientsByGroup(group.id);
+        const enabled = countEnabledNutrients(nutrients, group.id);
+        return {
+          id: group.id as GroupFilter,
+          label: `${group.label} (${enabled}/${items.length})`,
+        };
+      }),
+    ]
+      .map((tab) => {
+        const active = this.selectedGroup === tab.id;
+        return `
+          <button
+            type="button"
+            data-nutrient-group-filter="${tab.id}"
+            style="
+              padding: 5px 10px;
+              border: 1px solid ${active ? palette.accentBlue : palette.border};
+              border-radius: 6px;
+              background: ${active ? palette.accentBlue : palette.btnSecondaryBg};
+              color: ${active ? '#ffffff' : palette.btnSecondaryText};
+              font-size: 11.5px;
+              font-weight: ${active ? '600' : '500'};
+              cursor: pointer;
+              white-space: nowrap;
+            "
+          >${escapeHtml(tab.label)}</button>
+        `;
+      })
+      .join('');
+
+    const groupsToRender =
+      this.selectedGroup === 'all'
+        ? NUTRIENT_GROUPS
+        : NUTRIENT_GROUPS.filter((g) => g.id === this.selectedGroup);
+
+    const normalizedQuery = this.searchQuery.trim().toLowerCase();
+    const cardsHtml = groupsToRender
+      .map((group) =>
+        this.buildGroupCardHtml(group.id, group.label, nutrients, normalizedQuery, theme, palette)
+      )
+      .filter(Boolean)
+      .join('');
+
+    const cacheBtnLabel = this.cacheClearing
+      ? 'Clearing cache…'
+      : ctx.nutrientCacheCount > 0
+        ? `Clear nutrient cache (${ctx.nutrientCacheCount})`
+        : 'Clear nutrient cache';
+
+    return `
+      <div style="max-width: 1040px; width: 100%; display: flex; flex-direction: column; gap: 14px;">
+        <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
+          <div style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px;">
+            <div style="flex: 1 1 300px; min-width: 0;">
+              <div style="font-size: 14px; font-weight: 600; color: ${palette.textPrimary};">Day View Nutrient Targets</div>
+              <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">
+                Choose which nutrients appear in the Day View nutrient cards, along with each nutrient's Daily Target (RDA) and Maximum limit. Included in Preferences JSON export and import.
+              </div>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;">
+              <button
+                type="button"
+                id="sc-nutrients-import-cronometer"
+                title="Reads Visible, Daily Target, Maximum, and Units from Cronometer's Nutrient Targets page"
+                style="background: ${palette.accentBlue}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;"
+              >Import from Cronometer</button>
+              <button
+                type="button"
+                id="sc-nutrients-reset-defaults"
+                ${isDefault ? 'disabled' : ''}
+                style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 11px; font-size: 12px; font-weight: 500; cursor: ${isDefault ? 'not-allowed' : 'pointer'}; opacity: ${isDefault ? '0.55' : '1'};"
+              >Reset defaults</button>
+              <button
+                type="button"
+                id="sc-nutrients-clear-cache"
+                ${this.cacheClearing ? 'disabled' : ''}
+                style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 11px; font-size: 12px; font-weight: 500; cursor: ${this.cacheClearing ? 'not-allowed' : 'pointer'}; opacity: ${this.cacheClearing ? '0.6' : '1'};"
+              >${escapeHtml(cacheBtnLabel)}</button>
+            </div>
+          </div>
+
+          <div style="padding-top: 10px; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px;">
+              ${groupFilterButtonsHtml}
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+              <input
+                type="text"
+                id="sc-nutrients-search"
+                value="${escapeHtml(this.searchQuery)}"
+                placeholder="Filter nutrients…"
+                style="width: 185px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 9px; font-size: 12px; outline: none;"
+              />
+              <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: ${palette.textPrimary}; cursor: pointer; white-space: nowrap;">
+                <input type="checkbox" id="sc-nutrients-visible-only" ${this.showVisibleOnly ? 'checked' : ''} style="cursor: pointer;" />
+                <span>Visible only</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div id="sc-nutrients-groups-wrap" style="display: flex; flex-direction: column; gap: 14px;">
+          ${
+            cardsHtml ||
+            `<div style="padding: 18px; text-align: center; font-size: 12px; color: ${palette.textMuted}; background: ${palette.cardBg}; border: 1px dashed ${palette.border}; border-radius: 8px;">No nutrients match the current filter.</div>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  private buildGroupCardHtml(
+    groupId: NutrientGroupId,
+    groupLabel: string,
+    nutrients: DayViewNutrientPreferences,
+    normalizedQuery: string,
+    theme: ThemeMode,
+    palette: NutrientsTabPalette
+  ): string {
+    const allItems = getNutrientsByGroup(groupId);
+    const enabledCount = countEnabledNutrients(nutrients, groupId);
+    const filteredItems = allItems.filter((entry) => {
+      const pref = nutrients[entry.key];
+      if (this.showVisibleOnly && !pref?.enabled) return false;
+      if (normalizedQuery && !entry.name.toLowerCase().includes(normalizedQuery)) return false;
+      return true;
+    });
+
+    if (filteredItems.length === 0) return '';
+
+    const inputStyle = `
+      width: 96px;
+      background: ${palette.surface};
+      color: ${palette.textPrimary};
+      border: 1px solid ${palette.border};
+      border-radius: 5px;
+      padding: 4px 7px;
+      font-size: 12px;
+      font-family: inherit;
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+      outline: none;
+      box-sizing: border-box;
+    `;
+
+    const rowsHtml = filteredItems
+      .map((entry) => this.buildNutrientRowHtml(entry, nutrients, inputStyle, theme, palette))
+      .join('');
+
+    return `
+      <section style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; overflow: hidden;">
+        <div style="padding: 10px 14px; background: ${palette.headerBg}; border-bottom: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+          <div style="display: flex; align-items: baseline; gap: 8px;">
+            <span style="font-size: 13px; font-weight: 600; color: ${palette.textPrimary};">${escapeHtml(groupLabel)}</span>
+            <span style="font-size: 11.5px; color: ${palette.textMuted};">${enabledCount} of ${allItems.length} visible</span>
+          </div>
+          <div style="display: inline-flex; align-items: center; gap: 6px;">
+            <button type="button" data-nutrient-group-toggle="${groupId}" data-nutrient-group-val="true" style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 3px 8px; font-size: 11px; font-weight: 500; cursor: pointer;">Show all</button>
+            <button type="button" data-nutrient-group-toggle="${groupId}" data-nutrient-group-val="false" style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 3px 8px; font-size: 11px; font-weight: 500; cursor: pointer;">Hide all</button>
+          </div>
+        </div>
+        <div style="overflow-x: auto;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 12px;">
+            <thead>
+              <tr style="border-bottom: 1px solid ${palette.border}; color: ${palette.textMuted}; font-size: 11px; font-weight: 600;">
+                <th style="text-align: center; padding: 7px 10px; width: 64px;">Visible</th>
+                <th style="text-align: left; padding: 7px 10px;">Nutrient</th>
+                <th style="text-align: right; padding: 7px 10px; width: 116px;">RDA (Target)</th>
+                <th style="text-align: right; padding: 7px 10px; width: 116px;">Maximum</th>
+                <th style="text-align: left; padding: 7px 12px; width: 84px;">Unit</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    `;
+  }
+
+  private buildNutrientRowHtml(
+    entry: NutrientCatalogEntry,
+    nutrients: DayViewNutrientPreferences,
+    inputStyle: string,
+    theme: ThemeMode,
+    palette: NutrientsTabPalette
+  ): string {
+    const pref = nutrients[entry.key] ?? {
+      enabled: entry.defaultEnabled,
+      rda: entry.defaultRda,
+      max: entry.defaultMax,
+      unit: entry.defaultUnit,
+    };
+    const indentPx = entry.indent * 16;
+    const rowMutedOpacity = pref.enabled ? '1' : '0.62';
+    const hasInvalidRange = pref.rda !== null && pref.max !== null && pref.max < pref.rda;
+    const maxBorderColor = hasInvalidRange ? palette.accentRed : palette.border;
+    const rowBg =
+      entry.indent === 0
+        ? theme === 'dark'
+          ? 'rgba(15, 23, 42, 0.35)'
+          : 'rgba(241, 245, 249, 0.6)'
+        : 'transparent';
+
+    const unitCellHtml =
+      entry.allowedUnits && entry.allowedUnits.length > 1
+        ? `
+          <select
+            data-nutrient-unit="${escapeHtml(entry.key)}"
+            aria-label="${escapeHtml(entry.name)} unit"
+            style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 4px 6px; font-size: 11.5px; cursor: pointer;"
+          >
+            ${entry.allowedUnits
+              .map(
+                (unitOpt) =>
+                  `<option value="${escapeHtml(unitOpt)}" ${pref.unit === unitOpt ? 'selected' : ''}>${escapeHtml(unitOpt)}</option>`
+              )
+              .join('')}
+          </select>
+        `
+        : `<span style="color: ${palette.textMuted}; font-size: 12px;">${escapeHtml(pref.unit)}</span>`;
+
+    return `
+      <tr style="border-bottom: 1px solid ${palette.border}; background: ${rowBg}; opacity: ${rowMutedOpacity};">
+        <td style="text-align: center; padding: 6px 10px;">
+          <input
+            type="checkbox"
+            aria-label="Show ${escapeHtml(entry.name)}"
+            data-nutrient-enabled="${escapeHtml(entry.key)}"
+            ${pref.enabled ? 'checked' : ''}
+            style="cursor: pointer;"
+          />
+        </td>
+        <td style="padding: 6px 10px; padding-left: ${10 + indentPx}px; color: ${palette.textPrimary}; font-weight: ${entry.indent === 0 ? '600' : '400'};">
+          ${escapeHtml(entry.name)}
+        </td>
+        <td style="text-align: right; padding: 5px 10px;">
+          <input
+            type="number"
+            min="0"
+            step="any"
+            placeholder="—"
+            aria-label="${escapeHtml(entry.name)} RDA"
+            data-nutrient-rda="${escapeHtml(entry.key)}"
+            value="${escapeHtml(formatNutrientLimitInput(pref.rda))}"
+            style="${inputStyle}"
+          />
+        </td>
+        <td style="text-align: right; padding: 5px 10px;">
+          <input
+            type="number"
+            min="0"
+            step="any"
+            placeholder="—"
+            title="${hasInvalidRange ? 'Maximum is lower than RDA' : ''}"
+            aria-label="${escapeHtml(entry.name)} maximum"
+            data-nutrient-max="${escapeHtml(entry.key)}"
+            value="${escapeHtml(formatNutrientLimitInput(pref.max))}"
+            style="${inputStyle} border-color: ${maxBorderColor};"
+          />
+        </td>
+        <td style="padding: 6px 12px;">
+          ${unitCellHtml}
+        </td>
+      </tr>
+    `;
+  }
+
+  public bindEvents(
+    root: HTMLElement,
+    ctx: NutrientsTabRenderContext,
+    callbacks: NutrientsTabCallbacks
+  ): void {
+    // Keep a mutable working reference so sequential input events don't clobber each other
+    let working = cloneDayViewNutrients(ctx.nutrients);
+
+    // Group filter buttons
+    for (const btn of Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[data-nutrient-group-filter]')
+    )) {
+      btn.addEventListener('click', () => {
+        const nextGroup = btn.dataset.nutrientGroupFilter as GroupFilter | undefined;
+        if (!nextGroup) return;
+        this.selectedGroup = nextGroup;
+        callbacks.onRequestRerender();
+      });
+    }
+
+    // Search filter (re-render groups list in-place so input focus is preserved)
+    const searchInput = root.querySelector<HTMLInputElement>('#sc-nutrients-search');
+    searchInput?.addEventListener('input', () => {
+      this.searchQuery = searchInput.value;
+      const groupsWrap = root.querySelector<HTMLElement>('#sc-nutrients-groups-wrap');
+      if (!groupsWrap) return;
+      const groupsToRender =
+        this.selectedGroup === 'all'
+          ? NUTRIENT_GROUPS
+          : NUTRIENT_GROUPS.filter((g) => g.id === this.selectedGroup);
+      const normalizedQuery = this.searchQuery.trim().toLowerCase();
+      const cardsHtml = groupsToRender
+        .map((group) =>
+          this.buildGroupCardHtml(
+            group.id,
+            group.label,
+            working,
+            normalizedQuery,
+            ctx.theme,
+            ctx.palette
+          )
+        )
+        .filter(Boolean)
+        .join('');
+      groupsWrap.innerHTML =
+        cardsHtml ||
+        `<div style="padding: 18px; text-align: center; font-size: 12px; color: ${ctx.palette.textMuted}; background: ${ctx.palette.cardBg}; border: 1px dashed ${ctx.palette.border}; border-radius: 8px;">No nutrients match the current filter.</div>`;
+      this.bindTableRowEvents(groupsWrap, () => working, (next, rerender) => {
+        working = next;
+        callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(next), rerender);
+      });
+    });
+
+    // Visible-only toggle
+    root
+      .querySelector<HTMLInputElement>('#sc-nutrients-visible-only')
+      ?.addEventListener('change', (ev) => {
+        this.showVisibleOnly = (ev.target as HTMLInputElement).checked;
+        callbacks.onRequestRerender();
+      });
+
+    // Import from Cronometer Nutrient Targets page
+    root.querySelector('#sc-nutrients-import-cronometer')?.addEventListener('click', () => {
+      const result = scrapeCronometerNutrientTargets(document, working);
+      if (!result.found) {
+        callbacks.onStatusBanner(
+          'Open Cronometer -> More -> Targets + Profile -> Nutrient Targets, then click Import from Cronometer again.',
+          'info'
+        );
+        return;
+      }
+      working = cloneDayViewNutrients(result.preferences);
+      callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), false);
+      callbacks.onStatusBanner(
+        `Imported ${result.matchedCount} nutrient targets (${result.enabledCount} visible) from Cronometer. Click Save to apply.`,
+        'success'
+      );
+    });
+
+    // Reset defaults
+    root.querySelector('#sc-nutrients-reset-defaults')?.addEventListener('click', () => {
+      working = createDefaultDayViewNutrients();
+      callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), false);
+      callbacks.onStatusBanner('Nutrient targets reset to built-in defaults. Click Save to apply.', 'info');
+    });
+
+    // Clear food nutrient cache
+    root.querySelector('#sc-nutrients-clear-cache')?.addEventListener('click', () => {
+      if (this.cacheClearing) return;
+      this.cacheClearing = true;
+      callbacks.onRequestRerender();
+      void callbacks
+        .onClearNutrientCache()
+        .then((clearedCount) => {
+          this.cacheClearing = false;
+          callbacks.onStatusBanner(
+            clearedCount > 0
+              ? `Cleared ${clearedCount} cached food nutrient ${clearedCount === 1 ? 'entry' : 'entries'}.`
+              : 'Food nutrient cache is already empty.',
+            'info'
+          );
+        })
+        .catch((err) => {
+          this.cacheClearing = false;
+          callbacks.onStatusBanner(
+            err instanceof Error ? err.message : 'Failed to clear food nutrient cache.',
+            'error'
+          );
+        });
+    });
+
+    // Group & row events
+    const groupsWrap = root.querySelector<HTMLElement>('#sc-nutrients-groups-wrap');
+    if (groupsWrap) {
+      this.bindTableRowEvents(groupsWrap, () => working, (next, rerender) => {
+        working = next;
+        callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(next), rerender);
+      });
+    }
+  }
+
+  private bindTableRowEvents(
+    scope: HTMLElement,
+    getWorking: () => DayViewNutrientPreferences,
+    commit: (next: DayViewNutrientPreferences, rerender: boolean) => void
+  ): void {
+    // Group Show all / Hide all
+    for (const btn of Array.from(
+      scope.querySelectorAll<HTMLButtonElement>('[data-nutrient-group-toggle]')
+    )) {
+      btn.addEventListener('click', () => {
+        const groupId = btn.dataset.nutrientGroupToggle as NutrientGroupId | undefined;
+        const enabled = btn.dataset.nutrientGroupVal === 'true';
+        if (!groupId) return;
+        const next = cloneDayViewNutrients(getWorking());
+        for (const entry of getNutrientsByGroup(groupId)) {
+          if (next[entry.key]) {
+            next[entry.key] = { ...next[entry.key], enabled };
+          }
+        }
+        commit(next, true);
+      });
+    }
+
+    // Per-row visibility checkboxes
+    for (const checkbox of Array.from(
+      scope.querySelectorAll<HTMLInputElement>('[data-nutrient-enabled]')
+    )) {
+      checkbox.addEventListener('change', () => {
+        const key = checkbox.dataset.nutrientEnabled;
+        if (!key) return;
+        const next = cloneDayViewNutrients(getWorking());
+        if (!next[key]) return;
+        next[key] = { ...next[key], enabled: checkbox.checked };
+        commit(next, true);
+      });
+    }
+
+    // Per-row RDA numeric inputs (update draft silently on input; re-render on change)
+    for (const input of Array.from(
+      scope.querySelectorAll<HTMLInputElement>('[data-nutrient-rda]')
+    )) {
+      const key = input.dataset.nutrientRda;
+      if (!key) continue;
+      input.addEventListener('input', () => {
+        const next = cloneDayViewNutrients(getWorking());
+        if (!next[key]) return;
+        next[key] = { ...next[key], rda: parseOptionalNutrientLimit(input.value) };
+        commit(next, false);
+      });
+      input.addEventListener('change', () => {
+        const next = cloneDayViewNutrients(getWorking());
+        if (!next[key]) return;
+        next[key] = { ...next[key], rda: parseOptionalNutrientLimit(input.value) };
+        commit(next, true);
+      });
+    }
+
+    // Per-row Maximum numeric inputs
+    for (const input of Array.from(
+      scope.querySelectorAll<HTMLInputElement>('[data-nutrient-max]')
+    )) {
+      const key = input.dataset.nutrientMax;
+      if (!key) continue;
+      input.addEventListener('input', () => {
+        const next = cloneDayViewNutrients(getWorking());
+        if (!next[key]) return;
+        next[key] = { ...next[key], max: parseOptionalNutrientLimit(input.value) };
+        commit(next, false);
+      });
+      input.addEventListener('change', () => {
+        const next = cloneDayViewNutrients(getWorking());
+        if (!next[key]) return;
+        next[key] = { ...next[key], max: parseOptionalNutrientLimit(input.value) };
+        commit(next, true);
+      });
+    }
+
+    // Per-row unit selector (Vitamin A / Vitamin D)
+    for (const select of Array.from(
+      scope.querySelectorAll<HTMLSelectElement>('[data-nutrient-unit]')
+    )) {
+      select.addEventListener('change', () => {
+        const key = select.dataset.nutrientUnit;
+        if (!key) return;
+        const next = cloneDayViewNutrients(getWorking());
+        if (!next[key]) return;
+        next[key] = { ...next[key], unit: select.value };
+        commit(next, true);
+      });
+    }
+  }
+}

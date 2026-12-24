@@ -1,0 +1,521 @@
+// Copyright (C) 2026 David Ma
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/**
+ * Purpose: Pure Cronometer GWT-RPC `getDayInfo` serving parser, `/api/v3/food/{id}`
+ * nutrient profile extractor, and first-principles daily nutrient calculation engine.
+ * Docs:
+ * - GWT-RPC Wire Protocol: https://www.gwtproject.org/doc/latest/DevGuideServerCommunication.html
+ * - Intl.NumberFormat: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/NumberFormat
+ */
+
+import { CachedFoodNutrientProfile } from '../infrastructure/foodNutrientCache.ts';
+import { CalendarDate } from './calendarPanel.ts';
+import { unpackGroupOrder } from './directRpcProtocol.ts';
+import {
+  getNutrientsByGroup,
+  NUTRIENT_GROUPS,
+  NutrientCatalogEntry,
+  resolveNutrientApiId,
+} from './nutrientCatalog.ts';
+import { DayViewNutrientPreferences, NutrientGroupId } from './types.ts';
+
+export interface DayServingRef {
+  servingId: string;
+  foodId: number;
+  measureId: number;
+  /** Cronometer normalized base quantity (grams / base units; nutrients are per 100). */
+  quantity: number;
+  group: number;
+  order: number;
+  time: string;
+}
+
+export interface ParsedDayInfoResponse {
+  date: CalendarDate | null;
+  servings: DayServingRef[];
+}
+
+export type NutrientBarStatus = 'under' | 'met' | 'overMax' | 'noTarget';
+
+export interface ComputedNutrientRow {
+  key: string;
+  name: string;
+  group: NutrientGroupId;
+  indent: 0 | 1 | 2 | 3;
+  amount: number;
+  unit: string;
+  rda: number | null;
+  max: number | null;
+  percentRda: number | null;
+  barPercent: number;
+  status: NutrientBarStatus;
+}
+
+export interface ComputedNutrientGroupCard {
+  id: NutrientGroupId;
+  label: string;
+  rows: ComputedNutrientRow[];
+}
+
+export interface DayNutrientsComputation {
+  groups: ComputedNutrientGroupCard[];
+  servingCount: number;
+  uniqueFoodCount: number;
+  missingFoodIds: number[];
+}
+
+/** Fatty acid USDA/CNF IDs summed when Cronometer omits aggregate Omega-3 (10001). */
+const OMEGA_3_COMPONENT_IDS = [851, 627, 629, 631, 621, 852] as const;
+/** Fatty acid USDA/CNF IDs summed when Cronometer omits aggregate Omega-6 (10002). */
+const OMEGA_6_COMPONENT_IDS = [675, 685, 853, 689, 855] as const;
+const VITAMIN_D_IU_PER_UG = 40;
+
+function isInt(val: unknown): val is number {
+  return typeof val === 'number' && Number.isInteger(val);
+}
+
+function isValidDayParts(day: unknown, month: unknown, year: unknown): boolean {
+  return (
+    isInt(day) &&
+    day >= 1 &&
+    day <= 31 &&
+    isInt(month) &&
+    month >= 1 &&
+    month <= 12 &&
+    isInt(year) &&
+    year >= 2000 &&
+    year <= 2199
+  );
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/**
+ * Parses a Cronometer GWT-RPC `getDayInfo` response (`//OK[...]` or raw JSON array)
+ * into the day's date and exact `Serving` records (foodId, measureId, base quantity).
+ *
+ * GWT-RPC v7 responses are serialized as a right-to-left stack ending with
+ * `[..., stringTable, flags, version]`. Each Serving is structurally validated
+ * before committing so arbitrary numbers matching `servingTypeIdx` cannot misfire.
+ */
+export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoResponse {
+  if (typeof rawResponse !== 'string' || !rawResponse.trim()) {
+    return { date: null, servings: [] };
+  }
+
+  let jsonSlice = rawResponse.trim();
+  if (jsonSlice.startsWith('//OK')) {
+    jsonSlice = jsonSlice.slice(4).trim();
+  }
+  if (!jsonSlice.startsWith('[')) {
+    return { date: null, servings: [] };
+  }
+
+  let arr: unknown;
+  try {
+    arr = JSON.parse(jsonSlice);
+  } catch {
+    return { date: null, servings: [] };
+  }
+
+  if (!Array.isArray(arr) || arr.length < 4) {
+    return { date: null, servings: [] };
+  }
+
+  const stringTable = arr[arr.length - 3];
+  if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === 'string')) {
+    return { date: null, servings: [] };
+  }
+
+  const findTypeIndex = (prefix: string): number => {
+    const idx = stringTable.findIndex((entry) => entry.startsWith(prefix));
+    return idx >= 0 ? idx + 1 : -1;
+  };
+
+  const dayInfoTypeIdx = findTypeIndex('com.cronometer.shared.entries.models.DayInfo/');
+  const dayTypeIdx = findTypeIndex('com.cronometer.shared.entries.models.Day/');
+  const servingTypeIdx = findTypeIndex('com.cronometer.shared.entries.models.Serving/');
+  const timeTypeIdx = findTypeIndex('com.cronometer.shared.entries.models.Time/');
+  const shortTypeIdx = findTypeIndex('java.lang.Short/');
+
+  // Extract top-level DayInfo date (near end of payload before stringTable)
+  let dayInfoDate: CalendarDate | null = null;
+  const payloadEnd = arr.length - 4;
+  if (dayInfoTypeIdx > 0 && dayTypeIdx > 0) {
+    const searchMin = Math.max(0, payloadEnd - 12);
+    for (let i = payloadEnd; i >= searchMin; i--) {
+      if (arr[i] === dayTypeIdx && i >= 3) {
+        const d = arr[i - 1];
+        const m = arr[i - 2];
+        const y = arr[i - 3];
+        if (isValidDayParts(d, m, y)) {
+          dayInfoDate = { year: y as number, month: m as number, day: d as number };
+          break;
+        }
+      }
+    }
+  }
+
+  if (servingTypeIdx < 0) {
+    return { date: dayInfoDate, servings: [] };
+  }
+
+  const tryReadServingAt = (
+    startIdx: number
+  ): { serving: DayServingRef; nextIdx: number } | null => {
+    let p = startIdx;
+    if (arr[p] !== servingTypeIdx) return null;
+    p -= 1;
+    if (p < 8) return null;
+
+    // 1. Day field: inline [dayTypeIdx, day, month, year] OR back-ref (< 0) OR null (0)
+    const dayTok = arr[p];
+    if (dayTypeIdx > 0 && dayTok === dayTypeIdx) {
+      if (p < 4) return null;
+      const d = arr[p - 1];
+      const m = arr[p - 2];
+      const y = arr[p - 3];
+      if (!isValidDayParts(d, m, y)) return null;
+      if (dayInfoDate && (dayInfoDate.day !== d || dayInfoDate.month !== m || dayInfoDate.year !== y)) {
+        return null;
+      }
+      p -= 4;
+    } else if (isInt(dayTok) && dayTok <= 0) {
+      p -= 1;
+    } else {
+      return null;
+    }
+
+    // 2. Two small boolean/int flags (e.g. 1, 1)
+    if (p < 8) return null;
+    const flag1 = arr[p];
+    const flag2 = arr[p - 1];
+    if (!isInt(flag1) || flag1 < 0 || flag1 > 10 || !isInt(flag2) || flag2 < 0 || flag2 > 10) {
+      return null;
+    }
+    p -= 2;
+
+    // 3. Short field: inline [shortTypeIdx, shortVal] OR back-ref (< 0) OR null (0)
+    if (p < 6) return null;
+    const shortTok = arr[p];
+    if (shortTypeIdx > 0 && shortTok === shortTypeIdx) {
+      if (p < 2 || !isInt(arr[p - 1])) return null;
+      p -= 2;
+    } else if (isInt(shortTok) && shortTok <= 0) {
+      p -= 1;
+    } else {
+      return null;
+    }
+
+    // 4. Packed group/order int
+    if (p < 5 || !isInt(arr[p]) || (arr[p] as number) < 0) return null;
+    const packedOrder = arr[p] as number;
+    p -= 1;
+
+    // 5. Time field: inline [timeTypeIdx, hour, minute, second] OR back-ref (< 0) OR null (0)
+    let time = '';
+    if (p < 5) return null;
+    const timeTok = arr[p];
+    if (timeTypeIdx > 0 && timeTok === timeTypeIdx) {
+      if (p < 4) return null;
+      const hour = arr[p - 1];
+      const minute = arr[p - 2];
+      const second = arr[p - 3];
+      if (
+        !isInt(hour) ||
+        hour < 0 ||
+        hour > 23 ||
+        !isInt(minute) ||
+        minute < 0 ||
+        minute > 59 ||
+        !isInt(second) ||
+        second < 0 ||
+        second > 59
+      ) {
+        return null;
+      }
+      time = `${pad2(hour)}:${pad2(minute)}`;
+      p -= 4;
+    } else if (isInt(timeTok) && timeTok <= 0) {
+      p -= 1;
+    } else {
+      return null;
+    }
+
+    // 6. userId, quantity (grams/base), foodId, servingId (GWT base64 long string), measureId, translationId
+    if (p < 5) return null;
+    const userId = arr[p];
+    const quantity = arr[p - 1];
+    const foodId = arr[p - 2];
+    const servingId = arr[p - 3];
+    const measureId = arr[p - 4];
+    const translationId = arr[p - 5];
+
+    if (!isInt(userId) || userId < 0) return null;
+    if (typeof quantity !== 'number' || !Number.isFinite(quantity)) return null;
+    if (!isInt(foodId) || foodId <= 0) return null;
+    if (typeof servingId !== 'string' || !/^[A-Za-z0-9_$+-]+$/.test(servingId)) return null;
+    if (!isInt(measureId) || measureId < 0) return null;
+    if (!isInt(translationId) || translationId < 0) return null;
+
+    const { group, order } = unpackGroupOrder(packedOrder);
+    return {
+      serving: {
+        servingId,
+        foodId,
+        measureId,
+        quantity,
+        group,
+        order,
+        time,
+      },
+      nextIdx: p - 6,
+    };
+  };
+
+  const servings: DayServingRef[] = [];
+  let idx = payloadEnd;
+  while (idx >= 8) {
+    if (arr[idx] === servingTypeIdx) {
+      const parsed = tryReadServingAt(idx);
+      if (parsed) {
+        servings.push(parsed.serving);
+        idx = parsed.nextIdx;
+        continue;
+      }
+    }
+    idx -= 1;
+  }
+
+  return { date: dayInfoDate, servings };
+}
+
+/**
+ * Extracts a compact, cacheable `CachedFoodNutrientProfile` from Cronometer's
+ * `/api/v3/food/{foodId}` JSON payload.
+ */
+export function extractFoodNutrientProfile(
+  rawFoodJson: unknown,
+  nowMs: number = Date.now()
+): CachedFoodNutrientProfile | null {
+  if (!rawFoodJson || typeof rawFoodJson !== 'object' || Array.isArray(rawFoodJson)) {
+    return null;
+  }
+  const obj = rawFoodJson as Record<string, unknown>;
+  const foodId = typeof obj.id === 'number' ? Math.trunc(obj.id) : NaN;
+  if (!Number.isInteger(foodId) || foodId <= 0) return null;
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+
+  const nutrients: Record<number, number> = {};
+  if (Array.isArray(obj.nutrients)) {
+    for (const item of obj.nutrients) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const id = typeof rec.id === 'number' ? Math.trunc(rec.id) : NaN;
+      const amount = typeof rec.amount === 'number' ? rec.amount : Number(rec.amount);
+      if (Number.isInteger(id) && Number.isFinite(amount)) {
+        nutrients[id] = amount;
+      }
+    }
+  }
+
+  return {
+    foodId,
+    name,
+    nutrients,
+    cachedAt: nowMs,
+  };
+}
+
+function hasNutrientId(nutrients: Record<number, number>, id: number): boolean {
+  return Object.prototype.hasOwnProperty.call(nutrients, id) && Number.isFinite(nutrients[id]);
+}
+
+/**
+ * Resolves a single nutrient's amount per 100 base units from a cached food profile,
+ * handling derived totals (Net Carbs, Omega-3, Omega-6) and unit conversions (Vitamin D).
+ */
+export function resolveFoodNutrientPer100(
+  entry: NutrientCatalogEntry,
+  unit: string,
+  nutrients: Record<number, number>
+): number {
+  if (entry.key === 'net_carbs') {
+    if (hasNutrientId(nutrients, -1205)) return nutrients[-1205];
+    const carbs = nutrients[205] ?? 0;
+    const fiber = nutrients[291] ?? 0;
+    const sugarAlcohol = nutrients[10009] ?? 0;
+    const allulose = nutrients[10010] ?? 0;
+    return Math.max(0, carbs - fiber - sugarAlcohol - allulose);
+  }
+
+  if (entry.key === 'omega_3') {
+    if (hasNutrientId(nutrients, 10001)) return nutrients[10001];
+    let sum = 0;
+    for (const id of OMEGA_3_COMPONENT_IDS) {
+      sum += nutrients[id] ?? 0;
+    }
+    return sum;
+  }
+
+  if (entry.key === 'omega_6') {
+    if (hasNutrientId(nutrients, 10002)) return nutrients[10002];
+    let sum = 0;
+    for (const id of OMEGA_6_COMPONENT_IDS) {
+      sum += nutrients[id] ?? 0;
+    }
+    return sum;
+  }
+
+  if (entry.key === 'vitamin_d') {
+    if (unit === 'µg') {
+      if (hasNutrientId(nutrients, 328)) return nutrients[328];
+      if (hasNutrientId(nutrients, 324)) return nutrients[324] / VITAMIN_D_IU_PER_UG;
+      return 0;
+    }
+    if (hasNutrientId(nutrients, 324)) return nutrients[324];
+    if (hasNutrientId(nutrients, 328)) return nutrients[328] * VITAMIN_D_IU_PER_UG;
+    return 0;
+  }
+
+  const apiId = resolveNutrientApiId(entry, unit);
+  return hasNutrientId(nutrients, apiId) ? nutrients[apiId] : 0;
+}
+
+/** Classifies a nutrient's consumed total against its configured RDA and Maximum thresholds. */
+export function evaluateNutrientBarStatus(
+  amount: number,
+  rda: number | null,
+  max: number | null
+): { percentRda: number | null; barPercent: number; status: NutrientBarStatus } {
+  const safeAmount = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+  const hasRda = rda !== null && Number.isFinite(rda) && rda > 0;
+  const percentRda = hasRda ? (safeAmount / rda) * 100 : null;
+
+  if (max !== null && Number.isFinite(max) && safeAmount > max) {
+    return {
+      percentRda,
+      barPercent: 100,
+      status: 'overMax',
+    };
+  }
+
+  if (percentRda !== null) {
+    return {
+      percentRda,
+      barPercent: Math.max(0, Math.min(100, percentRda)),
+      status: percentRda >= 100 ? 'met' : 'under',
+    };
+  }
+
+  return {
+    percentRda: null,
+    barPercent: 0,
+    status: 'noTarget',
+  };
+}
+
+/**
+ * Computes first-principles daily nutrient totals across the five groups
+ * (Carbohydrates, Lipids, Vitamins, Protein, Minerals) from the day's servings
+ * and cached `/api/v3/food/{foodId}` profiles.
+ */
+export function computeDayNutrientSummary(
+  servings: readonly DayServingRef[],
+  profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>,
+  nutrientPrefs: DayViewNutrientPreferences
+): DayNutrientsComputation {
+  const uniqueIds = new Set<number>();
+  const missingSet = new Set<number>();
+
+  for (const serving of servings) {
+    uniqueIds.add(serving.foodId);
+    if (!profilesById.has(serving.foodId)) {
+      missingSet.add(serving.foodId);
+    }
+  }
+
+  const groups: ComputedNutrientGroupCard[] = [];
+
+  for (const groupMeta of NUTRIENT_GROUPS) {
+    const entries = getNutrientsByGroup(groupMeta.id);
+    const rows: ComputedNutrientRow[] = [];
+
+    for (const entry of entries) {
+      const pref = nutrientPrefs[entry.key];
+      if (!pref?.enabled) continue;
+
+      let total = 0;
+      for (const serving of servings) {
+        const profile = profilesById.get(serving.foodId);
+        if (!profile) continue;
+        const per100 = resolveFoodNutrientPer100(entry, pref.unit, profile.nutrients);
+        if (per100 !== 0 && Number.isFinite(serving.quantity)) {
+          total += per100 * (serving.quantity / 100);
+        }
+      }
+
+      const safeTotal = Math.max(0, total);
+      const { percentRda, barPercent, status } = evaluateNutrientBarStatus(
+        safeTotal,
+        pref.rda,
+        pref.max
+      );
+
+      rows.push({
+        key: entry.key,
+        name: entry.name,
+        group: entry.group,
+        indent: entry.indent,
+        amount: safeTotal,
+        unit: pref.unit,
+        rda: pref.rda,
+        max: pref.max,
+        percentRda,
+        barPercent,
+        status,
+      });
+    }
+
+    if (rows.length > 0) {
+      groups.push({
+        id: groupMeta.id,
+        label: groupMeta.label,
+        rows,
+      });
+    }
+  }
+
+  return {
+    groups,
+    servingCount: servings.length,
+    uniqueFoodCount: uniqueIds.size,
+    missingFoodIds: Array.from(missingSet),
+  };
+}
+
+/** Formats a computed nutrient quantity cleanly for compact card tables. */
+export function formatNutrientQuantity(amount: number): string {
+  if (!Number.isFinite(amount) || Math.abs(amount) < 0.005) return '0';
+  if (amount < 1) {
+    const rounded = Math.round(amount * 100) / 100;
+    return new Intl.NumberFormat('en-GB', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format(rounded);
+  }
+  const rounded = Math.round(amount * 10) / 10;
+  return new Intl.NumberFormat('en-GB', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1,
+  }).format(rounded);
+}
+
+/** Formats a % RDA value as a rounded integer percentage (or "—" when no RDA is configured). */
+export function formatNutrientPercent(percentRda: number | null): string {
+  if (percentRda === null || !Number.isFinite(percentRda)) return '—';
+  return `${Math.round(percentRda)}%`;
+}

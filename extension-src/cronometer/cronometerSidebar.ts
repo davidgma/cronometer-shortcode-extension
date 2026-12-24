@@ -1,0 +1,3297 @@
+// Copyright (C) 2026 David Ma
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/**
+ * Purpose: OOP controller managing the Cronometer Shortcode Companion sidebar,
+ * restoring v1.3.0 slide transitions, pin/position behaviour, auto-focus rules,
+ * CRUD auto-edit lookaheads, water adjustment workflow, Config folder sync,
+ * and legacy CronometerSummaryFolderDB compatibility.
+ */
+
+import { FolderHandleStorePort } from '../infrastructure/folderHandleStore.ts';
+import {
+  CachedFoodNutrientProfile,
+  FoodNutrientCachePort,
+} from '../infrastructure/foodNutrientCache.ts';
+import {
+  CloudDriveProvider,
+  createDisconnectedH2Status,
+  DEFAULT_CLOUD_PREFS_PATH,
+  formatCloudDriveLabel,
+  H2BridgeStatusSnapshot,
+  H2CreateFolderResult,
+  H2ListFolderResult,
+  isCloudDriveProvider,
+  normalizeCloudRelativePath,
+  resolveCloudDriveEnabledState,
+  splitCloudFilePath,
+} from '../infrastructure/h2BridgeClient.ts';
+import {
+  H2BridgeCreateFolderResponse,
+  H2BridgeListFolderResponse,
+  H2BridgeReadResponse,
+  H2BridgeSaveResponse,
+  H2BridgeStatusResponse,
+  MessageBusPort,
+} from '../infrastructure/messageBus.ts';
+import { StorageRepositoryPort } from '../infrastructure/storageRepository.ts';
+import {
+  DirectoryHandleLike,
+  getChromeApi,
+  getShowSaveFilePicker,
+} from '../shared/chromeEnv.ts';
+import { H2BridgeError, ValidationError } from '../shared/errors.ts';
+import { mergeUniqueExclusions } from '../shared/exclusions.ts';
+import { validateStringArray, validateStringMap } from '../shared/validation.ts';
+import {
+  applyTraceToApiProfiles,
+  CapturedNetworkTrace,
+  createDefaultApiProfiles,
+  CronometerApiProfiles,
+  mergeStoredApiProfiles,
+  WATCH_TARGET_HINTS,
+  WATCH_TARGET_LABELS,
+} from './apiProfiles.ts';
+import {
+  CalendarDate,
+  CalendarPanelPort,
+  isSameCalendarDate,
+  toIsoDateKey,
+} from './calendarPanel.ts';
+import { CloudFileModalPort } from './cloudFileModal.ts';
+import { validateShortcodesMap } from './configTransfer.ts';
+import { CronometerDaySyncPort, DayDiarySnapshot } from './daySyncController.ts';
+import { DayViewPort } from './dayView.ts';
+import { DayViewNutrientsState } from './dayViewNutrients.ts';
+import {
+  buildDiarySummary,
+  CronometerDetailExporter,
+  getCronometerPageDateStr,
+  scrapeDiaryRows,
+  scrapeMacroTargets,
+} from './diaryExporter.ts';
+import {
+  renderGlossaryList,
+  renderManageShortcodesList,
+  renderMappingsList,
+  renderSimpleStringList,
+} from './listRenderers.ts';
+import { CronometerDirectClientPort } from './directApiClient.ts';
+import { IconCatalogServicePort } from './iconCatalogService.ts';
+import {
+  BUILTIN_LUCIDE_INNER_SVGS,
+  createDefaultDayViewIcons,
+  normalizeDayViewIcons,
+} from './iconEngine.ts';
+import {
+  createDefaultDayViewNutrients,
+  normalizeDayViewNutrients,
+} from './nutrientCatalog.ts';
+import { computeDayNutrientSummary } from './nutrientEngine.ts';
+import {
+  buildUnifiedPreferencesExport,
+  createDefaultDayViewColors,
+  createDefaultDayViewColumnWidths,
+  normalizeDayViewColors,
+  normalizeDayViewColumnWidths,
+  parseUnifiedPreferencesImport,
+  shouldDisplayToast,
+} from './preferencesSchema.ts';
+import { PreferencesViewPort } from './preferencesView.ts';
+import { CronometerAutomator, parseShortcodeCommands } from './shortcodeEngine.ts';
+import { buildCronometerSidebarHtml } from './sidebarTemplate.ts';
+import {
+  ApiWatchTarget,
+  CalendarPinnedMode,
+  ConfigSectionKey,
+  DayViewColorPreferences,
+  DayViewColumnWidths,
+  DayViewIconPreferences,
+  DayViewNutrientPreferences,
+  DetailExportFormat,
+  MainTabId,
+  MappingsMap,
+  PreferencesSubTabId,
+  PrimaryTabId,
+  SecondaryTabId,
+  ShortcodesMap,
+  SidebarPosition,
+  ThemeMode,
+  ToastTone,
+  UserPreferences,
+  ViewMode,
+} from './types.ts';
+import {
+  ACTIVITY_BAR_WIDTH,
+  buildWorkbenchLayoutCss,
+  clampWorkbenchSideWidth,
+  closeMainTabState,
+  DEFAULT_WORKBENCH_SIDE_WIDTH,
+  getWorkbenchLeftOffset,
+  MENU_BAR_HEIGHT,
+  openMainTabState,
+  parseDayMainTabId,
+  PRIMARY_TAB_LABELS,
+  STATUS_BAR_HEIGHT,
+  toDayMainTabId,
+  WorkbenchLayoutState,
+  WorkbenchShellPort,
+} from './workbenchShell.ts';
+
+const SUMMARY_FOLDER_KEY = 'cronometer_summary_folder';
+const SNIFFER_SOURCE = 'cronometer-sc-sniffer';
+const EXT_SOURCE = 'cronometer-sc-ext';
+const FULL_DIARY_SELECTOR = 'div.diary-row, tr.diary-row, .crono-table tbody tr';
+const SELECTED_DIARY_SELECTOR =
+  'div.diary-row.select, tr.diary-row.select, .crono-table tbody tr.select';
+
+/** Strips redundant C:\Downloads\ prefixes from user-entered folder display paths. */
+export function sanitizeSummaryPath(pathStr: string): string {
+  if (!pathStr) return '';
+  const trimmed = pathStr.trim();
+  if (/^([a-zA-Z]:[/\\])?[Dd]ownloads[/\\]?$/.test(trimmed)) {
+    return '';
+  }
+  return trimmed.replace(/^[a-zA-Z]:[/\\][Dd]ownloads[/\\]/, '');
+}
+
+export interface CronometerSidebarDeps {
+  storage: StorageRepositoryPort;
+  messageBus: MessageBusPort;
+  folderStore: FolderHandleStorePort;
+  foodNutrientCache: FoodNutrientCachePort;
+  iconCatalog: IconCatalogServicePort;
+  automator: CronometerAutomator;
+  directClient: CronometerDirectClientPort;
+  workbenchShell: WorkbenchShellPort;
+  preferencesView: PreferencesViewPort;
+  cloudFileModal: CloudFileModalPort;
+  calendarPanel: CalendarPanelPort;
+  dayView: DayViewPort;
+  daySync: CronometerDaySyncPort;
+  detailExporter: CronometerDetailExporter;
+}
+
+export class CronometerSidebarController {
+  private readonly deps: CronometerSidebarDeps;
+
+  private shortcodes: ShortcodesMap = {};
+  private mappings: MappingsMap = {};
+  private drinks: string[] = [];
+  private endings: string[] = [];
+  private exclusions: string[] = [];
+
+  private isOpen = false;
+  private isPinned = false;
+  private position: SidebarPosition = 'right';
+  private width = 350;
+  private viewMode: ViewMode = 'classic';
+  private theme: ThemeMode = 'light';
+  private workbenchSideOpen = true;
+  private workbenchSideWidth = DEFAULT_WORKBENCH_SIDE_WIDTH;
+  private detailFormat: DetailExportFormat = 'html';
+  private directMode = false;
+  private directAutoRefresh = true;
+  private onlyShowErrorMessages = false;
+  private hideCookiePreferencesButton = true;
+  private hideSupportButton = true;
+  private calendarPinnedMode: CalendarPinnedMode = 'relativeYear';
+  private calendarPinnedYearOffset = 1;
+  private calendarPinnedFixedMonth = 1;
+  private calendarPinnedFixedYear = 2030;
+  private dayViewColors: DayViewColorPreferences = createDefaultDayViewColors();
+  private dayViewColumnWidths: DayViewColumnWidths = createDefaultDayViewColumnWidths();
+  private dayViewIcons: DayViewIconPreferences = createDefaultDayViewIcons();
+  private dayViewNutrients: DayViewNutrientPreferences = createDefaultDayViewNutrients();
+  private useCloudDriveExplicit: boolean | null = null;
+  private cloudDriveProvider: CloudDriveProvider | '' = '';
+  private cloudPrefsPath: string = DEFAULT_CLOUD_PREFS_PATH;
+  private cloudExportProvider: CloudDriveProvider | '' = '';
+  private cloudExportPath: string = '';
+  private cloudImportProvider: CloudDriveProvider | '' = '';
+  private cloudImportPath: string = '';
+  private h2Status: H2BridgeStatusSnapshot = createDisconnectedH2Status(
+    null,
+    'UNREACHABLE',
+    'Checking Clockie H2 Bridge...'
+  );
+  private cloudSyncBusy = false;
+  private lastCloudSyncNote: string | null = null;
+  private apiProfiles: CronometerApiProfiles = createDefaultApiProfiles();
+  private watchTarget: ApiWatchTarget | null = null;
+  private watchCaptureCount = 0;
+
+  private activePrimaryTab: PrimaryTabId = 'log';
+  private activeSecondaryTab: SecondaryTabId = 'summary';
+  private openMainTabs: MainTabId[] = ['cronometer'];
+  private activeMainTab: MainTabId | null = 'cronometer';
+  private activePreferencesSubTab: PreferencesSubTabId = 'general';
+  private readonly daySnapshots = new Map<string, DayDiarySnapshot>();
+  private readonly dayNutrientsMap = new Map<string, DayViewNutrientsState>();
+  private readonly dayNutrientsSeq = new Map<string, number>();
+  private nutrientCacheCount = 0;
+  private dayLoadingIso: string | null = null;
+  private daySyncSeq = 0;
+
+  private editingShortcodeKey: string | null = null;
+  private pendingDeleteShortcode: string | null = null;
+  private editingMappingKey: string | null = null;
+  private pendingDeleteMapping: string | null = null;
+  private editingDrinkVal: string | null = null;
+  private pendingDeleteDrink: string | null = null;
+  private editingEndingVal: string | null = null;
+  private pendingDeleteEnding: string | null = null;
+
+  private summaryFolderHandle: DirectoryHandleLike | null = null;
+  private summaryFolderName = '';
+  private summaryFolderPath = '';
+
+  private lastCalculatedWaterWeight = 0;
+  private currentWaterDiff = 0;
+
+  private toggleBtn: HTMLButtonElement | null = null;
+  private sidebarEl: HTMLDivElement | null = null;
+  private layoutStyleEl: HTMLStyleElement | null = null;
+  private fontLinkEl: HTMLLinkElement | null = null;
+  private readonly cleanups: Array<() => void> = [];
+  private readonly timers = new Set<number>();
+
+  constructor(deps: CronometerSidebarDeps) {
+    this.deps = deps;
+  }
+
+  public async start(): Promise<void> {
+    this.loadFonts();
+    this.createToggleButton();
+    this.deps.preferencesView.mount({
+      onSelectSubTab: (subTab) => {
+        this.activePreferencesSubTab = subTab;
+        this.renderPreferencesView();
+      },
+      onSavePreferences: (nextPrefs) => this.saveUserPreferences(nextPrefs),
+      onCloseTab: () => this.closeMainTab('preferences'),
+      onExportJson: (draftPrefs) => this.exportPreferencesJson(draftPrefs),
+      onImportFromCloud: (draftPrefs) => this.importPreferencesFromCloud(draftPrefs),
+      onImportUnifiedJson: (rawText) => this.importUnifiedPreferencesJson(rawText),
+      onRefreshH2Status: () => this.refreshH2BridgeStatus(true),
+      onApplyConfigSection: (section, rawJson) => this.applyConfigSectionJson(section, rawJson),
+      onCopyText: (text, label) => {
+        void this.writeClipboardText(text);
+        this.showToast(`Copied ${label} to clipboard.`, 'success', 2200);
+      },
+      onStartWatch: (target) => this.startApiWatch(target, true),
+      onResetApiProfiles: () => this.resetApiProfiles(),
+      onClearApiCaptures: () => this.clearApiCaptures(),
+      onClearNutrientCache: async () => {
+        const cleared = await this.deps.foodNutrientCache.clear();
+        this.nutrientCacheCount = 0;
+        this.dayNutrientsMap.clear();
+        this.renderPreferencesView();
+        const activeDay = parseDayMainTabId(this.activeMainTab);
+        if (activeDay) {
+          void this.loadDayNutrients(activeDay);
+        }
+        return cleared;
+      },
+    });
+    this.deps.dayView.mount({
+      onRefresh: (date) => {
+        void this.syncAndLoadDayTab(date, { forceFetchDayInfo: true });
+      },
+      onOpenCronometerPage: () => this.openCronometerPageTab(),
+      onCloseTab: (isoDate) => this.closeMainTab(`day:${isoDate}`),
+      onColumnWidthsChange: (widths) => {
+        this.dayViewColumnWidths = normalizeDayViewColumnWidths(widths);
+        void this.deps.storage.set({ sc_day_view_column_widths: this.dayViewColumnWidths });
+        this.renderDayView();
+        this.renderPreferencesView();
+      },
+      onOpenNutrientPreferences: () => this.openPreferencesTab('nutrients'),
+    });
+    this.deps.workbenchShell.mount({
+      onToggleView: () => this.toggleViewMode(),
+      onToggleTheme: () => this.toggleTheme(),
+      onSelectMenuTab: (tabId) => this.handleMenuSelectTab(tabId),
+      onClickActivityTab: (tabId) => this.handleActivityBarClick(tabId),
+      onOpenPreferences: () => this.openPreferencesTab('general'),
+      onOpenCronometerPage: () => this.openCronometerPageTab(),
+      onSelectMainTab: (tabId) => this.selectMainTab(tabId),
+      onCloseMainTab: (tabId) => this.closeMainTab(tabId),
+      onCloseActiveMainTab: () => this.closeActiveMainTab(),
+      onCloseAllMainTabs: () => this.closeAllMainTabs(),
+      onStartWatch: (target) => this.startApiWatch(target),
+      onStopWatch: () => this.stopApiWatch(true),
+      onOpenApiProfiles: () => this.openPreferencesTab('apiProfiles'),
+    });
+
+    const onSnifferTrace = (event: MessageEvent): void => {
+      if (event.source !== window || event.origin !== window.location.origin) return;
+      const data = event.data as {
+        source?: string;
+        type?: string;
+        trace?: CapturedNetworkTrace;
+      } | null;
+      if (data?.source === SNIFFER_SOURCE && data.type === 'network-trace' && data.trace) {
+        this.handleObservedNetworkTrace(data.trace);
+      }
+    };
+    window.addEventListener('message', onSnifferTrace);
+    this.cleanups.push(() => window.removeEventListener('message', onSnifferTrace));
+
+    // Automatically re-scrape the active Day View tab when Cronometer finishes loading or updating diary rows
+    const refreshActiveDayViewFromDom = (): { activeDay: CalendarDate; foodsChanged: boolean } | null => {
+      if (this.viewMode !== 'workbench') return null;
+      const activeDay = parseDayMainTabId(this.activeMainTab);
+      if (!activeDay) return null;
+      const pageDate = this.deps.daySync.getCurrentPageDate();
+      if (pageDate && !isSameCalendarDate(pageDate, activeDay)) return null;
+      const targetIso = toIsoDateKey(activeDay);
+      const fresh = this.deps.daySync.readCurrentPageDay(activeDay);
+      const existing = this.daySnapshots.get(targetIso);
+      // Avoid overwriting a populated snapshot with a transient 0-row state while an explicit sync is in progress
+      if (
+        this.dayLoadingIso === targetIso &&
+        fresh.foods.length === 0 &&
+        fresh.notes.length === 0 &&
+        existing &&
+        existing.foods.length > 0
+      ) {
+        return null;
+      }
+      const foodsChanged = Boolean(
+        existing &&
+          (existing.foodCount !== fresh.foodCount ||
+            existing.totalCalories !== fresh.totalCalories ||
+            existing.totalWeightGrams !== fresh.totalWeightGrams)
+      );
+      this.daySnapshots.set(targetIso, fresh);
+      if (this.dayLoadingIso === targetIso && (fresh.foods.length > 0 || fresh.notes.length > 0)) {
+        this.dayLoadingIso = null;
+      }
+      this.renderDayView();
+      return { activeDay, foodsChanged };
+    };
+
+    this.cleanups.push(
+      this.deps.daySync.onDayInfoLoaded((loadedDate) => {
+        const activeDay = parseDayMainTabId(this.activeMainTab);
+        if (!activeDay) return;
+        if (loadedDate && !isSameCalendarDate(loadedDate, activeDay)) return;
+        const targetIso = toIsoDateKey(activeDay);
+        this.schedule(() => {
+          const stillActive = parseDayMainTabId(this.activeMainTab);
+          if (!stillActive || toIsoDateKey(stillActive) !== targetIso) return;
+          refreshActiveDayViewFromDom();
+          if (this.dayLoadingIso === targetIso) {
+            this.dayLoadingIso = null;
+            this.renderDayView();
+          }
+          void this.loadDayNutrients(stillActive);
+        }, 240);
+      })
+    );
+
+    this.cleanups.push(
+      this.deps.daySync.observeDiaryChanges(() => {
+        const outcome = refreshActiveDayViewFromDom();
+        if (outcome?.foodsChanged && this.dayLoadingIso === null) {
+          void this.loadDayNutrients(outcome.activeDay, { forceFetchDayInfo: true });
+        }
+      })
+    );
+
+    this.cleanups.push(
+      this.deps.iconCatalog.onChange(() => {
+        this.renderDayView();
+      })
+    );
+
+    this.updatePinnedUI();
+    await this.hydrateFromStorage();
+
+    this.cleanups.push(
+      this.deps.storage.onChange((changes) => {
+        if (changes.shortcodes) this.shortcodes = (changes.shortcodes.newValue as ShortcodesMap) || {};
+        if (changes.mappings) this.mappings = (changes.mappings.newValue as MappingsMap) || {};
+        if (changes.drinks) this.drinks = (changes.drinks.newValue as string[]) || [];
+        if (changes.endings) this.endings = (changes.endings.newValue as string[]) || [];
+        if (changes.exclusions) this.exclusions = (changes.exclusions.newValue as string[]) || [];
+        if (changes.sc_pinned !== undefined) this.isPinned = Boolean(changes.sc_pinned.newValue);
+        if (changes.sc_position !== undefined) {
+          this.position = changes.sc_position.newValue === 'left' ? 'left' : 'right';
+        }
+        if (changes.sc_width !== undefined) {
+          this.width = Number(changes.sc_width.newValue) || 350;
+        }
+        if (changes.sc_view_mode !== undefined) {
+          this.viewMode = changes.sc_view_mode.newValue === 'workbench' ? 'workbench' : 'classic';
+          if (this.viewMode === 'workbench') {
+            this.ensureSidebarBuilt();
+          }
+        }
+        if (changes.sc_theme !== undefined) {
+          this.theme = changes.sc_theme.newValue === 'dark' ? 'dark' : 'light';
+        }
+        if (changes.sc_workbench_side_open !== undefined) {
+          this.workbenchSideOpen = Boolean(changes.sc_workbench_side_open.newValue);
+        }
+        if (changes.sc_workbench_side_width !== undefined) {
+          this.workbenchSideWidth = clampWorkbenchSideWidth(
+            Number(changes.sc_workbench_side_width.newValue)
+          );
+        }
+        if (changes.sc_active_tab !== undefined) {
+          const nextTab = changes.sc_active_tab.newValue as string;
+          if (
+            nextTab === 'log' ||
+            nextTab === 'manage' ||
+            nextTab === 'spreadsheet' ||
+            nextTab === 'calendar'
+          ) {
+            this.activePrimaryTab = nextTab;
+            if (this.sidebarEl) this.switchPrimaryTab(nextTab, false);
+          }
+        }
+        if (changes.detail_format !== undefined) {
+          this.detailFormat = changes.detail_format.newValue === 'pdf' ? 'pdf' : 'html';
+          this.updateDetailFormatUI();
+        }
+        if (changes.sc_direct_mode !== undefined) {
+          this.directMode = Boolean(changes.sc_direct_mode.newValue);
+        }
+        if (changes.sc_direct_autorefresh !== undefined) {
+          this.directAutoRefresh = Boolean(changes.sc_direct_autorefresh.newValue);
+        }
+        if (changes.sc_only_show_errors !== undefined) {
+          this.onlyShowErrorMessages = Boolean(changes.sc_only_show_errors.newValue);
+        }
+        if (changes.sc_hide_cookie_button !== undefined) {
+          this.hideCookiePreferencesButton = Boolean(changes.sc_hide_cookie_button.newValue);
+        }
+        if (changes.sc_hide_support_button !== undefined) {
+          this.hideSupportButton = Boolean(changes.sc_hide_support_button.newValue);
+        }
+        if (changes.sc_cal_pinned_mode !== undefined) {
+          this.calendarPinnedMode =
+            changes.sc_cal_pinned_mode.newValue === 'fixed' ? 'fixed' : 'relativeYear';
+        }
+        if (changes.sc_cal_pinned_year_offset !== undefined) {
+          const val = Number(changes.sc_cal_pinned_year_offset.newValue);
+          this.calendarPinnedYearOffset = Number.isFinite(val)
+            ? Math.max(1, Math.min(20, Math.trunc(val)))
+            : 1;
+        }
+        if (changes.sc_cal_pinned_fixed_month !== undefined) {
+          const val = Number(changes.sc_cal_pinned_fixed_month.newValue);
+          this.calendarPinnedFixedMonth = Number.isFinite(val)
+            ? Math.max(1, Math.min(12, Math.trunc(val)))
+            : 1;
+        }
+        if (changes.sc_cal_pinned_fixed_year !== undefined) {
+          const val = Number(changes.sc_cal_pinned_fixed_year.newValue);
+          this.calendarPinnedFixedYear = Number.isFinite(val)
+            ? Math.max(2020, Math.min(2099, Math.trunc(val)))
+            : 2030;
+        }
+        if (changes.sc_day_view_colors !== undefined) {
+          this.dayViewColors = normalizeDayViewColors(changes.sc_day_view_colors.newValue);
+        }
+        if (changes.sc_day_view_column_widths !== undefined) {
+          this.dayViewColumnWidths = normalizeDayViewColumnWidths(
+            changes.sc_day_view_column_widths.newValue
+          );
+        }
+        if (changes.sc_day_view_icons !== undefined) {
+          this.dayViewIcons = normalizeDayViewIcons(changes.sc_day_view_icons.newValue);
+          this.preloadConfiguredLucideIcons();
+        }
+        if (changes.sc_day_view_nutrients !== undefined) {
+          this.dayViewNutrients = normalizeDayViewNutrients(
+            changes.sc_day_view_nutrients.newValue
+          );
+          this.invalidateAndRecomputeNutrients();
+        }
+        if (changes.sc_use_cloud_drive !== undefined) {
+          this.useCloudDriveExplicit =
+            typeof changes.sc_use_cloud_drive.newValue === 'boolean'
+              ? changes.sc_use_cloud_drive.newValue
+              : null;
+        }
+        if (changes.sc_cloud_drive_provider !== undefined) {
+          const val = changes.sc_cloud_drive_provider.newValue;
+          this.cloudDriveProvider = isCloudDriveProvider(val) ? val : '';
+        }
+        if (changes.sc_cloud_prefs_path !== undefined) {
+          const rawPath = String(changes.sc_cloud_prefs_path.newValue ?? '').trim();
+          this.cloudPrefsPath = rawPath || DEFAULT_CLOUD_PREFS_PATH;
+        }
+        if (changes.sc_cloud_export_provider !== undefined) {
+          const val = changes.sc_cloud_export_provider.newValue;
+          this.cloudExportProvider = isCloudDriveProvider(val) ? val : '';
+        }
+        if (changes.sc_cloud_export_path !== undefined) {
+          this.cloudExportPath = String(changes.sc_cloud_export_path.newValue ?? '').trim();
+        }
+        if (changes.sc_cloud_import_provider !== undefined) {
+          const val = changes.sc_cloud_import_provider.newValue;
+          this.cloudImportProvider = isCloudDriveProvider(val) ? val : '';
+        }
+        if (changes.sc_cloud_import_path !== undefined) {
+          this.cloudImportPath = String(changes.sc_cloud_import_path.newValue ?? '').trim();
+        }
+        if (changes.sc_api_profiles !== undefined) {
+          this.apiProfiles = mergeStoredApiProfiles(changes.sc_api_profiles.newValue);
+          this.deps.directClient.setApiProfiles(this.apiProfiles);
+        }
+        this.updatePinnedUI();
+        this.renderAllViews();
+      })
+    );
+
+    this.cleanups.push(
+      this.deps.messageBus.onMessage((msg) => {
+        if (msg.action === 'toggle_sidebar') {
+          if (this.viewMode === 'workbench') {
+            this.setWorkbenchSideOpen(!this.workbenchSideOpen);
+          } else {
+            this.toggleSidebar();
+          }
+          return { status: 'toggled' };
+        }
+        return undefined;
+      })
+    );
+  }
+
+  public dispose(): void {
+    this.postWatchModeToSniffer(false);
+    for (const fn of this.cleanups) fn();
+    this.cleanups.length = 0;
+    for (const timerId of this.timers) window.clearTimeout(timerId);
+    this.timers.clear();
+    this.deps.automator.dispose();
+    this.deps.directClient.dispose();
+    this.deps.workbenchShell.dispose();
+    this.deps.preferencesView.dispose();
+    this.deps.cloudFileModal.dispose();
+    this.deps.calendarPanel.dispose();
+    this.deps.dayView.dispose();
+    this.deps.daySync.dispose();
+    this.deps.foodNutrientCache.dispose();
+    this.deps.iconCatalog.dispose();
+    this.deps.storage.dispose();
+    this.deps.messageBus.dispose();
+    this.toggleBtn?.remove();
+    this.sidebarEl?.remove();
+    this.layoutStyleEl?.remove();
+    this.fontLinkEl?.remove();
+  }
+
+  private schedule(fn: () => void, ms: number): void {
+    const id = window.setTimeout(() => {
+      this.timers.delete(id);
+      fn();
+    }, ms);
+    this.timers.add(id);
+  }
+
+  private loadFonts(): void {
+    if (this.fontLinkEl) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href =
+      'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap';
+    document.head.appendChild(link);
+    this.fontLinkEl = link;
+  }
+
+  private async hydrateFromStorage(): Promise<void> {
+    const data = await this.deps.storage.get<{
+      shortcodes?: ShortcodesMap;
+      mappings?: MappingsMap;
+      drinks?: string[];
+      endings?: string[];
+      sc_pinned?: boolean;
+      sc_position?: SidebarPosition;
+      sc_width?: number;
+      sc_view_mode?: ViewMode;
+      sc_theme?: ThemeMode;
+      sc_workbench_side_open?: boolean;
+      sc_workbench_side_width?: number;
+      sc_active_tab?: string;
+      sc_direct_mode?: boolean;
+      sc_direct_autorefresh?: boolean;
+      sc_only_show_errors?: boolean;
+      sc_hide_cookie_button?: boolean;
+      sc_hide_support_button?: boolean;
+      sc_cal_pinned_mode?: CalendarPinnedMode;
+      sc_cal_pinned_year_offset?: number;
+      sc_cal_pinned_fixed_month?: number;
+      sc_cal_pinned_fixed_year?: number;
+      sc_day_view_colors?: DayViewColorPreferences;
+      sc_day_view_column_widths?: DayViewColumnWidths;
+      sc_day_view_icons?: DayViewIconPreferences;
+      sc_day_view_nutrients?: DayViewNutrientPreferences;
+      sc_use_cloud_drive?: boolean;
+      sc_cloud_drive_provider?: string;
+      sc_cloud_prefs_path?: string;
+      sc_cloud_export_provider?: string;
+      sc_cloud_export_path?: string;
+      sc_cloud_import_provider?: string;
+      sc_cloud_import_path?: string;
+      sc_api_profiles?: CronometerApiProfiles;
+      detail_format?: DetailExportFormat;
+      summary_folder_name?: string;
+      summary_folder_path?: string;
+    }>([
+      'shortcodes',
+      'mappings',
+      'drinks',
+      'endings',
+      'sc_pinned',
+      'sc_position',
+      'sc_width',
+      'sc_view_mode',
+      'sc_theme',
+      'sc_workbench_side_open',
+      'sc_workbench_side_width',
+      'sc_active_tab',
+      'sc_direct_mode',
+      'sc_direct_autorefresh',
+      'sc_only_show_errors',
+      'sc_hide_cookie_button',
+      'sc_hide_support_button',
+      'sc_cal_pinned_mode',
+      'sc_cal_pinned_year_offset',
+      'sc_cal_pinned_fixed_month',
+      'sc_cal_pinned_fixed_year',
+      'sc_day_view_colors',
+      'sc_day_view_column_widths',
+      'sc_day_view_icons',
+      'sc_day_view_nutrients',
+      'sc_use_cloud_drive',
+      'sc_cloud_drive_provider',
+      'sc_cloud_prefs_path',
+      'sc_cloud_export_provider',
+      'sc_cloud_export_path',
+      'sc_cloud_import_provider',
+      'sc_cloud_import_path',
+      'sc_api_profiles',
+      'detail_format',
+      'summary_folder_name',
+      'summary_folder_path',
+    ]);
+
+    this.shortcodes = data.shortcodes || {};
+    this.mappings = data.mappings || {};
+    this.drinks = Array.isArray(data.drinks) ? data.drinks : [];
+    this.endings = Array.isArray(data.endings) ? data.endings : [];
+    this.exclusions = await this.deps.storage.loadOrMigrateExclusions();
+
+    this.isPinned = Boolean(data.sc_pinned);
+    this.position = data.sc_position === 'left' ? 'left' : 'right';
+    this.width = Number(data.sc_width) || 350;
+    this.viewMode = data.sc_view_mode === 'workbench' ? 'workbench' : 'classic';
+    this.theme = data.sc_theme === 'dark' ? 'dark' : 'light';
+    this.workbenchSideOpen =
+      data.sc_workbench_side_open !== undefined ? Boolean(data.sc_workbench_side_open) : true;
+    this.workbenchSideWidth = clampWorkbenchSideWidth(
+      data.sc_workbench_side_width !== undefined
+        ? Number(data.sc_workbench_side_width)
+        : DEFAULT_WORKBENCH_SIDE_WIDTH
+    );
+    if (
+      data.sc_active_tab === 'log' ||
+      data.sc_active_tab === 'manage' ||
+      data.sc_active_tab === 'spreadsheet' ||
+      data.sc_active_tab === 'calendar'
+    ) {
+      this.activePrimaryTab = data.sc_active_tab;
+    } else {
+      this.activePrimaryTab = 'log';
+    }
+    this.directMode = Boolean(data.sc_direct_mode);
+    this.directAutoRefresh =
+      data.sc_direct_autorefresh !== undefined ? Boolean(data.sc_direct_autorefresh) : true;
+    this.onlyShowErrorMessages = Boolean(data.sc_only_show_errors);
+    this.hideCookiePreferencesButton =
+      data.sc_hide_cookie_button !== undefined ? Boolean(data.sc_hide_cookie_button) : true;
+    this.hideSupportButton =
+      data.sc_hide_support_button !== undefined ? Boolean(data.sc_hide_support_button) : true;
+    this.calendarPinnedMode = data.sc_cal_pinned_mode === 'fixed' ? 'fixed' : 'relativeYear';
+    this.calendarPinnedYearOffset =
+      data.sc_cal_pinned_year_offset !== undefined && Number.isFinite(Number(data.sc_cal_pinned_year_offset))
+        ? Math.max(1, Math.min(20, Math.trunc(Number(data.sc_cal_pinned_year_offset))))
+        : 1;
+    this.calendarPinnedFixedMonth =
+      data.sc_cal_pinned_fixed_month !== undefined && Number.isFinite(Number(data.sc_cal_pinned_fixed_month))
+        ? Math.max(1, Math.min(12, Math.trunc(Number(data.sc_cal_pinned_fixed_month))))
+        : 1;
+    this.calendarPinnedFixedYear =
+      data.sc_cal_pinned_fixed_year !== undefined && Number.isFinite(Number(data.sc_cal_pinned_fixed_year))
+        ? Math.max(2020, Math.min(2099, Math.trunc(Number(data.sc_cal_pinned_fixed_year))))
+        : 2030;
+    this.dayViewColors = normalizeDayViewColors(data.sc_day_view_colors);
+    this.dayViewColumnWidths = normalizeDayViewColumnWidths(data.sc_day_view_column_widths);
+    this.dayViewIcons = normalizeDayViewIcons(data.sc_day_view_icons);
+    this.dayViewNutrients = normalizeDayViewNutrients(data.sc_day_view_nutrients);
+    this.preloadConfiguredLucideIcons();
+    this.useCloudDriveExplicit =
+      typeof data.sc_use_cloud_drive === 'boolean' ? data.sc_use_cloud_drive : null;
+    this.cloudDriveProvider = isCloudDriveProvider(data.sc_cloud_drive_provider)
+      ? data.sc_cloud_drive_provider
+      : '';
+    this.cloudPrefsPath =
+      typeof data.sc_cloud_prefs_path === 'string' && data.sc_cloud_prefs_path.trim()
+        ? data.sc_cloud_prefs_path.trim()
+        : DEFAULT_CLOUD_PREFS_PATH;
+    this.cloudExportProvider = isCloudDriveProvider(data.sc_cloud_export_provider)
+      ? data.sc_cloud_export_provider
+      : this.cloudDriveProvider;
+    this.cloudExportPath =
+      typeof data.sc_cloud_export_path === 'string' && data.sc_cloud_export_path.trim()
+        ? data.sc_cloud_export_path.trim()
+        : '';
+    this.cloudImportProvider = isCloudDriveProvider(data.sc_cloud_import_provider)
+      ? data.sc_cloud_import_provider
+      : '';
+    this.cloudImportPath =
+      typeof data.sc_cloud_import_path === 'string' && data.sc_cloud_import_path.trim()
+        ? data.sc_cloud_import_path.trim()
+        : '';
+    this.apiProfiles = mergeStoredApiProfiles(data.sc_api_profiles);
+    this.deps.directClient.setApiProfiles(this.apiProfiles);
+    this.detailFormat = data.detail_format === 'pdf' ? 'pdf' : 'html';
+    if (data.summary_folder_name) this.summaryFolderName = data.summary_folder_name;
+    if (data.summary_folder_path) this.summaryFolderPath = sanitizeSummaryPath(data.summary_folder_path);
+
+    // Check both legacy CronometerSummaryFolderDB and CronometerCompanionDB so saved folders stay intact
+    const [legacyRecord, modernHandle] = await Promise.all([
+      this.deps.folderStore.getLegacySummaryFolder(),
+      this.deps.folderStore.getHandle(SUMMARY_FOLDER_KEY),
+    ]);
+    const resolvedHandle = modernHandle ?? legacyRecord.handle;
+    if (resolvedHandle) {
+      this.summaryFolderHandle = resolvedHandle;
+      this.summaryFolderName = resolvedHandle.name || this.summaryFolderName;
+      if (!modernHandle) {
+        void this.deps.folderStore.saveHandle(SUMMARY_FOLDER_KEY, resolvedHandle);
+      }
+    }
+    if (legacyRecord.path && !this.summaryFolderPath) {
+      this.summaryFolderPath = sanitizeSummaryPath(legacyRecord.path);
+    }
+
+    if (this.viewMode === 'workbench') {
+      this.ensureSidebarBuilt();
+      this.switchPrimaryTab(this.activePrimaryTab, false);
+    }
+
+    this.updatePinnedUI();
+    this.updateDetailFormatUI();
+    this.updateSummaryFolderUI();
+    this.renderAllViews();
+    void this.refreshH2BridgeStatus(false);
+    void this.refreshNutrientCacheCount();
+  }
+
+  private createToggleButton(): void {
+    const btn = document.createElement('button');
+    btn.id = 'cronometer-sc-toggle';
+    btn.type = 'button';
+    btn.title = 'Toggle Cronometer Shortcodes';
+    btn.textContent = '⌨️';
+    Object.assign(btn.style, {
+      position: 'fixed',
+      bottom: '20px',
+      right: '20px',
+      width: '48px',
+      height: '48px',
+      borderRadius: '50%',
+      backgroundColor: '#4caf50',
+      color: 'white',
+      border: 'none',
+      boxShadow: '0 4px 10px rgba(0,0,0,0.25)',
+      fontSize: '22px',
+      cursor: 'pointer',
+      zIndex: '999999',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      transition: 'transform 0.2s ease',
+    });
+
+    btn.addEventListener('mouseenter', () => {
+      btn.style.transform = 'scale(1.08)';
+    });
+    btn.addEventListener('mouseleave', () => {
+      btn.style.transform = 'scale(1)';
+    });
+    btn.addEventListener('click', () => this.toggleSidebar());
+    document.body.appendChild(btn);
+    this.toggleBtn = btn;
+  }
+
+  private ensureSidebarBuilt(): void {
+    if (this.sidebarEl) return;
+
+    const sidebar = document.createElement('div');
+    sidebar.id = 'cronometer-sc-sidebar';
+    sidebar.dataset.isOpen = 'false';
+    Object.assign(sidebar.style, {
+      position: 'fixed',
+      top: '0',
+      width: `${this.width}px`,
+      height: '100%',
+      backgroundColor: '#1e293b',
+      color: '#f8fafc',
+      boxShadow: '-4px 0 20px rgba(0,0,0,0.3)',
+      zIndex: '999998',
+      transition: 'transform 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
+      display: 'flex',
+      flexDirection: 'column',
+      fontFamily: "'Inter', sans-serif",
+      transform: this.position === 'left' ? 'translateX(-150%)' : 'translateX(150%)',
+    });
+
+    sidebar.innerHTML = buildCronometerSidebarHtml();
+    document.body.appendChild(sidebar);
+    this.sidebarEl = sidebar;
+
+    const calendarHost = sidebar.querySelector<HTMLElement>('#cronometer-sc-tab-calendar');
+    if (calendarHost) {
+      this.deps.calendarPanel.mount(calendarHost, {
+        onSelectDate: (date) => {
+          void this.openDayTab(date);
+        },
+      });
+    }
+
+    this.bindSidebarEvents(sidebar);
+    this.updatePinnedUI();
+    this.updateDetailFormatUI();
+    this.updateSummaryFolderUI();
+    this.renderAllViews();
+  }
+
+  private bindSidebarEvents(el: HTMLDivElement): void {
+    const on = <K extends keyof HTMLElementEventMap>(
+      selector: string,
+      event: K,
+      handler: (ev: HTMLElementEventMap[K]) => void
+    ): void => {
+      el.querySelector<HTMLElement>(selector)?.addEventListener(event, handler);
+    };
+
+    on('#cronometer-sc-close', 'click', () => this.toggleSidebar());
+    on('#cronometer-sc-workbench-collapse', 'click', () => this.setWorkbenchSideOpen(false));
+    on('#cronometer-sc-pin', 'click', () => {
+      this.isPinned = !this.isPinned;
+      void this.deps.storage.set({ sc_pinned: this.isPinned });
+      this.updatePinnedUI();
+    });
+    on('#cronometer-sc-position', 'click', () => {
+      this.position = this.position === 'right' ? 'left' : 'right';
+      void this.deps.storage.set({ sc_position: this.position });
+      this.updatePinnedUI();
+    });
+
+    this.bindResizeHandle(el);
+
+    // Primary tabs
+    const primaryTabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
+    for (const tab of primaryTabs) {
+      on(`#cronometer-sc-tabbtn-${tab}`, 'click', () => this.switchPrimaryTab(tab));
+    }
+
+    // Secondary tabs (Spreadsheet output section)
+    const secTabs: SecondaryTabId[] = ['mappings', 'drinks', 'endings', 'water', 'summary'];
+    for (const tab of secTabs) {
+      on(`#cronometer-sc-tabbtn-${tab}`, 'click', () => this.switchSecondaryTab(tab));
+    }
+
+    // Tab 1: Log Food
+    on('#cronometer-sc-log-btn', 'click', () => void this.executeCommandInput());
+    on('#cronometer-sc-input', 'input', () => this.renderGlossary());
+    on('#cronometer-sc-input', 'keydown', (ev) => {
+      if ((ev as KeyboardEvent).key === 'Enter') {
+        void this.executeCommandInput();
+      }
+    });
+
+    // Tab 2: Manage Shortcodes (exact-match lookahead + live list filtering)
+    on('#cronometer-sc-form-save', 'click', () => void this.submitShortcodeForm());
+    on('#cronometer-sc-form-cancel', 'click', () => this.resetShortcodeForm());
+    on('#cronometer-sc-form-code', 'input', () => this.updateShortcodeLookahead());
+    on('#cronometer-sc-form-name', 'input', () => this.renderManageList());
+
+    // Secondary CRUD tabs: Mappings, Drinks, Endings (lookahead + live filtering)
+    on('#cronometer-sc-mapping-save', 'click', () => void this.submitMappingForm());
+    on('#cronometer-sc-mapping-cancel', 'click', () => this.resetMappingForm());
+    on('#cronometer-sc-mapping-source', 'input', () => this.updateMappingLookahead());
+
+    on('#cronometer-sc-drink-save', 'click', () => void this.submitDrinkForm());
+    on('#cronometer-sc-drink-cancel', 'click', () => this.resetDrinkForm());
+    on('#cronometer-sc-drink-name', 'input', () => this.updateDrinkLookahead());
+
+    on('#cronometer-sc-ending-save', 'click', () => void this.submitEndingForm());
+    on('#cronometer-sc-ending-cancel', 'click', () => this.resetEndingForm());
+    on('#cronometer-sc-ending-name', 'input', () => this.updateEndingLookahead());
+
+    // Water Adjustment tab
+    on('#cronometer-sc-btn-generate-water', 'click', () => void this.runWaterSummary());
+    on('#cronometer-sc-btn-copy-water', 'click', () => {
+      const textarea = this.sidebarEl?.querySelector<HTMLTextAreaElement>(
+        '#cronometer-sc-water-textarea'
+      );
+      if (textarea) {
+        void this.writeClipboardText(textarea.value, textarea);
+        this.showToast('Water summary copied to clipboard!', 'success', 1000, '160px');
+      }
+    });
+    on('#cronometer-sc-water-input', 'input', () => this.updateWaterDifferenceUI());
+    on('#cronometer-sc-water-input', 'keydown', (ev) => {
+      if ((ev as KeyboardEvent).key === 'Enter') {
+        ev.preventDefault();
+        const logBtn = this.sidebarEl?.querySelector<HTMLButtonElement>(
+          '#cronometer-sc-btn-log-water'
+        );
+        if (logBtn && logBtn.style.display !== 'none') {
+          logBtn.click();
+        }
+      }
+    });
+    on('#cronometer-sc-btn-log-water', 'click', () => void this.logWaterAdjustment());
+
+    // Generate Summary tab
+    on('#cronometer-sc-btn-generate-summary', 'click', () => void this.runDiarySummary(false));
+    on('#cronometer-sc-btn-folder-summary', 'click', () => void this.pickSummaryFolder());
+    on('#cronometer-sc-btn-write-summary', 'click', () => void this.runDiarySummary(true));
+    on('#cronometer-sc-fmt-html', 'click', () => this.setDetailFormat('html'));
+    on('#cronometer-sc-fmt-pdf', 'click', () => this.setDetailFormat('pdf'));
+    on('#cronometer-sc-btn-copy-summary', 'click', () => {
+      const textarea = this.sidebarEl?.querySelector<HTMLTextAreaElement>(
+        '#cronometer-sc-summary-textarea'
+      );
+      if (textarea) {
+        void this.writeClipboardText(textarea.value, textarea);
+        this.showToast('Summary copied to clipboard!', 'success');
+      }
+    });
+    on('#cronometer-sc-summary-folder-info', 'click', () => this.toggleFolderLabelEditor(true));
+    on('#cronometer-sc-summary-path-cancel', 'click', () => this.toggleFolderLabelEditor(false));
+    on('#cronometer-sc-summary-path-save', 'click', () => void this.saveCustomFolderLabel());
+    on('#cronometer-sc-summary-path-input', 'keydown', (ev) => {
+      const key = (ev as KeyboardEvent).key;
+      if (key === 'Enter') {
+        ev.preventDefault();
+        void this.saveCustomFolderLabel();
+      } else if (key === 'Escape') {
+        this.toggleFolderLabelEditor(false);
+      }
+    });
+  }
+
+  private bindResizeHandle(sidebar: HTMLDivElement): void {
+    const resizer = sidebar.querySelector<HTMLElement>('#cronometer-sc-resizer');
+    if (!resizer) return;
+
+    let isResizing = false;
+    let resizeStartX = 0;
+    let resizeStartWidth = 350;
+
+    const onMove = (ev: MouseEvent): void => {
+      if (!isResizing) return;
+      if (this.viewMode === 'workbench') {
+        const delta = ev.clientX - resizeStartX;
+        this.workbenchSideWidth = clampWorkbenchSideWidth(resizeStartWidth + delta);
+        this.updatePinnedUI();
+        return;
+      }
+
+      const delta =
+        this.position === 'left' ? ev.clientX - resizeStartX : resizeStartX - ev.clientX;
+      const newWidth = Math.max(200, Math.min(800, resizeStartWidth + delta));
+      this.width = newWidth;
+      sidebar.style.width = `${newWidth}px`;
+      if (this.isPinned) {
+        document.body.style.marginLeft = this.position === 'left' ? `${newWidth}px` : '0px';
+        document.body.style.marginRight = this.position === 'right' ? `${newWidth}px` : '0px';
+      }
+    };
+
+    const onUp = (): void => {
+      if (!isResizing) return;
+      isResizing = false;
+      document.body.style.cursor = '';
+      if (this.viewMode === 'workbench') {
+        const finalWidth = clampWorkbenchSideWidth(
+          parseInt(getComputedStyle(sidebar).width, 10) || DEFAULT_WORKBENCH_SIDE_WIDTH
+        );
+        this.workbenchSideWidth = finalWidth;
+        void this.deps.storage
+          .set({ sc_workbench_side_width: finalWidth })
+          .finally(() => this.updatePinnedUI());
+        return;
+      }
+
+      const finalWidth = parseInt(getComputedStyle(sidebar).width, 10) || 350;
+      this.width = finalWidth;
+      void this.deps.storage.set({ sc_width: finalWidth }).finally(() => this.updatePinnedUI());
+    };
+
+    resizer.addEventListener('mousedown', (ev) => {
+      isResizing = true;
+      resizeStartX = ev.clientX;
+      resizeStartWidth =
+        parseInt(getComputedStyle(sidebar).width, 10) ||
+        (this.viewMode === 'workbench' ? this.workbenchSideWidth : this.width);
+      document.body.style.cursor = 'col-resize';
+      if (this.isPinned && this.viewMode === 'classic') {
+        document.body.style.transition = 'none';
+      }
+    });
+
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    this.cleanups.push(() => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    });
+  }
+
+  private toggleViewMode(): void {
+    this.viewMode = this.viewMode === 'workbench' ? 'classic' : 'workbench';
+    void this.deps.storage.set({ sc_view_mode: this.viewMode });
+
+    if (this.viewMode === 'workbench') {
+      this.ensureSidebarBuilt();
+      this.switchPrimaryTab(this.activePrimaryTab, false);
+    }
+
+    this.updatePinnedUI();
+  }
+
+  private toggleTheme(): void {
+    this.theme = this.theme === 'light' ? 'dark' : 'light';
+    void this.deps.storage.set({ sc_theme: this.theme });
+    this.deps.preferencesView.resetDraft(this.getCurrentUserPreferences());
+    this.updatePinnedUI();
+  }
+
+  private getLocalExtensionOrigin(): string | null {
+    const id = getChromeApi()?.runtime?.id;
+    return id ? `chrome-extension://${id}` : null;
+  }
+
+  private getEffectiveCloudDriveState(): {
+    canUseCloudDrive: boolean;
+    effectiveUseCloudDrive: boolean;
+  } {
+    const available = this.h2Status.connected ? this.h2Status.connectedCloudDrives : [];
+    return resolveCloudDriveEnabledState(available, this.useCloudDriveExplicit);
+  }
+
+  private resolveSelectedCloudProvider(
+    preferred?: CloudDriveProvider | ''
+  ): CloudDriveProvider | '' {
+    const available = this.h2Status.connected ? this.h2Status.connectedCloudDrives : [];
+    if (available.length === 0) return '';
+    if (preferred && available.includes(preferred)) return preferred;
+    if (this.cloudDriveProvider && available.includes(this.cloudDriveProvider)) {
+      return this.cloudDriveProvider;
+    }
+    return available[0];
+  }
+
+  private getCurrentUserPreferences(): UserPreferences {
+    const { effectiveUseCloudDrive } = this.getEffectiveCloudDriveState();
+    return {
+      directMode: this.directMode,
+      directAutoRefresh: this.directAutoRefresh,
+      onlyShowErrorMessages: this.onlyShowErrorMessages,
+      theme: this.theme,
+      useCloudDrive: effectiveUseCloudDrive,
+      cloudDriveProvider: this.resolveSelectedCloudProvider(),
+      cloudPrefsPath: this.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH,
+      hideCookiePreferencesButton: this.hideCookiePreferencesButton,
+      hideSupportButton: this.hideSupportButton,
+      calendarPinnedMode: this.calendarPinnedMode,
+      calendarPinnedYearOffset: this.calendarPinnedYearOffset,
+      calendarPinnedFixedMonth: this.calendarPinnedFixedMonth,
+      calendarPinnedFixedYear: this.calendarPinnedFixedYear,
+      dayViewColors: normalizeDayViewColors(this.dayViewColors),
+      dayViewColumnWidths: normalizeDayViewColumnWidths(this.dayViewColumnWidths),
+      dayViewIcons: normalizeDayViewIcons(this.dayViewIcons),
+      dayViewNutrients: normalizeDayViewNutrients(this.dayViewNutrients),
+    };
+  }
+
+  /** Lazily loads bundled Lucide SVGs (and any CDN-only SVGs) referenced by active Day View icon settings. */
+  private preloadConfiguredLucideIcons(): void {
+    const names = new Set<string>();
+    const specs = [
+      this.dayViewIcons.defaults.food,
+      this.dayViewIcons.defaults.exercise,
+      this.dayViewIcons.defaults.note,
+      ...this.dayViewIcons.rules.map((r) => r.icon),
+    ];
+    for (const spec of specs) {
+      if (spec.kind === 'lucide' && !BUILTIN_LUCIDE_INNER_SVGS[spec.value]) {
+        names.add(spec.value);
+      }
+    }
+    if (names.size === 0) return;
+
+    void this.deps.iconCatalog.ensureLucideLoaded().then(() => {
+      for (const iconName of names) {
+        if (!this.deps.iconCatalog.getLucideInnerSvg(iconName)) {
+          void this.deps.iconCatalog.ensureLucideSvg(iconName);
+        }
+      }
+    });
+  }
+
+  private ensureWorkbenchView(): void {
+    if (this.viewMode !== 'workbench') {
+      this.viewMode = 'workbench';
+      void this.deps.storage.set({ sc_view_mode: 'workbench' });
+      this.ensureSidebarBuilt();
+      this.switchPrimaryTab(this.activePrimaryTab, false);
+    }
+  }
+
+  private openPreferencesTab(subTab: PreferencesSubTabId = 'general'): void {
+    this.ensureWorkbenchView();
+    this.activePreferencesSubTab = subTab;
+    const next = openMainTabState(this.openMainTabs, 'preferences');
+    this.openMainTabs = next.openMainTabs;
+    this.activeMainTab = next.activeMainTab;
+    this.deps.preferencesView.resetDraft(this.getCurrentUserPreferences());
+    this.updatePinnedUI();
+    void this.refreshH2BridgeStatus(false);
+  }
+
+  private openCronometerPageTab(): void {
+    this.ensureWorkbenchView();
+    const next = openMainTabState(this.openMainTabs, 'cronometer');
+    this.openMainTabs = next.openMainTabs;
+    this.activeMainTab = next.activeMainTab;
+    this.updatePinnedUI();
+  }
+
+  private openDayTab(date: CalendarDate): Promise<void> {
+    this.ensureWorkbenchView();
+    const tabId = toDayMainTabId(date);
+    const next = openMainTabState(this.openMainTabs, tabId);
+    this.openMainTabs = next.openMainTabs;
+    this.activeMainTab = next.activeMainTab;
+    this.deps.calendarPanel.setSelectedDate(date);
+    this.updatePinnedUI();
+    return this.syncAndLoadDayTab(date);
+  }
+
+  private async syncAndLoadDayTab(
+    date: CalendarDate,
+    options: { forceFetchDayInfo?: boolean } = {}
+  ): Promise<void> {
+    const iso = toIsoDateKey(date);
+    const seq = ++this.daySyncSeq;
+    this.dayLoadingIso = iso;
+    this.renderDayView();
+
+    try {
+      const snapshot = await this.deps.daySync.syncAndReadDay(date);
+      if (seq !== this.daySyncSeq) return;
+      this.daySnapshots.set(iso, snapshot);
+    } catch (err) {
+      if (seq !== this.daySyncSeq) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.showToast(`Could not sync Cronometer date: ${message}`, 'error', 4000);
+    } finally {
+      if (seq === this.daySyncSeq) {
+        this.dayLoadingIso = null;
+        this.renderDayView();
+        void this.loadDayNutrients(date, { forceFetchDayInfo: options.forceFetchDayInfo });
+      }
+    }
+  }
+
+  private async refreshNutrientCacheCount(): Promise<void> {
+    try {
+      this.nutrientCacheCount = await this.deps.foodNutrientCache.count();
+      this.renderPreferencesView();
+    } catch {
+      // Non-fatal cache count lookup
+    }
+  }
+
+  private invalidateAndRecomputeNutrients(): void {
+    this.dayNutrientsMap.clear();
+    const activeDay = parseDayMainTabId(this.activeMainTab);
+    if (activeDay) {
+      void this.loadDayNutrients(activeDay);
+    }
+  }
+
+  /**
+   * Resolves the day's servings (from captured GWT-RPC `getDayInfo` or on-demand RPC),
+   * loads food nutrient profiles cache-first from IndexedDB (fetching only uncached IDs
+   * in bounded parallel batches), and updates the Day View nutrient cards.
+   */
+  private async loadDayNutrients(
+    date: CalendarDate,
+    options: { forceFetchDayInfo?: boolean } = {}
+  ): Promise<void> {
+    const iso = toIsoDateKey(date);
+    const seq = (this.dayNutrientsSeq.get(iso) ?? 0) + 1;
+    this.dayNutrientsSeq.set(iso, seq);
+
+    const existing = this.dayNutrientsMap.get(iso);
+    let servings = options.forceFetchDayInfo
+      ? null
+      : this.deps.daySync.getCapturedServings(iso);
+
+    if (servings === null) {
+      this.dayNutrientsMap.set(iso, {
+        loading: true,
+        computation: existing?.computation ?? null,
+      });
+      this.renderDayView();
+
+      const fetched = await this.deps.directClient.fetchDayInfoServings(date);
+      if (this.dayNutrientsSeq.get(iso) !== seq) return;
+      if (fetched !== null) {
+        this.deps.daySync.setCapturedServings(iso, fetched);
+        servings = fetched;
+      } else {
+        // Re-check passive cache in case getDayInfo completed while awaiting
+        servings = this.deps.daySync.getCapturedServings(iso);
+      }
+    }
+
+    if (servings === null) {
+      const snapshot = this.daySnapshots.get(iso);
+      if (snapshot && snapshot.foodCount === 0) {
+        servings = [];
+      } else {
+        this.dayNutrientsMap.set(iso, {
+          loading: false,
+          computation: existing?.computation ?? null,
+          servingsUnavailable: true,
+        });
+        this.renderDayView();
+        return;
+      }
+    }
+
+    const uniqueFoodIds = Array.from(
+      new Set(servings.map((s) => s.foodId).filter((id) => Number.isInteger(id) && id > 0))
+    );
+
+    try {
+      const profiles = await this.deps.foodNutrientCache.getMany(uniqueFoodIds);
+      if (this.dayNutrientsSeq.get(iso) !== seq) return;
+
+      const missingIds = uniqueFoodIds.filter((id) => !profiles.has(id));
+      if (missingIds.length > 0) {
+        this.dayNutrientsMap.set(iso, {
+          loading: true,
+          fetchingCount: missingIds.length,
+          computation: existing?.computation ?? null,
+        });
+        this.renderDayView();
+
+        const newlyFetched: CachedFoodNutrientProfile[] = [];
+        const concurrency = Math.min(6, missingIds.length);
+        let cursor = 0;
+
+        const worker = async (): Promise<void> => {
+          while (cursor < missingIds.length) {
+            const idx = cursor++;
+            const foodId = missingIds[idx];
+            const profile = await this.deps.directClient.fetchFoodNutrientProfile(foodId);
+            if (profile) {
+              profiles.set(profile.foodId, profile);
+              newlyFetched.push(profile);
+            }
+          }
+        };
+
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        if (this.dayNutrientsSeq.get(iso) !== seq) return;
+
+        if (newlyFetched.length > 0) {
+          await this.deps.foodNutrientCache.putMany(newlyFetched);
+          void this.refreshNutrientCacheCount();
+        }
+      }
+
+      if (this.dayNutrientsSeq.get(iso) !== seq) return;
+      const computation = computeDayNutrientSummary(servings, profiles, this.dayViewNutrients);
+      this.dayNutrientsMap.set(iso, {
+        loading: false,
+        computation,
+      });
+      this.renderDayView();
+    } catch (err) {
+      if (this.dayNutrientsSeq.get(iso) !== seq) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.dayNutrientsMap.set(iso, {
+        loading: false,
+        computation: existing?.computation ?? null,
+        error: `Could not calculate nutrients: ${message}`,
+      });
+      this.renderDayView();
+    }
+  }
+
+  private selectMainTab(tabId: MainTabId): void {
+    if (!this.openMainTabs.includes(tabId)) return;
+    this.activeMainTab = tabId;
+    const dayDate = parseDayMainTabId(tabId);
+    if (dayDate) {
+      this.deps.calendarPanel.setSelectedDate(dayDate);
+    }
+    this.updatePinnedUI();
+    if (dayDate) {
+      void this.syncAndLoadDayTab(dayDate);
+    }
+  }
+
+  private closeMainTab(tabId: MainTabId): void {
+    const next = closeMainTabState(this.openMainTabs, this.activeMainTab, tabId);
+    this.openMainTabs = next.openMainTabs;
+    this.activeMainTab = next.activeMainTab;
+    const nextDayDate = parseDayMainTabId(this.activeMainTab);
+    if (nextDayDate) {
+      this.deps.calendarPanel.setSelectedDate(nextDayDate);
+    }
+    this.updatePinnedUI();
+    if (nextDayDate) {
+      void this.syncAndLoadDayTab(nextDayDate);
+    }
+  }
+
+  private closeActiveMainTab(): void {
+    if (!this.activeMainTab) return;
+    this.closeMainTab(this.activeMainTab);
+  }
+
+  private closeAllMainTabs(): void {
+    this.openMainTabs = [];
+    this.activeMainTab = null;
+    this.daySyncSeq += 1;
+    this.dayLoadingIso = null;
+    this.updatePinnedUI();
+  }
+
+  private renderDayView(): void {
+    const activeDayDate =
+      this.viewMode === 'workbench' ? parseDayMainTabId(this.activeMainTab) : null;
+    const visible = Boolean(activeDayDate);
+    const iso = activeDayDate ? toIsoDateKey(activeDayDate) : null;
+    const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, this.workbenchSideWidth);
+
+    this.deps.dayView.render({
+      visible,
+      leftOffset,
+      theme: this.theme,
+      date: activeDayDate,
+      snapshot: iso ? (this.daySnapshots.get(iso) ?? null) : null,
+      nutrientsState: iso ? (this.dayNutrientsMap.get(iso) ?? null) : null,
+      loading: Boolean(iso && this.dayLoadingIso === iso),
+      colors: this.dayViewColors,
+      columnWidths: this.dayViewColumnWidths,
+      icons: this.dayViewIcons,
+      drinks: this.drinks,
+      mappings: this.mappings,
+      endings: this.endings,
+      resolveLucideSvg: (name) => this.deps.iconCatalog.getLucideInnerSvg(name),
+    });
+  }
+
+  private renderPreferencesView(): void {
+    const visible =
+      this.viewMode === 'workbench' &&
+      this.openMainTabs.includes('preferences') &&
+      this.activeMainTab === 'preferences';
+    const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, this.workbenchSideWidth);
+
+    this.deps.preferencesView.render({
+      visible,
+      leftOffset,
+      theme: this.theme,
+      activeSubTab: this.activePreferencesSubTab,
+      savedPreferences: this.getCurrentUserPreferences(),
+      h2Status: this.h2Status,
+      cloudSyncBusy: this.cloudSyncBusy,
+      lastCloudSyncNote: this.lastCloudSyncNote,
+      lastCloudTargetLabel: this.getLastCloudTargetLabel(),
+      apiProfiles: this.apiProfiles,
+      watchTarget: this.watchTarget,
+      shortcodes: this.shortcodes,
+      mappings: this.mappings,
+      drinks: this.drinks,
+      endings: this.endings,
+      exclusions: this.exclusions,
+      nutrientCacheCount: this.nutrientCacheCount,
+    });
+  }
+
+  private getLastCloudTargetLabel(): string | null {
+    const parts: string[] = [];
+    if (this.cloudExportProvider && this.cloudExportPath) {
+      parts.push(`Last export: ${formatCloudDriveLabel(this.cloudExportProvider)} / ${this.cloudExportPath}`);
+    }
+    if (this.cloudImportProvider && this.cloudImportPath) {
+      parts.push(`Last import: ${formatCloudDriveLabel(this.cloudImportProvider)} / ${this.cloudImportPath}`);
+    }
+    if (parts.length > 0) return parts.join('  •  ');
+    if (this.h2Status.connected && this.h2Status.connectedCloudDrives.length > 0) {
+      const defaultDrive = this.resolveSelectedCloudProvider();
+      if (defaultDrive) {
+        return `Default cloud location: ${formatCloudDriveLabel(defaultDrive)} / ${this.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH}`;
+      }
+    }
+    return null;
+  }
+
+  private async refreshH2BridgeStatus(forceReconnect = false): Promise<void> {
+    const localOrigin = this.getLocalExtensionOrigin();
+    this.h2Status = { ...this.h2Status, checking: true, extensionOrigin: localOrigin };
+    this.renderPreferencesView();
+
+    try {
+      const response = await this.deps.messageBus.sendRuntimeMessage<H2BridgeStatusResponse>({
+        action: 'h2_bridge_status',
+        forceReconnect,
+      });
+      if (response?.success && response.status) {
+        this.h2Status = {
+          ...response.status,
+          checking: false,
+          extensionOrigin: response.status.extensionOrigin ?? localOrigin,
+        };
+      } else {
+        this.h2Status = createDisconnectedH2Status(
+          localOrigin,
+          'UNREACHABLE',
+          response?.error ?? 'Clockie H2 Bridge did not respond.'
+        );
+      }
+    } catch (err) {
+      this.h2Status = createDisconnectedH2Status(
+        localOrigin,
+        'UNREACHABLE',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+
+    if (this.h2Status.connected && this.h2Status.connectedCloudDrives.length > 0) {
+      const selected = this.resolveSelectedCloudProvider();
+      if (selected && selected !== this.cloudDriveProvider) {
+        this.cloudDriveProvider = selected;
+        void this.deps.storage.set({ sc_cloud_drive_provider: selected });
+      }
+    }
+
+    this.renderPreferencesView();
+  }
+
+  private async saveUserPreferences(nextPrefs: UserPreferences): Promise<string> {
+    const { canUseCloudDrive } = this.getEffectiveCloudDriveState();
+    const cleanPath = (nextPrefs.cloudPrefsPath || this.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH).trim();
+    const safePath =
+      canUseCloudDrive && nextPrefs.useCloudDrive
+        ? normalizeCloudRelativePath(cleanPath || DEFAULT_CLOUD_PREFS_PATH)
+        : cleanPath || DEFAULT_CLOUD_PREFS_PATH;
+
+    this.directMode = nextPrefs.directMode;
+    this.directAutoRefresh = nextPrefs.directAutoRefresh;
+    this.onlyShowErrorMessages = nextPrefs.onlyShowErrorMessages;
+    this.hideCookiePreferencesButton = nextPrefs.hideCookiePreferencesButton;
+    this.hideSupportButton = nextPrefs.hideSupportButton;
+    this.calendarPinnedMode = nextPrefs.calendarPinnedMode;
+    this.calendarPinnedYearOffset = nextPrefs.calendarPinnedYearOffset;
+    this.calendarPinnedFixedMonth = nextPrefs.calendarPinnedFixedMonth;
+    this.calendarPinnedFixedYear = nextPrefs.calendarPinnedFixedYear;
+    this.dayViewColors = normalizeDayViewColors(nextPrefs.dayViewColors);
+    this.dayViewColumnWidths = normalizeDayViewColumnWidths(nextPrefs.dayViewColumnWidths);
+    this.dayViewIcons = normalizeDayViewIcons(nextPrefs.dayViewIcons);
+    this.dayViewNutrients = normalizeDayViewNutrients(nextPrefs.dayViewNutrients);
+    this.preloadConfiguredLucideIcons();
+    this.theme = nextPrefs.theme;
+    this.cloudPrefsPath = safePath;
+
+    const toStore: Record<string, unknown> = {
+      sc_direct_mode: this.directMode,
+      sc_direct_autorefresh: this.directAutoRefresh,
+      sc_only_show_errors: this.onlyShowErrorMessages,
+      sc_hide_cookie_button: this.hideCookiePreferencesButton,
+      sc_hide_support_button: this.hideSupportButton,
+      sc_cal_pinned_mode: this.calendarPinnedMode,
+      sc_cal_pinned_year_offset: this.calendarPinnedYearOffset,
+      sc_cal_pinned_fixed_month: this.calendarPinnedFixedMonth,
+      sc_cal_pinned_fixed_year: this.calendarPinnedFixedYear,
+      sc_day_view_colors: this.dayViewColors,
+      sc_day_view_column_widths: this.dayViewColumnWidths,
+      sc_day_view_icons: this.dayViewIcons,
+      sc_day_view_nutrients: this.dayViewNutrients,
+      sc_theme: this.theme,
+      sc_cloud_prefs_path: this.cloudPrefsPath,
+    };
+
+    if (canUseCloudDrive) {
+      this.useCloudDriveExplicit = nextPrefs.useCloudDrive;
+      toStore.sc_use_cloud_drive = nextPrefs.useCloudDrive;
+      const resolvedProvider = this.resolveSelectedCloudProvider(nextPrefs.cloudDriveProvider);
+      this.cloudDriveProvider = resolvedProvider;
+      toStore.sc_cloud_drive_provider = resolvedProvider;
+    }
+
+    await this.deps.storage.set(toStore);
+    this.invalidateAndRecomputeNutrients();
+    this.updatePinnedUI();
+    return 'Preferences saved.';
+  }
+
+  private async listCloudFolder(
+    provider: CloudDriveProvider,
+    basePath: string,
+    baseFolderId?: string
+  ): Promise<H2ListFolderResult> {
+    const res = await this.deps.messageBus.sendRuntimeMessage<H2BridgeListFolderResponse>({
+      action: 'h2_bridge_list_folder',
+      provider,
+      basePath,
+      baseFolderId,
+    });
+    if (!res?.success || !res.result) {
+      throw new H2BridgeError(res?.error ?? 'Could not list cloud folder contents.', {
+        reasonCode: res?.reasonCode,
+      });
+    }
+    return res.result;
+  }
+
+  private async createCloudFolder(
+    provider: CloudDriveProvider,
+    relativePath: string
+  ): Promise<H2CreateFolderResult> {
+    const res = await this.deps.messageBus.sendRuntimeMessage<H2BridgeCreateFolderResponse>({
+      action: 'h2_bridge_create_folder',
+      provider,
+      relativePath,
+    });
+    if (!res?.success || !res.result) {
+      throw new H2BridgeError(res?.error ?? 'Could not create cloud folder.', {
+        reasonCode: res?.reasonCode,
+      });
+    }
+    return res.result;
+  }
+
+  private async exportPreferencesJson(draftPrefs: UserPreferences): Promise<string | null> {
+    const useCloud =
+      this.h2Status.connected &&
+      this.h2Status.connectedCloudDrives.length > 0 &&
+      draftPrefs.useCloudDrive;
+
+    if (!useCloud) {
+      return this.exportUnifiedPreferencesLocal(draftPrefs);
+    }
+
+    if (this.h2Status.accessMode === 'readonly') {
+      throw new H2BridgeError('Clockie H2 Bridge is currently in read-only mode.', {
+        reasonCode: 'READONLY_ACCESS',
+      });
+    }
+
+    const initialProvider = this.resolveSelectedCloudProvider(
+      this.cloudExportProvider || draftPrefs.cloudDriveProvider
+    );
+    if (!initialProvider) {
+      throw new H2BridgeError('No connected Clockie H2 cloud drive is available.');
+    }
+
+    const rememberedPath = this.cloudExportPath || this.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH;
+    const { folderPath, fileName } = splitCloudFilePath(rememberedPath);
+
+    const selection = await this.deps.cloudFileModal.open({
+      mode: 'save',
+      theme: draftPrefs.theme,
+      connectedDrives: this.h2Status.connectedCloudDrives,
+      initialProvider,
+      initialFolderPath: folderPath,
+      initialFileName: fileName,
+      listFolder: (p, base, folderId) => this.listCloudFolder(p, base, folderId),
+      createFolder: (p, relPath) => this.createCloudFolder(p, relPath),
+    });
+
+    if (!selection) return null;
+
+    const safePath = normalizeCloudRelativePath(selection.relativePath);
+    const bundle = buildUnifiedPreferencesExport({
+      preferences: {
+        ...draftPrefs,
+        cloudDriveProvider: selection.provider,
+        cloudPrefsPath: safePath,
+      },
+      apiProfiles: this.apiProfiles,
+      shortcodes: this.shortcodes,
+      mappings: this.mappings,
+      drinks: this.drinks,
+      endings: this.endings,
+      exclusions: this.exclusions,
+    });
+
+    this.cloudSyncBusy = true;
+    this.renderPreferencesView();
+    try {
+      const res = await this.deps.messageBus.sendRuntimeMessage<H2BridgeSaveResponse>({
+        action: 'h2_bridge_save_file',
+        provider: selection.provider,
+        relativePath: safePath,
+        fileId: selection.fileId,
+        content: JSON.stringify(bundle, null, 2),
+        expectedRevision: selection.existingRevision ?? undefined,
+        mimeType: 'application/json',
+      });
+
+      if (!res?.success) {
+        if (res?.reasonCode === 'CONFLICT') {
+          throw new H2BridgeError(
+            'That cloud file changed while the dialog was open (revision conflict). Please click Export JSON again to confirm overwriting the latest version.',
+            { reasonCode: 'CONFLICT', currentRevision: res.currentRevision }
+          );
+        }
+        throw new H2BridgeError(res?.error ?? 'Failed to export preferences to cloud drive.', {
+          reasonCode: res?.reasonCode,
+        });
+      }
+
+      this.cloudExportProvider = selection.provider;
+      this.cloudExportPath = safePath;
+      this.cloudDriveProvider = selection.provider;
+      this.cloudPrefsPath = safePath;
+      await this.deps.storage.set({
+        sc_cloud_export_provider: selection.provider,
+        sc_cloud_export_path: safePath,
+        sc_cloud_drive_provider: selection.provider,
+        sc_cloud_prefs_path: safePath,
+      });
+
+      const timeLabel = new Date().toLocaleTimeString();
+      const driveLabel = formatCloudDriveLabel(selection.provider);
+      this.lastCloudSyncNote = `Exported to ${driveLabel} (${safePath}) at ${timeLabel}.`;
+      this.showToast(`Preferences exported to ${driveLabel}.`, 'success', 2600);
+      return `Exported to ${driveLabel} (${safePath}).`;
+    } finally {
+      this.cloudSyncBusy = false;
+      this.renderPreferencesView();
+    }
+  }
+
+  private async exportUnifiedPreferencesLocal(draftPrefs: UserPreferences): Promise<string | null> {
+    const bundle = buildUnifiedPreferencesExport({
+      preferences: draftPrefs,
+      apiProfiles: this.apiProfiles,
+      shortcodes: this.shortcodes,
+      mappings: this.mappings,
+      drinks: this.drinks,
+      endings: this.endings,
+      exclusions: this.exclusions,
+    });
+    const jsonText = JSON.stringify(bundle, null, 2);
+    const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const suggestedName = `cronometer-helper-preferences-${dateStamp}.json`;
+
+    const showSaveFilePicker = getShowSaveFilePicker();
+    if (showSaveFilePicker) {
+      try {
+        const handle = await showSaveFilePicker({
+          suggestedName,
+          types: [
+            {
+              description: 'JSON Files',
+              accept: { 'application/json': ['.json'] },
+            },
+          ],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(jsonText);
+        await writable.close();
+        const savedName = handle.name || suggestedName;
+        this.showToast(`Exported ${savedName}.`, 'success', 2400);
+        return `Exported ${savedName}.`;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return null;
+        }
+        // Fall through to browser download if the native picker is blocked by permissions
+      }
+    }
+
+    const blob = new Blob([jsonText], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = suggestedName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    this.showToast(`Exported ${suggestedName}.`, 'success', 2400);
+    return `Exported ${suggestedName}.`;
+  }
+
+  private async importPreferencesFromCloud(draftPrefs: UserPreferences): Promise<string | null> {
+    if (!this.h2Status.connected || this.h2Status.connectedCloudDrives.length === 0) {
+      throw new H2BridgeError('No connected Clockie H2 cloud drive is available.');
+    }
+
+    const initialProvider = this.resolveSelectedCloudProvider(
+      this.cloudImportProvider || this.cloudExportProvider || draftPrefs.cloudDriveProvider
+    );
+    if (!initialProvider) {
+      throw new H2BridgeError('No connected Clockie H2 cloud drive is available.');
+    }
+
+    const rememberedPath =
+      this.cloudImportPath || this.cloudExportPath || this.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH;
+    const { folderPath, fileName } = splitCloudFilePath(rememberedPath);
+
+    const selection = await this.deps.cloudFileModal.open({
+      mode: 'open',
+      theme: draftPrefs.theme,
+      connectedDrives: this.h2Status.connectedCloudDrives,
+      initialProvider,
+      initialFolderPath: folderPath,
+      initialFileName: fileName,
+      listFolder: (p, base, folderId) => this.listCloudFolder(p, base, folderId),
+      createFolder: (p, relPath) => this.createCloudFolder(p, relPath),
+    });
+
+    if (!selection) return null;
+
+    const safePath = normalizeCloudRelativePath(selection.relativePath);
+    this.cloudSyncBusy = true;
+    this.renderPreferencesView();
+    try {
+      const res = await this.deps.messageBus.sendRuntimeMessage<H2BridgeReadResponse>({
+        action: 'h2_bridge_read_file',
+        provider: selection.provider,
+        relativePath: safePath,
+        fileId: selection.fileId,
+      });
+      if (!res?.success || !res.result) {
+        throw new H2BridgeError(res?.error ?? `Could not read ${safePath} from cloud drive.`, {
+          reasonCode: res?.reasonCode,
+        });
+      }
+
+      const summary = await this.importUnifiedPreferencesJson(res.result.content, {
+        preserveCloudTarget: { provider: selection.provider, path: safePath },
+      });
+
+      this.cloudImportProvider = selection.provider;
+      this.cloudImportPath = safePath;
+      await this.deps.storage.set({
+        sc_cloud_import_provider: selection.provider,
+        sc_cloud_import_path: safePath,
+      });
+
+      const timeLabel = new Date().toLocaleTimeString();
+      const driveLabel = formatCloudDriveLabel(selection.provider);
+      this.lastCloudSyncNote = `Imported from ${driveLabel} (${safePath}) at ${timeLabel}.`;
+      this.showToast(`Imported preferences from ${driveLabel}.`, 'success', 2600);
+      return `Imported from ${driveLabel} (${safePath}). ${summary}`;
+    } finally {
+      this.cloudSyncBusy = false;
+      this.renderPreferencesView();
+    }
+  }
+
+  private async importUnifiedPreferencesJson(
+    rawText: string,
+    options: { preserveCloudTarget?: { provider: CloudDriveProvider; path: string } } = {}
+  ): Promise<string> {
+    if (typeof rawText !== 'string' || !rawText.trim()) {
+      throw new ValidationError('Imported JSON content is empty.');
+    }
+    const { snapshot, importedSections } = parseUnifiedPreferencesImport(rawText, {
+      preferences: this.getCurrentUserPreferences(),
+      apiProfiles: this.apiProfiles,
+      shortcodes: this.shortcodes,
+      mappings: this.mappings,
+      drinks: this.drinks,
+      endings: this.endings,
+      exclusions: this.exclusions,
+    });
+
+    this.directMode = snapshot.preferences.directMode;
+    this.directAutoRefresh = snapshot.preferences.directAutoRefresh;
+    this.onlyShowErrorMessages = snapshot.preferences.onlyShowErrorMessages;
+    this.hideCookiePreferencesButton = snapshot.preferences.hideCookiePreferencesButton;
+    this.hideSupportButton = snapshot.preferences.hideSupportButton;
+    this.calendarPinnedMode = snapshot.preferences.calendarPinnedMode;
+    this.calendarPinnedYearOffset = snapshot.preferences.calendarPinnedYearOffset;
+    this.calendarPinnedFixedMonth = snapshot.preferences.calendarPinnedFixedMonth;
+    this.calendarPinnedFixedYear = snapshot.preferences.calendarPinnedFixedYear;
+    this.dayViewColors = normalizeDayViewColors(snapshot.preferences.dayViewColors);
+    this.dayViewColumnWidths = normalizeDayViewColumnWidths(snapshot.preferences.dayViewColumnWidths);
+    this.dayViewIcons = normalizeDayViewIcons(snapshot.preferences.dayViewIcons);
+    this.dayViewNutrients = normalizeDayViewNutrients(snapshot.preferences.dayViewNutrients);
+    this.preloadConfiguredLucideIcons();
+    this.theme = snapshot.preferences.theme;
+    this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
+    this.cloudDriveProvider =
+      options.preserveCloudTarget?.provider ?? snapshot.preferences.cloudDriveProvider;
+    this.cloudPrefsPath =
+      options.preserveCloudTarget?.path ??
+      (snapshot.preferences.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH);
+    this.apiProfiles = snapshot.apiProfiles;
+    this.deps.directClient.setApiProfiles(this.apiProfiles);
+    this.shortcodes = snapshot.shortcodes;
+    this.mappings = snapshot.mappings;
+    this.drinks = snapshot.drinks;
+    this.endings = snapshot.endings;
+    this.exclusions = snapshot.exclusions;
+
+    await this.deps.storage.set({
+      sc_direct_mode: this.directMode,
+      sc_direct_autorefresh: this.directAutoRefresh,
+      sc_only_show_errors: this.onlyShowErrorMessages,
+      sc_hide_cookie_button: this.hideCookiePreferencesButton,
+      sc_hide_support_button: this.hideSupportButton,
+      sc_cal_pinned_mode: this.calendarPinnedMode,
+      sc_cal_pinned_year_offset: this.calendarPinnedYearOffset,
+      sc_cal_pinned_fixed_month: this.calendarPinnedFixedMonth,
+      sc_cal_pinned_fixed_year: this.calendarPinnedFixedYear,
+      sc_day_view_colors: this.dayViewColors,
+      sc_day_view_column_widths: this.dayViewColumnWidths,
+      sc_day_view_icons: this.dayViewIcons,
+      sc_day_view_nutrients: this.dayViewNutrients,
+      sc_theme: this.theme,
+      sc_use_cloud_drive: this.useCloudDriveExplicit,
+      sc_cloud_drive_provider: this.cloudDriveProvider,
+      sc_cloud_prefs_path: this.cloudPrefsPath,
+      sc_api_profiles: this.apiProfiles,
+      shortcodes: this.shortcodes,
+      mappings: this.mappings,
+      drinks: this.drinks,
+      endings: this.endings,
+      exclusions: this.exclusions,
+      exclusions_migrated_v1: true,
+    });
+
+    this.deps.preferencesView.resetDraft(this.getCurrentUserPreferences());
+    this.invalidateAndRecomputeNutrients();
+    this.updatePinnedUI();
+    this.renderAllViews();
+    return `Imported: ${importedSections.join(', ')}.`;
+  }
+
+  private async applyConfigSectionJson(section: ConfigSectionKey, rawJson: string): Promise<void> {
+    const parsed: unknown = JSON.parse(rawJson);
+    if (section === 'shortcodes') {
+      this.shortcodes = validateShortcodesMap(parsed);
+      await this.deps.storage.set({ shortcodes: this.shortcodes });
+    } else if (section === 'mappings') {
+      this.mappings = validateStringMap(parsed, 'mappings.json');
+      await this.deps.storage.set({ mappings: this.mappings });
+    } else if (section === 'drinks') {
+      this.drinks = validateStringArray(parsed, 'drinks.json');
+      await this.deps.storage.set({ drinks: this.drinks });
+    } else if (section === 'endings') {
+      this.endings = validateStringArray(parsed, 'endings.json', { preserveWhitespace: true });
+      await this.deps.storage.set({ endings: this.endings });
+    } else if (section === 'exclusions') {
+      this.exclusions = mergeUniqueExclusions(validateStringArray(parsed, 'exclusions.json'));
+      await this.deps.storage.saveExclusions(this.exclusions);
+    }
+
+    this.showToast(`Sync success! Synced ${section}.json.`, 'success');
+    this.renderAllViews();
+    this.renderPreferencesView();
+  }
+
+  private postWatchModeToSniffer(active: boolean): void {
+    try {
+      window.postMessage(
+        { source: EXT_SOURCE, type: 'set-watch-mode', active },
+        window.location.origin
+      );
+    } catch {
+      // Safe to ignore if window origin is unavailable
+    }
+  }
+
+  private startApiWatch(target: ApiWatchTarget, focusCronometer = false): void {
+    this.watchTarget = target;
+    this.watchCaptureCount = 0;
+    this.postWatchModeToSniffer(true);
+    if (focusCronometer && this.viewMode === 'workbench') {
+      const next = openMainTabState(this.openMainTabs, 'cronometer');
+      this.openMainTabs = next.openMainTabs;
+      this.activeMainTab = next.activeMainTab;
+    }
+    this.updatePinnedUI();
+    this.showToast(
+      `Watching for ${WATCH_TARGET_LABELS[target]}: ${WATCH_TARGET_HINTS[target]}`,
+      'info',
+      5000
+    );
+  }
+
+  private stopApiWatch(notify = false): void {
+    const previous = this.watchTarget;
+    this.watchTarget = null;
+    this.postWatchModeToSniffer(false);
+    this.updatePinnedUI();
+    if (notify && previous) {
+      this.showToast(`Stopped watching ${WATCH_TARGET_LABELS[previous]}.`, 'info', 2500);
+    }
+  }
+
+  private handleObservedNetworkTrace(trace: CapturedNetworkTrace): void {
+    if (!this.watchTarget) return;
+
+    const result = applyTraceToApiProfiles(this.apiProfiles, trace, this.watchTarget);
+    if (!result.updated) return;
+
+    this.apiProfiles = result.nextProfiles;
+    this.watchCaptureCount += 1;
+    this.deps.directClient.setApiProfiles(this.apiProfiles);
+    void this.deps.storage.set({ sc_api_profiles: this.apiProfiles });
+
+    if (this.watchTarget !== 'all') {
+      this.watchTarget = null;
+      this.postWatchModeToSniffer(false);
+      this.showToast(result.summary, 'success', 4500);
+    }
+
+    this.updatePinnedUI();
+  }
+
+  private async resetApiProfiles(): Promise<void> {
+    this.apiProfiles = createDefaultApiProfiles();
+    this.deps.directClient.setApiProfiles(this.apiProfiles);
+    await this.deps.storage.set({ sc_api_profiles: this.apiProfiles });
+    this.updatePinnedUI();
+    this.showToast('API profiles reset to built-in defaults.', 'info', 3000);
+  }
+
+  private async clearApiCaptures(): Promise<void> {
+    this.apiProfiles = { ...this.apiProfiles, recentCaptures: [] };
+    this.deps.directClient.setApiProfiles(this.apiProfiles);
+    await this.deps.storage.set({ sc_api_profiles: this.apiProfiles });
+    this.updatePinnedUI();
+    this.showToast('Cleared captured network traces.', 'info', 2500);
+  }
+
+  private setWorkbenchSideOpen(open: boolean): void {
+    this.workbenchSideOpen = open;
+    void this.deps.storage.set({ sc_workbench_side_open: open });
+    this.updatePinnedUI();
+  }
+
+  private handleMenuSelectTab(tabId: PrimaryTabId): void {
+    this.ensureSidebarBuilt();
+
+    if (this.viewMode === 'workbench') {
+      this.workbenchSideOpen = true;
+      void this.deps.storage.set({ sc_workbench_side_open: true });
+      this.switchPrimaryTab(tabId);
+      this.updatePinnedUI();
+      return;
+    }
+
+    if (!this.isOpen) {
+      this.isOpen = true;
+      if (this.sidebarEl) this.sidebarEl.dataset.isOpen = 'true';
+      if (this.toggleBtn) this.toggleBtn.textContent = '❌';
+    }
+    this.switchPrimaryTab(tabId);
+    this.updatePinnedUI();
+  }
+
+  private handleActivityBarClick(tabId: PrimaryTabId): void {
+    this.ensureSidebarBuilt();
+
+    if (this.workbenchSideOpen && this.activePrimaryTab === tabId) {
+      this.setWorkbenchSideOpen(false);
+      return;
+    }
+
+    this.workbenchSideOpen = true;
+    void this.deps.storage.set({ sc_workbench_side_open: true });
+    this.switchPrimaryTab(tabId);
+    this.updatePinnedUI();
+  }
+
+  private getLayoutState(): WorkbenchLayoutState {
+    return {
+      viewMode: this.viewMode,
+      theme: this.theme,
+      classicOpen: this.isOpen,
+      classicPinned: this.isPinned,
+      classicPosition: this.position,
+      classicWidth: this.width,
+      workbenchSideOpen: this.workbenchSideOpen,
+      workbenchSideWidth: this.workbenchSideWidth,
+      activeTab: this.activePrimaryTab,
+      openMainTabs: [...this.openMainTabs],
+      activeMainTab: this.activeMainTab,
+      watchTarget: this.watchTarget,
+      watchCaptureCount: this.watchCaptureCount,
+      hideCookiePreferencesButton: this.hideCookiePreferencesButton,
+      hideSupportButton: this.hideSupportButton,
+    };
+  }
+
+  private toggleSidebar(): void {
+    this.ensureSidebarBuilt();
+    this.isOpen = !this.isOpen;
+
+    if (this.sidebarEl) {
+      this.sidebarEl.dataset.isOpen = this.isOpen ? 'true' : 'false';
+    }
+
+    if (this.toggleBtn) {
+      this.toggleBtn.textContent = this.isOpen ? '❌' : '⌨️';
+    }
+
+    this.updatePinnedUI();
+
+    if (this.isOpen) {
+      this.schedule(() => {
+        this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-input')?.focus();
+      }, 150);
+      void this.hydrateFromStorage();
+    }
+  }
+
+  private updatePinnedUI(): void {
+    const layoutState = this.getLayoutState();
+    const isWorkbench = layoutState.viewMode === 'workbench';
+
+    if (this.toggleBtn) {
+      this.toggleBtn.style.display = isWorkbench ? 'none' : 'flex';
+    }
+
+    if (!this.layoutStyleEl) {
+      this.layoutStyleEl = document.createElement('style');
+      this.layoutStyleEl.id = 'cronometer-sc-layout-style';
+      document.head.appendChild(this.layoutStyleEl);
+    }
+    this.layoutStyleEl.textContent = buildWorkbenchLayoutCss(layoutState);
+    this.deps.workbenchShell.render(layoutState);
+    this.renderPreferencesView();
+    this.renderDayView();
+    this.renderCalendarPanel();
+
+    if (!this.sidebarEl) return;
+
+    this.sidebarEl.dataset.theme = this.theme;
+    const borderColor = this.theme === 'light' ? '#cbd5e1' : '#334155';
+
+    const resizer = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-resizer');
+    const classicHeader = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-classic-header');
+    const primaryNavRow = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-primary-nav-row');
+    const classicFooter = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-classic-footer');
+    const wbPanelHeader = this.sidebarEl.querySelector<HTMLElement>(
+      '#cronometer-sc-workbench-panel-header'
+    );
+    const wbPanelTitle = this.sidebarEl.querySelector<HTMLElement>(
+      '#cronometer-sc-workbench-panel-title'
+    );
+
+    if (isWorkbench) {
+      if (classicHeader) classicHeader.style.display = 'none';
+      if (primaryNavRow) primaryNavRow.style.display = 'none';
+      if (classicFooter) classicFooter.style.display = 'none';
+      if (wbPanelHeader) wbPanelHeader.style.display = 'flex';
+      if (wbPanelTitle) wbPanelTitle.textContent = PRIMARY_TAB_LABELS[this.activePrimaryTab];
+
+      this.sidebarEl.style.display = this.workbenchSideOpen ? 'flex' : 'none';
+      this.sidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
+      this.sidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`;
+      this.sidebarEl.style.left = `${ACTIVITY_BAR_WIDTH}px`;
+      this.sidebarEl.style.right = 'auto';
+      this.sidebarEl.style.width = `${this.workbenchSideWidth}px`;
+      this.sidebarEl.style.transform = 'translateX(0)';
+      this.sidebarEl.style.boxShadow = 'none';
+      this.sidebarEl.style.borderLeft = 'none';
+      this.sidebarEl.style.borderRight = `1px solid ${borderColor}`;
+      if (resizer) {
+        resizer.style.left = 'auto';
+        resizer.style.right = '-4px';
+      }
+      return;
+    }
+
+    if (classicHeader) classicHeader.style.display = 'flex';
+    if (primaryNavRow) primaryNavRow.style.display = 'flex';
+    if (classicFooter) classicFooter.style.display = 'flex';
+    if (wbPanelHeader) wbPanelHeader.style.display = 'none';
+
+    this.sidebarEl.style.display = 'flex';
+    this.sidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
+    this.sidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT}px)`;
+    this.sidebarEl.style.width = `${this.width}px`;
+    this.sidebarEl.style.boxShadow =
+      this.theme === 'light' ? '-4px 0 18px rgba(15,23,42,0.12)' : '-4px 0 20px rgba(0,0,0,0.3)';
+    if (this.position === 'left') {
+      this.sidebarEl.style.left = '0';
+      this.sidebarEl.style.right = 'auto';
+      this.sidebarEl.style.borderRight = `1px solid ${borderColor}`;
+      this.sidebarEl.style.borderLeft = 'none';
+      if (resizer) {
+        resizer.style.left = 'auto';
+        resizer.style.right = '-4px';
+      }
+    } else {
+      this.sidebarEl.style.right = '0';
+      this.sidebarEl.style.left = 'auto';
+      this.sidebarEl.style.borderLeft = `1px solid ${borderColor}`;
+      this.sidebarEl.style.borderRight = 'none';
+      if (resizer) {
+        resizer.style.right = 'auto';
+        resizer.style.left = '-4px';
+      }
+    }
+
+    this.sidebarEl.style.transform = this.isOpen
+      ? 'translateX(0)'
+      : this.position === 'left'
+        ? 'translateX(-150%)'
+        : 'translateX(150%)';
+
+    const pinSvg = this.sidebarEl.querySelector<SVGElement>('#cronometer-sc-pin-svg');
+    if (pinSvg) {
+      if (this.isPinned) {
+        pinSvg.style.color = '#4caf50';
+        pinSvg.style.transform = 'rotate(45deg)';
+        pinSvg.setAttribute('fill', 'rgba(76, 175, 80, 0.2)');
+      } else {
+        pinSvg.style.color = '#94a3b8';
+        pinSvg.style.transform = 'none';
+        pinSvg.setAttribute('fill', 'none');
+      }
+    }
+
+    const posSvg = this.sidebarEl.querySelector<SVGElement>('#cronometer-sc-position-svg');
+    if (posSvg) {
+      posSvg.innerHTML =
+        this.position === 'left'
+          ? '<path d="M5 12h14"/><path d="m13 18 6-6-6-6"/>'
+          : '<path d="m11 18-6-6 6-6"/><path d="M5 12h14"/>';
+    }
+  }
+
+  private renderCalendarPanel(): void {
+    this.deps.calendarPanel.render({
+      theme: this.theme,
+      pinnedConfig: {
+        mode: this.calendarPinnedMode,
+        yearOffset: this.calendarPinnedYearOffset,
+        fixedMonth: this.calendarPinnedFixedMonth,
+        fixedYear: this.calendarPinnedFixedYear,
+      },
+    });
+  }
+
+  private switchPrimaryTab(tabId: PrimaryTabId, persist = true): void {
+    this.activePrimaryTab = tabId;
+    if (persist) {
+      void this.deps.storage.set({ sc_active_tab: tabId });
+    }
+
+    if (tabId === 'spreadsheet') {
+      const secNav = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-secondary-nav');
+      if (secNav) secNav.style.display = 'flex';
+      this.switchSecondaryTab(this.activeSecondaryTab);
+      this.updatePinnedUI();
+      return;
+    }
+
+    if (!this.sidebarEl) return;
+
+    const secNav = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-secondary-nav');
+    if (secNav) secNav.style.display = 'none';
+
+    const paneIds = ['log', 'manage', 'calendar', 'mappings', 'drinks', 'endings', 'summary', 'water'];
+    for (const id of paneIds) {
+      const pane = this.sidebarEl.querySelector<HTMLElement>(`#cronometer-sc-tab-${id}`);
+      if (pane) pane.style.display = id === tabId ? 'flex' : 'none';
+    }
+
+    if (tabId === 'log') {
+      this.schedule(
+        () => this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-input')?.focus(),
+        10
+      );
+    } else if (tabId === 'manage') {
+      this.schedule(
+        () => this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-form-code')?.focus(),
+        10
+      );
+    }
+
+    const mainTabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
+    for (const t of mainTabs) {
+      const btn = this.sidebarEl.querySelector<HTMLElement>(`#cronometer-sc-tabbtn-${t}`);
+      if (!btn) continue;
+      if (t === tabId) {
+        btn.style.color = '#4caf50';
+        btn.style.borderBottom = '2px solid #4caf50';
+        btn.style.fontWeight = '600';
+      } else {
+        btn.style.color = '#94a3b8';
+        btn.style.borderBottom = '2px solid transparent';
+        btn.style.fontWeight = '500';
+      }
+    }
+
+    this.updatePinnedUI();
+  }
+
+  private switchSecondaryTab(tabId: SecondaryTabId): void {
+    this.activeSecondaryTab = tabId;
+    this.activePrimaryTab = 'spreadsheet';
+    if (!this.sidebarEl) return;
+
+    const secNav = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-secondary-nav');
+    if (secNav) secNav.style.display = 'flex';
+
+    const paneIds = ['log', 'manage', 'calendar', 'mappings', 'drinks', 'endings', 'summary', 'water'];
+    for (const id of paneIds) {
+      const pane = this.sidebarEl.querySelector<HTMLElement>(`#cronometer-sc-tab-${id}`);
+      if (pane) pane.style.display = id === tabId ? 'flex' : 'none';
+    }
+
+    if (tabId === 'mappings') {
+      this.schedule(
+        () =>
+          this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source')?.focus(),
+        10
+      );
+    } else if (tabId === 'drinks') {
+      this.schedule(
+        () => this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-drink-name')?.focus(),
+        10
+      );
+    } else if (tabId === 'endings') {
+      this.schedule(
+        () =>
+          this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-ending-name')?.focus(),
+        10
+      );
+    }
+
+    const mainTabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
+    for (const t of mainTabs) {
+      const btn = this.sidebarEl.querySelector<HTMLElement>(`#cronometer-sc-tabbtn-${t}`);
+      if (!btn) continue;
+      if (t === 'spreadsheet') {
+        btn.style.color = '#4caf50';
+        btn.style.borderBottom = '2px solid #4caf50';
+        btn.style.fontWeight = '600';
+      } else {
+        btn.style.color = '#94a3b8';
+        btn.style.borderBottom = '2px solid transparent';
+        btn.style.fontWeight = '500';
+      }
+    }
+
+    // Includes 'water' so all 5 secondary tabs highlight cleanly in cyan when active
+    const secTabs: SecondaryTabId[] = ['mappings', 'drinks', 'endings', 'water', 'summary'];
+    for (const t of secTabs) {
+      const btn = this.sidebarEl.querySelector<HTMLElement>(`#cronometer-sc-tabbtn-${t}`);
+      if (!btn) continue;
+      if (t === tabId) {
+        btn.style.color = '#22d3ee';
+        btn.style.borderBottom = '2px solid #22d3ee';
+      } else {
+        btn.style.color = '#64748b';
+        btn.style.borderBottom = '2px solid transparent';
+      }
+    }
+  }
+
+  private renderAllViews(): void {
+    this.renderPreferencesView();
+    if (!this.sidebarEl) return;
+    this.renderGlossary();
+    this.renderManageList();
+    this.renderMappings();
+    this.renderDrinks();
+    this.renderEndings();
+  }
+
+  private renderGlossary(): void {
+    const container = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-list');
+    const headingEl = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-list-heading') ?? null;
+    const input = this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-input');
+    if (!container) return;
+
+    renderGlossaryList({
+      container,
+      headingEl,
+      shortcodes: this.shortcodes,
+      inputVal: input?.value ?? '',
+      onRunCode: (code) => {
+        void this.runSingleCode(code);
+      },
+    });
+  }
+
+  private renderManageList(): void {
+    const container = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-manage-list');
+    if (!container) return;
+    const codeFilter =
+      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-form-code')?.value ?? '';
+    const nameFilter =
+      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-form-name')?.value ?? '';
+
+    renderManageShortcodesList({
+      container,
+      shortcodes: this.shortcodes,
+      codeFilter,
+      nameFilter,
+      editingKey: this.editingShortcodeKey,
+      pendingDeleteKey: this.pendingDeleteShortcode,
+      onEdit: (key) => {
+        this.pendingDeleteShortcode = null;
+        this.startEditShortcode(key);
+      },
+      onRequestDelete: (key) => {
+        this.pendingDeleteShortcode = key;
+        this.renderManageList();
+      },
+      onConfirmDelete: (key) => {
+        delete this.shortcodes[key];
+        this.pendingDeleteShortcode = null;
+        if (this.editingShortcodeKey === key) this.resetShortcodeForm();
+        void this.deps.storage.set({ shortcodes: this.shortcodes });
+        this.renderAllViews();
+      },
+    });
+  }
+
+  private renderMappings(): void {
+    const container = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-mapping-list');
+    if (!container) return;
+    const sourceFilter =
+      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source')?.value ?? '';
+
+    renderMappingsList({
+      container,
+      mappings: this.mappings,
+      sourceFilter,
+      editingKey: this.editingMappingKey,
+      pendingDeleteKey: this.pendingDeleteMapping,
+      onEdit: (key) => {
+        this.pendingDeleteMapping = null;
+        this.startEditMapping(key);
+      },
+      onRequestDelete: (key) => {
+        this.pendingDeleteMapping = key;
+        this.renderMappings();
+      },
+      onConfirmDelete: (key) => {
+        delete this.mappings[key];
+        this.pendingDeleteMapping = null;
+        if (this.editingMappingKey === key) this.resetMappingForm();
+        void this.deps.storage.set({ mappings: this.mappings });
+        this.renderAllViews();
+      },
+    });
+  }
+
+  private renderDrinks(): void {
+    const container = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-drink-list');
+    if (!container) return;
+    const filterVal =
+      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-drink-name')?.value.trim() ??
+      '';
+
+    renderSimpleStringList({
+      container,
+      items: this.drinks,
+      filterVal,
+      emptyText: 'No drinks matched.',
+      editingValue: this.editingDrinkVal,
+      pendingDeleteValue: this.pendingDeleteDrink,
+      onEdit: (val) => {
+        this.pendingDeleteDrink = null;
+        this.startEditDrink(val);
+      },
+      onRequestDelete: (val) => {
+        this.pendingDeleteDrink = val;
+        this.renderDrinks();
+      },
+      onConfirmDelete: (val) => {
+        this.drinks = this.drinks.filter((d) => d !== val);
+        this.pendingDeleteDrink = null;
+        if (this.editingDrinkVal === val) this.resetDrinkForm();
+        void this.deps.storage.set({ drinks: this.drinks });
+        this.renderAllViews();
+      },
+    });
+  }
+
+  private renderEndings(): void {
+    const container = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-ending-list');
+    if (!container) return;
+    // Preserve spaces in endings filter (e.g. ", raw")
+    const filterVal =
+      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-ending-name')?.value ?? '';
+
+    renderSimpleStringList({
+      container,
+      items: this.endings,
+      filterVal,
+      emptyText: 'No endings matched.',
+      monospacePill: true,
+      editingValue: this.editingEndingVal,
+      pendingDeleteValue: this.pendingDeleteEnding,
+      onEdit: (val) => {
+        this.pendingDeleteEnding = null;
+        this.startEditEnding(val);
+      },
+      onRequestDelete: (val) => {
+        this.pendingDeleteEnding = val;
+        this.renderEndings();
+      },
+      onConfirmDelete: (val) => {
+        this.endings = this.endings.filter((e) => e !== val);
+        this.pendingDeleteEnding = null;
+        if (this.editingEndingVal === val) this.resetEndingForm();
+        void this.deps.storage.set({ endings: this.endings });
+        this.renderAllViews();
+      },
+    });
+  }
+
+  private async maybeSoftRefreshAfterDirect(): Promise<void> {
+    if (!this.directAutoRefresh) return;
+    await this.deps.directClient.triggerDateBounceRefresh();
+  }
+
+  private async executeCommandInput(): Promise<void> {
+    const input = this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-input');
+    if (!input || !input.value.trim()) return;
+
+    const { commands, errors } = parseShortcodeCommands(input.value, this.shortcodes);
+    for (const err of errors) {
+      this.showToast(err, 'error');
+    }
+    if (commands.length === 0) return;
+
+    input.value = '';
+    this.renderGlossary();
+    this.showToast(`Processing ${commands.length} commands...`, 'info');
+
+    let anyDirectLogged = false;
+    for (let i = 0; i < commands.length; i++) {
+      const cmd = commands[i];
+      const usedDirect = await this.runAutomation(cmd.data, cmd.quantity, i);
+      if (usedDirect) anyDirectLogged = true;
+    }
+
+    if (anyDirectLogged) {
+      await this.maybeSoftRefreshAfterDirect();
+    }
+  }
+
+  private async runSingleCode(code: string): Promise<void> {
+    const sc = this.shortcodes[code];
+    if (!sc) return;
+    const qty = sc.defaultQuantity ?? sc.baseQuantity ?? 1;
+    this.showToast(`Logging ${code}...`, 'info');
+    const usedDirect = await this.runAutomation(sc, qty, 0);
+    if (usedDirect) {
+      await this.maybeSoftRefreshAfterDirect();
+    }
+  }
+
+  private async runAutomation(
+    foodData: { foodName: string; unit: string },
+    quantity: number,
+    orderOffset = 0
+  ): Promise<boolean> {
+    const banner = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-active-automation');
+    const titleEl = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-active-title');
+    const stepEl = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-step');
+
+    if (this.directMode) {
+      if (titleEl) titleEl.textContent = '⚡ Direct API Active';
+      if (banner) banner.style.display = 'block';
+      try {
+        const result = await this.deps.directClient.logFoodItem(
+          foodData,
+          quantity,
+          {
+            onStep: (text) => {
+              if (stepEl) stepEl.textContent = text;
+            },
+          },
+          orderOffset
+        );
+        this.showToast(`Logged (Direct): ${result.quantity} ${foodData.unit} ${result.foodName}`, 'success');
+        if (banner) banner.style.display = 'none';
+        this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-input')?.focus();
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[CronometerSidebar] Direct API failed, falling back to UI automation:', err);
+        this.showToast(`Direct failed (${msg}). Falling back to UI input...`, 'warning');
+      }
+    }
+
+    if (titleEl) titleEl.textContent = '⚙️ Auto Input Active';
+    await this.deps.automator.logFoodItem(foodData, quantity, {
+      onActiveChange: (active) => {
+        if (banner) banner.style.display = active ? 'block' : 'none';
+      },
+      onStep: (text) => {
+        if (stepEl) stepEl.textContent = text;
+      },
+      onNotify: (msg, tone) => this.showToast(msg, tone),
+      onCompleteFocus: () => {
+        this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-input')?.focus();
+      },
+    });
+    return false;
+  }
+
+  // --- Manage Shortcodes Form & Lookahead ---
+
+  private setShortcodeEditChrome(isEditing: boolean): void {
+    if (!this.sidebarEl) return;
+    const header = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-header');
+    const badge = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-badge');
+    const saveBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-save');
+    const cancelBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-cancel');
+    if (header) header.textContent = isEditing ? 'Edit Shortcode' : 'Add New Shortcode';
+    if (badge) badge.style.display = isEditing ? 'inline-block' : 'none';
+    if (saveBtn) saveBtn.textContent = isEditing ? 'Save Changes' : 'Create Shortcode';
+    if (cancelBtn) cancelBtn.style.display = isEditing ? 'block' : 'none';
+  }
+
+  private startEditShortcode(key: string): void {
+    const data = this.shortcodes[key];
+    if (!data || !this.sidebarEl) return;
+    this.editingShortcodeKey = key;
+
+    const codeIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-code');
+    const nameIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-name');
+    const qtyIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-qty');
+    const unitIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-unit');
+    const errEl = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-code-error');
+
+    if (codeIn) codeIn.value = key;
+    if (nameIn) nameIn.value = data.foodName;
+    if (qtyIn) qtyIn.value = String(data.defaultQuantity ?? data.baseQuantity ?? 1);
+    if (unitIn) unitIn.value = data.unit;
+    if (errEl) errEl.style.display = 'none';
+
+    this.setShortcodeEditChrome(true);
+    codeIn?.focus();
+    this.renderManageList();
+  }
+
+  private resetShortcodeForm(): void {
+    this.editingShortcodeKey = null;
+    if (!this.sidebarEl) return;
+
+    const codeIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-code');
+    const nameIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-name');
+    const qtyIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-qty');
+    const unitIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-unit');
+    const errEl = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-code-error');
+
+    if (codeIn) codeIn.value = '';
+    if (nameIn) nameIn.value = '';
+    if (qtyIn) qtyIn.value = '1';
+    if (unitIn) unitIn.value = 'g';
+    if (errEl) errEl.style.display = 'none';
+
+    this.setShortcodeEditChrome(false);
+    this.renderManageList();
+  }
+
+  private updateShortcodeLookahead(): void {
+    if (!this.sidebarEl) return;
+    const codeInput = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-code');
+    const errorEl = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-code-error');
+    if (!codeInput) return;
+
+    const val = codeInput.value.trim().toLowerCase();
+    if (errorEl) {
+      errorEl.style.display = val && !/^[a-z]+$/.test(val) ? 'block' : 'none';
+    }
+
+    if (!val) {
+      if (this.editingShortcodeKey) {
+        this.resetShortcodeForm();
+      } else {
+        this.renderManageList();
+      }
+      return;
+    }
+
+    const matched = this.shortcodes[val];
+    if (matched) {
+      if (this.editingShortcodeKey !== val) {
+        this.editingShortcodeKey = val;
+        const nameIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-name');
+        const qtyIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-qty');
+        const unitIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-unit');
+        if (nameIn) nameIn.value = matched.foodName;
+        if (qtyIn) qtyIn.value = String(matched.defaultQuantity ?? matched.baseQuantity ?? 1);
+        if (unitIn) unitIn.value = matched.unit;
+        this.setShortcodeEditChrome(true);
+      }
+    } else if (this.editingShortcodeKey) {
+      this.editingShortcodeKey = null;
+      this.setShortcodeEditChrome(false);
+    }
+
+    this.renderManageList();
+  }
+
+  private async submitShortcodeForm(): Promise<void> {
+    if (!this.sidebarEl) return;
+    const rawKey =
+      this.sidebarEl
+        .querySelector<HTMLInputElement>('#cronometer-sc-form-code')
+        ?.value.trim()
+        .toLowerCase() ?? '';
+    const foodName =
+      this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-name')?.value.trim() ??
+      '';
+    const qtyRaw =
+      this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-qty')?.value ?? '1';
+    const unit =
+      this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-unit')?.value.trim() ||
+      'g';
+
+    if (!rawKey || !foodName) {
+      this.showToast('Please provide both a code trigger and a food name query.', 'error');
+      return;
+    }
+    if (!/^[a-z]+$/.test(rawKey)) {
+      const errorEl = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-code-error');
+      if (errorEl) errorEl.style.display = 'block';
+      return;
+    }
+
+    const parsedQty = Number.parseFloat(qtyRaw);
+    const defaultQuantity = Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1;
+
+    if (this.editingShortcodeKey && this.editingShortcodeKey !== rawKey) {
+      delete this.shortcodes[this.editingShortcodeKey];
+    }
+
+    this.shortcodes[rawKey] = {
+      foodName,
+      baseQuantity: defaultQuantity,
+      defaultQuantity,
+      unit,
+    };
+
+    await this.deps.storage.set({ shortcodes: this.shortcodes });
+    this.resetShortcodeForm();
+    this.showToast('Shortcut saved!', 'success');
+    this.renderAllViews();
+  }
+
+  // --- Mappings Form & Lookahead ---
+
+  private setMappingEditChrome(isEditing: boolean): void {
+    if (!this.sidebarEl) return;
+    const header = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-mapping-header');
+    const badge = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-mapping-badge');
+    const saveBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-mapping-save');
+    const cancelBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-mapping-cancel');
+    if (header) header.textContent = isEditing ? 'Edit Mapping' : 'Add New Mapping';
+    if (badge) badge.style.display = isEditing ? 'inline-block' : 'none';
+    if (saveBtn) saveBtn.textContent = isEditing ? 'Save Changes' : 'Create Mapping';
+    if (cancelBtn) cancelBtn.style.display = isEditing ? 'block' : 'none';
+  }
+
+  private startEditMapping(key: string): void {
+    if (!this.sidebarEl) return;
+    this.editingMappingKey = key;
+    const srcIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source');
+    const dstIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-target');
+    if (srcIn) srcIn.value = key;
+    if (dstIn) dstIn.value = this.mappings[key] || '';
+    this.setMappingEditChrome(true);
+    srcIn?.focus();
+    this.renderMappings();
+  }
+
+  private resetMappingForm(): void {
+    this.editingMappingKey = null;
+    if (!this.sidebarEl) return;
+    const srcIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source');
+    const dstIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-target');
+    if (srcIn) srcIn.value = '';
+    if (dstIn) dstIn.value = '';
+    this.setMappingEditChrome(false);
+    this.renderMappings();
+  }
+
+  private updateMappingLookahead(): void {
+    if (!this.sidebarEl) return;
+    const sourceInput = this.sidebarEl.querySelector<HTMLInputElement>(
+      '#cronometer-sc-mapping-source'
+    );
+    if (!sourceInput) return;
+    const val = sourceInput.value.trim().toLowerCase();
+
+    if (!val) {
+      if (this.editingMappingKey) {
+        this.resetMappingForm();
+      } else {
+        this.renderMappings();
+      }
+      return;
+    }
+
+    const matchedKey = Object.keys(this.mappings).find((k) => k.toLowerCase() === val);
+    if (matchedKey) {
+      if (!this.editingMappingKey || this.editingMappingKey.toLowerCase() !== val) {
+        this.editingMappingKey = matchedKey;
+        const dstIn = this.sidebarEl.querySelector<HTMLInputElement>(
+          '#cronometer-sc-mapping-target'
+        );
+        if (dstIn) dstIn.value = this.mappings[matchedKey];
+        this.setMappingEditChrome(true);
+      }
+    } else if (this.editingMappingKey) {
+      this.editingMappingKey = null;
+      this.setMappingEditChrome(false);
+    }
+
+    this.renderMappings();
+  }
+
+  private async submitMappingForm(): Promise<void> {
+    if (!this.sidebarEl) return;
+    const rawSource =
+      this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source')?.value.trim() ??
+      '';
+    const targetName =
+      this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-target')?.value.trim() ??
+      '';
+
+    if (!rawSource || !targetName) {
+      this.showToast('Please provide both a source and a target mapping name.', 'error');
+      return;
+    }
+
+    if (this.editingMappingKey && this.editingMappingKey.toLowerCase() !== rawSource.toLowerCase()) {
+      delete this.mappings[this.editingMappingKey];
+    }
+
+    this.mappings[rawSource] = targetName;
+    await this.deps.storage.set({ mappings: this.mappings });
+    this.resetMappingForm();
+    this.showToast('Mapping saved!', 'success');
+    this.renderAllViews();
+  }
+
+  // --- Drinks Form & Lookahead ---
+
+  private setDrinkEditChrome(isEditing: boolean): void {
+    if (!this.sidebarEl) return;
+    const header = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-drink-header');
+    const badge = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-drink-badge');
+    const saveBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-drink-save');
+    const cancelBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-drink-cancel');
+    if (header) header.textContent = isEditing ? 'Edit Excluded Drink' : 'Add New Drink Filter';
+    if (badge) badge.style.display = isEditing ? 'inline-block' : 'none';
+    if (saveBtn) saveBtn.textContent = isEditing ? 'Save Changes' : 'Add Drink';
+    if (cancelBtn) cancelBtn.style.display = isEditing ? 'block' : 'none';
+  }
+
+  private startEditDrink(val: string): void {
+    if (!this.sidebarEl) return;
+    this.editingDrinkVal = val;
+    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-drink-name');
+    if (inp) inp.value = val;
+    this.setDrinkEditChrome(true);
+    this.renderDrinks();
+  }
+
+  private resetDrinkForm(): void {
+    this.editingDrinkVal = null;
+    if (!this.sidebarEl) return;
+    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-drink-name');
+    if (inp) inp.value = '';
+    this.setDrinkEditChrome(false);
+    this.renderDrinks();
+  }
+
+  private updateDrinkLookahead(): void {
+    if (!this.sidebarEl) return;
+    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-drink-name');
+    if (!inp) return;
+    const val = inp.value.trim().toLowerCase();
+
+    if (!val) {
+      if (this.editingDrinkVal) {
+        this.resetDrinkForm();
+      } else {
+        this.renderDrinks();
+      }
+      return;
+    }
+
+    const matched = this.drinks.find((d) => d.toLowerCase() === val);
+    if (matched) {
+      if (!this.editingDrinkVal || this.editingDrinkVal.toLowerCase() !== val) {
+        this.editingDrinkVal = matched;
+        this.setDrinkEditChrome(true);
+      }
+    } else if (this.editingDrinkVal) {
+      this.editingDrinkVal = null;
+      this.setDrinkEditChrome(false);
+    }
+
+    this.renderDrinks();
+  }
+
+  private async submitDrinkForm(): Promise<void> {
+    const drinkName =
+      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-drink-name')?.value.trim() ??
+      '';
+    if (!drinkName) {
+      this.showToast('Please provide a drink name to exclude.', 'error');
+      return;
+    }
+
+    if (this.editingDrinkVal && this.editingDrinkVal !== drinkName) {
+      this.drinks = this.drinks.filter((d) => d !== this.editingDrinkVal);
+    } else if (!this.editingDrinkVal && this.drinks.includes(drinkName)) {
+      this.showToast(`The drink '${drinkName}' is already excluded.`, 'warning');
+      return;
+    }
+
+    if (!this.drinks.includes(drinkName)) this.drinks.push(drinkName);
+    await this.deps.storage.set({ drinks: this.drinks });
+    this.resetDrinkForm();
+    this.showToast('Drink excluded!', 'success');
+    this.renderAllViews();
+  }
+
+  // --- Trim Endings Form & Lookahead (deliberately preserves leading/trailing spaces) ---
+
+  private setEndingEditChrome(isEditing: boolean): void {
+    if (!this.sidebarEl) return;
+    const header = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-ending-header');
+    const badge = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-ending-badge');
+    const saveBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-ending-save');
+    const cancelBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-ending-cancel');
+    if (header) header.textContent = isEditing ? 'Edit Trim Ending' : 'Add Endings To Trim';
+    if (badge) badge.style.display = isEditing ? 'inline-block' : 'none';
+    if (saveBtn) saveBtn.textContent = isEditing ? 'Save Changes' : 'Add Ending';
+    if (cancelBtn) cancelBtn.style.display = isEditing ? 'block' : 'none';
+  }
+
+  private startEditEnding(val: string): void {
+    if (!this.sidebarEl) return;
+    this.editingEndingVal = val;
+    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-ending-name');
+    if (inp) inp.value = val;
+    this.setEndingEditChrome(true);
+    this.renderEndings();
+  }
+
+  private resetEndingForm(): void {
+    this.editingEndingVal = null;
+    if (!this.sidebarEl) return;
+    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-ending-name');
+    if (inp) inp.value = '';
+    this.setEndingEditChrome(false);
+    this.renderEndings();
+  }
+
+  private updateEndingLookahead(): void {
+    if (!this.sidebarEl) return;
+    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-ending-name');
+    if (!inp) return;
+    const val = inp.value.toLowerCase();
+
+    if (!val) {
+      if (this.editingEndingVal) {
+        this.resetEndingForm();
+      } else {
+        this.renderEndings();
+      }
+      return;
+    }
+
+    const matched = this.endings.find((e) => e.toLowerCase() === val);
+    if (matched) {
+      if (!this.editingEndingVal || this.editingEndingVal.toLowerCase() !== val) {
+        this.editingEndingVal = matched;
+        this.setEndingEditChrome(true);
+      }
+    } else if (this.editingEndingVal) {
+      this.editingEndingVal = null;
+      this.setEndingEditChrome(false);
+    }
+
+    this.renderEndings();
+  }
+
+  private async submitEndingForm(): Promise<void> {
+    // Do NOT trim: endings like ", raw" or " (raw)" intentionally include leading spaces
+    const endingName =
+      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-ending-name')?.value ?? '';
+    if (!endingName) {
+      this.showToast('Please provide an ending string to trim.', 'error');
+      return;
+    }
+
+    if (this.editingEndingVal && this.editingEndingVal !== endingName) {
+      this.endings = this.endings.filter((e) => e !== this.editingEndingVal);
+    } else if (!this.editingEndingVal && this.endings.includes(endingName)) {
+      this.showToast(`The ending '${endingName}' is already registered.`, 'warning');
+      return;
+    }
+
+    if (!this.endings.includes(endingName)) this.endings.push(endingName);
+    await this.deps.storage.set({ endings: this.endings });
+    this.resetEndingForm();
+    this.showToast('Ending registered!', 'success');
+    this.renderAllViews();
+  }
+
+  // --- Summary Folder, Format & Diary Export ---
+
+  private async persistSummaryFolder(
+    handle: DirectoryHandleLike | null,
+    customPath?: string
+  ): Promise<void> {
+    if (handle) {
+      this.summaryFolderHandle = handle;
+      this.summaryFolderName = handle.name;
+    }
+    if (customPath !== undefined) {
+      this.summaryFolderPath = sanitizeSummaryPath(customPath);
+    } else if (!this.summaryFolderPath && handle) {
+      this.summaryFolderPath = handle.name;
+    } else {
+      this.summaryFolderPath = sanitizeSummaryPath(this.summaryFolderPath);
+    }
+
+    await Promise.all([
+      handle ? this.deps.folderStore.saveHandle(SUMMARY_FOLDER_KEY, handle) : Promise.resolve(),
+      this.deps.folderStore.saveLegacySummaryFolder(handle, this.summaryFolderPath),
+      this.deps.storage.set({
+        summary_folder_name: this.summaryFolderName,
+        summary_folder_path: this.summaryFolderPath,
+      }),
+    ]);
+
+    this.updateSummaryFolderUI();
+  }
+
+  private async pickSummaryFolder(): Promise<DirectoryHandleLike | null> {
+    try {
+      const handle = await this.deps.folderStore.pickAndSaveFolder(SUMMARY_FOLDER_KEY, 'readwrite');
+      await this.persistSummaryFolder(handle);
+      this.showToast(`Folder selected: ${handle.name}`, 'success');
+      return handle;
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        this.showToast(err instanceof Error ? err.message : 'Failed to select folder.', 'error');
+      }
+      return null;
+    }
+  }
+
+  private toggleFolderLabelEditor(show: boolean): void {
+    const editor = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-summary-path-editor');
+    const input = this.sidebarEl?.querySelector<HTMLInputElement>(
+      '#cronometer-sc-summary-path-input'
+    );
+    if (!editor || !input) return;
+    editor.style.display = show ? 'flex' : 'none';
+    if (show) {
+      input.value = this.summaryFolderPath || this.summaryFolderName || '';
+      input.focus();
+      input.select();
+    }
+  }
+
+  private async saveCustomFolderLabel(): Promise<void> {
+    const input = this.sidebarEl?.querySelector<HTMLInputElement>(
+      '#cronometer-sc-summary-path-input'
+    );
+    const trimmed = input?.value.trim() ?? '';
+    if (trimmed) {
+      await this.persistSummaryFolder(this.summaryFolderHandle, trimmed);
+      this.showToast('Folder path updated!', 'success');
+    }
+    this.toggleFolderLabelEditor(false);
+  }
+
+  private updateSummaryFolderUI(): void {
+    const nameEl = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-summary-folder-name');
+    if (!nameEl) return;
+    const displayStr =
+      sanitizeSummaryPath(this.summaryFolderPath) || sanitizeSummaryPath(this.summaryFolderName);
+    if (displayStr) {
+      nameEl.textContent = displayStr;
+      nameEl.style.color = '#38bdf8';
+    } else {
+      nameEl.textContent = 'No folder selected';
+      nameEl.style.color = '#94a3b8';
+    }
+  }
+
+  private setDetailFormat(format: DetailExportFormat): void {
+    this.detailFormat = format;
+    void this.deps.storage.set({ detail_format: format });
+    this.updateDetailFormatUI();
+  }
+
+  private updateDetailFormatUI(): void {
+    const htmlBtn = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-fmt-html');
+    const pdfBtn = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-fmt-pdf');
+    if (!htmlBtn || !pdfBtn) return;
+
+    if (this.detailFormat === 'pdf') {
+      pdfBtn.style.backgroundColor = '#3b82f6';
+      pdfBtn.style.color = '#ffffff';
+      htmlBtn.style.backgroundColor = 'transparent';
+      htmlBtn.style.color = '#94a3b8';
+    } else {
+      htmlBtn.style.backgroundColor = '#3b82f6';
+      htmlBtn.style.color = '#ffffff';
+      pdfBtn.style.backgroundColor = 'transparent';
+      pdfBtn.style.color = '#94a3b8';
+    }
+  }
+
+  private async runDiarySummary(writeToFile: boolean): Promise<void> {
+    const rows = scrapeDiaryRows(FULL_DIARY_SELECTOR, this.mappings, this.endings);
+    if (rows.length === 0) {
+      this.showToast(
+        'No diary entries found. Please ensure you are on the Cronometer diary page.',
+        'warning'
+      );
+      return;
+    }
+
+    const summary = buildDiarySummary(rows, this.drinks, scrapeMacroTargets());
+    const container = this.sidebarEl?.querySelector<HTMLElement>(
+      '#cronometer-sc-summary-result-container'
+    );
+    const textarea = this.sidebarEl?.querySelector<HTMLTextAreaElement>(
+      '#cronometer-sc-summary-textarea'
+    );
+    if (container && textarea) {
+      container.style.display = 'flex';
+      textarea.value = summary.text;
+    }
+
+    await this.writeClipboardText(summary.text, textarea ?? undefined);
+    this.showToast('Summary generated and copied to clipboard!', 'success', 1000);
+
+    if (!writeToFile) return;
+
+    try {
+      const handle = await this.deps.folderStore.ensureWritableHandle(
+        SUMMARY_FOLDER_KEY,
+        this.summaryFolderHandle
+      );
+      await this.persistSummaryFolder(handle);
+
+      const dateStr = getCronometerPageDateStr();
+      const written = await this.deps.detailExporter.writeSummaryFiles({
+        summaryText: summary.text,
+        dateStr,
+        handle,
+        detailFormat: this.detailFormat,
+        hooks: {
+          hideOverlayForCapture: () => {
+            if (this.sidebarEl) this.sidebarEl.style.display = 'none';
+            if (this.toggleBtn) this.toggleBtn.style.display = 'none';
+            if (this.layoutStyleEl) {
+              this.layoutStyleEl.textContent =
+                'html { width: 100% !important; margin-left: 0px !important; margin-right: 0px !important; }';
+            }
+          },
+          restoreOverlayAfterCapture: () => {
+            if (this.sidebarEl) this.sidebarEl.style.display = 'flex';
+            if (this.toggleBtn) this.toggleBtn.style.display = 'flex';
+            this.updatePinnedUI();
+          },
+        },
+      });
+
+      const msg = written.detailFileName
+        ? `✓ Written ${written.summaryFileName} & ${written.detailFileName}!`
+        : `✓ Written ${written.summaryFileName}! Opening print dialog...`;
+      this.showToast(msg, 'success', 2500);
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        this.showToast(
+          `Write error: ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      }
+    }
+  }
+
+  // --- Water Adjustment Workflow ---
+
+  private async runWaterSummary(): Promise<void> {
+    const rows = scrapeDiaryRows(SELECTED_DIARY_SELECTOR, this.mappings, this.endings);
+    if (rows.length === 0) {
+      this.showToast(
+        'No selected diary entries found. Please select rows on the Cronometer diary page.',
+        'warning'
+      );
+      return;
+    }
+
+    const summary = buildDiarySummary(rows, this.drinks, scrapeMacroTargets());
+    this.lastCalculatedWaterWeight = summary.weightEaten;
+    this.updateWaterDifferenceUI();
+
+    const container = this.sidebarEl?.querySelector<HTMLElement>(
+      '#cronometer-sc-water-result-container'
+    );
+    const textarea = this.sidebarEl?.querySelector<HTMLTextAreaElement>(
+      '#cronometer-sc-water-textarea'
+    );
+    if (container && textarea) {
+      container.style.display = 'flex';
+      textarea.value = summary.text;
+
+      await this.writeClipboardText(summary.text, textarea);
+      this.showToast('Summary generated and copied to clipboard!', 'success', 1000, '160px');
+
+      // Jump cursor directly into the actual finished weight input just like v1.3.0
+      this.schedule(() => {
+        this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-water-input')?.focus();
+      }, 50);
+    }
+  }
+
+  private updateWaterDifferenceUI(): void {
+    const input = this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-water-input');
+    const diffEl = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-water-diff');
+    const logBtn = this.sidebarEl?.querySelector<HTMLButtonElement>('#cronometer-sc-btn-log-water');
+    if (!input || !diffEl) return;
+
+    const inputVal = Number.parseFloat(input.value);
+    if (!Number.isFinite(inputVal)) {
+      diffEl.textContent = '';
+      if (logBtn) logBtn.style.display = 'none';
+      return;
+    }
+
+    this.currentWaterDiff = inputVal - this.lastCalculatedWaterWeight;
+    const sign = this.currentWaterDiff > 0 ? '+' : '';
+    diffEl.textContent = `Difference: ${sign}${this.currentWaterDiff.toFixed(1)} g`;
+    if (logBtn) {
+      logBtn.style.display = this.currentWaterDiff !== 0 ? 'block' : 'none';
+    }
+  }
+
+  private async logWaterAdjustment(): Promise<void> {
+    const isPositive = this.currentWaterDiff > 0;
+    const foodName = isPositive ? 'positive adjustment' : 'negative adjustment';
+    const amount = Math.round(Math.abs(this.currentWaterDiff));
+    if (amount === 0) {
+      this.showToast('Difference rounds to 0g; nothing to log.', 'warning');
+      return;
+    }
+
+    const logBtn = this.sidebarEl?.querySelector<HTMLButtonElement>('#cronometer-sc-btn-log-water');
+    const originalText = logBtn?.textContent || 'Log';
+    if (logBtn) logBtn.textContent = 'Logging...';
+
+    try {
+      const usedDirect = await this.runAutomation({ foodName, unit: 'g' }, amount);
+      if (usedDirect) {
+        await this.maybeSoftRefreshAfterDirect();
+      }
+      this.showToast(`Logged ${foodName}!`, 'success');
+    } catch {
+      this.showToast('Failed to log', 'error');
+    } finally {
+      if (logBtn) logBtn.textContent = originalText;
+    }
+  }
+
+  private async writeClipboardText(
+    text: string,
+    fallbackTextarea?: HTMLTextAreaElement
+  ): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      if (fallbackTextarea) {
+        fallbackTextarea.select();
+        document.execCommand('copy');
+      }
+    }
+  }
+
+  private showToast(
+    message: string,
+    tone: ToastTone = 'info',
+    duration = 4000,
+    bottomOffset = '80px'
+  ): void {
+    if (!shouldDisplayToast(tone, this.onlyShowErrorMessages)) return;
+
+    const toast = document.createElement('div');
+    let bg = '#0284c7';
+    if (tone === 'success') bg = '#16a34a';
+    if (tone === 'warning' || tone === 'error') bg = '#dc2626';
+
+    Object.assign(toast.style, {
+      position: 'fixed',
+      bottom: bottomOffset,
+      right: '20px',
+      padding: '12px 18px',
+      backgroundColor: bg,
+      color: '#ffffff',
+      borderRadius: '6px',
+      boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+      zIndex: '1000012',
+      fontSize: '13px',
+      fontFamily: "'Inter', sans-serif",
+      fontWeight: '500',
+      transition: 'opacity 0.2s ease, transform 0.2s ease',
+    });
+
+    toast.textContent = message;
+    document.body.appendChild(toast);
+
+    this.schedule(() => {
+      toast.style.opacity = '0';
+      toast.style.transform = 'translateY(10px)';
+      this.schedule(() => {
+        toast.remove();
+      }, 200);
+    }, duration);
+  }
+}

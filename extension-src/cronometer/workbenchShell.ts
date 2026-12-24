@@ -1,0 +1,1826 @@
+// Copyright (C) 2026 David Ma
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/**
+ * Purpose: Pure layout/tab/theme helpers and OOP VS Code-style Workbench shell
+ * controller providing the top Menu Bar (Edit, View, Tools), far-left Activity Bar,
+ * multi-tab closeable Main Tab Strip, empty-tab canvas, and bottom Status Bar.
+ * Docs:
+ * - DOM Elements & Events: https://developer.mozilla.org/en-US/docs/Web/API/Document
+ * - KeyboardEvent: https://developer.mozilla.org/en-US/docs/Web/API/KeyboardEvent
+ */
+
+import { WATCH_TARGET_HINTS, WATCH_TARGET_LABELS } from './apiProfiles.ts';
+import {
+  CalendarDate,
+  formatShortDisplayDate,
+  parseIsoDateKey,
+  toIsoDateKey,
+} from './calendarPanel.ts';
+import {
+  ApiWatchTarget,
+  DayMainTabId,
+  MainTabId,
+  PrimaryTabId,
+  SidebarPosition,
+  ThemeMode,
+  ViewMode,
+} from './types.ts';
+
+export const MENU_BAR_HEIGHT = 32;
+export const ACTIVITY_BAR_WIDTH = 48;
+export const TAB_BAR_HEIGHT = 36;
+export const STATUS_BAR_HEIGHT = 24;
+export const DEFAULT_WORKBENCH_SIDE_WIDTH = 340;
+
+export const PRIMARY_TAB_LABELS: Record<PrimaryTabId, string> = {
+  log: 'Log Food',
+  manage: 'Manage',
+  spreadsheet: 'Spreadsheet output',
+  calendar: 'Calendar',
+};
+
+export const MAIN_TAB_META: Record<'cronometer' | 'preferences', { icon: string; label: string }> = {
+  cronometer: { icon: '🍎', label: 'Cronometer' },
+  preferences: { icon: '⚙️', label: 'Preferences' },
+};
+
+/** Formats a CalendarDate into its canonical Workbench main-tab ID (`day:YYYY-MM-DD`). */
+export function toDayMainTabId(date: CalendarDate): DayMainTabId {
+  return `day:${toIsoDateKey(date)}`;
+}
+
+/** Parses a `day:YYYY-MM-DD` main-tab ID back into a validated CalendarDate (or null for non-day tabs). */
+export function parseDayMainTabId(tabId: MainTabId | null | undefined): CalendarDate | null {
+  if (!tabId || !tabId.startsWith('day:')) return null;
+  return parseIsoDateKey(tabId.slice(4));
+}
+
+/** Resolves icon and human-readable label for static and dynamic calendar main tabs. */
+export function getMainTabMeta(tabId: MainTabId): { icon: string; label: string } {
+  if (tabId === 'cronometer' || tabId === 'preferences') {
+    return MAIN_TAB_META[tabId];
+  }
+  const parsed = parseDayMainTabId(tabId);
+  if (parsed) {
+    return { icon: '📅', label: formatShortDisplayDate(parsed) };
+  }
+  return { icon: '📅', label: tabId.replace(/^day:/, '') };
+}
+
+const ACTIVITY_ICONS: Record<PrimaryTabId, string> = {
+  log: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>',
+  manage:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>',
+  spreadsheet:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><line x1="3" x2="21" y1="9" y2="9" /><line x1="3" x2="21" y1="15" y2="15" /><line x1="9" x2="9" y1="9" y2="21" /><line x1="15" x2="15" y1="9" y2="21" /></svg>',
+  calendar:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>',
+};
+
+interface ChromePalette {
+  barBg: string;
+  barBorder: string;
+  barText: string;
+  barTextMuted: string;
+  barHover: string;
+  dropdownBg: string;
+  dropdownBorder: string;
+  dropdownShadow: string;
+  tabBarBg: string;
+  tabActiveBg: string;
+  tabActiveText: string;
+  tabInactiveBg: string;
+  canvasBg: string;
+  accentGreen: string;
+  accentGreenTint: string;
+  accentBlue: string;
+  accentRed: string;
+}
+
+const LIGHT_CHROME: ChromePalette = {
+  barBg: '#f8fafc',
+  barBorder: '#cbd5e1',
+  barText: '#0f172a',
+  barTextMuted: '#475569',
+  barHover: '#e2e8f0',
+  dropdownBg: '#ffffff',
+  dropdownBorder: '#cbd5e1',
+  dropdownShadow: '0 10px 25px rgba(15, 23, 42, 0.14)',
+  tabBarBg: '#f1f5f9',
+  tabActiveBg: '#ffffff',
+  tabActiveText: '#0f172a',
+  tabInactiveBg: '#e2e8f0',
+  canvasBg: '#f8fafc',
+  accentGreen: '#16a34a',
+  accentGreenTint: 'rgba(22, 163, 74, 0.1)',
+  accentBlue: '#2563eb',
+  accentRed: '#dc2626',
+};
+
+const DARK_CHROME: ChromePalette = {
+  barBg: '#0b1120',
+  barBorder: '#1e293b',
+  barText: '#e2e8f0',
+  barTextMuted: '#94a3b8',
+  barHover: '#1e293b',
+  dropdownBg: '#0f172a',
+  dropdownBorder: '#334155',
+  dropdownShadow: '0 10px 25px rgba(0, 0, 0, 0.45)',
+  tabBarBg: '#0f172a',
+  tabActiveBg: '#1e293b',
+  tabActiveText: '#f8fafc',
+  tabInactiveBg: '#0f172a',
+  canvasBg: '#0f172a',
+  accentGreen: '#4caf50',
+  accentGreenTint: 'rgba(76, 175, 80, 0.1)',
+  accentBlue: '#3b82f6',
+  accentRed: '#ef4444',
+};
+
+export interface WorkbenchLayoutState {
+  viewMode: ViewMode;
+  theme: ThemeMode;
+  classicOpen: boolean;
+  classicPinned: boolean;
+  classicPosition: SidebarPosition;
+  classicWidth: number;
+  workbenchSideOpen: boolean;
+  workbenchSideWidth: number;
+  activeTab: PrimaryTabId;
+  openMainTabs: MainTabId[];
+  activeMainTab: MainTabId | null;
+  watchTarget: ApiWatchTarget | null;
+  watchCaptureCount: number;
+  hideCookiePreferencesButton: boolean;
+  hideSupportButton: boolean;
+}
+
+export interface WorkbenchShellCallbacks {
+  onToggleView(): void;
+  onToggleTheme(): void;
+  onSelectMenuTab(tabId: PrimaryTabId): void;
+  onClickActivityTab(tabId: PrimaryTabId): void;
+  onOpenPreferences(): void;
+  onOpenCronometerPage(): void;
+  onSelectMainTab(tabId: MainTabId): void;
+  onCloseMainTab(tabId: MainTabId): void;
+  onCloseActiveMainTab(): void;
+  onCloseAllMainTabs(): void;
+  onStartWatch(target: ApiWatchTarget): void;
+  onStopWatch(): void;
+  onOpenApiProfiles(): void;
+}
+
+export interface WorkbenchShellPort {
+  mount(callbacks: WorkbenchShellCallbacks): void;
+  render(state: WorkbenchLayoutState): void;
+  dispose(): void;
+}
+
+/** Opens (or focuses) a main-panel tab while preserving existing tab order. */
+export function openMainTabState(
+  openMainTabs: ReadonlyArray<MainTabId>,
+  tabId: MainTabId
+): { openMainTabs: MainTabId[]; activeMainTab: MainTabId } {
+  const nextTabs = openMainTabs.includes(tabId) ? [...openMainTabs] : [...openMainTabs, tabId];
+  return { openMainTabs: nextTabs, activeMainTab: tabId };
+}
+
+/** Closes one main-panel tab and selects the nearest remaining tab (or null if none remain). */
+export function closeMainTabState(
+  openMainTabs: ReadonlyArray<MainTabId>,
+  activeMainTab: MainTabId | null,
+  tabIdToClose: MainTabId
+): { openMainTabs: MainTabId[]; activeMainTab: MainTabId | null } {
+  const idx = openMainTabs.indexOf(tabIdToClose);
+  if (idx === -1) {
+    return { openMainTabs: [...openMainTabs], activeMainTab };
+  }
+  const nextTabs = openMainTabs.filter((t) => t !== tabIdToClose);
+  if (nextTabs.length === 0) {
+    return { openMainTabs: [], activeMainTab: null };
+  }
+  if (activeMainTab !== tabIdToClose) {
+    return { openMainTabs: nextTabs, activeMainTab };
+  }
+  const fallbackIndex = Math.min(idx, nextTabs.length - 1);
+  return { openMainTabs: nextTabs, activeMainTab: nextTabs[fallbackIndex] };
+}
+
+/** Clamps the workbench side panel width to a comfortable responsive range. */
+export function clampWorkbenchSideWidth(width: number): number {
+  const numeric = Number.isFinite(width) ? Math.round(width) : DEFAULT_WORKBENCH_SIDE_WIDTH;
+  return Math.max(180, Math.min(720, numeric));
+}
+
+/** Computes the left pixel offset reserved by the Activity Bar and optional Side Panel in Workbench mode. */
+export function getWorkbenchLeftOffset(sideOpen: boolean, sideWidth: number): number {
+  return ACTIVITY_BAR_WIDTH + (sideOpen ? clampWorkbenchSideWidth(sideWidth) : 0);
+}
+
+/** Matches Ctrl+Shift+K (or Cmd+Shift+K on macOS) for toggling between Classic and Workbench views. */
+export function isToggleViewShortcut(
+  ev: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey' | 'key'>
+): boolean {
+  return (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'k';
+}
+
+/**
+ * Generates the theme-specific CSS rules applied to `#cronometer-sc-sidebar` so
+ * Light mode styles every pane, card, form input, and dynamic list item cleanly.
+ */
+export function buildSidebarThemeCss(theme: ThemeMode): string {
+  if (theme !== 'light') return '';
+  return `
+    #cronometer-sc-sidebar[data-theme="light"] {
+      background-color: #ffffff !important;
+      color: #0f172a !important;
+      border-color: #cbd5e1 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-classic-header,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-workbench-panel-header,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-classic-footer,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-secondary-nav {
+      background-color: #f8fafc !important;
+      border-color: #cbd5e1 !important;
+      color: #334155 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-workbench-panel-title {
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-primary-nav-row {
+      background-color: #f8fafc !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] > div[style*="background-color: #0f172a"],
+    #cronometer-sc-sidebar[data-theme="light"] > div[style*="background-color: rgb(15, 23, 42)"] {
+      background-color: #f8fafc !important;
+      border-color: #cbd5e1 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] [id^="cronometer-sc-tab-"] {
+      background-color: #ffffff !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: #0f172a"],
+    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: rgb(15, 23, 42)"],
+    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: rgba(15,23,42"],
+    #cronometer-sc-sidebar[data-theme="light"] div[style*="background: rgba(15,23,42"],
+    #cronometer-sc-sidebar[data-theme="light"] div[style*="background: #0f172a"] {
+      background-color: #f8fafc !important;
+      border-color: #cbd5e1 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] input[type="text"],
+    #cronometer-sc-sidebar[data-theme="light"] input[type="number"],
+    #cronometer-sc-sidebar[data-theme="light"] textarea {
+      background-color: #ffffff !important;
+      color: #0f172a !important;
+      border-color: #cbd5e1 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-water-textarea,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-textarea {
+      background-color: transparent !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] label,
+    #cronometer-sc-sidebar[data-theme="light"] h4,
+    #cronometer-sc-sidebar[data-theme="light"] p,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-list-heading,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-folder-info {
+      color: #334155 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-folder-name {
+      color: #2563eb !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] code {
+      background-color: #e2e8f0 !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-active-automation {
+      background-color: #eff6ff !important;
+      border-color: #93c5fd !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-active-title {
+      color: #1d4ed8 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-step {
+      color: #1e40af !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-card {
+      background-color: #f8fafc !important;
+      border: 1px solid #cbd5e1 !important;
+      border-left: 3px solid #16a34a !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-code {
+      color: #15803d !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-qty {
+      color: #334155 !important;
+      font-weight: 500 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-name {
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-footer {
+      border-top-color: #cbd5e1 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .cronometer-sc-inject-btn {
+      color: #15803d !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-list-card {
+      background-color: #f8fafc !important;
+      border-color: #cbd5e1 !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-list-title {
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-list-sub {
+      color: #334155 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-list-pill {
+      background-color: #e2e8f0 !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-empty,
+    #cronometer-sc-sidebar[data-theme="light"] .sc-list-empty {
+      color: #475569 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-folder-summary,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-copy-water,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-copy-summary,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-path-cancel {
+      background-color: #f1f5f9 !important;
+      color: #0f172a !important;
+      border-color: #cbd5e1 !important;
+    }
+  `;
+}
+
+/**
+ * Generates CSS rules that hide Cronometer's floating Cookiebot preferences widget
+ * and/or Zendesk Support launcher (covering both Zendesk's fixed iframe wrapper and
+ * direct-DOM containers) so they do not overlap the extension panels.
+ */
+export function buildPageOverlayHideCss(
+  hideCookiePreferencesButton: boolean,
+  hideSupportButton: boolean
+): string {
+  const rules: string[] = [];
+
+  if (hideCookiePreferencesButton) {
+    rules.push(`
+      #CookiebotWidget,
+      .CookiebotWidget,
+      button.CookiebotWidget-logo,
+      button[aria-label="Open cookie settings widget"] {
+        display: none !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+    `);
+  }
+
+  if (hideSupportButton) {
+    rules.push(`
+      iframe#launcher,
+      iframe[id="launcher"],
+      iframe[data-product="web_widget"],
+      iframe[title*="Opens a widget" i],
+      iframe[title*="Button to launch messaging" i],
+      [class*="WidgetLauncherContainer"],
+      div:has(> div > button[data-testid="launcher"][aria-label="Support"]),
+      button[data-testid="launcher"][aria-label="Support"] {
+        display: none !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+    `);
+  }
+
+  return rules.join('');
+}
+
+export interface ModalViewportInsets {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * Generates pure CSS rules that frame Cronometer's native sidebar (`#sidebar`,
+ * `.sidebar-content`, `.logo-container`, `.sidebar-link-container`), sticky
+ * right-hand calendar (`.sticky-xxl-top`), and bottom-right Crono Coach launcher
+ * (`.coach-chat-shell`) cleanly inside the active viewport without breaking
+ * Cronometer's native collapsed (70px) <-> expanded width toggle.
+ */
+export function buildCronometerFixedChromeCss(insets: ModalViewportInsets): string {
+  const right = Math.max(0, Math.round(insets.right));
+  const top = Math.max(0, Math.round(insets.top));
+  const bottom = Math.max(0, Math.round(insets.bottom));
+  const vert = top + bottom;
+
+  return `
+    .wrapper {
+      overflow-x: clip !important;
+      overflow-y: visible !important;
+    }
+    #sidebar {
+      position: relative !important;
+      overflow: visible !important;
+      flex-shrink: 0 !important;
+    }
+    #sidebar > .sidebar-content {
+      position: sticky !important;
+      top: ${top}px !important;
+      height: calc(100vh - ${vert}px) !important;
+      max-height: calc(100vh - ${vert}px) !important;
+      min-height: 0 !important;
+      overflow: hidden !important;
+      box-sizing: border-box !important;
+    }
+    #sidebar > .sidebar-content > div {
+      display: flex !important;
+      flex-direction: column !important;
+      align-items: stretch !important;
+      width: 100% !important;
+      height: 100% !important;
+      min-height: 0 !important;
+      box-sizing: border-box !important;
+    }
+    #sidebar .logo-container {
+      position: relative !important;
+      top: auto !important;
+      left: auto !important;
+      right: auto !important;
+      bottom: auto !important;
+      flex: 0 0 auto !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      gap: 8px !important;
+      width: 100% !important;
+      min-height: 56px !important;
+      margin: 0 !important;
+      padding: 8px 12px !important;
+      box-sizing: border-box !important;
+      z-index: 2 !important;
+    }
+    #sidebar .logo-container > div {
+      margin-right: auto !important;
+      min-width: 0 !important;
+    }
+    #sidebar .logo-container button.sidebar-toggle {
+      position: relative !important;
+      top: auto !important;
+      left: auto !important;
+      right: auto !important;
+      bottom: auto !important;
+      margin: 0 !important;
+      flex: 0 0 auto !important;
+    }
+    #sidebar .sidebar-link-container {
+      position: relative !important;
+      top: auto !important;
+      left: auto !important;
+      right: auto !important;
+      bottom: auto !important;
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      height: auto !important;
+      max-height: 100% !important;
+      width: 100% !important;
+      margin-top: 0 !important;
+      padding-top: 4px !important;
+      overflow-y: auto !important;
+      overflow-x: hidden !important;
+      box-sizing: border-box !important;
+    }
+    .sticky-xxl-top {
+      top: ${top + 16}px !important;
+    }
+    .coach-chat-shell {
+      bottom: ${bottom}px !important;
+      right: ${right}px !important;
+    }
+  `;
+}
+
+/**
+ * Generates CSS rules that recenter and constrain Cronometer's fixed/GWT modal
+ * dialogs (such as Add Food/Add Exercise `.pretty-dialog`, `.gwt-DialogBox`,
+ * `.modal`, and their backdrops) inside the visible main viewport so the Activity Bar,
+ * Side Panel, Menu Bar, Tab Bar, and Status Bar never obscure their headers or footer buttons.
+ */
+export function buildCronometerModalViewportCss(insets: ModalViewportInsets): string {
+  const left = Math.max(0, Math.round(insets.left));
+  const right = Math.max(0, Math.round(insets.right));
+  const top = Math.max(0, Math.round(insets.top));
+  const bottom = Math.max(0, Math.round(insets.bottom));
+  const horiz = left + right;
+  const vert = top + bottom;
+
+  return `
+    body > .gwt-PopupPanelGlass,
+    .gwt-PopupPanelGlass,
+    .modal-backdrop,
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
+    [role="dialog"].modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
+      left: ${left}px !important;
+      right: ${right}px !important;
+      top: ${top}px !important;
+      bottom: ${bottom}px !important;
+      width: calc(100vw - ${horiz}px) !important;
+      height: calc(100vh - ${vert}px) !important;
+      max-width: calc(100vw - ${horiz}px) !important;
+      max-height: calc(100vh - ${vert}px) !important;
+      box-sizing: border-box !important;
+    }
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
+    [role="dialog"].modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
+      overflow-y: auto !important;
+      overflow-x: hidden !important;
+      padding-bottom: 16px !important;
+    }
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-dialog {
+      max-width: calc(100vw - ${horiz + 24}px) !important;
+      box-sizing: border-box !important;
+    }
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-content {
+      max-height: calc(100vh - ${vert + 24}px) !important;
+      display: flex !important;
+      flex-direction: column !important;
+      overflow: hidden !important;
+    }
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-body {
+      overflow-y: auto !important;
+      min-height: 0 !important;
+    }
+    .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
+    body > [role="dialog"]:not(.modal):not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
+    body > [aria-modal="true"]:not(.modal):not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
+      position: fixed !important;
+      left: calc(${left}px + (100vw - ${horiz}px) / 2) !important;
+      top: calc(${top}px + (100vh - ${vert}px) / 2) !important;
+      right: auto !important;
+      bottom: auto !important;
+      transform: translate(-50%, -50%) !important;
+      margin: 0 !important;
+      max-width: calc(100vw - ${horiz + 20}px) !important;
+      max-height: calc(100vh - ${vert + 16}px) !important;
+      overflow-y: auto !important;
+      overflow-x: auto !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
+      display: flex !important;
+      flex-direction: column !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) > .popupContent {
+      display: flex !important;
+      flex-direction: column !important;
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      max-height: calc(100vh - ${vert + 16}px) !important;
+      overflow-y: auto !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) > .popupContent > .container {
+      display: flex !important;
+      flex-direction: column !important;
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      max-height: 100% !important;
+      overflow-y: auto !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .titlebar-container,
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .static-panel {
+      flex: 0 0 auto !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dynamic-add-exercise-container {
+      display: flex !important;
+      flex-direction: column !important;
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      max-height: calc(100vh - ${vert + 84}px) !important;
+      overflow-y: auto !important;
+      padding-bottom: 8px !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container {
+      flex: 1 1 auto !important;
+      min-height: 120px !important;
+      max-height: clamp(160px, calc(100vh - ${vert + 260}px), 520px) !important;
+      overflow: auto !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container .gwt-TabPanelBottom [style*="overflow: auto"] {
+      max-height: clamp(120px, calc(100vh - ${vert + 340}px), 420px) !important;
+    }
+    .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dialogContent,
+    .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dialogMiddleCenterInner {
+      max-width: calc(100vw - ${horiz + 36}px) !important;
+      box-sizing: border-box !important;
+    }
+  `;
+}
+
+/**
+ * Generates the injected page-framing CSS that keeps Cronometer's live GWT page
+ * positioned cleanly inside either Classic View (below the top Menu Bar) or
+ * Workbench View (inside the main tabbed viewport between chrome bars).
+ */
+export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
+  const themeCss = buildSidebarThemeCss(state.theme);
+  const overlayCss = buildPageOverlayHideCss(
+    state.hideCookiePreferencesButton,
+    state.hideSupportButton
+  );
+
+  if (state.viewMode === 'workbench') {
+    const leftOffset = getWorkbenchLeftOffset(state.workbenchSideOpen, state.workbenchSideWidth);
+    const topOffset = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT;
+    const bottomOffset = STATUS_BAR_HEIGHT;
+    const hidePageScroll = state.activeMainTab !== 'cronometer';
+    const insets: ModalViewportInsets = {
+      left: leftOffset,
+      right: 0,
+      top: topOffset,
+      bottom: bottomOffset,
+    };
+    const modalCss = buildCronometerModalViewportCss(insets);
+    const fixedChromeCss = buildCronometerFixedChromeCss(insets);
+    return (
+      `html { ` +
+      `width: calc(100% - ${leftOffset}px) !important; ` +
+      `margin-left: ${leftOffset}px !important; ` +
+      `margin-right: 0px !important; ` +
+      `margin-top: ${topOffset}px !important; ` +
+      `padding-bottom: ${bottomOffset}px !important; ` +
+      `min-height: calc(100vh - ${topOffset + bottomOffset}px) !important; ` +
+      `box-sizing: border-box !important; ` +
+      (hidePageScroll ? `overflow: hidden !important; ` : '') +
+      `}` +
+      `body { width: 100% !important; min-width: 0 !important; }` +
+      `body > div { max-width: 100% !important; }` +
+      fixedChromeCss +
+      modalCss +
+      themeCss +
+      overlayCss
+    );
+  }
+
+  const classicBottom = state.watchTarget ? STATUS_BAR_HEIGHT : 0;
+
+  if (state.classicOpen && state.classicPinned) {
+    const marginProp = state.classicPosition === 'left' ? 'margin-left' : 'margin-right';
+    const clearProp = state.classicPosition === 'left' ? 'margin-right' : 'margin-left';
+    const insets: ModalViewportInsets = {
+      left: state.classicPosition === 'left' ? state.classicWidth : 0,
+      right: state.classicPosition === 'right' ? state.classicWidth : 0,
+      top: MENU_BAR_HEIGHT,
+      bottom: classicBottom,
+    };
+    const modalCss = buildCronometerModalViewportCss(insets);
+    const fixedChromeCss = buildCronometerFixedChromeCss(insets);
+    return (
+      `html { ` +
+      `width: calc(100% - ${state.classicWidth}px) !important; ` +
+      `${marginProp}: ${state.classicWidth}px !important; ` +
+      `${clearProp}: 0px !important; ` +
+      `margin-top: ${MENU_BAR_HEIGHT}px !important; ` +
+      `padding-bottom: ${classicBottom}px !important; ` +
+      `transition: width 0.3s, margin 0.3s; ` +
+      `}` +
+      `body { width: 100% !important; min-width: 0 !important; }` +
+      `body > div { max-width: 100% !important; }` +
+      fixedChromeCss +
+      modalCss +
+      themeCss +
+      overlayCss
+    );
+  }
+
+  const insets: ModalViewportInsets = {
+    left: 0,
+    right: 0,
+    top: MENU_BAR_HEIGHT,
+    bottom: classicBottom,
+  };
+  const modalCss = buildCronometerModalViewportCss(insets);
+  const fixedChromeCss = buildCronometerFixedChromeCss(insets);
+
+  return (
+    `html { ` +
+    `width: 100% !important; ` +
+    `margin-left: 0px !important; ` +
+    `margin-right: 0px !important; ` +
+    `margin-top: ${MENU_BAR_HEIGHT}px !important; ` +
+    `padding-bottom: ${classicBottom}px !important; ` +
+    `transition: width 0.3s, margin 0.3s; ` +
+    `}` +
+    fixedChromeCss +
+    modalCss +
+    themeCss +
+    overlayCss
+  );
+}
+
+type OpenMenuId = 'edit' | 'view' | 'tools' | null;
+
+/**
+ * Manages the fixed VS Code-style chrome elements (top Menu Bar with Edit, View & Tools,
+ * far-left Activity Bar, multi-tab closeable Main Tab Strip, empty-tabs backdrop,
+ * and bottom Status Bar) plus Ctrl+Shift+K.
+ */
+export class CronometerWorkbenchShell implements WorkbenchShellPort {
+  private callbacks: WorkbenchShellCallbacks | null = null;
+  private menuBarEl: HTMLDivElement | null = null;
+  private editMenuBtn: HTMLButtonElement | null = null;
+  private editDropdownEl: HTMLDivElement | null = null;
+  private tabsSubmenuEl: HTMLDivElement | null = null;
+  private closeActiveTabItemEl: HTMLButtonElement | null = null;
+  private closeAllTabsItemEl: HTMLButtonElement | null = null;
+  private viewMenuBtn: HTMLButtonElement | null = null;
+  private viewDropdownEl: HTMLDivElement | null = null;
+  private cronometerPageCheckEl: HTMLSpanElement | null = null;
+  private toolsMenuBtn: HTMLButtonElement | null = null;
+  private toolsDropdownEl: HTMLDivElement | null = null;
+  private watchSubmenuEl: HTMLDivElement | null = null;
+  private watchParentCheckEl: HTMLSpanElement | null = null;
+  private themeHintEl: HTMLSpanElement | null = null;
+  private stopWatchItemEl: HTMLButtonElement | null = null;
+  private activityBarEl: HTMLDivElement | null = null;
+  private tabBarEl: HTMLDivElement | null = null;
+  private emptyCanvasEl: HTMLDivElement | null = null;
+  private statusBarEl: HTMLDivElement | null = null;
+  private openMenu: OpenMenuId = null;
+  private isWatchSubmenuOpen = false;
+  private isTabsSubmenuOpen = false;
+  private currentPalette: ChromePalette = LIGHT_CHROME;
+  private readonly cleanups: Array<() => void> = [];
+
+  public mount(callbacks: WorkbenchShellCallbacks): void {
+    if (this.menuBarEl) return;
+    this.callbacks = callbacks;
+
+    this.createMenuBar();
+    this.createActivityBar();
+    this.createMainTabBar();
+    this.createEmptyCanvas();
+    this.createStatusBar();
+
+    const onKeyDown = (ev: KeyboardEvent): void => {
+      if (isToggleViewShortcut(ev)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeMenus();
+        this.callbacks?.onToggleView();
+        return;
+      }
+      if (ev.key === 'Escape' && this.openMenu) {
+        this.closeMenus();
+      }
+    };
+
+    const onDocumentClick = (ev: MouseEvent): void => {
+      if (!this.openMenu) return;
+      const target = ev.target as Node | null;
+      if (target && this.menuBarEl?.contains(target)) return;
+      this.closeMenus();
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('mousedown', onDocumentClick);
+    this.cleanups.push(() => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('mousedown', onDocumentClick);
+    });
+  }
+
+  public render(state: WorkbenchLayoutState): void {
+    const isWorkbench = state.viewMode === 'workbench';
+    const palette = state.theme === 'light' ? LIGHT_CHROME : DARK_CHROME;
+    this.currentPalette = palette;
+
+    this.applyChromeTheme(palette, state);
+
+    if (this.activityBarEl) {
+      this.activityBarEl.style.display = isWorkbench ? 'flex' : 'none';
+      const tabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
+      for (const tab of tabs) {
+        const btn = this.activityBarEl.querySelector<HTMLButtonElement>(
+          `[data-wb-activity="${tab}"]`
+        );
+        if (!btn) continue;
+        const active = isWorkbench && state.workbenchSideOpen && state.activeTab === tab;
+        btn.style.color = active ? palette.accentGreen : palette.barTextMuted;
+        btn.style.borderLeft = active
+          ? `2px solid ${palette.accentGreen}`
+          : '2px solid transparent';
+        btn.style.backgroundColor = active ? palette.accentGreenTint : 'transparent';
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
+    }
+
+    const leftOffset = getWorkbenchLeftOffset(state.workbenchSideOpen, state.workbenchSideWidth);
+
+    if (this.tabBarEl) {
+      this.tabBarEl.style.display = isWorkbench ? 'flex' : 'none';
+      if (isWorkbench) {
+        this.tabBarEl.style.left = `${leftOffset}px`;
+        this.renderMainTabs(state, palette);
+      }
+    }
+
+    if (this.emptyCanvasEl) {
+      const showEmpty = isWorkbench && state.openMainTabs.length === 0;
+      this.emptyCanvasEl.style.display = showEmpty ? 'flex' : 'none';
+      if (showEmpty) {
+        this.emptyCanvasEl.style.left = `${leftOffset}px`;
+        this.emptyCanvasEl.style.backgroundColor = palette.canvasBg;
+        this.emptyCanvasEl.style.color = palette.barTextMuted;
+        const titleEl = this.emptyCanvasEl.querySelector<HTMLElement>('[data-wb-empty-title]');
+        if (titleEl) titleEl.style.color = palette.barText;
+        const secondaryBtn = this.emptyCanvasEl.querySelector<HTMLButtonElement>(
+          '#cronometer-wb-empty-open-prefs'
+        );
+        if (secondaryBtn) {
+          secondaryBtn.style.backgroundColor = palette.barBg;
+          secondaryBtn.style.color = palette.barText;
+          secondaryBtn.style.border = `1px solid ${palette.barBorder}`;
+        }
+      }
+    }
+
+    if (this.statusBarEl) {
+      const showStatusBar = isWorkbench || state.watchTarget !== null;
+      this.statusBarEl.style.display = showStatusBar ? 'flex' : 'none';
+      this.renderStatusBarContent(state, palette);
+    }
+
+    if (this.closeActiveTabItemEl) {
+      const disabled = !isWorkbench || state.activeMainTab === null;
+      this.closeActiveTabItemEl.disabled = disabled;
+      this.closeActiveTabItemEl.style.opacity = disabled ? '0.45' : '1';
+      this.closeActiveTabItemEl.style.cursor = disabled ? 'default' : 'pointer';
+    }
+    if (this.closeAllTabsItemEl) {
+      const disabled = !isWorkbench || state.openMainTabs.length === 0;
+      this.closeAllTabsItemEl.disabled = disabled;
+      this.closeAllTabsItemEl.style.opacity = disabled ? '0.45' : '1';
+      this.closeAllTabsItemEl.style.cursor = disabled ? 'default' : 'pointer';
+    }
+
+    if (this.cronometerPageCheckEl) {
+      const isCronometerVisible =
+        !isWorkbench ||
+        (state.openMainTabs.includes('cronometer') && state.activeMainTab === 'cronometer');
+      this.cronometerPageCheckEl.style.visibility = isCronometerVisible ? 'visible' : 'hidden';
+      this.cronometerPageCheckEl.style.color = palette.accentGreen;
+    }
+
+    if (this.viewDropdownEl) {
+      const tabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
+      for (const tab of tabs) {
+        const check = this.viewDropdownEl.querySelector<HTMLElement>(
+          `[data-wb-menu-check="${tab}"]`
+        );
+        if (check) {
+          const isCurrent =
+            (isWorkbench && state.workbenchSideOpen && state.activeTab === tab) ||
+            (!isWorkbench && state.classicOpen && state.activeTab === tab);
+          check.style.visibility = isCurrent ? 'visible' : 'hidden';
+          check.style.color = palette.accentGreen;
+        }
+      }
+    }
+
+    if (this.themeHintEl) {
+      this.themeHintEl.textContent = state.theme === 'light' ? 'Light' : 'Dark';
+    }
+
+    if (this.watchParentCheckEl) {
+      this.watchParentCheckEl.style.visibility = state.watchTarget ? 'visible' : 'hidden';
+      this.watchParentCheckEl.style.color = palette.accentBlue;
+    }
+
+    if (this.watchSubmenuEl) {
+      const targets: ApiWatchTarget[] = ['foodSearch', 'foodData', 'addServing', 'dayData', 'all'];
+      for (const target of targets) {
+        const check = this.watchSubmenuEl.querySelector<HTMLElement>(
+          `[data-wb-watch-check="${target}"]`
+        );
+        if (check) {
+          check.style.visibility = state.watchTarget === target ? 'visible' : 'hidden';
+          check.style.color = palette.accentBlue;
+        }
+      }
+    }
+
+    if (this.stopWatchItemEl) {
+      this.stopWatchItemEl.style.display = state.watchTarget ? 'flex' : 'none';
+    }
+  }
+
+  public dispose(): void {
+    for (const fn of this.cleanups) fn();
+    this.cleanups.length = 0;
+    this.menuBarEl?.remove();
+    this.activityBarEl?.remove();
+    this.tabBarEl?.remove();
+    this.emptyCanvasEl?.remove();
+    this.statusBarEl?.remove();
+    this.menuBarEl = null;
+    this.editMenuBtn = null;
+    this.editDropdownEl = null;
+    this.tabsSubmenuEl = null;
+    this.closeActiveTabItemEl = null;
+    this.closeAllTabsItemEl = null;
+    this.viewMenuBtn = null;
+    this.viewDropdownEl = null;
+    this.cronometerPageCheckEl = null;
+    this.toolsMenuBtn = null;
+    this.toolsDropdownEl = null;
+    this.watchSubmenuEl = null;
+    this.watchParentCheckEl = null;
+    this.themeHintEl = null;
+    this.stopWatchItemEl = null;
+    this.activityBarEl = null;
+    this.tabBarEl = null;
+    this.emptyCanvasEl = null;
+    this.statusBarEl = null;
+    this.callbacks = null;
+  }
+
+  private renderMainTabs(state: WorkbenchLayoutState, palette: ChromePalette): void {
+    if (!this.tabBarEl) return;
+    this.tabBarEl.innerHTML = '';
+
+    for (const tabId of state.openMainTabs) {
+      const meta = getMainTabMeta(tabId);
+      const isActive = state.activeMainTab === tabId;
+
+      const tabEl = document.createElement('div');
+      tabEl.id = `cronometer-wb-tab-${tabId.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+      tabEl.dataset.wbTabId = tabId;
+      tabEl.setAttribute('role', 'tab');
+      tabEl.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      Object.assign(tabEl.style, {
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '8px',
+        padding: '0 8px 0 14px',
+        backgroundColor: isActive ? palette.tabActiveBg : palette.tabInactiveBg,
+        color: isActive ? palette.tabActiveText : palette.barTextMuted,
+        borderTop: isActive ? `2px solid ${palette.accentGreen}` : '2px solid transparent',
+        borderRight: `1px solid ${palette.barBorder}`,
+        fontSize: '12px',
+        fontWeight: isActive ? '600' : '500',
+        cursor: 'pointer',
+        flexShrink: '0',
+      });
+
+      const labelWrap = document.createElement('span');
+      Object.assign(labelWrap.style, {
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '6px',
+      });
+      const iconSpan = document.createElement('span');
+      iconSpan.textContent = meta.icon;
+      iconSpan.style.fontSize = '13px';
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = meta.label;
+      labelWrap.appendChild(iconSpan);
+      labelWrap.appendChild(titleSpan);
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.dataset.wbCloseTab = tabId;
+      closeBtn.title = `Close ${meta.label}`;
+      closeBtn.setAttribute('aria-label', `Close ${meta.label}`);
+      closeBtn.textContent = '×';
+      Object.assign(closeBtn.style, {
+        width: '20px',
+        height: '20px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'transparent',
+        border: 'none',
+        borderRadius: '4px',
+        color: palette.barTextMuted,
+        fontSize: '15px',
+        lineHeight: '1',
+        cursor: 'pointer',
+        padding: '0',
+      });
+
+      closeBtn.addEventListener('mouseenter', () => {
+        closeBtn.style.backgroundColor = palette.barHover;
+        closeBtn.style.color = palette.barText;
+      });
+      closeBtn.addEventListener('mouseleave', () => {
+        closeBtn.style.backgroundColor = 'transparent';
+        closeBtn.style.color = palette.barTextMuted;
+      });
+      closeBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.callbacks?.onCloseMainTab(tabId);
+      });
+
+      tabEl.addEventListener('click', () => {
+        this.callbacks?.onSelectMainTab(tabId);
+      });
+
+      tabEl.appendChild(labelWrap);
+      tabEl.appendChild(closeBtn);
+      this.tabBarEl.appendChild(tabEl);
+    }
+  }
+
+  private applyChromeTheme(palette: ChromePalette, state: WorkbenchLayoutState): void {
+    if (this.menuBarEl) {
+      this.menuBarEl.style.backgroundColor = palette.barBg;
+      this.menuBarEl.style.borderBottom = `1px solid ${palette.barBorder}`;
+      this.menuBarEl.style.color = palette.barText;
+    }
+
+    const menuButtons: Array<[HTMLButtonElement | null, OpenMenuId]> = [
+      [this.editMenuBtn, 'edit'],
+      [this.viewMenuBtn, 'view'],
+      [this.toolsMenuBtn, 'tools'],
+    ];
+    for (const [btn, id] of menuButtons) {
+      if (!btn) continue;
+      btn.style.color = palette.barText;
+      btn.style.backgroundColor = this.openMenu === id ? palette.barHover : 'transparent';
+    }
+
+    for (const dropdown of [
+      this.editDropdownEl,
+      this.tabsSubmenuEl,
+      this.viewDropdownEl,
+      this.toolsDropdownEl,
+      this.watchSubmenuEl,
+    ]) {
+      if (!dropdown) continue;
+      dropdown.style.backgroundColor = palette.dropdownBg;
+      dropdown.style.border = `1px solid ${palette.dropdownBorder}`;
+      dropdown.style.boxShadow = palette.dropdownShadow;
+
+      for (const div of Array.from(dropdown.querySelectorAll<HTMLElement>('[data-wb-divider]'))) {
+        div.style.backgroundColor = palette.dropdownBorder;
+      }
+      for (const item of Array.from(
+        dropdown.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+      )) {
+        item.style.color = item.dataset.wbDanger === 'true' ? palette.accentRed : palette.barText;
+      }
+      for (const hint of Array.from(dropdown.querySelectorAll<HTMLElement>('[data-wb-hint]'))) {
+        hint.style.color = palette.barTextMuted;
+      }
+    }
+
+    if (this.activityBarEl) {
+      this.activityBarEl.style.backgroundColor = palette.barBg;
+      this.activityBarEl.style.borderRight = `1px solid ${palette.barBorder}`;
+    }
+
+    if (this.tabBarEl) {
+      this.tabBarEl.style.backgroundColor = palette.tabBarBg;
+      this.tabBarEl.style.borderBottom = `1px solid ${palette.barBorder}`;
+    }
+
+    if (this.statusBarEl) {
+      this.statusBarEl.style.backgroundColor = state.watchTarget
+        ? palette.accentBlue
+        : palette.barBg;
+      this.statusBarEl.style.borderTop = `1px solid ${
+        state.watchTarget ? palette.accentBlue : palette.barBorder
+      }`;
+      this.statusBarEl.style.color = state.watchTarget ? '#ffffff' : palette.barTextMuted;
+    }
+  }
+
+  private renderStatusBarContent(state: WorkbenchLayoutState, palette: ChromePalette): void {
+    if (!this.statusBarEl) return;
+    if (!state.watchTarget) {
+      this.statusBarEl.innerHTML = '';
+      return;
+    }
+
+    const label = WATCH_TARGET_LABELS[state.watchTarget];
+    const hint = WATCH_TARGET_HINTS[state.watchTarget];
+    const countSuffix =
+      state.watchTarget === 'all' ? ` (${state.watchCaptureCount} captured)` : '';
+
+    this.statusBarEl.innerHTML = '';
+
+    const left = document.createElement('div');
+    Object.assign(left.style, {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '8px',
+      minWidth: '0',
+      flex: '1',
+      overflow: 'hidden',
+    });
+
+    const dot = document.createElement('span');
+    dot.textContent = '●';
+    dot.style.color = '#86efac';
+    dot.style.fontSize = '10px';
+
+    const text = document.createElement('span');
+    text.textContent = `Watching ${label}${countSuffix} — ${hint}`;
+    Object.assign(text.style, {
+      color: '#ffffff',
+      fontWeight: '500',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+    });
+
+    left.appendChild(dot);
+    left.appendChild(text);
+
+    const actions = document.createElement('div');
+    Object.assign(actions.style, {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '6px',
+      flexShrink: '0',
+    });
+
+    const inspectBtn = document.createElement('button');
+    inspectBtn.type = 'button';
+    inspectBtn.textContent = 'Profiles';
+    Object.assign(inspectBtn.style, {
+      background: 'rgba(255, 255, 255, 0.16)',
+      color: '#ffffff',
+      border: '1px solid rgba(255, 255, 255, 0.35)',
+      borderRadius: '3px',
+      padding: '1px 7px',
+      fontSize: '10px',
+      fontWeight: '600',
+      cursor: 'pointer',
+      lineHeight: '1.3',
+    });
+    inspectBtn.addEventListener('click', () => this.callbacks?.onOpenApiProfiles());
+
+    const stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.textContent = 'Stop';
+    Object.assign(stopBtn.style, {
+      background: palette.accentRed,
+      color: '#ffffff',
+      border: 'none',
+      borderRadius: '3px',
+      padding: '2px 8px',
+      fontSize: '10px',
+      fontWeight: '600',
+      cursor: 'pointer',
+      lineHeight: '1.3',
+    });
+    stopBtn.addEventListener('click', () => this.callbacks?.onStopWatch());
+
+    actions.appendChild(inspectBtn);
+    actions.appendChild(stopBtn);
+    this.statusBarEl.appendChild(left);
+    this.statusBarEl.appendChild(actions);
+  }
+
+  private createMenuBar(): void {
+    const bar = document.createElement('div');
+    bar.id = 'cronometer-wb-menubar';
+    Object.assign(bar.style, {
+      position: 'fixed',
+      top: '0',
+      left: '0',
+      right: '0',
+      height: `${MENU_BAR_HEIGHT}px`,
+      backgroundColor: this.currentPalette.barBg,
+      borderBottom: `1px solid ${this.currentPalette.barBorder}`,
+      color: this.currentPalette.barText,
+      display: 'flex',
+      alignItems: 'center',
+      gap: '2px',
+      padding: '0 8px',
+      boxSizing: 'border-box',
+      fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+      fontSize: '12px',
+      zIndex: '1000002',
+    });
+
+    // Edit menu
+    const editGroup = this.createTopMenu(
+      'edit',
+      'Edit',
+      'cronometer-wb-menu-edit',
+      'cronometer-wb-edit-dropdown'
+    );
+    editGroup.dropdown.appendChild(
+      this.createMenuItem({
+        id: 'cronometer-wb-menu-preferences',
+        label: 'Preferences',
+        onClick: () => {
+          this.closeMenus();
+          this.callbacks?.onOpenPreferences();
+        },
+      })
+    );
+    editGroup.dropdown.appendChild(this.createDivider());
+
+    const tabsWrapper = document.createElement('div');
+    tabsWrapper.style.position = 'relative';
+
+    const tabsTrigger = this.createMenuItem({
+      id: 'cronometer-wb-menu-tabs-trigger',
+      label: 'Tabs',
+      hint: '▸',
+      onClick: () => {
+        this.setTabsSubmenuOpen(!this.isTabsSubmenuOpen);
+      },
+    });
+    tabsTrigger.setAttribute('aria-haspopup', 'menu');
+    tabsTrigger.setAttribute('aria-expanded', 'false');
+
+    const tabsSubmenu = this.createSubmenuContainer('cronometer-wb-tabs-submenu', '175px');
+    const closeActiveItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-tabs-close',
+      label: 'Close',
+      onClick: () => {
+        if (closeActiveItem.disabled) return;
+        this.closeMenus();
+        this.callbacks?.onCloseActiveMainTab();
+      },
+    });
+    const closeAllItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-tabs-close-all',
+      label: 'Close All',
+      onClick: () => {
+        if (closeAllItem.disabled) return;
+        this.closeMenus();
+        this.callbacks?.onCloseAllMainTabs();
+      },
+    });
+    tabsSubmenu.appendChild(closeActiveItem);
+    tabsSubmenu.appendChild(closeAllItem);
+
+    tabsWrapper.addEventListener('mouseenter', () => this.setTabsSubmenuOpen(true));
+    tabsWrapper.addEventListener('mouseleave', () => this.setTabsSubmenuOpen(false));
+    tabsWrapper.appendChild(tabsTrigger);
+    tabsWrapper.appendChild(tabsSubmenu);
+    editGroup.dropdown.appendChild(tabsWrapper);
+
+    // View menu
+    const viewGroup = this.createTopMenu(
+      'view',
+      'View',
+      'cronometer-wb-menu-view',
+      'cronometer-wb-view-dropdown'
+    );
+    viewGroup.dropdown.appendChild(
+      this.createMenuItem({
+        id: 'cronometer-wb-menu-toggle-view',
+        label: 'Toggle view',
+        hint: 'Ctrl+Shift+K',
+        onClick: () => {
+          this.closeMenus();
+          this.callbacks?.onToggleView();
+        },
+      })
+    );
+
+    const themeItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-toggle-theme',
+      label: 'Toggle Light/Dark mode',
+      hint: 'Light',
+      onClick: () => {
+        this.closeMenus();
+        this.callbacks?.onToggleTheme();
+      },
+    });
+    this.themeHintEl = themeItem.querySelector<HTMLSpanElement>('[data-wb-hint]');
+    viewGroup.dropdown.appendChild(themeItem);
+    viewGroup.dropdown.appendChild(this.createDivider());
+
+    const cronometerPageItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-cronometer-page',
+      label: 'Cronometer Page',
+      checkAttr: ['data-wb-cronometer-check', 'true'],
+      onClick: () => {
+        this.closeMenus();
+        this.callbacks?.onOpenCronometerPage();
+      },
+    });
+    this.cronometerPageCheckEl = cronometerPageItem.querySelector<HTMLSpanElement>(
+      '[data-wb-cronometer-check]'
+    );
+    viewGroup.dropdown.appendChild(cronometerPageItem);
+    viewGroup.dropdown.appendChild(this.createDivider());
+
+    const tabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
+    for (const tab of tabs) {
+      viewGroup.dropdown.appendChild(
+        this.createMenuItem({
+          label: PRIMARY_TAB_LABELS[tab],
+          checkAttr: ['data-wb-menu-check', tab],
+          onClick: () => {
+            this.closeMenus();
+            this.callbacks?.onSelectMenuTab(tab);
+          },
+        })
+      );
+    }
+
+    // Tools menu with cascading "Watch for..." submenu
+    const toolsGroup = this.createTopMenu(
+      'tools',
+      'Tools',
+      'cronometer-wb-menu-tools',
+      'cronometer-wb-tools-dropdown'
+    );
+
+    const watchGroupWrapper = document.createElement('div');
+    watchGroupWrapper.style.position = 'relative';
+
+    const watchTrigger = this.createMenuItem({
+      id: 'cronometer-wb-menu-watch-trigger',
+      label: 'Watch for...',
+      hint: '▸',
+      checkAttr: ['data-wb-watch-parent', 'true'],
+      onClick: () => {
+        this.setWatchSubmenuOpen(!this.isWatchSubmenuOpen);
+      },
+    });
+    watchTrigger.setAttribute('aria-haspopup', 'menu');
+    watchTrigger.setAttribute('aria-expanded', 'false');
+    this.watchParentCheckEl = watchTrigger.querySelector<HTMLSpanElement>('[data-wb-watch-parent]');
+    if (this.watchParentCheckEl) {
+      this.watchParentCheckEl.textContent = '●';
+      this.watchParentCheckEl.style.fontSize = '9px';
+    }
+
+    const watchSubmenu = this.createSubmenuContainer('cronometer-wb-watch-submenu', '220px');
+
+    const watchTargets: ApiWatchTarget[] = ['foodSearch', 'foodData', 'addServing', 'dayData', 'all'];
+    for (const target of watchTargets) {
+      watchSubmenu.appendChild(
+        this.createMenuItem({
+          label: WATCH_TARGET_LABELS[target],
+          checkAttr: ['data-wb-watch-check', target],
+          onClick: () => {
+            this.closeMenus();
+            this.callbacks?.onStartWatch(target);
+          },
+        })
+      );
+    }
+
+    watchGroupWrapper.addEventListener('mouseenter', () => this.setWatchSubmenuOpen(true));
+    watchGroupWrapper.addEventListener('mouseleave', () => this.setWatchSubmenuOpen(false));
+    watchGroupWrapper.appendChild(watchTrigger);
+    watchGroupWrapper.appendChild(watchSubmenu);
+    toolsGroup.dropdown.appendChild(watchGroupWrapper);
+
+    const stopItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-stop-watch',
+      label: 'Stop Watching',
+      danger: true,
+      onClick: () => {
+        this.closeMenus();
+        this.callbacks?.onStopWatch();
+      },
+    });
+    stopItem.style.display = 'none';
+    this.stopWatchItemEl = stopItem;
+    toolsGroup.dropdown.appendChild(stopItem);
+
+    toolsGroup.dropdown.appendChild(this.createDivider());
+
+    toolsGroup.dropdown.appendChild(
+      this.createMenuItem({
+        id: 'cronometer-wb-menu-api-profiles',
+        label: 'API Profiles & Captures...',
+        onClick: () => {
+          this.closeMenus();
+          this.callbacks?.onOpenApiProfiles();
+        },
+      })
+    );
+
+    bar.appendChild(editGroup.wrapper);
+    bar.appendChild(viewGroup.wrapper);
+    bar.appendChild(toolsGroup.wrapper);
+    document.body.appendChild(bar);
+
+    this.menuBarEl = bar;
+    this.editMenuBtn = editGroup.button;
+    this.editDropdownEl = editGroup.dropdown;
+    this.tabsSubmenuEl = tabsSubmenu;
+    this.closeActiveTabItemEl = closeActiveItem;
+    this.closeAllTabsItemEl = closeAllItem;
+    this.viewMenuBtn = viewGroup.button;
+    this.viewDropdownEl = viewGroup.dropdown;
+    this.toolsMenuBtn = toolsGroup.button;
+    this.toolsDropdownEl = toolsGroup.dropdown;
+    this.watchSubmenuEl = watchSubmenu;
+  }
+
+  private createSubmenuContainer(id: string, minWidth: string): HTMLDivElement {
+    const submenu = document.createElement('div');
+    submenu.id = id;
+    submenu.setAttribute('role', 'menu');
+    Object.assign(submenu.style, {
+      display: 'none',
+      position: 'absolute',
+      top: '-4px',
+      left: '100%',
+      minWidth,
+      backgroundColor: this.currentPalette.dropdownBg,
+      border: `1px solid ${this.currentPalette.dropdownBorder}`,
+      borderRadius: '6px',
+      boxShadow: this.currentPalette.dropdownShadow,
+      padding: '4px',
+      zIndex: '1000004',
+    });
+    return submenu;
+  }
+
+  private createTopMenu(
+    menuId: Exclude<OpenMenuId, null>,
+    label: string,
+    buttonId: string,
+    dropdownId: string
+  ): { wrapper: HTMLDivElement; button: HTMLButtonElement; dropdown: HTMLDivElement } {
+    const wrapper = document.createElement('div');
+    wrapper.style.position = 'relative';
+
+    const button = document.createElement('button');
+    button.id = buttonId;
+    button.type = 'button';
+    button.textContent = label;
+    button.setAttribute('aria-haspopup', 'menu');
+    button.setAttribute('aria-expanded', 'false');
+    Object.assign(button.style, {
+      background: 'transparent',
+      border: 'none',
+      color: this.currentPalette.barText,
+      fontSize: '12px',
+      fontWeight: '500',
+      padding: '4px 10px',
+      borderRadius: '4px',
+      cursor: 'pointer',
+      lineHeight: '1.2',
+    });
+
+    button.addEventListener('mouseenter', () => {
+      if (this.openMenu && this.openMenu !== menuId) {
+        this.setOpenMenu(menuId);
+      } else if (this.openMenu !== menuId) {
+        button.style.backgroundColor = this.currentPalette.barHover;
+      }
+    });
+    button.addEventListener('mouseleave', () => {
+      if (this.openMenu !== menuId) {
+        button.style.backgroundColor = 'transparent';
+      }
+    });
+    button.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      this.setOpenMenu(this.openMenu === menuId ? null : menuId);
+    });
+
+    const dropdown = document.createElement('div');
+    dropdown.id = dropdownId;
+    dropdown.setAttribute('role', 'menu');
+    Object.assign(dropdown.style, {
+      display: 'none',
+      position: 'absolute',
+      top: 'calc(100% + 2px)',
+      left: '0',
+      minWidth: '245px',
+      backgroundColor: this.currentPalette.dropdownBg,
+      border: `1px solid ${this.currentPalette.dropdownBorder}`,
+      borderRadius: '6px',
+      boxShadow: this.currentPalette.dropdownShadow,
+      padding: '4px',
+      zIndex: '1000003',
+    });
+
+    wrapper.appendChild(button);
+    wrapper.appendChild(dropdown);
+    return { wrapper, button, dropdown };
+  }
+
+  private createDivider(): HTMLDivElement {
+    const divider = document.createElement('div');
+    divider.dataset.wbDivider = 'true';
+    Object.assign(divider.style, {
+      height: '1px',
+      backgroundColor: this.currentPalette.dropdownBorder,
+      margin: '4px 6px',
+    });
+    return divider;
+  }
+
+  private createMenuItem(opts: {
+    id?: string;
+    label: string;
+    hint?: string;
+    checkAttr?: [string, string];
+    danger?: boolean;
+    onClick: () => void;
+  }): HTMLButtonElement {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.setAttribute('role', 'menuitem');
+    if (opts.id) item.id = opts.id;
+    if (opts.danger) item.dataset.wbDanger = 'true';
+
+    Object.assign(item.style, {
+      width: '100%',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '12px',
+      padding: '6px 10px',
+      backgroundColor: 'transparent',
+      border: 'none',
+      borderRadius: '4px',
+      color: opts.danger ? this.currentPalette.accentRed : this.currentPalette.barText,
+      fontSize: '12px',
+      cursor: 'pointer',
+      textAlign: 'left',
+    });
+
+    const left = document.createElement('span');
+    Object.assign(left.style, {
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '8px',
+    });
+
+    const check = document.createElement('span');
+    if (opts.checkAttr) {
+      check.setAttribute(opts.checkAttr[0], opts.checkAttr[1]);
+      check.textContent = '✓';
+    }
+    Object.assign(check.style, {
+      width: '12px',
+      display: 'inline-block',
+      color: this.currentPalette.accentGreen,
+      fontWeight: '700',
+      visibility: 'hidden',
+    });
+
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = opts.label;
+    left.appendChild(check);
+    left.appendChild(labelSpan);
+    item.appendChild(left);
+
+    if (opts.hint) {
+      const hintSpan = document.createElement('span');
+      hintSpan.dataset.wbHint = 'true';
+      hintSpan.textContent = opts.hint;
+      Object.assign(hintSpan.style, {
+        fontSize: '11px',
+        color: this.currentPalette.barTextMuted,
+        fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+      });
+      item.appendChild(hintSpan);
+    }
+
+    item.addEventListener('mouseenter', () => {
+      if (!item.disabled) {
+        item.style.backgroundColor = this.currentPalette.barHover;
+      }
+    });
+    item.addEventListener('mouseleave', () => {
+      item.style.backgroundColor = 'transparent';
+    });
+    item.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      opts.onClick();
+    });
+
+    return item;
+  }
+
+  private setTabsSubmenuOpen(open: boolean): void {
+    this.isTabsSubmenuOpen = open;
+    if (this.tabsSubmenuEl) {
+      this.tabsSubmenuEl.style.display = open ? 'block' : 'none';
+    }
+    const trigger = this.editDropdownEl?.querySelector<HTMLButtonElement>(
+      '#cronometer-wb-menu-tabs-trigger'
+    );
+    if (trigger) {
+      trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+  }
+
+  private setWatchSubmenuOpen(open: boolean): void {
+    this.isWatchSubmenuOpen = open;
+    if (this.watchSubmenuEl) {
+      this.watchSubmenuEl.style.display = open ? 'block' : 'none';
+    }
+    const trigger = this.toolsDropdownEl?.querySelector<HTMLButtonElement>(
+      '#cronometer-wb-menu-watch-trigger'
+    );
+    if (trigger) {
+      trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+  }
+
+  private setOpenMenu(next: OpenMenuId): void {
+    this.openMenu = next;
+    if (next !== 'edit') this.setTabsSubmenuOpen(false);
+    if (next !== 'tools') this.setWatchSubmenuOpen(false);
+
+    const toggle = (
+      id: Exclude<OpenMenuId, null>,
+      btn: HTMLButtonElement | null,
+      dropdown: HTMLDivElement | null
+    ): void => {
+      const isOpen = this.openMenu === id;
+      if (dropdown) dropdown.style.display = isOpen ? 'block' : 'none';
+      if (btn) {
+        btn.style.backgroundColor = isOpen ? this.currentPalette.barHover : 'transparent';
+        btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      }
+    };
+    toggle('edit', this.editMenuBtn, this.editDropdownEl);
+    toggle('view', this.viewMenuBtn, this.viewDropdownEl);
+    toggle('tools', this.toolsMenuBtn, this.toolsDropdownEl);
+  }
+
+  private closeMenus(): void {
+    this.setOpenMenu(null);
+  }
+
+  private createActivityBar(): void {
+    const bar = document.createElement('div');
+    bar.id = 'cronometer-wb-activitybar';
+    Object.assign(bar.style, {
+      position: 'fixed',
+      top: `${MENU_BAR_HEIGHT}px`,
+      bottom: `${STATUS_BAR_HEIGHT}px`,
+      left: '0',
+      width: `${ACTIVITY_BAR_WIDTH}px`,
+      backgroundColor: this.currentPalette.barBg,
+      borderRight: `1px solid ${this.currentPalette.barBorder}`,
+      display: 'none',
+      flexDirection: 'column',
+      alignItems: 'center',
+      paddingTop: '6px',
+      gap: '4px',
+      boxSizing: 'border-box',
+      zIndex: '1000000',
+    });
+
+    const tabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
+    for (const tab of tabs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.wbActivity = tab;
+      btn.title = PRIMARY_TAB_LABELS[tab];
+      btn.setAttribute('aria-label', PRIMARY_TAB_LABELS[tab]);
+      btn.innerHTML = ACTIVITY_ICONS[tab];
+      Object.assign(btn.style, {
+        width: '100%',
+        height: '44px',
+        background: 'transparent',
+        border: 'none',
+        borderLeft: '2px solid transparent',
+        color: this.currentPalette.barTextMuted,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        cursor: 'pointer',
+        padding: '0',
+        transition: 'color 0.15s, background-color 0.15s',
+      });
+
+      btn.addEventListener('mouseenter', () => {
+        if (btn.getAttribute('aria-pressed') !== 'true') {
+          btn.style.color = this.currentPalette.barText;
+        }
+      });
+      btn.addEventListener('mouseleave', () => {
+        if (btn.getAttribute('aria-pressed') !== 'true') {
+          btn.style.color = this.currentPalette.barTextMuted;
+        }
+      });
+      btn.addEventListener('click', () => {
+        this.callbacks?.onClickActivityTab(tab);
+      });
+
+      bar.appendChild(btn);
+    }
+
+    document.body.appendChild(bar);
+    this.activityBarEl = bar;
+  }
+
+  private createMainTabBar(): void {
+    const bar = document.createElement('div');
+    bar.id = 'cronometer-wb-tabbar';
+    bar.setAttribute('role', 'tablist');
+    Object.assign(bar.style, {
+      position: 'fixed',
+      top: `${MENU_BAR_HEIGHT}px`,
+      left: `${ACTIVITY_BAR_WIDTH + DEFAULT_WORKBENCH_SIDE_WIDTH}px`,
+      right: '0',
+      height: `${TAB_BAR_HEIGHT}px`,
+      backgroundColor: this.currentPalette.tabBarBg,
+      borderBottom: `1px solid ${this.currentPalette.barBorder}`,
+      display: 'none',
+      alignItems: 'stretch',
+      overflowX: 'auto',
+      boxSizing: 'border-box',
+      fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+      zIndex: '999999',
+    });
+
+    document.body.appendChild(bar);
+    this.tabBarEl = bar;
+  }
+
+  private createEmptyCanvas(): void {
+    const canvas = document.createElement('div');
+    canvas.id = 'cronometer-wb-empty-canvas';
+    Object.assign(canvas.style, {
+      position: 'fixed',
+      top: `${MENU_BAR_HEIGHT + TAB_BAR_HEIGHT}px`,
+      left: `${ACTIVITY_BAR_WIDTH + DEFAULT_WORKBENCH_SIDE_WIDTH}px`,
+      right: '0',
+      bottom: `${STATUS_BAR_HEIGHT}px`,
+      backgroundColor: this.currentPalette.canvasBg,
+      color: this.currentPalette.barTextMuted,
+      display: 'none',
+      flexDirection: 'column',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: '12px',
+      padding: '24px',
+      boxSizing: 'border-box',
+      fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+      zIndex: '999997',
+    });
+
+    canvas.innerHTML = `
+      <div data-wb-empty-title style="font-size: 15px; font-weight: 600; color: ${this.currentPalette.barText};">No tabs open</div>
+      <div style="font-size: 12px; text-align: center; max-width: 340px; line-height: 1.5;">
+        Use <strong>View &rarr; Cronometer Page</strong> or <strong>Edit &rarr; Preferences</strong> to open a tab in the main panel.
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px;">
+        <button id="cronometer-wb-empty-open-cronometer" type="button" style="background: #16a34a; color: #ffffff; border: none; border-radius: 6px; padding: 7px 14px; font-size: 12px; font-weight: 600; cursor: pointer;">Open Cronometer Page</button>
+        <button id="cronometer-wb-empty-open-prefs" type="button" style="background: ${this.currentPalette.barBg}; color: ${this.currentPalette.barText}; border: 1px solid ${this.currentPalette.barBorder}; border-radius: 6px; padding: 7px 14px; font-size: 12px; font-weight: 600; cursor: pointer;">Open Preferences</button>
+      </div>
+    `;
+
+    canvas
+      .querySelector('#cronometer-wb-empty-open-cronometer')
+      ?.addEventListener('click', () => this.callbacks?.onOpenCronometerPage());
+    canvas
+      .querySelector('#cronometer-wb-empty-open-prefs')
+      ?.addEventListener('click', () => this.callbacks?.onOpenPreferences());
+
+    document.body.appendChild(canvas);
+    this.emptyCanvasEl = canvas;
+  }
+
+  private createStatusBar(): void {
+    const bar = document.createElement('div');
+    bar.id = 'cronometer-wb-statusbar';
+    Object.assign(bar.style, {
+      position: 'fixed',
+      bottom: '0',
+      left: '0',
+      right: '0',
+      height: `${STATUS_BAR_HEIGHT}px`,
+      backgroundColor: this.currentPalette.barBg,
+      borderTop: `1px solid ${this.currentPalette.barBorder}`,
+      color: this.currentPalette.barTextMuted,
+      display: 'none',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '10px',
+      padding: '0 12px',
+      boxSizing: 'border-box',
+      fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+      fontSize: '11px',
+      zIndex: '1000001',
+    });
+
+    document.body.appendChild(bar);
+    this.statusBarEl = bar;
+  }
+}

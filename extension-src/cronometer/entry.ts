@@ -1,0 +1,75 @@
+// Copyright (C) 2026 David Ma
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/**
+ * Purpose: Composition root for the Cronometer content script, wiring shared
+ * infrastructure services into CronometerSidebarController with a single-instance guard.
+ */
+
+import { IndexedDbFolderStore } from '../infrastructure/folderHandleStore.ts';
+import { IndexedDbFoodNutrientCache } from '../infrastructure/foodNutrientCache.ts';
+import { ChromeMessageBus } from '../infrastructure/messageBus.ts';
+import { ChromeStorageRepository } from '../infrastructure/storageRepository.ts';
+import { CronometerCalendarPanel } from './calendarPanel.ts';
+import { CloudFileModal } from './cloudFileModal.ts';
+import { CronometerSidebarController } from './cronometerSidebar.ts';
+import { CronometerDaySyncController } from './daySyncController.ts';
+import { CronometerDayView } from './dayView.ts';
+import { CronometerDetailExporter } from './diaryExporter.ts';
+import { CronometerDirectApiClient } from './directApiClient.ts';
+import { IconCatalogService } from './iconCatalogService.ts';
+import { CronometerPreferencesView } from './preferencesView.ts';
+import { CronometerAutomator } from './shortcodeEngine.ts';
+import { CronometerWorkbenchShell } from './workbenchShell.ts';
+
+declare global {
+  interface Window {
+    hasCronometerShortcodeCompanion?: boolean;
+  }
+}
+
+if (!window.hasCronometerShortcodeCompanion) {
+  window.hasCronometerShortcodeCompanion = true;
+
+  const storage = new ChromeStorageRepository();
+  const messageBus = new ChromeMessageBus();
+  const folderStore = new IndexedDbFolderStore();
+  const foodNutrientCache = new IndexedDbFoodNutrientCache();
+  const iconCatalog = new IconCatalogService(storage, messageBus);
+  const automator = new CronometerAutomator();
+  const directClient = new CronometerDirectApiClient();
+  const workbenchShell = new CronometerWorkbenchShell();
+  const preferencesView = new CronometerPreferencesView(iconCatalog);
+  const cloudFileModal = new CloudFileModal();
+  const calendarPanel = new CronometerCalendarPanel();
+  const dayView = new CronometerDayView();
+  const daySync = new CronometerDaySyncController();
+  const detailExporter = new CronometerDetailExporter(folderStore);
+
+  const controller = new CronometerSidebarController({
+    storage,
+    messageBus,
+    folderStore,
+    foodNutrientCache,
+    iconCatalog,
+    automator,
+    directClient,
+    workbenchShell,
+    preferencesView,
+    cloudFileModal,
+    calendarPanel,
+    dayView,
+    daySync,
+    detailExporter,
+  });
+
+  const mount = (): void => {
+    void controller.start();
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mount, { once: true });
+  } else {
+    mount();
+  }
+}
