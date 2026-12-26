@@ -17,10 +17,13 @@ import {
   parseIsoDateKey,
   toIsoDateKey,
 } from './calendarPanel.ts';
+import { NUTRIENT_GROUPS } from './nutrientCatalog.ts';
 import {
   ApiWatchTarget,
   DayMainTabId,
   MainTabId,
+  NutrientGroupId,
+  NutrientSheetMainTabId,
   PrimaryTabId,
   SidebarPosition,
   ThemeMode,
@@ -56,16 +59,57 @@ export function parseDayMainTabId(tabId: MainTabId | null | undefined): Calendar
   return parseIsoDateKey(tabId.slice(4));
 }
 
-/** Resolves icon and human-readable label for static and dynamic calendar main tabs. */
+const VALID_SHEET_SCOPES = new Set<string>([
+  'all',
+  ...NUTRIENT_GROUPS.map((g) => g.id),
+]);
+
+/** Formats a CalendarDate and nutrient group scope into a Workbench main-tab ID (`sheet:YYYY-MM-DD:scope`). */
+export function toNutrientSheetMainTabId(
+  date: CalendarDate,
+  scope: NutrientGroupId | 'all'
+): NutrientSheetMainTabId {
+  return `sheet:${toIsoDateKey(date)}:${scope}`;
+}
+
+/** Parses a `sheet:YYYY-MM-DD:scope` main-tab ID into date, isoDate, and validated scope (or null). */
+export function parseNutrientSheetMainTabId(
+  tabId: MainTabId | null | undefined
+): { date: CalendarDate; isoDate: string; scope: NutrientGroupId | 'all' } | null {
+  if (!tabId || !tabId.startsWith('sheet:')) return null;
+  const parts = tabId.slice(6).split(':');
+  if (parts.length !== 2) return null;
+  const [isoDate, rawScope] = parts;
+  const date = parseIsoDateKey(isoDate);
+  if (!date || !VALID_SHEET_SCOPES.has(rawScope)) return null;
+  return {
+    date,
+    isoDate,
+    scope: rawScope as NutrientGroupId | 'all',
+  };
+}
+
+/** Resolves icon and human-readable label for static, day, and nutrient spreadsheet main tabs. */
 export function getMainTabMeta(tabId: MainTabId): { icon: string; label: string } {
   if (tabId === 'cronometer' || tabId === 'preferences') {
     return MAIN_TAB_META[tabId];
   }
-  const parsed = parseDayMainTabId(tabId);
-  if (parsed) {
-    return { icon: '📅', label: formatShortDisplayDate(parsed) };
+  const parsedDay = parseDayMainTabId(tabId);
+  if (parsedDay) {
+    return { icon: '📅', label: formatShortDisplayDate(parsedDay) };
   }
-  return { icon: '📅', label: tabId.replace(/^day:/, '') };
+  const parsedSheet = parseNutrientSheetMainTabId(tabId);
+  if (parsedSheet) {
+    const scopeLabel =
+      parsedSheet.scope === 'all'
+        ? 'All Nutrients'
+        : NUTRIENT_GROUPS.find((g) => g.id === parsedSheet.scope)?.label ?? parsedSheet.scope;
+    return {
+      icon: '📊',
+      label: `${scopeLabel} · ${formatShortDisplayDate(parsedSheet.date)}`,
+    };
+  }
+  return { icon: '📅', label: tabId.replace(/^(day|sheet):/, '') };
 }
 
 const ACTIVITY_ICONS: Record<PrimaryTabId, string> = {

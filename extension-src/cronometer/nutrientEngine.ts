@@ -13,8 +13,9 @@ import { CachedFoodNutrientProfile } from '../infrastructure/foodNutrientCache.t
 import { CalendarDate } from './calendarPanel.ts';
 import { unpackGroupOrder } from './directRpcProtocol.ts';
 import {
+  getNutrientCatalogEntry,
   getNutrientsByGroup,
-  NUTRIENT_GROUPS,
+  getOrderedNutrientGroups,
   NutrientCatalogEntry,
   resolveNutrientApiId,
 } from './nutrientCatalog.ts';
@@ -62,6 +63,50 @@ export interface DayNutrientsComputation {
   groups: ComputedNutrientGroupCard[];
   servingCount: number;
   uniqueFoodCount: number;
+  missingFoodIds: number[];
+}
+
+export type NutrientBreakdownMode = 'grouped' | 'servings';
+
+export interface NutrientFoodContribution {
+  id: string;
+  foodId: number;
+  foodName: string;
+  servingCount: number;
+  times: string[];
+  grams: number;
+  amount: number;
+  percentOfTotal: number | null;
+  percentOfRda: number | null;
+}
+
+export interface NutrientBreakdownResult {
+  nutrient: ComputedNutrientRow;
+  mode: NutrientBreakdownMode;
+  rows: NutrientFoodContribution[];
+  totalGrams: number;
+  totalAmount: number;
+  missingFoodIds: number[];
+}
+
+export interface NutrientMatrixFoodRow {
+  id: string;
+  foodId: number;
+  foodName: string;
+  servingCount: number;
+  times: string[];
+  grams: number;
+  /** Map from nutrient key -> exact contributed amount for this food/serving. */
+  values: Record<string, number>;
+}
+
+export interface NutrientGroupMatrixResult {
+  scope: NutrientGroupId | 'all';
+  label: string;
+  mode: NutrientBreakdownMode;
+  nutrients: ComputedNutrientRow[];
+  rows: NutrientMatrixFoodRow[];
+  totalGrams: number;
   missingFoodIds: number[];
 }
 
@@ -420,13 +465,14 @@ export function evaluateNutrientBarStatus(
 
 /**
  * Computes first-principles daily nutrient totals across the five groups
- * (Carbohydrates, Lipids, Vitamins, Protein, Minerals) from the day's servings
- * and cached `/api/v3/food/{foodId}` profiles.
+ * in the user's preferred card order from the day's servings and cached
+ * `/api/v3/food/{foodId}` profiles.
  */
 export function computeDayNutrientSummary(
   servings: readonly DayServingRef[],
   profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>,
-  nutrientPrefs: DayViewNutrientPreferences
+  nutrientPrefs: DayViewNutrientPreferences,
+  groupOrder?: readonly NutrientGroupId[]
 ): DayNutrientsComputation {
   const uniqueIds = new Set<number>();
   const missingSet = new Set<number>();
@@ -438,9 +484,10 @@ export function computeDayNutrientSummary(
     }
   }
 
+  const orderedGroups = getOrderedNutrientGroups(groupOrder);
   const groups: ComputedNutrientGroupCard[] = [];
 
-  for (const groupMeta of NUTRIENT_GROUPS) {
+  for (const groupMeta of orderedGroups) {
     const entries = getNutrientsByGroup(groupMeta.id);
     const rows: ComputedNutrientRow[] = [];
 
@@ -494,6 +541,269 @@ export function computeDayNutrientSummary(
     servingCount: servings.length,
     uniqueFoodCount: uniqueIds.size,
     missingFoodIds: Array.from(missingSet),
+  };
+}
+
+interface NormalizedFoodBucket {
+  id: string;
+  foodId: number;
+  foodName: string;
+  servingCount: number;
+  times: string[];
+  grams: number;
+  profile: CachedFoodNutrientProfile;
+}
+
+function buildFoodBuckets(
+  servings: readonly DayServingRef[],
+  profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>,
+  mode: NutrientBreakdownMode
+): { buckets: NormalizedFoodBucket[]; missingFoodIds: number[] } {
+  const missingSet = new Set<number>();
+  const buckets: NormalizedFoodBucket[] = [];
+
+  if (mode === 'grouped') {
+    const byFoodId = new Map<number, NormalizedFoodBucket>();
+    for (const serving of servings) {
+      const profile = profilesById.get(serving.foodId);
+      if (!profile) {
+        missingSet.add(serving.foodId);
+        continue;
+      }
+      const grams = Number.isFinite(serving.quantity) ? Math.max(0, serving.quantity) : 0;
+      let bucket = byFoodId.get(serving.foodId);
+      if (!bucket) {
+        bucket = {
+          id: `food:${serving.foodId}`,
+          foodId: serving.foodId,
+          foodName: profile.name || `Food #${serving.foodId}`,
+          servingCount: 0,
+          times: [],
+          grams: 0,
+          profile,
+        };
+        byFoodId.set(serving.foodId, bucket);
+        buckets.push(bucket);
+      }
+      bucket.servingCount += 1;
+      bucket.grams += grams;
+      if (serving.time && !bucket.times.includes(serving.time)) {
+        bucket.times.push(serving.time);
+      }
+    }
+    for (const bucket of buckets) {
+      bucket.times.sort();
+    }
+  } else {
+    servings.forEach((serving, idx) => {
+      const profile = profilesById.get(serving.foodId);
+      if (!profile) {
+        missingSet.add(serving.foodId);
+        return;
+      }
+      const grams = Number.isFinite(serving.quantity) ? Math.max(0, serving.quantity) : 0;
+      buckets.push({
+        id: serving.servingId ? `srv:${serving.servingId}:${idx}` : `srv:${serving.foodId}:${idx}`,
+        foodId: serving.foodId,
+        foodName: profile.name || `Food #${serving.foodId}`,
+        servingCount: 1,
+        times: serving.time ? [serving.time] : [],
+        grams,
+        profile,
+      });
+    });
+  }
+
+  return { buckets, missingFoodIds: Array.from(missingSet) };
+}
+
+/**
+ * Computes every contributing food's (or individual serving's) exact first-principles
+ * contribution to a single nutrient, sorted descending by contribution.
+ */
+export function computeNutrientBreakdown(params: {
+  nutrientKey: string;
+  servings: readonly DayServingRef[];
+  profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>;
+  nutrientPrefs: DayViewNutrientPreferences;
+  mode?: NutrientBreakdownMode;
+  includeZeroContributors?: boolean;
+}): NutrientBreakdownResult | null {
+  const entry = getNutrientCatalogEntry(params.nutrientKey);
+  if (!entry) return null;
+
+  const mode: NutrientBreakdownMode = params.mode ?? 'grouped';
+  const pref = params.nutrientPrefs[entry.key] ?? {
+    enabled: entry.defaultEnabled,
+    rda: entry.defaultRda,
+    max: entry.defaultMax,
+    unit: entry.defaultUnit,
+  };
+
+  const { buckets, missingFoodIds } = buildFoodBuckets(params.servings, params.profilesById, mode);
+
+  let totalAmount = 0;
+  let totalGrams = 0;
+  const rawRows: Array<{ bucket: NormalizedFoodBucket; amount: number }> = [];
+
+  for (const bucket of buckets) {
+    const per100 = resolveFoodNutrientPer100(entry, pref.unit, bucket.profile.nutrients);
+    const amount = Math.max(0, per100 * (bucket.grams / 100));
+    totalAmount += amount;
+    totalGrams += bucket.grams;
+    if (params.includeZeroContributors || amount > 1e-9) {
+      rawRows.push({ bucket, amount });
+    }
+  }
+
+  const safeTotal = Math.max(0, totalAmount);
+  const { percentRda, barPercent, status } = evaluateNutrientBarStatus(
+    safeTotal,
+    pref.rda,
+    pref.max
+  );
+
+  const rows: NutrientFoodContribution[] = rawRows
+    .map(({ bucket, amount }) => ({
+      id: bucket.id,
+      foodId: bucket.foodId,
+      foodName: bucket.foodName,
+      servingCount: bucket.servingCount,
+      times: bucket.times,
+      grams: bucket.grams,
+      amount,
+      percentOfTotal: safeTotal > 1e-9 ? (amount / safeTotal) * 100 : null,
+      percentOfRda: pref.rda !== null && pref.rda > 0 ? (amount / pref.rda) * 100 : null,
+    }))
+    .sort((a, b) => {
+      if (b.amount !== a.amount) return b.amount - a.amount;
+      if (b.grams !== a.grams) return b.grams - a.grams;
+      return a.foodName.localeCompare(b.foodName, undefined, { sensitivity: 'base' });
+    });
+
+  return {
+    nutrient: {
+      key: entry.key,
+      name: entry.name,
+      group: entry.group,
+      indent: entry.indent,
+      amount: safeTotal,
+      unit: pref.unit,
+      rda: pref.rda,
+      max: pref.max,
+      percentRda,
+      barPercent,
+      status,
+    },
+    mode,
+    rows,
+    totalGrams,
+    totalAmount: safeTotal,
+    missingFoodIds,
+  };
+}
+
+/**
+ * Computes a complete Foods x Nutrients matrix for either one nutrient group or all
+ * enabled groups, optionally filtering totals by `includedRowIds` for live "what-if" analysis.
+ */
+export function computeNutrientGroupMatrix(params: {
+  scope: NutrientGroupId | 'all';
+  servings: readonly DayServingRef[];
+  profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>;
+  nutrientPrefs: DayViewNutrientPreferences;
+  groupOrder?: readonly NutrientGroupId[];
+  mode?: NutrientBreakdownMode;
+  includedRowIds?: ReadonlySet<string> | null;
+}): NutrientGroupMatrixResult {
+  const mode: NutrientBreakdownMode = params.mode ?? 'grouped';
+  const orderedGroups = getOrderedNutrientGroups(params.groupOrder);
+  const targetGroups =
+    params.scope === 'all'
+      ? orderedGroups
+      : orderedGroups.filter((g) => g.id === params.scope);
+
+  const label =
+    params.scope === 'all'
+      ? 'All Nutrients'
+      : targetGroups[0]?.label ?? params.scope;
+
+  const activeEntries: NutrientCatalogEntry[] = [];
+  for (const group of targetGroups) {
+    for (const entry of getNutrientsByGroup(group.id)) {
+      if (params.nutrientPrefs[entry.key]?.enabled) {
+        activeEntries.push(entry);
+      }
+    }
+  }
+
+  const { buckets, missingFoodIds } = buildFoodBuckets(params.servings, params.profilesById, mode);
+  const totalsByKey = new Map<string, number>(activeEntries.map((e) => [e.key, 0]));
+  let totalGrams = 0;
+
+  const rows: NutrientMatrixFoodRow[] = buckets.map((bucket) => {
+    const isIncluded = !params.includedRowIds || params.includedRowIds.has(bucket.id);
+    if (isIncluded) {
+      totalGrams += bucket.grams;
+    }
+    const values: Record<string, number> = {};
+    for (const entry of activeEntries) {
+      const pref = params.nutrientPrefs[entry.key];
+      const unit = pref?.unit ?? entry.defaultUnit;
+      const per100 = resolveFoodNutrientPer100(entry, unit, bucket.profile.nutrients);
+      const amount = Math.max(0, per100 * (bucket.grams / 100));
+      values[entry.key] = amount;
+      if (isIncluded) {
+        totalsByKey.set(entry.key, (totalsByKey.get(entry.key) ?? 0) + amount);
+      }
+    }
+    return {
+      id: bucket.id,
+      foodId: bucket.foodId,
+      foodName: bucket.foodName,
+      servingCount: bucket.servingCount,
+      times: bucket.times,
+      grams: bucket.grams,
+      values,
+    };
+  });
+
+  const nutrients: ComputedNutrientRow[] = activeEntries.map((entry) => {
+    const pref = params.nutrientPrefs[entry.key] ?? {
+      enabled: entry.defaultEnabled,
+      rda: entry.defaultRda,
+      max: entry.defaultMax,
+      unit: entry.defaultUnit,
+    };
+    const safeTotal = Math.max(0, totalsByKey.get(entry.key) ?? 0);
+    const { percentRda, barPercent, status } = evaluateNutrientBarStatus(
+      safeTotal,
+      pref.rda,
+      pref.max
+    );
+    return {
+      key: entry.key,
+      name: entry.name,
+      group: entry.group,
+      indent: entry.indent,
+      amount: safeTotal,
+      unit: pref.unit,
+      rda: pref.rda,
+      max: pref.max,
+      percentRda,
+      barPercent,
+      status,
+    };
+  });
+
+  return {
+    scope: params.scope,
+    label,
+    mode,
+    nutrients,
+    rows,
+    totalGrams,
+    missingFoodIds,
   };
 }
 

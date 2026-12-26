@@ -57,6 +57,7 @@ import {
   CalendarDate,
   CalendarPanelPort,
   isSameCalendarDate,
+  parseIsoDateKey,
   toIsoDateKey,
 } from './calendarPanel.ts';
 import { CloudFileModalPort } from './cloudFileModal.ts';
@@ -84,11 +85,18 @@ import {
   createDefaultDayViewIcons,
   normalizeDayViewIcons,
 } from './iconEngine.ts';
+import { NutrientBreakdownModalPort } from './nutrientBreakdownModal.ts';
 import {
   createDefaultDayViewNutrients,
+  createDefaultNutrientGroupOrder,
   normalizeDayViewNutrients,
+  normalizeNutrientGroupOrder,
 } from './nutrientCatalog.ts';
-import { computeDayNutrientSummary } from './nutrientEngine.ts';
+import {
+  computeDayNutrientSummary,
+  NutrientBreakdownMode,
+} from './nutrientEngine.ts';
+import { NutrientSpreadsheetViewPort } from './nutrientSpreadsheetView.ts';
 import {
   buildUnifiedPreferencesExport,
   createDefaultDayViewColors,
@@ -112,6 +120,7 @@ import {
   DetailExportFormat,
   MainTabId,
   MappingsMap,
+  NutrientGroupId,
   PreferencesSubTabId,
   PrimaryTabId,
   SecondaryTabId,
@@ -132,9 +141,11 @@ import {
   MENU_BAR_HEIGHT,
   openMainTabState,
   parseDayMainTabId,
+  parseNutrientSheetMainTabId,
   PRIMARY_TAB_LABELS,
   STATUS_BAR_HEIGHT,
   toDayMainTabId,
+  toNutrientSheetMainTabId,
   WorkbenchLayoutState,
   WorkbenchShellPort,
 } from './workbenchShell.ts';
@@ -169,6 +180,8 @@ export interface CronometerSidebarDeps {
   cloudFileModal: CloudFileModalPort;
   calendarPanel: CalendarPanelPort;
   dayView: DayViewPort;
+  nutrientBreakdownModal: NutrientBreakdownModalPort;
+  nutrientSpreadsheetView: NutrientSpreadsheetViewPort;
   daySync: CronometerDaySyncPort;
   detailExporter: CronometerDetailExporter;
 }
@@ -204,6 +217,7 @@ export class CronometerSidebarController {
   private dayViewColumnWidths: DayViewColumnWidths = createDefaultDayViewColumnWidths();
   private dayViewIcons: DayViewIconPreferences = createDefaultDayViewIcons();
   private dayViewNutrients: DayViewNutrientPreferences = createDefaultDayViewNutrients();
+  private dayViewNutrientGroupOrder: NutrientGroupId[] = createDefaultNutrientGroupOrder();
   private useCloudDriveExplicit: boolean | null = null;
   private cloudDriveProvider: CloudDriveProvider | '' = '';
   private cloudPrefsPath: string = DEFAULT_CLOUD_PREFS_PATH;
@@ -229,6 +243,7 @@ export class CronometerSidebarController {
   private activePreferencesSubTab: PreferencesSubTabId = 'general';
   private readonly daySnapshots = new Map<string, DayDiarySnapshot>();
   private readonly dayNutrientsMap = new Map<string, DayViewNutrientsState>();
+  private readonly dayNutrientProfiles = new Map<string, Map<number, CachedFoodNutrientProfile>>();
   private readonly dayNutrientsSeq = new Map<string, number>();
   private nutrientCacheCount = 0;
   private dayLoadingIso: string | null = null;
@@ -287,10 +302,14 @@ export class CronometerSidebarController {
         const cleared = await this.deps.foodNutrientCache.clear();
         this.nutrientCacheCount = 0;
         this.dayNutrientsMap.clear();
+        this.dayNutrientProfiles.clear();
         this.renderPreferencesView();
         const activeDay = parseDayMainTabId(this.activeMainTab);
+        const activeSheet = parseNutrientSheetMainTabId(this.activeMainTab);
         if (activeDay) {
           void this.loadDayNutrients(activeDay);
+        } else if (activeSheet) {
+          void this.loadDayNutrients(activeSheet.date);
         }
         return cleared;
       },
@@ -308,6 +327,15 @@ export class CronometerSidebarController {
         this.renderPreferencesView();
       },
       onOpenNutrientPreferences: () => this.openPreferencesTab('nutrients'),
+      onOpenNutrientBreakdown: (isoDate, groupId, nutrientKey) => {
+        this.openNutrientBreakdownModal(isoDate, groupId, nutrientKey);
+      },
+    });
+    this.deps.nutrientSpreadsheetView.mount({
+      onOpenDayView: (date) => {
+        void this.openDayTab(date);
+      },
+      onCloseTab: (tabId) => this.closeMainTab(tabId),
     });
     this.deps.workbenchShell.mount({
       onToggleView: () => this.toggleViewMode(),
@@ -512,6 +540,12 @@ export class CronometerSidebarController {
           );
           this.invalidateAndRecomputeNutrients();
         }
+        if (changes.sc_day_view_nutrient_group_order !== undefined) {
+          this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
+            changes.sc_day_view_nutrient_group_order.newValue
+          );
+          this.invalidateAndRecomputeNutrients();
+        }
         if (changes.sc_use_cloud_drive !== undefined) {
           this.useCloudDriveExplicit =
             typeof changes.sc_use_cloud_drive.newValue === 'boolean'
@@ -577,6 +611,8 @@ export class CronometerSidebarController {
     this.deps.cloudFileModal.dispose();
     this.deps.calendarPanel.dispose();
     this.deps.dayView.dispose();
+    this.deps.nutrientBreakdownModal.dispose();
+    this.deps.nutrientSpreadsheetView.dispose();
     this.deps.daySync.dispose();
     this.deps.foodNutrientCache.dispose();
     this.deps.iconCatalog.dispose();
@@ -633,6 +669,7 @@ export class CronometerSidebarController {
       sc_day_view_column_widths?: DayViewColumnWidths;
       sc_day_view_icons?: DayViewIconPreferences;
       sc_day_view_nutrients?: DayViewNutrientPreferences;
+      sc_day_view_nutrient_group_order?: NutrientGroupId[];
       sc_use_cloud_drive?: boolean;
       sc_cloud_drive_provider?: string;
       sc_cloud_prefs_path?: string;
@@ -670,6 +707,7 @@ export class CronometerSidebarController {
       'sc_day_view_column_widths',
       'sc_day_view_icons',
       'sc_day_view_nutrients',
+      'sc_day_view_nutrient_group_order',
       'sc_use_cloud_drive',
       'sc_cloud_drive_provider',
       'sc_cloud_prefs_path',
@@ -736,6 +774,9 @@ export class CronometerSidebarController {
     this.dayViewColumnWidths = normalizeDayViewColumnWidths(data.sc_day_view_column_widths);
     this.dayViewIcons = normalizeDayViewIcons(data.sc_day_view_icons);
     this.dayViewNutrients = normalizeDayViewNutrients(data.sc_day_view_nutrients);
+    this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
+      data.sc_day_view_nutrient_group_order
+    );
     this.preloadConfiguredLucideIcons();
     this.useCloudDriveExplicit =
       typeof data.sc_use_cloud_drive === 'boolean' ? data.sc_use_cloud_drive : null;
@@ -1125,6 +1166,7 @@ export class CronometerSidebarController {
       dayViewColumnWidths: normalizeDayViewColumnWidths(this.dayViewColumnWidths),
       dayViewIcons: normalizeDayViewIcons(this.dayViewIcons),
       dayViewNutrients: normalizeDayViewNutrients(this.dayViewNutrients),
+      dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(this.dayViewNutrientGroupOrder),
     };
   }
 
@@ -1230,8 +1272,60 @@ export class CronometerSidebarController {
   private invalidateAndRecomputeNutrients(): void {
     this.dayNutrientsMap.clear();
     const activeDay = parseDayMainTabId(this.activeMainTab);
+    const activeSheet = parseNutrientSheetMainTabId(this.activeMainTab);
     if (activeDay) {
       void this.loadDayNutrients(activeDay);
+    } else if (activeSheet) {
+      void this.loadDayNutrients(activeSheet.date);
+    }
+    this.renderNutrientSpreadsheetView();
+  }
+
+  private openNutrientBreakdownModal(
+    isoDate: string,
+    groupId: NutrientGroupId,
+    nutrientKey?: string
+  ): void {
+    const date = parseIsoDateKey(isoDate);
+    if (!date) return;
+    const servings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
+    const profiles = this.dayNutrientProfiles.get(isoDate) ?? new Map<number, CachedFoodNutrientProfile>();
+    this.deps.nutrientBreakdownModal.open({
+      date,
+      groupId,
+      initialNutrientKey: nutrientKey,
+      servings,
+      profilesById: profiles,
+      nutrientPrefs: this.dayViewNutrients,
+      groupOrder: this.dayViewNutrientGroupOrder,
+      theme: this.theme,
+      onOpenSpreadsheet: ({ date: targetDate, scope, focusNutrientKey, mode }) => {
+        this.openNutrientSpreadsheetTab(targetDate, scope, focusNutrientKey, mode);
+      },
+    });
+  }
+
+  private openNutrientSpreadsheetTab(
+    date: CalendarDate,
+    scope: NutrientGroupId | 'all',
+    focusNutrientKey?: string,
+    mode: NutrientBreakdownMode = 'grouped'
+  ): void {
+    this.ensureWorkbenchView();
+    const tabId = toNutrientSheetMainTabId(date, scope);
+    this.deps.nutrientSpreadsheetView.configureTab(tabId, {
+      scope,
+      mode,
+      sortKey: focusNutrientKey,
+      sortDir: 'desc',
+    });
+    const next = openMainTabState(this.openMainTabs, tabId);
+    this.openMainTabs = next.openMainTabs;
+    this.activeMainTab = next.activeMainTab;
+    this.updatePinnedUI();
+    const iso = toIsoDateKey(date);
+    if (!this.dayNutrientProfiles.has(iso)) {
+      void this.loadDayNutrients(date);
     }
   }
 
@@ -1329,12 +1423,19 @@ export class CronometerSidebarController {
       }
 
       if (this.dayNutrientsSeq.get(iso) !== seq) return;
-      const computation = computeDayNutrientSummary(servings, profiles, this.dayViewNutrients);
+      this.dayNutrientProfiles.set(iso, profiles);
+      const computation = computeDayNutrientSummary(
+        servings,
+        profiles,
+        this.dayViewNutrients,
+        this.dayViewNutrientGroupOrder
+      );
       this.dayNutrientsMap.set(iso, {
         loading: false,
         computation,
       });
       this.renderDayView();
+      this.renderNutrientSpreadsheetView();
     } catch (err) {
       if (this.dayNutrientsSeq.get(iso) !== seq) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -1344,6 +1445,7 @@ export class CronometerSidebarController {
         error: `Could not calculate nutrients: ${message}`,
       });
       this.renderDayView();
+      this.renderNutrientSpreadsheetView();
     }
   }
 
@@ -1351,12 +1453,15 @@ export class CronometerSidebarController {
     if (!this.openMainTabs.includes(tabId)) return;
     this.activeMainTab = tabId;
     const dayDate = parseDayMainTabId(tabId);
+    const sheetInfo = parseNutrientSheetMainTabId(tabId);
     if (dayDate) {
       this.deps.calendarPanel.setSelectedDate(dayDate);
     }
     this.updatePinnedUI();
     if (dayDate) {
       void this.syncAndLoadDayTab(dayDate);
+    } else if (sheetInfo && !this.dayNutrientProfiles.has(sheetInfo.isoDate)) {
+      void this.loadDayNutrients(sheetInfo.date);
     }
   }
 
@@ -1367,18 +1472,23 @@ export class CronometerSidebarController {
       const closedDay = parseDayMainTabId(tabId);
       if (closedDay) {
         this.deps.dayView.clearTabState?.(toIsoDateKey(closedDay));
+      } else if (parseNutrientSheetMainTabId(tabId)) {
+        this.deps.nutrientSpreadsheetView.clearTabState(tabId);
       }
     }
     const next = closeMainTabState(this.openMainTabs, this.activeMainTab, tabId);
     this.openMainTabs = next.openMainTabs;
     this.activeMainTab = next.activeMainTab;
     const nextDayDate = parseDayMainTabId(this.activeMainTab);
+    const nextSheet = parseNutrientSheetMainTabId(this.activeMainTab);
     if (nextDayDate) {
       this.deps.calendarPanel.setSelectedDate(nextDayDate);
     }
     this.updatePinnedUI();
     if (nextDayDate) {
       void this.syncAndLoadDayTab(nextDayDate);
+    } else if (nextSheet && !this.dayNutrientProfiles.has(nextSheet.isoDate)) {
+      void this.loadDayNutrients(nextSheet.date);
     }
   }
 
@@ -1389,6 +1499,7 @@ export class CronometerSidebarController {
 
   private closeAllMainTabs(): void {
     this.deps.dayView.clearAllTabStates?.();
+    this.deps.nutrientSpreadsheetView.clearAllTabStates();
     this.deps.preferencesView.clearScrollPositions?.();
     this.openMainTabs = [];
     this.activeMainTab = null;
@@ -1419,6 +1530,31 @@ export class CronometerSidebarController {
       mappings: this.mappings,
       endings: this.endings,
       resolveLucideSvg: (name) => this.deps.iconCatalog.getLucideInnerSvg(name),
+    });
+  }
+
+  private renderNutrientSpreadsheetView(): void {
+    const activeSheet =
+      this.viewMode === 'workbench' ? parseNutrientSheetMainTabId(this.activeMainTab) : null;
+    const visible = Boolean(activeSheet);
+    const iso = activeSheet?.isoDate ?? null;
+    const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, this.workbenchSideWidth);
+    const nutrientsState = iso ? this.dayNutrientsMap.get(iso) : undefined;
+
+    this.deps.nutrientSpreadsheetView.render({
+      visible,
+      tabId: visible ? (this.activeMainTab as `sheet:${string}`) : null,
+      leftOffset,
+      theme: this.theme,
+      date: activeSheet?.date ?? null,
+      initialScope: activeSheet?.scope ?? 'all',
+      servings: iso ? (this.deps.daySync.getCapturedServings(iso) ?? []) : [],
+      profilesById: iso
+        ? (this.dayNutrientProfiles.get(iso) ?? new Map<number, CachedFoodNutrientProfile>())
+        : new Map<number, CachedFoodNutrientProfile>(),
+      nutrientPrefs: this.dayViewNutrients,
+      groupOrder: this.dayViewNutrientGroupOrder,
+      loading: Boolean(nutrientsState?.loading),
     });
   }
 
@@ -1531,6 +1667,9 @@ export class CronometerSidebarController {
     this.dayViewColumnWidths = normalizeDayViewColumnWidths(nextPrefs.dayViewColumnWidths);
     this.dayViewIcons = normalizeDayViewIcons(nextPrefs.dayViewIcons);
     this.dayViewNutrients = normalizeDayViewNutrients(nextPrefs.dayViewNutrients);
+    this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
+      nextPrefs.dayViewNutrientGroupOrder
+    );
     this.preloadConfiguredLucideIcons();
     this.theme = nextPrefs.theme;
     this.cloudPrefsPath = safePath;
@@ -1549,6 +1688,7 @@ export class CronometerSidebarController {
       sc_day_view_column_widths: this.dayViewColumnWidths,
       sc_day_view_icons: this.dayViewIcons,
       sc_day_view_nutrients: this.dayViewNutrients,
+      sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
       sc_theme: this.theme,
       sc_cloud_prefs_path: this.cloudPrefsPath,
     };
@@ -1857,6 +1997,9 @@ export class CronometerSidebarController {
     this.dayViewColumnWidths = normalizeDayViewColumnWidths(snapshot.preferences.dayViewColumnWidths);
     this.dayViewIcons = normalizeDayViewIcons(snapshot.preferences.dayViewIcons);
     this.dayViewNutrients = normalizeDayViewNutrients(snapshot.preferences.dayViewNutrients);
+    this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
+      snapshot.preferences.dayViewNutrientGroupOrder
+    );
     this.preloadConfiguredLucideIcons();
     this.theme = snapshot.preferences.theme;
     this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
@@ -1887,6 +2030,7 @@ export class CronometerSidebarController {
       sc_day_view_column_widths: this.dayViewColumnWidths,
       sc_day_view_icons: this.dayViewIcons,
       sc_day_view_nutrients: this.dayViewNutrients,
+      sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
       sc_theme: this.theme,
       sc_use_cloud_drive: this.useCloudDriveExplicit,
       sc_cloud_drive_provider: this.cloudDriveProvider,
@@ -2104,6 +2248,7 @@ export class CronometerSidebarController {
     this.deps.workbenchShell.render(layoutState);
     this.renderPreferencesView();
     this.renderDayView();
+    this.renderNutrientSpreadsheetView();
     this.renderCalendarPanel();
 
     if (!this.sidebarEl) return;

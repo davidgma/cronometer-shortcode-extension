@@ -44,6 +44,7 @@ import {
   DiaryRow,
   MacroTargetsSnapshot,
   MappingsMap,
+  NutrientGroupId,
   ThemeMode,
 } from './types.ts';
 import {
@@ -111,6 +112,11 @@ export interface DayViewCallbacks {
   onCloseTab(isoDate: string): void;
   onColumnWidthsChange(widths: DayViewColumnWidths): void;
   onOpenNutrientPreferences?(): void;
+  onOpenNutrientBreakdown?(
+    isoDate: string,
+    groupId: NutrientGroupId,
+    nutrientKey?: string
+  ): void;
 }
 
 export interface DayViewScrollPosition {
@@ -1167,6 +1173,7 @@ export class CronometerDayView implements DayViewPort {
     `;
 
     this.bindHeaderEvents(date, isoDate);
+    this.bindNutrientEvents(isoDate);
     this.bindTableEvents();
     this.bindScrollTracking(isoDate);
     this.restoreScroll(isoDate);
@@ -1582,8 +1589,6 @@ export class CronometerDayView implements DayViewPort {
           this.callbacks?.onCloseTab(isoDate);
         } else if (action === 'reset-widths') {
           this.callbacks?.onColumnWidthsChange(createDefaultDayViewColumnWidths());
-        } else if (action === 'open-nutrient-prefs') {
-          this.callbacks?.onOpenNutrientPreferences?.();
         }
       });
     }
@@ -1593,6 +1598,44 @@ export class CronometerDayView implements DayViewPort {
       filterInput.addEventListener('input', () => {
         this.filterQuery = filterInput.value;
         this.rerenderTableOnly();
+      });
+    }
+  }
+
+  private bindNutrientEvents(isoDate: string): void {
+    if (!this.containerEl) return;
+    const nutrientsWrap = this.containerEl.querySelector<HTMLElement>('[data-dv-nutrients-wrap]');
+    if (!nutrientsWrap) return;
+
+    const configBtn = nutrientsWrap.querySelector<HTMLButtonElement>(
+      '[data-dv-action="open-nutrient-prefs"]'
+    );
+    if (configBtn && !configBtn.dataset.dvBound) {
+      configBtn.dataset.dvBound = '1';
+      configBtn.addEventListener('click', () => {
+        this.callbacks?.onOpenNutrientPreferences?.();
+      });
+    }
+
+    for (const btn of Array.from(
+      nutrientsWrap.querySelectorAll<HTMLButtonElement>('[data-dv-nutrient-breakdown-group]')
+    )) {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const groupId = btn.dataset.dvNutrientBreakdownGroup as NutrientGroupId | undefined;
+        if (!groupId) return;
+        this.callbacks?.onOpenNutrientBreakdown?.(isoDate, groupId);
+      });
+    }
+
+    for (const rowEl of Array.from(
+      nutrientsWrap.querySelectorAll<HTMLTableRowElement>('tr[data-dv-nutrient-row]')
+    )) {
+      rowEl.addEventListener('click', () => {
+        const nutrientKey = rowEl.dataset.dvNutrientRow;
+        const groupId = rowEl.dataset.dvNutrientRowGroup as NutrientGroupId | undefined;
+        if (!groupId || !nutrientKey) return;
+        this.callbacks?.onOpenNutrientBreakdown?.(isoDate, groupId, nutrientKey);
       });
     }
   }
@@ -1758,13 +1801,8 @@ export class CronometerDayView implements DayViewPort {
       Boolean(this.lastState.snapshot && this.lastState.snapshot.foodCount > 0),
       nextCols
     );
-    const configBtn = nutrientsWrap.querySelector<HTMLButtonElement>(
-      '[data-dv-action="open-nutrient-prefs"]'
-    );
-    configBtn?.addEventListener('click', () => {
-      this.callbacks?.onOpenNutrientPreferences?.();
-    });
     if (this.activeIsoDate) {
+      this.bindNutrientEvents(this.activeIsoDate);
       this.restoreScroll(this.activeIsoDate);
     }
   }

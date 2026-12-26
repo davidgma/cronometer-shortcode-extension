@@ -25,7 +25,11 @@ import {
 import { MONTH_NAMES } from './calendarPanel.ts';
 import { IconCatalogServicePort } from './iconCatalogService.ts';
 import { areDayViewIconsEqual } from './iconEngine.ts';
-import { areDayViewNutrientsEqual, countEnabledNutrients } from './nutrientCatalog.ts';
+import {
+  areDayViewNutrientsEqual,
+  areNutrientGroupOrdersEqual,
+  countEnabledNutrients,
+} from './nutrientCatalog.ts';
 import { PreferencesIconsTab } from './preferencesIconsTab.ts';
 import { PreferencesNutrientsTab } from './preferencesNutrientsTab.ts';
 import {
@@ -204,7 +208,8 @@ function arePreferencesEqual(a: UserPreferences, b: UserPreferences): boolean {
     a.dayViewColors.dark.exerciseRowBg === b.dayViewColors.dark.exerciseRowBg &&
     DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) &&
     areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) &&
-    areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients)
+    areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) &&
+    areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder)
   );
 }
 
@@ -419,6 +424,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
       bodyHtml = this.nutrientsTab.buildHtml({
         theme: effectiveTheme,
         nutrients: draft.dayViewNutrients,
+        groupOrder: draft.dayViewNutrientGroupOrder,
         palette,
         nutrientCacheCount: state.nutrientCacheCount ?? 0,
       });
@@ -1611,6 +1617,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
         {
           theme: effectiveTheme,
           nutrients: this.draftPrefs.dayViewNutrients,
+          groupOrder: this.draftPrefs.dayViewNutrientGroupOrder,
           palette,
           nutrientCacheCount: state.nutrientCacheCount ?? 0,
         },
@@ -1624,6 +1631,14 @@ export class CronometerPreferencesView implements PreferencesViewPort {
             if (rerender) {
               this.renderContent();
             }
+          },
+          onUpdateGroupOrder: (nextOrder) => {
+            if (!this.draftPrefs) return;
+            this.draftPrefs = {
+              ...this.draftPrefs,
+              dayViewNutrientGroupOrder: nextOrder,
+            };
+            this.renderContent();
           },
           onClearNutrientCache: async () => {
             if (!this.callbacks?.onClearNutrientCache) return 0;

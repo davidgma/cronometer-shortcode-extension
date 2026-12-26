@@ -26,7 +26,9 @@ import {
 import {
   cloneDayViewNutrients,
   createDefaultDayViewNutrients,
+  createDefaultNutrientGroupOrder,
   normalizeDayViewNutrients,
+  normalizeNutrientGroupOrder,
 } from './nutrientCatalog.ts';
 import {
   DayViewColorPreferences,
@@ -220,6 +222,7 @@ export function cloneUserPreferences(prefs: UserPreferences): UserPreferences {
     dayViewColumnWidths: { ...prefs.dayViewColumnWidths },
     dayViewIcons: cloneDayViewIcons(prefs.dayViewIcons),
     dayViewNutrients: cloneDayViewNutrients(prefs.dayViewNutrients),
+    dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(prefs.dayViewNutrientGroupOrder),
   };
 }
 
@@ -243,6 +246,7 @@ export function createDefaultPreferences(): UserPreferences {
     dayViewColumnWidths: createDefaultDayViewColumnWidths(),
     dayViewIcons: createDefaultDayViewIcons(),
     dayViewNutrients: createDefaultDayViewNutrients(),
+    dayViewNutrientGroupOrder: createDefaultNutrientGroupOrder(),
   };
 }
 
@@ -314,6 +318,10 @@ export function normalizePreferences(
     ),
     dayViewIcons: normalizeDayViewIcons(obj.dayViewIcons, fallback.dayViewIcons),
     dayViewNutrients: normalizeDayViewNutrients(obj.dayViewNutrients, fallback.dayViewNutrients),
+    dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(
+      obj.dayViewNutrientGroupOrder,
+      fallback.dayViewNutrientGroupOrder
+    ),
   };
 }
 

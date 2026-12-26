@@ -18,6 +18,8 @@ import { CronometerDayView } from './dayView.ts';
 import { CronometerDetailExporter } from './diaryExporter.ts';
 import { CronometerDirectApiClient } from './directApiClient.ts';
 import { IconCatalogService } from './iconCatalogService.ts';
+import { NutrientBreakdownModal } from './nutrientBreakdownModal.ts';
+import { CronometerNutrientSpreadsheetView } from './nutrientSpreadsheetView.ts';
 import { CronometerPreferencesView } from './preferencesView.ts';
 import { CronometerAutomator } from './shortcodeEngine.ts';
 import { CronometerWorkbenchShell } from './workbenchShell.ts';
@@ -43,6 +45,8 @@ if (!window.hasCronometerShortcodeCompanion) {
   const cloudFileModal = new CloudFileModal();
   const calendarPanel = new CronometerCalendarPanel();
   const dayView = new CronometerDayView();
+  const nutrientBreakdownModal = new NutrientBreakdownModal();
+  const nutrientSpreadsheetView = new CronometerNutrientSpreadsheetView();
   const daySync = new CronometerDaySyncController();
   const detailExporter = new CronometerDetailExporter(folderStore);
 
@@ -59,6 +63,8 @@ if (!window.hasCronometerShortcodeCompanion) {
     cloudFileModal,
     calendarPanel,
     dayView,
+    nutrientBreakdownModal,
+    nutrientSpreadsheetView,
     daySync,
     detailExporter,
   });

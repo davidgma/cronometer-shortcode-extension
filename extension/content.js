@@ -1612,7 +1612,7 @@
   };
 
   // extension-src/shared/version.ts
-  var APP_VERSION = "1.338";
+  var APP_VERSION = "1.339";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -3934,6 +3934,63 @@ ${clone.outerHTML}`;
   function getNutrientsByGroup(group) {
     return NUTRIENT_CATALOG.filter((entry) => entry.group === group);
   }
+  function getNutrientCatalogEntry(key) {
+    return CATALOG_BY_KEY.get(key);
+  }
+  var VALID_NUTRIENT_GROUP_IDS = new Set(NUTRIENT_GROUPS.map((g) => g.id));
+  var GROUP_META_BY_ID = new Map(
+    NUTRIENT_GROUPS.map((g) => [g.id, g])
+  );
+  function createDefaultNutrientGroupOrder() {
+    return NUTRIENT_GROUPS.map((g) => g.id);
+  }
+  function normalizeNutrientGroupOrder(raw, fallback = createDefaultNutrientGroupOrder()) {
+    const seen = /* @__PURE__ */ new Set();
+    const ordered = [];
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (typeof item === "string" && VALID_NUTRIENT_GROUP_IDS.has(item) && !seen.has(item)) {
+          const id = item;
+          seen.add(id);
+          ordered.push(id);
+        }
+      }
+    }
+    for (const id of fallback) {
+      if (VALID_NUTRIENT_GROUP_IDS.has(id) && !seen.has(id)) {
+        seen.add(id);
+        ordered.push(id);
+      }
+    }
+    for (const group of NUTRIENT_GROUPS) {
+      if (!seen.has(group.id)) {
+        seen.add(group.id);
+        ordered.push(group.id);
+      }
+    }
+    return ordered;
+  }
+  function areNutrientGroupOrdersEqual(a, b) {
+    if (a.length !== b.length) return false;
+    return a.every((id, idx) => id === b[idx]);
+  }
+  function isNutrientGroupOrderDefault(order) {
+    return areNutrientGroupOrdersEqual(order, createDefaultNutrientGroupOrder());
+  }
+  function getOrderedNutrientGroups(order) {
+    const normalized = normalizeNutrientGroupOrder(order);
+    return normalized.map((id) => GROUP_META_BY_ID.get(id));
+  }
+  function moveNutrientGroupInOrder(order, groupId, delta) {
+    const next = normalizeNutrientGroupOrder(order);
+    const idx = next.indexOf(groupId);
+    if (idx < 0) return next;
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= next.length) return next;
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    return next;
+  }
   function parseOptionalNutrientLimit(value) {
     if (value === null || value === void 0) return null;
     if (typeof value === "string") {
@@ -4348,7 +4405,7 @@ ${clone.outerHTML}`;
       status: "noTarget"
     };
   }
-  function computeDayNutrientSummary(servings, profilesById, nutrientPrefs) {
+  function computeDayNutrientSummary(servings, profilesById, nutrientPrefs, groupOrder) {
     const uniqueIds = /* @__PURE__ */ new Set();
     const missingSet = /* @__PURE__ */ new Set();
     for (const serving of servings) {
@@ -4357,8 +4414,9 @@ ${clone.outerHTML}`;
         missingSet.add(serving.foodId);
       }
     }
+    const orderedGroups = getOrderedNutrientGroups(groupOrder);
     const groups = [];
-    for (const groupMeta of NUTRIENT_GROUPS) {
+    for (const groupMeta of orderedGroups) {
       const entries = getNutrientsByGroup(groupMeta.id);
       const rows = [];
       for (const entry of entries) {
@@ -4406,6 +4464,206 @@ ${clone.outerHTML}`;
       servingCount: servings.length,
       uniqueFoodCount: uniqueIds.size,
       missingFoodIds: Array.from(missingSet)
+    };
+  }
+  function buildFoodBuckets(servings, profilesById, mode) {
+    const missingSet = /* @__PURE__ */ new Set();
+    const buckets = [];
+    if (mode === "grouped") {
+      const byFoodId = /* @__PURE__ */ new Map();
+      for (const serving of servings) {
+        const profile = profilesById.get(serving.foodId);
+        if (!profile) {
+          missingSet.add(serving.foodId);
+          continue;
+        }
+        const grams = Number.isFinite(serving.quantity) ? Math.max(0, serving.quantity) : 0;
+        let bucket = byFoodId.get(serving.foodId);
+        if (!bucket) {
+          bucket = {
+            id: `food:${serving.foodId}`,
+            foodId: serving.foodId,
+            foodName: profile.name || `Food #${serving.foodId}`,
+            servingCount: 0,
+            times: [],
+            grams: 0,
+            profile
+          };
+          byFoodId.set(serving.foodId, bucket);
+          buckets.push(bucket);
+        }
+        bucket.servingCount += 1;
+        bucket.grams += grams;
+        if (serving.time && !bucket.times.includes(serving.time)) {
+          bucket.times.push(serving.time);
+        }
+      }
+      for (const bucket of buckets) {
+        bucket.times.sort();
+      }
+    } else {
+      servings.forEach((serving, idx) => {
+        const profile = profilesById.get(serving.foodId);
+        if (!profile) {
+          missingSet.add(serving.foodId);
+          return;
+        }
+        const grams = Number.isFinite(serving.quantity) ? Math.max(0, serving.quantity) : 0;
+        buckets.push({
+          id: serving.servingId ? `srv:${serving.servingId}:${idx}` : `srv:${serving.foodId}:${idx}`,
+          foodId: serving.foodId,
+          foodName: profile.name || `Food #${serving.foodId}`,
+          servingCount: 1,
+          times: serving.time ? [serving.time] : [],
+          grams,
+          profile
+        });
+      });
+    }
+    return { buckets, missingFoodIds: Array.from(missingSet) };
+  }
+  function computeNutrientBreakdown(params) {
+    const entry = getNutrientCatalogEntry(params.nutrientKey);
+    if (!entry) return null;
+    const mode = params.mode ?? "grouped";
+    const pref = params.nutrientPrefs[entry.key] ?? {
+      enabled: entry.defaultEnabled,
+      rda: entry.defaultRda,
+      max: entry.defaultMax,
+      unit: entry.defaultUnit
+    };
+    const { buckets, missingFoodIds } = buildFoodBuckets(params.servings, params.profilesById, mode);
+    let totalAmount = 0;
+    let totalGrams = 0;
+    const rawRows = [];
+    for (const bucket of buckets) {
+      const per100 = resolveFoodNutrientPer100(entry, pref.unit, bucket.profile.nutrients);
+      const amount = Math.max(0, per100 * (bucket.grams / 100));
+      totalAmount += amount;
+      totalGrams += bucket.grams;
+      if (params.includeZeroContributors || amount > 1e-9) {
+        rawRows.push({ bucket, amount });
+      }
+    }
+    const safeTotal = Math.max(0, totalAmount);
+    const { percentRda, barPercent, status } = evaluateNutrientBarStatus(
+      safeTotal,
+      pref.rda,
+      pref.max
+    );
+    const rows = rawRows.map(({ bucket, amount }) => ({
+      id: bucket.id,
+      foodId: bucket.foodId,
+      foodName: bucket.foodName,
+      servingCount: bucket.servingCount,
+      times: bucket.times,
+      grams: bucket.grams,
+      amount,
+      percentOfTotal: safeTotal > 1e-9 ? amount / safeTotal * 100 : null,
+      percentOfRda: pref.rda !== null && pref.rda > 0 ? amount / pref.rda * 100 : null
+    })).sort((a, b) => {
+      if (b.amount !== a.amount) return b.amount - a.amount;
+      if (b.grams !== a.grams) return b.grams - a.grams;
+      return a.foodName.localeCompare(b.foodName, void 0, { sensitivity: "base" });
+    });
+    return {
+      nutrient: {
+        key: entry.key,
+        name: entry.name,
+        group: entry.group,
+        indent: entry.indent,
+        amount: safeTotal,
+        unit: pref.unit,
+        rda: pref.rda,
+        max: pref.max,
+        percentRda,
+        barPercent,
+        status
+      },
+      mode,
+      rows,
+      totalGrams,
+      totalAmount: safeTotal,
+      missingFoodIds
+    };
+  }
+  function computeNutrientGroupMatrix(params) {
+    const mode = params.mode ?? "grouped";
+    const orderedGroups = getOrderedNutrientGroups(params.groupOrder);
+    const targetGroups = params.scope === "all" ? orderedGroups : orderedGroups.filter((g) => g.id === params.scope);
+    const label = params.scope === "all" ? "All Nutrients" : targetGroups[0]?.label ?? params.scope;
+    const activeEntries = [];
+    for (const group of targetGroups) {
+      for (const entry of getNutrientsByGroup(group.id)) {
+        if (params.nutrientPrefs[entry.key]?.enabled) {
+          activeEntries.push(entry);
+        }
+      }
+    }
+    const { buckets, missingFoodIds } = buildFoodBuckets(params.servings, params.profilesById, mode);
+    const totalsByKey = new Map(activeEntries.map((e) => [e.key, 0]));
+    let totalGrams = 0;
+    const rows = buckets.map((bucket) => {
+      const isIncluded = !params.includedRowIds || params.includedRowIds.has(bucket.id);
+      if (isIncluded) {
+        totalGrams += bucket.grams;
+      }
+      const values = {};
+      for (const entry of activeEntries) {
+        const pref = params.nutrientPrefs[entry.key];
+        const unit = pref?.unit ?? entry.defaultUnit;
+        const per100 = resolveFoodNutrientPer100(entry, unit, bucket.profile.nutrients);
+        const amount = Math.max(0, per100 * (bucket.grams / 100));
+        values[entry.key] = amount;
+        if (isIncluded) {
+          totalsByKey.set(entry.key, (totalsByKey.get(entry.key) ?? 0) + amount);
+        }
+      }
+      return {
+        id: bucket.id,
+        foodId: bucket.foodId,
+        foodName: bucket.foodName,
+        servingCount: bucket.servingCount,
+        times: bucket.times,
+        grams: bucket.grams,
+        values
+      };
+    });
+    const nutrients = activeEntries.map((entry) => {
+      const pref = params.nutrientPrefs[entry.key] ?? {
+        enabled: entry.defaultEnabled,
+        rda: entry.defaultRda,
+        max: entry.defaultMax,
+        unit: entry.defaultUnit
+      };
+      const safeTotal = Math.max(0, totalsByKey.get(entry.key) ?? 0);
+      const { percentRda, barPercent, status } = evaluateNutrientBarStatus(
+        safeTotal,
+        pref.rda,
+        pref.max
+      );
+      return {
+        key: entry.key,
+        name: entry.name,
+        group: entry.group,
+        indent: entry.indent,
+        amount: safeTotal,
+        unit: pref.unit,
+        rda: pref.rda,
+        max: pref.max,
+        percentRda,
+        barPercent,
+        status
+      };
+    });
+    return {
+      scope: params.scope,
+      label,
+      mode,
+      nutrients,
+      rows,
+      totalGrams,
+      missingFoodIds
     };
   }
   function formatNutrientQuantity(amount) {
@@ -4551,7 +4809,8 @@ ${clone.outerHTML}`;
       },
       dayViewColumnWidths: { ...prefs.dayViewColumnWidths },
       dayViewIcons: cloneDayViewIcons(prefs.dayViewIcons),
-      dayViewNutrients: cloneDayViewNutrients(prefs.dayViewNutrients)
+      dayViewNutrients: cloneDayViewNutrients(prefs.dayViewNutrients),
+      dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(prefs.dayViewNutrientGroupOrder)
     };
   }
   function createDefaultPreferences() {
@@ -4572,7 +4831,8 @@ ${clone.outerHTML}`;
       dayViewColors: createDefaultDayViewColors(),
       dayViewColumnWidths: createDefaultDayViewColumnWidths(),
       dayViewIcons: createDefaultDayViewIcons(),
-      dayViewNutrients: createDefaultDayViewNutrients()
+      dayViewNutrients: createDefaultDayViewNutrients(),
+      dayViewNutrientGroupOrder: createDefaultNutrientGroupOrder()
     };
   }
   function normalizePreferences(raw, fallback = createDefaultPreferences()) {
@@ -4616,7 +4876,11 @@ ${clone.outerHTML}`;
         fallback.dayViewColumnWidths
       ),
       dayViewIcons: normalizeDayViewIcons(obj.dayViewIcons, fallback.dayViewIcons),
-      dayViewNutrients: normalizeDayViewNutrients(obj.dayViewNutrients, fallback.dayViewNutrients)
+      dayViewNutrients: normalizeDayViewNutrients(obj.dayViewNutrients, fallback.dayViewNutrients),
+      dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(
+        obj.dayViewNutrientGroupOrder,
+        fallback.dayViewNutrientGroupOrder
+      )
     };
   }
   function shouldDisplayToast(tone, onlyShowErrorMessages) {
@@ -5302,15 +5566,43 @@ ${clone.outerHTML}`;
     if (!tabId || !tabId.startsWith("day:")) return null;
     return parseIsoDateKey(tabId.slice(4));
   }
+  var VALID_SHEET_SCOPES = /* @__PURE__ */ new Set([
+    "all",
+    ...NUTRIENT_GROUPS.map((g) => g.id)
+  ]);
+  function toNutrientSheetMainTabId(date, scope) {
+    return `sheet:${toIsoDateKey(date)}:${scope}`;
+  }
+  function parseNutrientSheetMainTabId(tabId) {
+    if (!tabId || !tabId.startsWith("sheet:")) return null;
+    const parts = tabId.slice(6).split(":");
+    if (parts.length !== 2) return null;
+    const [isoDate, rawScope] = parts;
+    const date = parseIsoDateKey(isoDate);
+    if (!date || !VALID_SHEET_SCOPES.has(rawScope)) return null;
+    return {
+      date,
+      isoDate,
+      scope: rawScope
+    };
+  }
   function getMainTabMeta(tabId) {
     if (tabId === "cronometer" || tabId === "preferences") {
       return MAIN_TAB_META[tabId];
     }
-    const parsed = parseDayMainTabId(tabId);
-    if (parsed) {
-      return { icon: "\u{1F4C5}", label: formatShortDisplayDate(parsed) };
+    const parsedDay = parseDayMainTabId(tabId);
+    if (parsedDay) {
+      return { icon: "\u{1F4C5}", label: formatShortDisplayDate(parsedDay) };
     }
-    return { icon: "\u{1F4C5}", label: tabId.replace(/^day:/, "") };
+    const parsedSheet = parseNutrientSheetMainTabId(tabId);
+    if (parsedSheet) {
+      const scopeLabel = parsedSheet.scope === "all" ? "All Nutrients" : NUTRIENT_GROUPS.find((g) => g.id === parsedSheet.scope)?.label ?? parsedSheet.scope;
+      return {
+        icon: "\u{1F4CA}",
+        label: `${scopeLabel} \xB7 ${formatShortDisplayDate(parsedSheet.date)}`
+      };
+    }
+    return { icon: "\u{1F4C5}", label: tabId.replace(/^(day|sheet):/, "") };
   }
   var ACTIVITY_ICONS = {
     log: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>',
@@ -6791,6 +7083,7 @@ ${clone.outerHTML}`;
       this.dayViewColumnWidths = createDefaultDayViewColumnWidths();
       this.dayViewIcons = createDefaultDayViewIcons();
       this.dayViewNutrients = createDefaultDayViewNutrients();
+      this.dayViewNutrientGroupOrder = createDefaultNutrientGroupOrder();
       this.useCloudDriveExplicit = null;
       this.cloudDriveProvider = "";
       this.cloudPrefsPath = DEFAULT_CLOUD_PREFS_PATH;
@@ -6815,6 +7108,7 @@ ${clone.outerHTML}`;
       this.activePreferencesSubTab = "general";
       this.daySnapshots = /* @__PURE__ */ new Map();
       this.dayNutrientsMap = /* @__PURE__ */ new Map();
+      this.dayNutrientProfiles = /* @__PURE__ */ new Map();
       this.dayNutrientsSeq = /* @__PURE__ */ new Map();
       this.nutrientCacheCount = 0;
       this.dayLoadingIso = null;
@@ -6866,10 +7160,14 @@ ${clone.outerHTML}`;
           const cleared = await this.deps.foodNutrientCache.clear();
           this.nutrientCacheCount = 0;
           this.dayNutrientsMap.clear();
+          this.dayNutrientProfiles.clear();
           this.renderPreferencesView();
           const activeDay = parseDayMainTabId(this.activeMainTab);
+          const activeSheet = parseNutrientSheetMainTabId(this.activeMainTab);
           if (activeDay) {
             void this.loadDayNutrients(activeDay);
+          } else if (activeSheet) {
+            void this.loadDayNutrients(activeSheet.date);
           }
           return cleared;
         }
@@ -6886,7 +7184,16 @@ ${clone.outerHTML}`;
           this.renderDayView();
           this.renderPreferencesView();
         },
-        onOpenNutrientPreferences: () => this.openPreferencesTab("nutrients")
+        onOpenNutrientPreferences: () => this.openPreferencesTab("nutrients"),
+        onOpenNutrientBreakdown: (isoDate, groupId, nutrientKey) => {
+          this.openNutrientBreakdownModal(isoDate, groupId, nutrientKey);
+        }
+      });
+      this.deps.nutrientSpreadsheetView.mount({
+        onOpenDayView: (date) => {
+          void this.openDayTab(date);
+        },
+        onCloseTab: (tabId) => this.closeMainTab(tabId)
       });
       this.deps.workbenchShell.mount({
         onToggleView: () => this.toggleViewMode(),
@@ -7057,6 +7364,12 @@ ${clone.outerHTML}`;
             );
             this.invalidateAndRecomputeNutrients();
           }
+          if (changes.sc_day_view_nutrient_group_order !== void 0) {
+            this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
+              changes.sc_day_view_nutrient_group_order.newValue
+            );
+            this.invalidateAndRecomputeNutrients();
+          }
           if (changes.sc_use_cloud_drive !== void 0) {
             this.useCloudDriveExplicit = typeof changes.sc_use_cloud_drive.newValue === "boolean" ? changes.sc_use_cloud_drive.newValue : null;
           }
@@ -7117,6 +7430,8 @@ ${clone.outerHTML}`;
       this.deps.cloudFileModal.dispose();
       this.deps.calendarPanel.dispose();
       this.deps.dayView.dispose();
+      this.deps.nutrientBreakdownModal.dispose();
+      this.deps.nutrientSpreadsheetView.dispose();
       this.deps.daySync.dispose();
       this.deps.foodNutrientCache.dispose();
       this.deps.iconCatalog.dispose();
@@ -7169,6 +7484,7 @@ ${clone.outerHTML}`;
         "sc_day_view_column_widths",
         "sc_day_view_icons",
         "sc_day_view_nutrients",
+        "sc_day_view_nutrient_group_order",
         "sc_use_cloud_drive",
         "sc_cloud_drive_provider",
         "sc_cloud_prefs_path",
@@ -7213,6 +7529,9 @@ ${clone.outerHTML}`;
       this.dayViewColumnWidths = normalizeDayViewColumnWidths(data.sc_day_view_column_widths);
       this.dayViewIcons = normalizeDayViewIcons(data.sc_day_view_icons);
       this.dayViewNutrients = normalizeDayViewNutrients(data.sc_day_view_nutrients);
+      this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
+        data.sc_day_view_nutrient_group_order
+      );
       this.preloadConfiguredLucideIcons();
       this.useCloudDriveExplicit = typeof data.sc_use_cloud_drive === "boolean" ? data.sc_use_cloud_drive : null;
       this.cloudDriveProvider = isCloudDriveProvider(data.sc_cloud_drive_provider) ? data.sc_cloud_drive_provider : "";
@@ -7525,7 +7844,8 @@ ${clone.outerHTML}`;
         dayViewColors: normalizeDayViewColors(this.dayViewColors),
         dayViewColumnWidths: normalizeDayViewColumnWidths(this.dayViewColumnWidths),
         dayViewIcons: normalizeDayViewIcons(this.dayViewIcons),
-        dayViewNutrients: normalizeDayViewNutrients(this.dayViewNutrients)
+        dayViewNutrients: normalizeDayViewNutrients(this.dayViewNutrients),
+        dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(this.dayViewNutrientGroupOrder)
       };
     }
     /** Lazily loads bundled Lucide SVGs (and any CDN-only SVGs) referenced by active Day View icon settings. */
@@ -7617,8 +7937,49 @@ ${clone.outerHTML}`;
     invalidateAndRecomputeNutrients() {
       this.dayNutrientsMap.clear();
       const activeDay = parseDayMainTabId(this.activeMainTab);
+      const activeSheet = parseNutrientSheetMainTabId(this.activeMainTab);
       if (activeDay) {
         void this.loadDayNutrients(activeDay);
+      } else if (activeSheet) {
+        void this.loadDayNutrients(activeSheet.date);
+      }
+      this.renderNutrientSpreadsheetView();
+    }
+    openNutrientBreakdownModal(isoDate, groupId, nutrientKey) {
+      const date = parseIsoDateKey(isoDate);
+      if (!date) return;
+      const servings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
+      const profiles = this.dayNutrientProfiles.get(isoDate) ?? /* @__PURE__ */ new Map();
+      this.deps.nutrientBreakdownModal.open({
+        date,
+        groupId,
+        initialNutrientKey: nutrientKey,
+        servings,
+        profilesById: profiles,
+        nutrientPrefs: this.dayViewNutrients,
+        groupOrder: this.dayViewNutrientGroupOrder,
+        theme: this.theme,
+        onOpenSpreadsheet: ({ date: targetDate, scope, focusNutrientKey, mode }) => {
+          this.openNutrientSpreadsheetTab(targetDate, scope, focusNutrientKey, mode);
+        }
+      });
+    }
+    openNutrientSpreadsheetTab(date, scope, focusNutrientKey, mode = "grouped") {
+      this.ensureWorkbenchView();
+      const tabId = toNutrientSheetMainTabId(date, scope);
+      this.deps.nutrientSpreadsheetView.configureTab(tabId, {
+        scope,
+        mode,
+        sortKey: focusNutrientKey,
+        sortDir: "desc"
+      });
+      const next = openMainTabState(this.openMainTabs, tabId);
+      this.openMainTabs = next.openMainTabs;
+      this.activeMainTab = next.activeMainTab;
+      this.updatePinnedUI();
+      const iso = toIsoDateKey(date);
+      if (!this.dayNutrientProfiles.has(iso)) {
+        void this.loadDayNutrients(date);
       }
     }
     /**
@@ -7697,12 +8058,19 @@ ${clone.outerHTML}`;
           }
         }
         if (this.dayNutrientsSeq.get(iso) !== seq) return;
-        const computation = computeDayNutrientSummary(servings, profiles, this.dayViewNutrients);
+        this.dayNutrientProfiles.set(iso, profiles);
+        const computation = computeDayNutrientSummary(
+          servings,
+          profiles,
+          this.dayViewNutrients,
+          this.dayViewNutrientGroupOrder
+        );
         this.dayNutrientsMap.set(iso, {
           loading: false,
           computation
         });
         this.renderDayView();
+        this.renderNutrientSpreadsheetView();
       } catch (err) {
         if (this.dayNutrientsSeq.get(iso) !== seq) return;
         const message = err instanceof Error ? err.message : String(err);
@@ -7712,18 +8080,22 @@ ${clone.outerHTML}`;
           error: `Could not calculate nutrients: ${message}`
         });
         this.renderDayView();
+        this.renderNutrientSpreadsheetView();
       }
     }
     selectMainTab(tabId) {
       if (!this.openMainTabs.includes(tabId)) return;
       this.activeMainTab = tabId;
       const dayDate = parseDayMainTabId(tabId);
+      const sheetInfo = parseNutrientSheetMainTabId(tabId);
       if (dayDate) {
         this.deps.calendarPanel.setSelectedDate(dayDate);
       }
       this.updatePinnedUI();
       if (dayDate) {
         void this.syncAndLoadDayTab(dayDate);
+      } else if (sheetInfo && !this.dayNutrientProfiles.has(sheetInfo.isoDate)) {
+        void this.loadDayNutrients(sheetInfo.date);
       }
     }
     closeMainTab(tabId) {
@@ -7733,18 +8105,23 @@ ${clone.outerHTML}`;
         const closedDay = parseDayMainTabId(tabId);
         if (closedDay) {
           this.deps.dayView.clearTabState?.(toIsoDateKey(closedDay));
+        } else if (parseNutrientSheetMainTabId(tabId)) {
+          this.deps.nutrientSpreadsheetView.clearTabState(tabId);
         }
       }
       const next = closeMainTabState(this.openMainTabs, this.activeMainTab, tabId);
       this.openMainTabs = next.openMainTabs;
       this.activeMainTab = next.activeMainTab;
       const nextDayDate = parseDayMainTabId(this.activeMainTab);
+      const nextSheet = parseNutrientSheetMainTabId(this.activeMainTab);
       if (nextDayDate) {
         this.deps.calendarPanel.setSelectedDate(nextDayDate);
       }
       this.updatePinnedUI();
       if (nextDayDate) {
         void this.syncAndLoadDayTab(nextDayDate);
+      } else if (nextSheet && !this.dayNutrientProfiles.has(nextSheet.isoDate)) {
+        void this.loadDayNutrients(nextSheet.date);
       }
     }
     closeActiveMainTab() {
@@ -7753,6 +8130,7 @@ ${clone.outerHTML}`;
     }
     closeAllMainTabs() {
       this.deps.dayView.clearAllTabStates?.();
+      this.deps.nutrientSpreadsheetView.clearAllTabStates();
       this.deps.preferencesView.clearScrollPositions?.();
       this.openMainTabs = [];
       this.activeMainTab = null;
@@ -7780,6 +8158,26 @@ ${clone.outerHTML}`;
         mappings: this.mappings,
         endings: this.endings,
         resolveLucideSvg: (name) => this.deps.iconCatalog.getLucideInnerSvg(name)
+      });
+    }
+    renderNutrientSpreadsheetView() {
+      const activeSheet = this.viewMode === "workbench" ? parseNutrientSheetMainTabId(this.activeMainTab) : null;
+      const visible = Boolean(activeSheet);
+      const iso = activeSheet?.isoDate ?? null;
+      const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, this.workbenchSideWidth);
+      const nutrientsState = iso ? this.dayNutrientsMap.get(iso) : void 0;
+      this.deps.nutrientSpreadsheetView.render({
+        visible,
+        tabId: visible ? this.activeMainTab : null,
+        leftOffset,
+        theme: this.theme,
+        date: activeSheet?.date ?? null,
+        initialScope: activeSheet?.scope ?? "all",
+        servings: iso ? this.deps.daySync.getCapturedServings(iso) ?? [] : [],
+        profilesById: iso ? this.dayNutrientProfiles.get(iso) ?? /* @__PURE__ */ new Map() : /* @__PURE__ */ new Map(),
+        nutrientPrefs: this.dayViewNutrients,
+        groupOrder: this.dayViewNutrientGroupOrder,
+        loading: Boolean(nutrientsState?.loading)
       });
     }
     renderPreferencesView() {
@@ -7877,6 +8275,9 @@ ${clone.outerHTML}`;
       this.dayViewColumnWidths = normalizeDayViewColumnWidths(nextPrefs.dayViewColumnWidths);
       this.dayViewIcons = normalizeDayViewIcons(nextPrefs.dayViewIcons);
       this.dayViewNutrients = normalizeDayViewNutrients(nextPrefs.dayViewNutrients);
+      this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
+        nextPrefs.dayViewNutrientGroupOrder
+      );
       this.preloadConfiguredLucideIcons();
       this.theme = nextPrefs.theme;
       this.cloudPrefsPath = safePath;
@@ -7894,6 +8295,7 @@ ${clone.outerHTML}`;
         sc_day_view_column_widths: this.dayViewColumnWidths,
         sc_day_view_icons: this.dayViewIcons,
         sc_day_view_nutrients: this.dayViewNutrients,
+        sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
         sc_theme: this.theme,
         sc_cloud_prefs_path: this.cloudPrefsPath
       };
@@ -8157,6 +8559,9 @@ ${clone.outerHTML}`;
       this.dayViewColumnWidths = normalizeDayViewColumnWidths(snapshot.preferences.dayViewColumnWidths);
       this.dayViewIcons = normalizeDayViewIcons(snapshot.preferences.dayViewIcons);
       this.dayViewNutrients = normalizeDayViewNutrients(snapshot.preferences.dayViewNutrients);
+      this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
+        snapshot.preferences.dayViewNutrientGroupOrder
+      );
       this.preloadConfiguredLucideIcons();
       this.theme = snapshot.preferences.theme;
       this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
@@ -8183,6 +8588,7 @@ ${clone.outerHTML}`;
         sc_day_view_column_widths: this.dayViewColumnWidths,
         sc_day_view_icons: this.dayViewIcons,
         sc_day_view_nutrients: this.dayViewNutrients,
+        sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
         sc_theme: this.theme,
         sc_use_cloud_drive: this.useCloudDriveExplicit,
         sc_cloud_drive_provider: this.cloudDriveProvider,
@@ -8370,6 +8776,7 @@ ${clone.outerHTML}`;
       this.deps.workbenchShell.render(layoutState);
       this.renderPreferencesView();
       this.renderDayView();
+      this.renderNutrientSpreadsheetView();
       this.renderCalendarPanel();
       if (!this.sidebarEl) return;
       this.sidebarEl.dataset.theme = this.theme;
@@ -10744,10 +11151,35 @@ ${clone.outerHTML}`;
       gap: 12px;
     }
 
+    .sc-dv-nutrient-card-head-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
     .sc-dv-nutrient-card-count {
       font-size: 11px;
       font-weight: 500;
       color: var(--dv-muted);
+    }
+
+    .sc-dv-nutrient-breakdown-btn {
+      background-color: var(--dv-surface);
+      color: var(--dv-blue);
+      border: 1px solid var(--dv-blue-border);
+      border-radius: 5px;
+      padding: 2px 7px;
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1.3;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+
+    .sc-dv-nutrient-breakdown-btn:hover {
+      background-color: var(--dv-blue-tint);
+      border-color: var(--dv-blue);
     }
 
     .sc-dv-nutrient-table {
@@ -10760,6 +11192,7 @@ ${clone.outerHTML}`;
 
     .sc-dv-nutrient-table tbody tr {
       border-bottom: 1px solid var(--dv-border);
+      cursor: pointer;
       transition: background-color 0.1s ease;
     }
 
@@ -10769,6 +11202,10 @@ ${clone.outerHTML}`;
 
     .sc-dv-nutrient-table tbody tr:hover {
       background-color: var(--dv-row-hover);
+    }
+
+    .sc-dv-nutrient-table tbody tr:hover .sc-dv-nut-name {
+      color: var(--dv-blue);
     }
 
     .sc-dv-nut-name {
@@ -10870,6 +11307,7 @@ ${clone.outerHTML}`;
     if (row.percentRda !== null) {
       parts.push(`${Math.round(row.percentRda)}% of RDA`);
     }
+    parts.push("Click for food breakdown");
     return parts.join(" \xB7 ");
   }
   function mapStatusClass(status) {
@@ -10887,7 +11325,7 @@ ${clone.outerHTML}`;
     const trackCls = row.status === "noTarget" ? "sc-dv-nut-bar-track is-no-target" : "sc-dv-nut-bar-track";
     const fillHtml = row.status === "noTarget" ? "" : `<div class="sc-dv-nut-bar-fill ${statusCls}" style="width: ${clampedBar}%;"></div>`;
     return `
-    <tr title="${escapeHtml(tooltip)}" data-dv-nutrient-row="${escapeHtml(row.key)}">
+    <tr title="${escapeHtml(tooltip)}" data-dv-nutrient-row="${escapeHtml(row.key)}" data-dv-nutrient-row-group="${escapeHtml(row.group)}">
       <td class="${nameCls}" style="padding-left: ${indentPx}px;">${escapeHtml(row.name)}</td>
       <td class="sc-dv-nut-qty">${escapeHtml(formatNutrientQuantity(row.amount))} <span class="sc-dv-nut-unit">${escapeHtml(row.unit)}</span></td>
       <td class="sc-dv-nut-bar-cell">
@@ -10903,7 +11341,15 @@ ${clone.outerHTML}`;
     <div class="sc-dv-nutrient-card" data-dv-nutrient-group="${escapeHtml(card.id)}">
       <div class="sc-dv-nutrient-card-head">
         <span>${escapeHtml(card.label)}</span>
-        <span class="sc-dv-nutrient-card-count">${card.rows.length}</span>
+        <span class="sc-dv-nutrient-card-head-right">
+          <span class="sc-dv-nutrient-card-count">${card.rows.length}</span>
+          <button
+            type="button"
+            class="sc-dv-nutrient-breakdown-btn"
+            data-dv-nutrient-breakdown-group="${escapeHtml(card.id)}"
+            title="Show food breakdown and spreadsheet options for ${escapeHtml(card.label)}"
+          >Breakdown</button>
+        </span>
       </div>
       <table class="sc-dv-nutrient-table">
         <tbody>
@@ -11937,6 +12383,7 @@ ${clone.outerHTML}`;
       </div>
     `;
       this.bindHeaderEvents(date, isoDate);
+      this.bindNutrientEvents(isoDate);
       this.bindTableEvents();
       this.bindScrollTracking(isoDate);
       this.restoreScroll(isoDate);
@@ -12297,8 +12744,6 @@ ${clone.outerHTML}`;
             this.callbacks?.onCloseTab(isoDate);
           } else if (action === "reset-widths") {
             this.callbacks?.onColumnWidthsChange(createDefaultDayViewColumnWidths());
-          } else if (action === "open-nutrient-prefs") {
-            this.callbacks?.onOpenNutrientPreferences?.();
           }
         });
       }
@@ -12307,6 +12752,40 @@ ${clone.outerHTML}`;
         filterInput.addEventListener("input", () => {
           this.filterQuery = filterInput.value;
           this.rerenderTableOnly();
+        });
+      }
+    }
+    bindNutrientEvents(isoDate) {
+      if (!this.containerEl) return;
+      const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
+      if (!nutrientsWrap) return;
+      const configBtn = nutrientsWrap.querySelector(
+        '[data-dv-action="open-nutrient-prefs"]'
+      );
+      if (configBtn && !configBtn.dataset.dvBound) {
+        configBtn.dataset.dvBound = "1";
+        configBtn.addEventListener("click", () => {
+          this.callbacks?.onOpenNutrientPreferences?.();
+        });
+      }
+      for (const btn of Array.from(
+        nutrientsWrap.querySelectorAll("[data-dv-nutrient-breakdown-group]")
+      )) {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const groupId = btn.dataset.dvNutrientBreakdownGroup;
+          if (!groupId) return;
+          this.callbacks?.onOpenNutrientBreakdown?.(isoDate, groupId);
+        });
+      }
+      for (const rowEl of Array.from(
+        nutrientsWrap.querySelectorAll("tr[data-dv-nutrient-row]")
+      )) {
+        rowEl.addEventListener("click", () => {
+          const nutrientKey = rowEl.dataset.dvNutrientRow;
+          const groupId = rowEl.dataset.dvNutrientRowGroup;
+          if (!groupId || !nutrientKey) return;
+          this.callbacks?.onOpenNutrientBreakdown?.(isoDate, groupId, nutrientKey);
         });
       }
     }
@@ -12455,13 +12934,8 @@ ${clone.outerHTML}`;
         Boolean(this.lastState.snapshot && this.lastState.snapshot.foodCount > 0),
         nextCols
       );
-      const configBtn = nutrientsWrap.querySelector(
-        '[data-dv-action="open-nutrient-prefs"]'
-      );
-      configBtn?.addEventListener("click", () => {
-        this.callbacks?.onOpenNutrientPreferences?.();
-      });
       if (this.activeIsoDate) {
+        this.bindNutrientEvents(this.activeIsoDate);
         this.restoreScroll(this.activeIsoDate);
       }
     }
@@ -12860,6 +13334,2242 @@ ${clone.outerHTML}`;
     emitChange() {
       for (const listener of this.listeners) {
         listener();
+      }
+    }
+  };
+
+  // extension-src/grocery/xlsxBuilder.ts
+  var CRC32_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+      }
+      table[i] = c >>> 0;
+    }
+    return table;
+  })();
+  function computeCrc32(bytes) {
+    let crc = 4294967295;
+    for (let i = 0; i < bytes.length; i++) {
+      crc = CRC32_TABLE[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
+    }
+    return (crc ^ 4294967295) >>> 0;
+  }
+  function createStoreZip(entries) {
+    const encoder = new TextEncoder();
+    const now = /* @__PURE__ */ new Date();
+    const dosTime = (now.getHours() & 31) << 11 | (now.getMinutes() & 63) << 5 | now.getSeconds() >> 1 & 31;
+    const dosDate = (Math.max(now.getFullYear(), 1980) - 1980 & 127) << 9 | (now.getMonth() + 1 & 15) << 5 | now.getDate() & 31;
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const entry of entries) {
+      const nameBytes = encoder.encode(entry.name);
+      const fileData = entry.data;
+      const crc = computeCrc32(fileData);
+      const size = fileData.length;
+      const localHeader = new Uint8Array(30 + nameBytes.length);
+      const lv = new DataView(localHeader.buffer);
+      lv.setUint32(0, 67324752, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 2048, true);
+      lv.setUint16(8, 0, true);
+      lv.setUint16(10, dosTime, true);
+      lv.setUint16(12, dosDate, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, size, true);
+      lv.setUint32(22, size, true);
+      lv.setUint16(26, nameBytes.length, true);
+      lv.setUint16(28, 0, true);
+      localHeader.set(nameBytes, 30);
+      const centralHeader = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(centralHeader.buffer);
+      cv.setUint32(0, 33639248, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 2048, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, dosTime, true);
+      cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true);
+      cv.setUint32(24, size, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      centralHeader.set(nameBytes, 46);
+      localParts.push(localHeader, fileData);
+      centralParts.push(centralHeader);
+      offset += localHeader.length + fileData.length;
+    }
+    const centralDirSize = centralParts.reduce((acc, part) => acc + part.length, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 101010256, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, centralDirSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+    const output = new Uint8Array(offset + centralDirSize + eocd.length);
+    let cursor = 0;
+    for (const part of localParts) {
+      output.set(part, cursor);
+      cursor += part.length;
+    }
+    for (const part of centralParts) {
+      output.set(part, cursor);
+      cursor += part.length;
+    }
+    output.set(eocd, cursor);
+    return output;
+  }
+
+  // extension-src/cronometer/nutrientSpreadsheetExporter.ts
+  function escapeXml(str) {
+    return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+  }
+  function toExcelColName(indexZeroBased) {
+    let n = indexZeroBased + 1;
+    let out = "";
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      out = String.fromCharCode(65 + rem) + out;
+      n = Math.floor((n - 1) / 26);
+    }
+    return out;
+  }
+  function sanitizeSheetTabName(raw) {
+    const cleaned = raw.replace(/[\\/?*[\]:]/g, " ").replace(/\s+/g, " ").trim();
+    return (cleaned || "Nutrients").slice(0, 31);
+  }
+  function sanitizeTsvCell(raw) {
+    return raw.replace(/[\t\r\n]+/g, " ").trim();
+  }
+  function roundNum(value, decimals = 4) {
+    if (!Number.isFinite(value)) return 0;
+    const factor = Math.pow(10, decimals);
+    return Math.round(value * factor) / factor;
+  }
+  function formatNutrientExportFileName(dateIso, scopeLabel, ext = "xlsx") {
+    const slug = scopeLabel.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    const cleanDate = dateIso.replace(/[^0-9-]/g, "") || "day";
+    return sanitizeFileName(`cronometer-nutrients-${slug || "all"}-${cleanDate}.${ext}`);
+  }
+  function buildNutrientBreakdownTsv(breakdown, dateLabel) {
+    const n = breakdown.nutrient;
+    const secondColHeader = breakdown.mode === "grouped" ? "Servings" : "Time";
+    const lines = [
+      [
+        sanitizeTsvCell(`${n.name} (${n.unit}) \u2014 ${dateLabel}`),
+        "",
+        "",
+        "",
+        "",
+        ""
+      ].join("	"),
+      [
+        "Food",
+        secondColHeader,
+        "Weight (g)",
+        `${n.name} (${n.unit})`,
+        "% of Total",
+        "% of RDA"
+      ].join("	")
+    ];
+    for (const row of breakdown.rows) {
+      const secondCol = breakdown.mode === "grouped" ? String(row.servingCount) : row.times[0] || "";
+      lines.push(
+        [
+          sanitizeTsvCell(row.foodName),
+          sanitizeTsvCell(secondCol),
+          String(roundNum(row.grams, 2)),
+          String(roundNum(row.amount, 4)),
+          row.percentOfTotal !== null ? `${roundNum(row.percentOfTotal, 1)}%` : "",
+          row.percentOfRda !== null ? `${roundNum(row.percentOfRda, 1)}%` : ""
+        ].join("	")
+      );
+    }
+    lines.push(
+      [
+        "Total",
+        String(breakdown.rows.length),
+        String(roundNum(breakdown.totalGrams, 2)),
+        String(roundNum(breakdown.totalAmount, 4)),
+        breakdown.totalAmount > 0 ? "100%" : "",
+        n.percentRda !== null ? `${roundNum(n.percentRda, 1)}%` : ""
+      ].join("	")
+    );
+    if (n.rda !== null || n.max !== null) {
+      lines.push(
+        [
+          "Target (RDA / Max)",
+          "",
+          "",
+          n.rda !== null ? String(roundNum(n.rda, 4)) : "",
+          n.max !== null ? `Max ${roundNum(n.max, 4)} ${n.unit}` : "",
+          ""
+        ].join("	")
+      );
+    }
+    return lines.join("\n");
+  }
+  function buildNutrientGroupMatrixTsv(matrix, dateLabel, valueMode = "amount", includedRowIds) {
+    const secondColHeader = matrix.mode === "grouped" ? "Servings" : "Time";
+    const modeSuffix = valueMode === "percentTotal" ? " (% Total)" : valueMode === "percentRda" ? " (% RDA)" : "";
+    const headerRow = [
+      "Food",
+      secondColHeader,
+      "Weight (g)",
+      ...matrix.nutrients.map(
+        (n) => sanitizeTsvCell(valueMode === "amount" ? `${n.name} (${n.unit})` : `${n.name}${modeSuffix}`)
+      )
+    ];
+    const lines = [
+      sanitizeTsvCell(`${matrix.label}${modeSuffix} \u2014 ${dateLabel}`),
+      headerRow.join("	")
+    ];
+    const visibleRows = includedRowIds ? matrix.rows.filter((r) => includedRowIds.has(r.id)) : matrix.rows;
+    for (const row of visibleRows) {
+      const secondCol = matrix.mode === "grouped" ? String(row.servingCount) : row.times[0] || "";
+      const cells = matrix.nutrients.map((n) => {
+        const amount = row.values[n.key] ?? 0;
+        if (valueMode === "percentTotal") {
+          return n.amount > 1e-9 ? `${roundNum(amount / n.amount * 100, 1)}%` : "";
+        }
+        if (valueMode === "percentRda") {
+          return n.rda !== null && n.rda > 0 ? `${roundNum(amount / n.rda * 100, 1)}%` : "";
+        }
+        return String(roundNum(amount, 4));
+      });
+      lines.push(
+        [sanitizeTsvCell(row.foodName), sanitizeTsvCell(secondCol), String(roundNum(row.grams, 2)), ...cells].join(
+          "	"
+        )
+      );
+    }
+    lines.push(
+      [
+        "Total",
+        String(visibleRows.length),
+        String(roundNum(matrix.totalGrams, 2)),
+        ...matrix.nutrients.map((n) => {
+          if (valueMode === "percentTotal") return n.amount > 1e-9 ? "100%" : "";
+          if (valueMode === "percentRda") {
+            return n.percentRda !== null ? `${roundNum(n.percentRda, 1)}%` : "";
+          }
+          return String(roundNum(n.amount, 4));
+        })
+      ].join("	")
+    );
+    lines.push(
+      [
+        "RDA",
+        "",
+        "",
+        ...matrix.nutrients.map((n) => n.rda !== null ? String(roundNum(n.rda, 4)) : "")
+      ].join("	")
+    );
+    lines.push(
+      [
+        "% of RDA",
+        "",
+        "",
+        ...matrix.nutrients.map((n) => n.percentRda !== null ? `${roundNum(n.percentRda, 1)}%` : "")
+      ].join("	")
+    );
+    return lines.join("\n");
+  }
+  function buildWorksheetXml(sheet) {
+    const colsXml = sheet.colWidths.map(
+      (width, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${width}" customWidth="1"/>`
+    ).join("");
+    const rowsXml = sheet.rows.map((cells, rowIdx) => {
+      const r = rowIdx + 1;
+      const cellsXml = cells.map((cell, colIdx) => {
+        const ref = `${toExcelColName(colIdx)}${r}`;
+        if (cell.kind === "number") {
+          return `<c r="${ref}" s="${cell.styleIndex}"><v>${cell.value}</v></c>`;
+        }
+        if (cell.kind === "formula") {
+          return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml(String(cell.value))}</f></c>`;
+        }
+        return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml(
+          String(cell.value)
+        )}</t></is></c>`;
+      }).join("");
+      return `<row r="${r}">${cellsXml}</row>`;
+    }).join("");
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${rowsXml}</sheetData></worksheet>`;
+  }
+  function buildStylesXml() {
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.##"/><numFmt numFmtId="165" formatCode="0.0%"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1D4ED8"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1"/><xf numFmtId="164" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/><xf numFmtId="165" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/></cellXfs></styleSheet>';
+  }
+  function buildSingleBreakdownSheet(breakdown, dateLabel) {
+    const n = breakdown.nutrient;
+    const secondColHeader = breakdown.mode === "grouped" ? "Servings" : "Time";
+    const rows = [
+      [{ kind: "text", value: `${n.name} (${n.unit}) \u2014 ${dateLabel}`, styleIndex: 1 }],
+      [
+        { kind: "text", value: "Food", styleIndex: 2 },
+        { kind: "text", value: secondColHeader, styleIndex: 2 },
+        { kind: "text", value: "Weight (g)", styleIndex: 2 },
+        { kind: "text", value: `${n.name} (${n.unit})`, styleIndex: 2 },
+        { kind: "text", value: "% of Total", styleIndex: 2 },
+        { kind: "text", value: "% of RDA", styleIndex: 2 }
+      ]
+    ];
+    const firstDataRow = 3;
+    const lastDataRow = firstDataRow + breakdown.rows.length - 1;
+    const totalRowNum = lastDataRow + 1;
+    const rdaRowNum = totalRowNum + 1;
+    for (let i = 0; i < breakdown.rows.length; i += 1) {
+      const item = breakdown.rows[i];
+      const r = firstDataRow + i;
+      const secondCell = breakdown.mode === "grouped" ? { kind: "number", value: item.servingCount, styleIndex: 3 } : { kind: "text", value: item.times[0] || "", styleIndex: 0 };
+      rows.push([
+        { kind: "text", value: item.foodName, styleIndex: 0 },
+        secondCell,
+        { kind: "number", value: roundNum(item.grams, 2), styleIndex: 3 },
+        { kind: "number", value: roundNum(item.amount, 4), styleIndex: 3 },
+        {
+          kind: "formula",
+          value: `IF(D${totalRowNum}>0,D${r}/D${totalRowNum},0)`,
+          styleIndex: 4
+        },
+        n.rda !== null && n.rda > 0 ? { kind: "formula", value: `IF(D${rdaRowNum}>0,D${r}/D${rdaRowNum},0)`, styleIndex: 4 } : { kind: "text", value: "", styleIndex: 0 }
+      ]);
+    }
+    const hasData = breakdown.rows.length > 0;
+    rows.push([
+      { kind: "text", value: "Total", styleIndex: 5 },
+      { kind: "number", value: breakdown.rows.length, styleIndex: 6 },
+      hasData ? { kind: "formula", value: `SUM(C${firstDataRow}:C${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 },
+      hasData ? { kind: "formula", value: `SUM(D${firstDataRow}:D${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 },
+      hasData ? { kind: "formula", value: `IF(D${totalRowNum}>0,1,0)`, styleIndex: 7 } : { kind: "number", value: 0, styleIndex: 7 },
+      n.rda !== null && n.rda > 0 ? { kind: "formula", value: `IF(D${rdaRowNum}>0,D${totalRowNum}/D${rdaRowNum},0)`, styleIndex: 7 } : { kind: "text", value: "", styleIndex: 5 }
+    ]);
+    rows.push([
+      { kind: "text", value: "Daily Target (RDA)", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      n.rda !== null ? { kind: "number", value: roundNum(n.rda, 4), styleIndex: 3 } : { kind: "text", value: "", styleIndex: 0 },
+      {
+        kind: "text",
+        value: n.max !== null ? `Max: ${roundNum(n.max, 4)} ${n.unit}` : "",
+        styleIndex: 0
+      },
+      { kind: "text", value: "", styleIndex: 0 }
+    ]);
+    return {
+      name: sanitizeSheetTabName(n.name),
+      colWidths: [42, 12, 13, 18, 13, 13],
+      rows
+    };
+  }
+  function buildMatrixSheet(matrix, dateLabel, includedRowIds) {
+    const secondColHeader = matrix.mode === "grouped" ? "Servings" : "Time";
+    const visibleRows = includedRowIds ? matrix.rows.filter((r) => includedRowIds.has(r.id)) : matrix.rows;
+    const headerCells = [
+      { kind: "text", value: "Food", styleIndex: 2 },
+      { kind: "text", value: secondColHeader, styleIndex: 2 },
+      { kind: "text", value: "Weight (g)", styleIndex: 2 },
+      ...matrix.nutrients.map((n) => ({
+        kind: "text",
+        value: `${n.name} (${n.unit})`,
+        styleIndex: 2
+      }))
+    ];
+    const rows = [
+      [{ kind: "text", value: `${matrix.label} \u2014 ${dateLabel}`, styleIndex: 1 }],
+      headerCells
+    ];
+    const firstDataRow = 3;
+    const lastDataRow = firstDataRow + visibleRows.length - 1;
+    const totalRowNum = lastDataRow + 1;
+    const rdaRowNum = totalRowNum + 1;
+    for (const item of visibleRows) {
+      const secondCell = matrix.mode === "grouped" ? { kind: "number", value: item.servingCount, styleIndex: 3 } : { kind: "text", value: item.times[0] || "", styleIndex: 0 };
+      rows.push([
+        { kind: "text", value: item.foodName, styleIndex: 0 },
+        secondCell,
+        { kind: "number", value: roundNum(item.grams, 2), styleIndex: 3 },
+        ...matrix.nutrients.map((n) => ({
+          kind: "number",
+          value: roundNum(item.values[n.key] ?? 0, 4),
+          styleIndex: 3
+        }))
+      ]);
+    }
+    const hasData = visibleRows.length > 0;
+    rows.push([
+      { kind: "text", value: "Total", styleIndex: 5 },
+      { kind: "number", value: visibleRows.length, styleIndex: 6 },
+      hasData ? { kind: "formula", value: `SUM(C${firstDataRow}:C${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 },
+      ...matrix.nutrients.map((_n, idx) => {
+        const col = toExcelColName(idx + 3);
+        return hasData ? { kind: "formula", value: `SUM(${col}${firstDataRow}:${col}${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 };
+      })
+    ]);
+    rows.push([
+      { kind: "text", value: "Daily Target (RDA)", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      ...matrix.nutrients.map(
+        (n) => n.rda !== null ? { kind: "number", value: roundNum(n.rda, 4), styleIndex: 3 } : { kind: "text", value: "", styleIndex: 0 }
+      )
+    ]);
+    rows.push([
+      { kind: "text", value: "% of RDA", styleIndex: 5 },
+      { kind: "text", value: "", styleIndex: 5 },
+      { kind: "text", value: "", styleIndex: 5 },
+      ...matrix.nutrients.map((n, idx) => {
+        if (n.rda === null || n.rda <= 0) {
+          return { kind: "text", value: "", styleIndex: 5 };
+        }
+        const col = toExcelColName(idx + 3);
+        return {
+          kind: "formula",
+          value: `IF(${col}${rdaRowNum}>0,${col}${totalRowNum}/${col}${rdaRowNum},0)`,
+          styleIndex: 7
+        };
+      })
+    ]);
+    rows.push([
+      { kind: "text", value: "Maximum", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      ...matrix.nutrients.map(
+        (n) => n.max !== null ? { kind: "number", value: roundNum(n.max, 4), styleIndex: 3 } : { kind: "text", value: "", styleIndex: 0 }
+      )
+    ]);
+    return {
+      name: sanitizeSheetTabName(matrix.label),
+      colWidths: [40, 11, 13, ...matrix.nutrients.map(() => 15)],
+      rows
+    };
+  }
+  function buildNutrientWorkbookXlsx(params) {
+    const sheets = [];
+    if (params.activeBreakdown) {
+      sheets.push(buildSingleBreakdownSheet(params.activeBreakdown, params.dateLabel));
+    }
+    const matrixSheet = buildMatrixSheet(params.matrix, params.dateLabel, params.includedRowIds);
+    if (sheets.some((s) => s.name.toLowerCase() === matrixSheet.name.toLowerCase())) {
+      matrixSheet.name = sanitizeSheetTabName(`${matrixSheet.name} Matrix`);
+    }
+    sheets.push(matrixSheet);
+    const encoder = new TextEncoder();
+    const contentTypeOverrides = sheets.map(
+      (_s, idx) => `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    ).join("");
+    const contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + contentTypeOverrides + "</Types>";
+    const rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
+    const workbookSheetsXml = sheets.map(
+      (s, idx) => `<sheet name="${escapeXml(s.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
+    ).join("");
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheetsXml}</sheets></workbook>`;
+    const sheetRelsXml = sheets.map(
+      (_s, idx) => `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
+    ).join("");
+    const stylesRelId = `rId${sheets.length + 1}`;
+    const workbookRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheetRelsXml + `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+    const entries = [
+      { name: "[Content_Types].xml", data: encoder.encode(contentTypesXml) },
+      { name: "_rels/.rels", data: encoder.encode(rootRelsXml) },
+      { name: "xl/workbook.xml", data: encoder.encode(workbookXml) },
+      { name: "xl/_rels/workbook.xml.rels", data: encoder.encode(workbookRelsXml) },
+      { name: "xl/styles.xml", data: encoder.encode(buildStylesXml()) },
+      ...sheets.map((s, idx) => ({
+        name: `xl/worksheets/sheet${idx + 1}.xml`,
+        data: encoder.encode(buildWorksheetXml(s))
+      }))
+    ];
+    return createStoreZip(entries);
+  }
+  function downloadXlsxBytes(bytes, fileName) {
+    const safeBytes = new Uint8Array(bytes.byteLength);
+    safeBytes.set(bytes);
+    const blob = new Blob([safeBytes.buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = sanitizeFileName(fileName);
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1e3);
+  }
+
+  // extension-src/cronometer/nutrientBreakdownModal.ts
+  var MODAL_ID = "cronometer-sc-nutrient-breakdown-modal";
+  var MODAL_STYLE_ID = "cronometer-sc-nutrient-breakdown-style";
+  function buildModalCss() {
+    return `
+    #${MODAL_ID} {
+      --nbm-surface: #ffffff;
+      --nbm-panel: #f8fafc;
+      --nbm-hover: #f1f5f9;
+      --nbm-border: #e2e8f0;
+      --nbm-border-strong: #cbd5e1;
+      --nbm-text: #0f172a;
+      --nbm-text-strong: #000000;
+      --nbm-muted: #475569;
+      --nbm-blue: #2563eb;
+      --nbm-blue-hover: #1d4ed8;
+      --nbm-blue-tint: #eff6ff;
+      --nbm-blue-border: #bfdbfe;
+      --nbm-green: #16a34a;
+      --nbm-green-tint: #f0fdf4;
+      --nbm-green-border: #86efac;
+      --nbm-red: #dc2626;
+      --nbm-red-tint: #fef2f2;
+      --nbm-red-border: #fecaca;
+      --nbm-bar-track: #e2e8f0;
+      position: fixed;
+      inset: 0;
+      z-index: 1000010;
+      background-color: rgba(15, 23, 42, 0.56);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      user-select: text;
+    }
+
+    #${MODAL_ID}[data-theme="dark"] {
+      --nbm-surface: #0f172a;
+      --nbm-panel: #0b1120;
+      --nbm-hover: #1e293b;
+      --nbm-border: #1e293b;
+      --nbm-border-strong: #334155;
+      --nbm-text: #e2e8f0;
+      --nbm-text-strong: #f8fafc;
+      --nbm-muted: #94a3b8;
+      --nbm-blue: #60a5fa;
+      --nbm-blue-hover: #3b82f6;
+      --nbm-blue-tint: #172554;
+      --nbm-blue-border: #1d4ed8;
+      --nbm-green: #4ade80;
+      --nbm-green-tint: #052e16;
+      --nbm-green-border: #166534;
+      --nbm-red: #f87171;
+      --nbm-red-tint: #450a0a;
+      --nbm-red-border: #991b1b;
+      --nbm-bar-track: #1e293b;
+      background-color: rgba(2, 6, 23, 0.74);
+    }
+
+    .sc-nbm-dialog {
+      width: min(880px, 96vw);
+      max-height: min(86vh, 780px);
+      background-color: var(--nbm-surface);
+      color: var(--nbm-text);
+      border: 1px solid var(--nbm-border-strong);
+      border-radius: 10px;
+      box-shadow: 0 22px 48px rgba(0, 0, 0, 0.32);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .sc-nbm-header {
+      background-color: var(--nbm-panel);
+      border-bottom: 1px solid var(--nbm-border-strong);
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .sc-nbm-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--nbm-text-strong);
+      line-height: 1.3;
+    }
+
+    .sc-nbm-subtitle {
+      margin-top: 2px;
+      font-size: 11.5px;
+      color: var(--nbm-muted);
+    }
+
+    .sc-nbm-close {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid var(--nbm-border-strong);
+      background-color: var(--nbm-surface);
+      color: var(--nbm-text);
+      font-size: 17px;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .sc-nbm-close:hover {
+      background-color: var(--nbm-hover);
+    }
+
+    .sc-nbm-controls {
+      padding: 10px 16px;
+      background-color: var(--nbm-panel);
+      border-bottom: 1px solid var(--nbm-border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .sc-nbm-control-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-nbm-select {
+      background-color: var(--nbm-surface);
+      color: var(--nbm-text-strong);
+      border: 1px solid var(--nbm-border-strong);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12.5px;
+      font-weight: 500;
+      min-width: 190px;
+      outline: none;
+    }
+
+    .sc-nbm-select:focus {
+      border-color: var(--nbm-blue);
+    }
+
+    .sc-nbm-segmented {
+      display: inline-flex;
+      border: 1px solid var(--nbm-border-strong);
+      border-radius: 6px;
+      overflow: hidden;
+      background-color: var(--nbm-surface);
+    }
+
+    .sc-nbm-seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--nbm-muted);
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      border-right: 1px solid var(--nbm-border);
+    }
+
+    .sc-nbm-seg-btn:last-child {
+      border-right: none;
+    }
+
+    .sc-nbm-seg-btn.is-active {
+      background-color: var(--nbm-blue-tint);
+      color: var(--nbm-blue);
+      font-weight: 600;
+    }
+
+    .sc-nbm-check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      color: var(--nbm-muted);
+      cursor: pointer;
+    }
+
+    .sc-nbm-summary-bar {
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--nbm-border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 18px;
+      background-color: var(--nbm-surface);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .sc-nbm-stat {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .sc-nbm-stat-label {
+      font-size: 10.5px;
+      color: var(--nbm-muted);
+    }
+
+    .sc-nbm-stat-value {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--nbm-text-strong);
+    }
+
+    .sc-nbm-stat-value.is-met {
+      color: var(--nbm-green);
+    }
+
+    .sc-nbm-stat-value.is-over {
+      color: var(--nbm-red);
+    }
+
+    .sc-nbm-table-wrap {
+      flex: 1;
+      min-height: 140px;
+      overflow: auto;
+      background-color: var(--nbm-surface);
+    }
+
+    .sc-nbm-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      line-height: 1.4;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-nbm-table thead th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background-color: var(--nbm-panel);
+      color: var(--nbm-muted);
+      font-size: 11px;
+      font-weight: 600;
+      text-align: left;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--nbm-border-strong);
+      white-space: nowrap;
+    }
+
+    .sc-nbm-table thead th.is-num,
+    .sc-nbm-table td.is-num {
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .sc-nbm-table tbody tr {
+      border-bottom: 1px solid var(--nbm-border);
+    }
+
+    .sc-nbm-table tbody tr:hover {
+      background-color: var(--nbm-hover);
+    }
+
+    .sc-nbm-table td {
+      padding: 6px 10px;
+      color: var(--nbm-text);
+      vertical-align: middle;
+    }
+
+    .sc-nbm-rank {
+      color: var(--nbm-muted);
+      width: 30px;
+      text-align: right;
+    }
+
+    .sc-nbm-food-name {
+      font-weight: 500;
+      color: var(--nbm-text-strong);
+      max-width: 320px;
+      overflow-wrap: anywhere;
+    }
+
+    .sc-nbm-bar-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      justify-content: flex-end;
+    }
+
+    .sc-nbm-bar-track {
+      width: 58px;
+      height: 7px;
+      border-radius: 999px;
+      background-color: var(--nbm-bar-track);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .sc-nbm-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background-color: var(--nbm-blue);
+    }
+
+    .sc-nbm-table tfoot td {
+      position: sticky;
+      bottom: 0;
+      z-index: 2;
+      background-color: var(--nbm-panel);
+      border-top: 1px solid var(--nbm-border-strong);
+      padding: 7px 10px;
+      font-weight: 600;
+      color: var(--nbm-text-strong);
+      white-space: nowrap;
+    }
+
+    .sc-nbm-empty {
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--nbm-muted);
+      font-size: 12.5px;
+    }
+
+    .sc-nbm-footer {
+      background-color: var(--nbm-panel);
+      border-top: 1px solid var(--nbm-border-strong);
+      padding: 10px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .sc-nbm-footer-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-nbm-btn {
+      background-color: var(--nbm-surface);
+      color: var(--nbm-text);
+      border: 1px solid var(--nbm-border-strong);
+      border-radius: 6px;
+      padding: 6px 11px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      line-height: 1.25;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .sc-nbm-btn:hover {
+      background-color: var(--nbm-hover);
+    }
+
+    .sc-nbm-btn-primary {
+      background-color: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff;
+    }
+
+    .sc-nbm-btn-primary:hover {
+      background-color: #1d4ed8;
+      border-color: #1d4ed8;
+    }
+
+    .sc-nbm-btn-green {
+      background-color: #16a34a;
+      border-color: #16a34a;
+      color: #ffffff;
+    }
+
+    .sc-nbm-btn-green:hover {
+      background-color: #15803d;
+      border-color: #15803d;
+    }
+
+    .sc-nbm-status {
+      font-size: 11.5px;
+      color: var(--nbm-green);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sc-nbm-status-link {
+      color: var(--nbm-blue);
+      font-weight: 600;
+      text-decoration: underline;
+    }
+  `;
+  }
+  function formatSharePercent(value) {
+    if (value === null || !Number.isFinite(value)) return "\u2014";
+    if (value > 0 && value < 0.1) return "<0.1%";
+    const rounded = Math.round(value * 10) / 10;
+    return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`;
+  }
+  function formatGrams(grams) {
+    if (!Number.isFinite(grams)) return "0";
+    const rounded = Math.round(grams * 10) / 10;
+    return new Intl.NumberFormat("en-GB", {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1
+    }).format(rounded);
+  }
+  var NutrientBreakdownModal = class {
+    constructor() {
+      this.overlayEl = null;
+      this.styleEl = null;
+      this.context = null;
+      this.activeNutrientKey = "";
+      this.mode = "grouped";
+      this.includeZero = false;
+      this.statusHtml = "";
+      this.keydownHandler = null;
+    }
+    open(context) {
+      this.close();
+      this.ensureStyles();
+      this.context = context;
+      this.mode = "grouped";
+      this.includeZero = false;
+      this.statusHtml = "";
+      const groupNutrients = this.getEnabledGroupNutrients(context);
+      const hasInitial = context.initialNutrientKey && groupNutrients.some((entry) => entry.key === context.initialNutrientKey);
+      this.activeNutrientKey = hasInitial ? context.initialNutrientKey : groupNutrients[0]?.key ?? getNutrientsByGroup(context.groupId)[0]?.key ?? "";
+      const overlay = document.createElement("div");
+      overlay.id = MODAL_ID;
+      overlay.dataset.theme = context.theme;
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.addEventListener("mousedown", (ev) => {
+        if (ev.target === overlay) {
+          this.close();
+        }
+      });
+      document.body.appendChild(overlay);
+      this.overlayEl = overlay;
+      this.keydownHandler = (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.close();
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler, true);
+      this.render();
+    }
+    close() {
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
+      this.overlayEl?.remove();
+      this.overlayEl = null;
+      this.context = null;
+      this.statusHtml = "";
+    }
+    dispose() {
+      this.close();
+      this.styleEl?.remove();
+      this.styleEl = null;
+    }
+    ensureStyles() {
+      if (this.styleEl && document.head.contains(this.styleEl)) return;
+      const existing = document.getElementById(MODAL_STYLE_ID);
+      if (existing) {
+        this.styleEl = existing;
+        return;
+      }
+      const style = document.createElement("style");
+      style.id = MODAL_STYLE_ID;
+      style.textContent = buildModalCss();
+      document.head.appendChild(style);
+      this.styleEl = style;
+    }
+    getEnabledGroupNutrients(ctx) {
+      const entries = getNutrientsByGroup(ctx.groupId);
+      const enabled = entries.filter((e) => ctx.nutrientPrefs[e.key]?.enabled);
+      return enabled.length > 0 ? enabled : entries;
+    }
+    render() {
+      if (!this.overlayEl || !this.context) return;
+      const ctx = this.context;
+      const groupLabel = NUTRIENT_GROUPS.find((g) => g.id === ctx.groupId)?.label ?? ctx.groupId;
+      const dateLabel = formatShortDisplayDate(ctx.date);
+      const groupNutrients = this.getEnabledGroupNutrients(ctx);
+      const breakdown = computeNutrientBreakdown({
+        nutrientKey: this.activeNutrientKey,
+        servings: ctx.servings,
+        profilesById: ctx.profilesById,
+        nutrientPrefs: ctx.nutrientPrefs,
+        mode: this.mode,
+        includeZeroContributors: this.includeZero
+      });
+      const optionsHtml = groupNutrients.map(
+        (entry) => `<option value="${escapeHtml(entry.key)}"${entry.key === this.activeNutrientKey ? " selected" : ""}>${escapeHtml(entry.name)}</option>`
+      ).join("");
+      const n = breakdown?.nutrient ?? null;
+      const statusCls = n?.status === "met" ? " is-met" : n?.status === "overMax" ? " is-over" : "";
+      const secondColLabel = this.mode === "grouped" ? "Servings" : "Time";
+      let tableHtml = '<div class="sc-nbm-empty">Select a nutrient to inspect food contributions.</div>';
+      if (breakdown) {
+        if (breakdown.rows.length === 0) {
+          tableHtml = `<div class="sc-nbm-empty">No foods contributed ${escapeHtml(breakdown.nutrient.name)} on ${escapeHtml(dateLabel)}.</div>`;
+        } else {
+          const rowsHtml = breakdown.rows.map((row, idx) => {
+            const secondVal = this.mode === "grouped" ? `${row.servingCount}` : row.times[0] || "\u2014";
+            const barWidth = Math.max(
+              0,
+              Math.min(100, Math.round(row.percentOfTotal ?? 0))
+            );
+            return `
+              <tr>
+                <td class="sc-nbm-rank">${idx + 1}</td>
+                <td class="sc-nbm-food-name">${escapeHtml(row.foodName)}</td>
+                <td class="is-num">${escapeHtml(secondVal)}</td>
+                <td class="is-num">${escapeHtml(formatGrams(row.grams))} g</td>
+                <td class="is-num"><strong>${escapeHtml(formatNutrientQuantity(row.amount))}</strong> ${escapeHtml(breakdown.nutrient.unit)}</td>
+                <td class="is-num">
+                  <span class="sc-nbm-bar-wrap">
+                    <span class="sc-nbm-bar-track" aria-hidden="true"><span class="sc-nbm-bar-fill" style="width: ${barWidth}%;"></span></span>
+                    <span>${escapeHtml(formatSharePercent(row.percentOfTotal))}</span>
+                  </span>
+                </td>
+                <td class="is-num">${escapeHtml(formatSharePercent(row.percentOfRda))}</td>
+              </tr>
+            `;
+          }).join("");
+          tableHtml = `
+          <table class="sc-nbm-table">
+            <thead>
+              <tr>
+                <th class="is-num">#</th>
+                <th>Food</th>
+                <th class="is-num">${escapeHtml(secondColLabel)}</th>
+                <th class="is-num">Weight</th>
+                <th class="is-num">${escapeHtml(breakdown.nutrient.name)}</th>
+                <th class="is-num">% of Total</th>
+                <th class="is-num">% of RDA</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+            <tfoot>
+              <tr>
+                <td class="is-num"></td>
+                <td>Total (${breakdown.rows.length} ${this.mode === "grouped" ? breakdown.rows.length === 1 ? "food" : "foods" : breakdown.rows.length === 1 ? "serving" : "servings"})</td>
+                <td class="is-num"></td>
+                <td class="is-num">${escapeHtml(formatGrams(breakdown.totalGrams))} g</td>
+                <td class="is-num">${escapeHtml(formatNutrientQuantity(breakdown.totalAmount))} ${escapeHtml(breakdown.nutrient.unit)}</td>
+                <td class="is-num">${breakdown.totalAmount > 1e-9 ? "100%" : "\u2014"}</td>
+                <td class="is-num">${escapeHtml(formatNutrientPercent(breakdown.nutrient.percentRda))}</td>
+              </tr>
+            </tfoot>
+          </table>
+        `;
+        }
+      }
+      const summaryBarHtml = n ? `
+        <div class="sc-nbm-summary-bar">
+          <div class="sc-nbm-stat">
+            <span class="sc-nbm-stat-label">Day total</span>
+            <span class="sc-nbm-stat-value">${escapeHtml(formatNutrientQuantity(n.amount))} ${escapeHtml(n.unit)}</span>
+          </div>
+          <div class="sc-nbm-stat">
+            <span class="sc-nbm-stat-label">Daily target (RDA)</span>
+            <span class="sc-nbm-stat-value">${n.rda !== null ? `${escapeHtml(formatNutrientQuantity(n.rda))} ${escapeHtml(n.unit)}` : "\u2014"}</span>
+          </div>
+          <div class="sc-nbm-stat">
+            <span class="sc-nbm-stat-label">% of RDA</span>
+            <span class="sc-nbm-stat-value${statusCls}">${escapeHtml(formatNutrientPercent(n.percentRda))}</span>
+          </div>
+          ${n.max !== null ? `
+            <div class="sc-nbm-stat">
+              <span class="sc-nbm-stat-label">Maximum</span>
+              <span class="sc-nbm-stat-value">${escapeHtml(formatNutrientQuantity(n.max))} ${escapeHtml(n.unit)}</span>
+            </div>
+          ` : ""}
+          <div class="sc-nbm-stat">
+            <span class="sc-nbm-stat-label">Contributing items</span>
+            <span class="sc-nbm-stat-value">${breakdown?.rows.length ?? 0}</span>
+          </div>
+        </div>
+      ` : "";
+      this.overlayEl.innerHTML = `
+      <div class="sc-nbm-dialog">
+        <div class="sc-nbm-header">
+          <div>
+            <h3 class="sc-nbm-title">${escapeHtml(groupLabel)} breakdown \u2014 ${escapeHtml(dateLabel)}</h3>
+            <div class="sc-nbm-subtitle">Calculated from first principles using per-100g Cronometer food profiles and logged serving weights.</div>
+          </div>
+          <button type="button" class="sc-nbm-close" data-nbm-action="close" aria-label="Close breakdown">\xD7</button>
+        </div>
+
+        <div class="sc-nbm-controls">
+          <div class="sc-nbm-control-group">
+            <select class="sc-nbm-select" data-nbm-nutrient-select aria-label="Choose nutrient">
+              ${optionsHtml}
+            </select>
+            <div class="sc-nbm-segmented" role="group" aria-label="Grouping mode">
+              <button type="button" class="sc-nbm-seg-btn${this.mode === "grouped" ? " is-active" : ""}" data-nbm-mode="grouped">Grouped by food</button>
+              <button type="button" class="sc-nbm-seg-btn${this.mode === "servings" ? " is-active" : ""}" data-nbm-mode="servings">Individual servings</button>
+            </div>
+          </div>
+          <label class="sc-nbm-check-label">
+            <input type="checkbox" data-nbm-include-zero ${this.includeZero ? "checked" : ""} />
+            <span>Include 0 contributors</span>
+          </label>
+        </div>
+
+        ${summaryBarHtml}
+
+        <div class="sc-nbm-table-wrap">
+          ${tableHtml}
+        </div>
+
+        <div class="sc-nbm-footer">
+          <div class="sc-nbm-status" data-nbm-status>${this.statusHtml}</div>
+          <div class="sc-nbm-footer-actions">
+            <button type="button" class="sc-nbm-btn sc-nbm-btn-primary" data-nbm-action="open-sheet">Open Spreadsheet Tab</button>
+            <button type="button" class="sc-nbm-btn sc-nbm-btn-green" data-nbm-action="download-xlsx">Download .xlsx</button>
+            <button type="button" class="sc-nbm-btn" data-nbm-action="copy-sheets">Copy for Google Sheets</button>
+            <button type="button" class="sc-nbm-btn" data-nbm-action="close">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+      this.bindEvents();
+    }
+    bindEvents() {
+      if (!this.overlayEl || !this.context) return;
+      const ctx = this.context;
+      const selectEl = this.overlayEl.querySelector("[data-nbm-nutrient-select]");
+      selectEl?.addEventListener("change", () => {
+        this.activeNutrientKey = selectEl.value;
+        this.statusHtml = "";
+        this.render();
+      });
+      for (const btn of Array.from(
+        this.overlayEl.querySelectorAll("[data-nbm-mode]")
+      )) {
+        btn.addEventListener("click", () => {
+          const nextMode = btn.dataset.nbmMode === "servings" ? "servings" : "grouped";
+          if (nextMode !== this.mode) {
+            this.mode = nextMode;
+            this.statusHtml = "";
+            this.render();
+          }
+        });
+      }
+      const zeroCheckbox = this.overlayEl.querySelector("[data-nbm-include-zero]");
+      zeroCheckbox?.addEventListener("change", () => {
+        this.includeZero = zeroCheckbox.checked;
+        this.render();
+      });
+      for (const btn of Array.from(
+        this.overlayEl.querySelectorAll("[data-nbm-action]")
+      )) {
+        btn.addEventListener("click", () => {
+          const action = btn.dataset.nbmAction;
+          if (action === "close") {
+            this.close();
+            return;
+          }
+          if (action === "open-sheet") {
+            const openFn = ctx.onOpenSpreadsheet;
+            const date = ctx.date;
+            const groupId = ctx.groupId;
+            const focusKey = this.activeNutrientKey;
+            const mode = this.mode;
+            this.close();
+            openFn({
+              date,
+              scope: groupId,
+              focusNutrientKey: focusKey,
+              mode
+            });
+            return;
+          }
+          if (action === "download-xlsx") {
+            this.handleDownloadXlsx(ctx);
+            return;
+          }
+          if (action === "copy-sheets") {
+            void this.handleCopyForSheets(ctx);
+          }
+        });
+      }
+    }
+    handleDownloadXlsx(ctx) {
+      const dateLabel = formatShortDisplayDate(ctx.date);
+      const isoDate = toIsoDateKey(ctx.date);
+      const breakdown = computeNutrientBreakdown({
+        nutrientKey: this.activeNutrientKey,
+        servings: ctx.servings,
+        profilesById: ctx.profilesById,
+        nutrientPrefs: ctx.nutrientPrefs,
+        mode: this.mode,
+        includeZeroContributors: this.includeZero
+      });
+      const matrix = computeNutrientGroupMatrix({
+        scope: ctx.groupId,
+        servings: ctx.servings,
+        profilesById: ctx.profilesById,
+        nutrientPrefs: ctx.nutrientPrefs,
+        groupOrder: ctx.groupOrder,
+        mode: this.mode
+      });
+      const bytes = buildNutrientWorkbookXlsx({
+        dateLabel,
+        matrix,
+        activeBreakdown: breakdown
+      });
+      const scopeName = breakdown?.nutrient.name || matrix.label;
+      const fileName = formatNutrientExportFileName(isoDate, scopeName, "xlsx");
+      downloadXlsxBytes(bytes, fileName);
+      this.setStatusHtml(`Downloaded ${escapeHtml(fileName)}`);
+    }
+    async handleCopyForSheets(ctx) {
+      const dateLabel = formatShortDisplayDate(ctx.date);
+      const breakdown = computeNutrientBreakdown({
+        nutrientKey: this.activeNutrientKey,
+        servings: ctx.servings,
+        profilesById: ctx.profilesById,
+        nutrientPrefs: ctx.nutrientPrefs,
+        mode: this.mode,
+        includeZeroContributors: this.includeZero
+      });
+      if (!breakdown) return;
+      const tsv = buildNutrientBreakdownTsv(breakdown, dateLabel);
+      try {
+        await navigator.clipboard.writeText(tsv);
+        this.setStatusHtml(
+          'Copied TSV to clipboard \u2014 paste with Ctrl+V into <a class="sc-nbm-status-link" href="https://sheets.new" target="_blank" rel="noopener noreferrer">sheets.new \u2197</a>'
+        );
+      } catch {
+        this.setStatusHtml("Clipboard access blocked. Use Download .xlsx instead.");
+      }
+    }
+    setStatusHtml(html) {
+      this.statusHtml = html;
+      const statusEl = this.overlayEl?.querySelector("[data-nbm-status]");
+      if (statusEl) {
+        statusEl.innerHTML = html;
+      }
+    }
+  };
+
+  // extension-src/cronometer/nutrientSpreadsheetView.ts
+  var SHEET_VIEW_ID = "cronometer-wb-nutrient-sheet";
+  var SHEET_STYLE_ID = "cronometer-sc-nutrient-sheet-style";
+  function filterNutrientMatrixRows(rows, query) {
+    const needle = String(query || "").trim().toLowerCase();
+    if (!needle) return [...rows];
+    return rows.filter(
+      (row) => row.foodName.toLowerCase().includes(needle) || row.times.some((t) => t.toLowerCase().includes(needle))
+    );
+  }
+  function sortNutrientMatrixRows(rows, sortKey, sortDir) {
+    const factor = sortDir === "asc" ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === "food") {
+        cmp = a.foodName.localeCompare(b.foodName, void 0, { sensitivity: "base" });
+      } else if (sortKey === "grams") {
+        cmp = a.grams - b.grams;
+      } else {
+        cmp = (a.values[sortKey] ?? 0) - (b.values[sortKey] ?? 0);
+      }
+      if (cmp === 0) {
+        return a.foodName.localeCompare(b.foodName, void 0, { sensitivity: "base" });
+      }
+      return cmp * factor;
+    });
+  }
+  function buildSpreadsheetCss() {
+    return `
+    #${SHEET_VIEW_ID} {
+      --ns-surface: #ffffff;
+      --ns-panel: #f8fafc;
+      --ns-hover: #f1f5f9;
+      --ns-border: #e2e8f0;
+      --ns-border-strong: #cbd5e1;
+      --ns-text: #0f172a;
+      --ns-text-strong: #000000;
+      --ns-muted: #475569;
+      --ns-blue: #2563eb;
+      --ns-blue-tint: #eff6ff;
+      --ns-blue-border: #bfdbfe;
+      --ns-green: #16a34a;
+      --ns-green-tint: #f0fdf4;
+      --ns-red: #dc2626;
+      --ns-red-tint: #fef2f2;
+      --ns-sort-col: rgba(37, 99, 235, 0.06);
+      background-color: var(--ns-surface);
+      color: var(--ns-text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      user-select: text;
+    }
+
+    #${SHEET_VIEW_ID}[data-theme="dark"] {
+      --ns-surface: #0f172a;
+      --ns-panel: #0b1120;
+      --ns-hover: #1e293b;
+      --ns-border: #1e293b;
+      --ns-border-strong: #334155;
+      --ns-text: #e2e8f0;
+      --ns-text-strong: #f8fafc;
+      --ns-muted: #94a3b8;
+      --ns-blue: #60a5fa;
+      --ns-blue-tint: #172554;
+      --ns-blue-border: #1d4ed8;
+      --ns-green: #4ade80;
+      --ns-green-tint: #052e16;
+      --ns-red: #f87171;
+      --ns-red-tint: #450a0a;
+      --ns-sort-col: rgba(96, 165, 250, 0.09);
+    }
+
+    .sc-ns-header {
+      background-color: var(--ns-panel);
+      border-bottom: 1px solid var(--ns-border-strong);
+      padding: 11px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .sc-ns-title {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 600;
+      color: var(--ns-text-strong);
+      line-height: 1.3;
+    }
+
+    .sc-ns-subtitle {
+      margin-top: 2px;
+      font-size: 11.5px;
+      color: var(--ns-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-ns-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-ns-btn {
+      background-color: var(--ns-surface);
+      color: var(--ns-text);
+      border: 1px solid var(--ns-border-strong);
+      border-radius: 6px;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      line-height: 1.25;
+      transition: background-color 0.12s ease;
+    }
+
+    .sc-ns-btn:hover {
+      background-color: var(--ns-hover);
+    }
+
+    .sc-ns-btn-primary {
+      background-color: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff;
+    }
+
+    .sc-ns-btn-primary:hover {
+      background-color: #1d4ed8;
+      border-color: #1d4ed8;
+    }
+
+    .sc-ns-btn-green {
+      background-color: #16a34a;
+      border-color: #16a34a;
+      color: #ffffff;
+    }
+
+    .sc-ns-btn-green:hover {
+      background-color: #15803d;
+      border-color: #15803d;
+    }
+
+    .sc-ns-toolbar {
+      background-color: var(--ns-panel);
+      border-bottom: 1px solid var(--ns-border);
+      padding: 8px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      flex-shrink: 0;
+    }
+
+    .sc-ns-toolbar-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-ns-select {
+      background-color: var(--ns-surface);
+      color: var(--ns-text-strong);
+      border: 1px solid var(--ns-border-strong);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 12px;
+      font-weight: 500;
+      outline: none;
+    }
+
+    .sc-ns-select:focus {
+      border-color: var(--ns-blue);
+    }
+
+    .sc-ns-segmented {
+      display: inline-flex;
+      border: 1px solid var(--ns-border-strong);
+      border-radius: 6px;
+      overflow: hidden;
+      background-color: var(--ns-surface);
+    }
+
+    .sc-ns-seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--ns-muted);
+      padding: 4px 9px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      border-right: 1px solid var(--ns-border);
+    }
+
+    .sc-ns-seg-btn:last-child {
+      border-right: none;
+    }
+
+    .sc-ns-seg-btn.is-active {
+      background-color: var(--ns-blue-tint);
+      color: var(--ns-blue);
+      font-weight: 600;
+    }
+
+    .sc-ns-filter {
+      background-color: var(--ns-surface);
+      color: var(--ns-text-strong);
+      border: 1px solid var(--ns-border-strong);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 12px;
+      width: 190px;
+      max-width: 100%;
+      box-sizing: border-box;
+      outline: none;
+    }
+
+    .sc-ns-filter:focus {
+      border-color: var(--ns-blue);
+    }
+
+    .sc-ns-status-bar {
+      padding: 6px 18px;
+      background-color: var(--ns-blue-tint);
+      border-bottom: 1px solid var(--ns-blue-border);
+      color: var(--ns-blue);
+      font-size: 11.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .sc-ns-status-link {
+      color: var(--ns-blue);
+      font-weight: 600;
+      text-decoration: underline;
+    }
+
+    .sc-ns-grid-wrap {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      position: relative;
+      background-color: var(--ns-surface);
+    }
+
+    .sc-ns-table {
+      border-collapse: separate;
+      border-spacing: 0;
+      width: max-content;
+      min-width: 100%;
+      font-size: 12px;
+      line-height: 1.35;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-ns-table th,
+    .sc-ns-table td {
+      padding: 6px 10px;
+      border-right: 1px solid var(--ns-border);
+      border-bottom: 1px solid var(--ns-border);
+      box-sizing: border-box;
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+
+    .sc-ns-table thead th {
+      position: sticky;
+      top: 0;
+      z-index: 4;
+      background-color: var(--ns-panel);
+      color: var(--ns-muted);
+      font-size: 11px;
+      font-weight: 600;
+      text-align: right;
+      border-bottom: 1px solid var(--ns-border-strong);
+    }
+
+    .sc-ns-table thead th.is-left {
+      text-align: left;
+    }
+
+    .sc-ns-table th.is-sticky-check,
+    .sc-ns-table td.is-sticky-check {
+      position: sticky;
+      left: 0;
+      width: 34px;
+      min-width: 34px;
+      max-width: 34px;
+      text-align: center;
+      padding: 6px 6px;
+      background-color: var(--ns-surface);
+      z-index: 3;
+    }
+
+    .sc-ns-table th.is-sticky-food,
+    .sc-ns-table td.is-sticky-food {
+      position: sticky;
+      left: 34px;
+      min-width: 220px;
+      max-width: 310px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: left;
+      background-color: var(--ns-surface);
+      border-right: 2px solid var(--ns-border-strong);
+      z-index: 3;
+    }
+
+    .sc-ns-table thead th.is-sticky-check,
+    .sc-ns-table thead th.is-sticky-food {
+      background-color: var(--ns-panel);
+      z-index: 6;
+    }
+
+    .sc-ns-table tfoot td {
+      background-color: var(--ns-panel);
+      font-weight: 600;
+      color: var(--ns-text-strong);
+      text-align: right;
+    }
+
+    .sc-ns-table tfoot td.is-sticky-check,
+    .sc-ns-table tfoot td.is-sticky-food {
+      background-color: var(--ns-panel);
+      z-index: 5;
+    }
+
+    .sc-ns-table tfoot tr.sc-ns-foot-sub td {
+      font-weight: 500;
+      color: var(--ns-muted);
+    }
+
+    .sc-ns-table tfoot tr:first-child td {
+      border-top: 2px solid var(--ns-border-strong);
+    }
+
+    .sc-ns-sort-btn {
+      background: transparent;
+      border: none;
+      padding: 0;
+      margin: 0;
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 1px;
+    }
+
+    .sc-ns-sort-btn.is-left {
+      align-items: flex-start;
+    }
+
+    .sc-ns-sort-btn:hover {
+      color: var(--ns-blue);
+    }
+
+    .sc-ns-col-unit {
+      font-size: 10px;
+      font-weight: 400;
+      color: var(--ns-muted);
+    }
+
+    .sc-ns-table tbody tr:hover td {
+      background-color: var(--ns-hover);
+    }
+
+    .sc-ns-table tbody tr.is-excluded td {
+      opacity: 0.42;
+      text-decoration: line-through;
+    }
+
+    .sc-ns-table tbody tr.is-excluded td.is-sticky-check {
+      text-decoration: none;
+      opacity: 1;
+    }
+
+    .sc-ns-num {
+      text-align: right;
+    }
+
+    .sc-ns-zero {
+      color: var(--ns-muted);
+      opacity: 0.55;
+    }
+
+    .sc-ns-sort-highlight {
+      background-color: var(--ns-sort-col);
+    }
+
+    .sc-ns-pct-met {
+      color: var(--ns-green) !important;
+      background-color: var(--ns-green-tint) !important;
+    }
+
+    .sc-ns-pct-over {
+      color: var(--ns-red) !important;
+      background-color: var(--ns-red-tint) !important;
+    }
+
+    .sc-ns-empty {
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--ns-muted);
+      font-size: 13px;
+    }
+  `;
+  }
+  function formatCellValue(amount, nutrient, valueMode) {
+    if (amount <= 1e-9) {
+      return { text: "\u2014", isZero: true };
+    }
+    if (valueMode === "percentTotal") {
+      if (nutrient.amount <= 1e-9) return { text: "\u2014", isZero: true };
+      const pct = amount / nutrient.amount * 100;
+      if (pct < 0.1) return { text: "<0.1%", isZero: false };
+      const rounded = Math.round(pct * 10) / 10;
+      return {
+        text: `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`,
+        isZero: false
+      };
+    }
+    if (valueMode === "percentRda") {
+      if (nutrient.rda === null || nutrient.rda <= 0) return { text: "\u2014", isZero: true };
+      const pct = amount / nutrient.rda * 100;
+      if (pct < 0.1) return { text: "<0.1%", isZero: false };
+      const rounded = Math.round(pct * 10) / 10;
+      return {
+        text: `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`,
+        isZero: false
+      };
+    }
+    return { text: formatNutrientQuantity(amount), isZero: false };
+  }
+  function formatGrams2(grams) {
+    if (!Number.isFinite(grams)) return "0";
+    const rounded = Math.round(grams * 10) / 10;
+    return new Intl.NumberFormat("en-GB", {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1
+    }).format(rounded);
+  }
+  var CronometerNutrientSpreadsheetView = class {
+    constructor() {
+      this.callbacks = null;
+      this.containerEl = null;
+      this.styleEl = null;
+      this.lastState = null;
+      this.activeTabId = null;
+      this.tabStates = /* @__PURE__ */ new Map();
+    }
+    mount(callbacks) {
+      this.callbacks = callbacks;
+      this.ensureStyles();
+      if (this.containerEl) return;
+      const container = document.createElement("div");
+      container.id = SHEET_VIEW_ID;
+      container.tabIndex = -1;
+      Object.assign(container.style, {
+        position: "fixed",
+        top: `${MENU_BAR_HEIGHT + TAB_BAR_HEIGHT}px`,
+        left: "0px",
+        right: "0px",
+        bottom: `${STATUS_BAR_HEIGHT}px`,
+        display: "none",
+        flexDirection: "column",
+        boxSizing: "border-box",
+        zIndex: "999998",
+        overflow: "hidden"
+      });
+      document.body.appendChild(container);
+      this.containerEl = container;
+    }
+    configureTab(tabId, config) {
+      const existing = this.tabStates.get(tabId);
+      if (existing) {
+        if (config.scope) existing.scope = config.scope;
+        if (config.mode) existing.mode = config.mode;
+        if (config.sortKey) {
+          existing.sortKey = config.sortKey;
+          existing.sortDir = config.sortDir ?? "desc";
+        }
+        return;
+      }
+      this.tabStates.set(tabId, {
+        scope: config.scope ?? "all",
+        mode: config.mode ?? "grouped",
+        valueMode: "amount",
+        sortKey: config.sortKey ?? "grams",
+        sortDir: config.sortDir ?? "desc",
+        filterQuery: "",
+        excludedRowIds: /* @__PURE__ */ new Set(),
+        scrollTop: 0,
+        scrollLeft: 0,
+        statusHtml: ""
+      });
+    }
+    render(state) {
+      this.captureCurrentScroll();
+      this.lastState = state;
+      if (!this.containerEl) return;
+      this.ensureStyles();
+      this.containerEl.dataset.theme = state.theme;
+      this.containerEl.style.left = `${state.leftOffset}px`;
+      this.containerEl.style.display = state.visible && state.tabId && state.date ? "flex" : "none";
+      if (!state.visible || !state.tabId || !state.date) {
+        return;
+      }
+      this.activeTabId = state.tabId;
+      const mem = this.ensureTabMemory(state.tabId, state.initialScope);
+      this.renderDom(state, mem);
+    }
+    clearTabState(tabId) {
+      this.tabStates.delete(tabId);
+      if (this.activeTabId === tabId) {
+        this.activeTabId = null;
+      }
+    }
+    clearAllTabStates() {
+      this.tabStates.clear();
+      this.activeTabId = null;
+    }
+    dispose() {
+      this.tabStates.clear();
+      this.containerEl?.remove();
+      this.styleEl?.remove();
+      this.containerEl = null;
+      this.styleEl = null;
+      this.callbacks = null;
+      this.lastState = null;
+      this.activeTabId = null;
+    }
+    ensureStyles() {
+      if (this.styleEl && document.head.contains(this.styleEl)) return;
+      const existing = document.getElementById(SHEET_STYLE_ID);
+      if (existing) {
+        this.styleEl = existing;
+        return;
+      }
+      const style = document.createElement("style");
+      style.id = SHEET_STYLE_ID;
+      style.textContent = buildSpreadsheetCss();
+      document.head.appendChild(style);
+      this.styleEl = style;
+    }
+    ensureTabMemory(tabId, initialScope) {
+      let mem = this.tabStates.get(tabId);
+      if (!mem) {
+        mem = {
+          scope: initialScope,
+          mode: "grouped",
+          valueMode: "amount",
+          sortKey: "grams",
+          sortDir: "desc",
+          filterQuery: "",
+          excludedRowIds: /* @__PURE__ */ new Set(),
+          scrollTop: 0,
+          scrollLeft: 0,
+          statusHtml: ""
+        };
+        this.tabStates.set(tabId, mem);
+      }
+      return mem;
+    }
+    computeMatrix(state, mem) {
+      const base = computeNutrientGroupMatrix({
+        scope: mem.scope,
+        servings: state.servings,
+        profilesById: state.profilesById,
+        nutrientPrefs: state.nutrientPrefs,
+        groupOrder: state.groupOrder,
+        mode: mem.mode
+      });
+      if (mem.excludedRowIds.size === 0) {
+        return { matrix: base, includedIds: null };
+      }
+      const includedIds = new Set(
+        base.rows.filter((r) => !mem.excludedRowIds.has(r.id)).map((r) => r.id)
+      );
+      const matrix = computeNutrientGroupMatrix({
+        scope: mem.scope,
+        servings: state.servings,
+        profilesById: state.profilesById,
+        nutrientPrefs: state.nutrientPrefs,
+        groupOrder: state.groupOrder,
+        mode: mem.mode,
+        includedRowIds: includedIds
+      });
+      return { matrix, includedIds };
+    }
+    renderDom(state, mem) {
+      if (!this.containerEl || !state.date || !state.tabId) return;
+      const date = state.date;
+      const dateLabel = formatShortDisplayDate(date);
+      const { matrix, includedIds } = this.computeMatrix(state, mem);
+      const totalCount = matrix.rows.length;
+      const includedCount = includedIds ? includedIds.size : totalCount;
+      const hasExcluded = includedCount < totalCount;
+      const orderedGroups = getOrderedNutrientGroups(state.groupOrder);
+      const scopeOptionsHtml = [
+        ...orderedGroups.map(
+          (g) => `<option value="${escapeHtml(g.id)}"${mem.scope === g.id ? " selected" : ""}>${escapeHtml(g.label)}</option>`
+        ),
+        `<option value="all"${mem.scope === "all" ? " selected" : ""}>All Nutrients</option>`
+      ].join("");
+      const subtitleParts = [
+        `${totalCount} ${mem.mode === "grouped" ? totalCount === 1 ? "food" : "foods" : totalCount === 1 ? "serving" : "servings"}`,
+        `${matrix.nutrients.length} ${matrix.nutrients.length === 1 ? "nutrient" : "nutrients"}`
+      ];
+      if (hasExcluded) {
+        subtitleParts.push(`What-if active: ${includedCount} of ${totalCount} included`);
+      }
+      if (matrix.missingFoodIds.length > 0) {
+        subtitleParts.push(`${matrix.missingFoodIds.length} unavailable`);
+      }
+      const statusBarHtml = mem.statusHtml ? `<div class="sc-ns-status-bar"><span>${mem.statusHtml}</span><button type="button" class="sc-ns-btn" data-ns-action="clear-status">Dismiss</button></div>` : "";
+      this.containerEl.innerHTML = `
+      <header class="sc-ns-header">
+        <div>
+          <h2 class="sc-ns-title">${escapeHtml(matrix.label)} Spreadsheet \u2014 ${escapeHtml(dateLabel)}</h2>
+          <div class="sc-ns-subtitle">${escapeHtml(subtitleParts.join(" \xB7 "))}</div>
+        </div>
+        <div class="sc-ns-actions">
+          <button type="button" class="sc-ns-btn sc-ns-btn-green" data-ns-action="download-xlsx">Download .xlsx</button>
+          <button type="button" class="sc-ns-btn" data-ns-action="copy-sheets">Copy for Google Sheets</button>
+          <button type="button" class="sc-ns-btn sc-ns-btn-primary" data-ns-action="open-day">Day View</button>
+          <button type="button" class="sc-ns-btn" data-ns-action="close">Close</button>
+        </div>
+      </header>
+
+      <div class="sc-ns-toolbar">
+        <div class="sc-ns-toolbar-group">
+          <select class="sc-ns-select" data-ns-scope aria-label="Nutrient group">
+            ${scopeOptionsHtml}
+          </select>
+
+          <div class="sc-ns-segmented" role="group" aria-label="Grouping mode">
+            <button type="button" class="sc-ns-seg-btn${mem.mode === "grouped" ? " is-active" : ""}" data-ns-mode="grouped">Grouped</button>
+            <button type="button" class="sc-ns-seg-btn${mem.mode === "servings" ? " is-active" : ""}" data-ns-mode="servings">Servings</button>
+          </div>
+
+          <div class="sc-ns-segmented" role="group" aria-label="Display values">
+            <button type="button" class="sc-ns-seg-btn${mem.valueMode === "amount" ? " is-active" : ""}" data-ns-value-mode="amount">Amount</button>
+            <button type="button" class="sc-ns-seg-btn${mem.valueMode === "percentTotal" ? " is-active" : ""}" data-ns-value-mode="percentTotal">% Total</button>
+            <button type="button" class="sc-ns-seg-btn${mem.valueMode === "percentRda" ? " is-active" : ""}" data-ns-value-mode="percentRda">% RDA</button>
+          </div>
+        </div>
+
+        <div class="sc-ns-toolbar-group">
+          ${hasExcluded ? '<button type="button" class="sc-ns-btn" data-ns-action="select-all">Select all foods</button>' : ""}
+          <input
+            type="text"
+            class="sc-ns-filter"
+            data-ns-filter
+            placeholder="Filter foods\u2026"
+            aria-label="Filter foods"
+            value="${escapeHtml(mem.filterQuery)}"
+          />
+        </div>
+      </div>
+
+      ${statusBarHtml}
+
+      <div class="sc-ns-grid-wrap" data-ns-grid-wrap>
+        ${this.buildGridHtml(state, matrix, mem)}
+      </div>
+    `;
+      this.bindEvents(state, mem);
+      this.restoreScroll(mem);
+    }
+    buildGridHtml(state, matrix, mem) {
+      if (state.loading && matrix.rows.length === 0) {
+        return '<div class="sc-ns-empty">Loading nutrient data for this day\u2026</div>';
+      }
+      if (matrix.nutrients.length === 0) {
+        return '<div class="sc-ns-empty">No nutrients are enabled for this group. Enable nutrients in Preferences \u2192 Nutrients.</div>';
+      }
+      if (matrix.rows.length === 0) {
+        return '<div class="sc-ns-empty">No foods with nutrient data logged for this day.</div>';
+      }
+      const filteredRows = filterNutrientMatrixRows(matrix.rows, mem.filterQuery);
+      if (filteredRows.length === 0) {
+        return `<div class="sc-ns-empty">No foods match \u201C${escapeHtml(mem.filterQuery)}\u201D.</div>`;
+      }
+      const sortedRows = sortNutrientMatrixRows(filteredRows, mem.sortKey, mem.sortDir);
+      const secondColLabel = mem.mode === "grouped" ? "Servings" : "Time";
+      const allChecked = mem.excludedRowIds.size === 0;
+      const arrowFor = (key) => mem.sortKey === key ? mem.sortDir === "desc" ? " \u25BC" : " \u25B2" : "";
+      const nutrientHeadersHtml = matrix.nutrients.map((n) => {
+        const isSorted = mem.sortKey === n.key;
+        const unitLabel = mem.valueMode === "amount" ? n.unit : mem.valueMode === "percentTotal" ? "% total" : "% RDA";
+        return `
+          <th class="${isSorted ? "sc-ns-sort-highlight" : ""}">
+            <button type="button" class="sc-ns-sort-btn" data-ns-sort="${escapeHtml(n.key)}" title="Sort by ${escapeHtml(n.name)}">
+              <span>${escapeHtml(n.name)}${arrowFor(n.key)}</span>
+              <span class="sc-ns-col-unit">${escapeHtml(unitLabel)}</span>
+            </button>
+          </th>
+        `;
+      }).join("");
+      const bodyRowsHtml = sortedRows.map((row) => {
+        const isExcluded = mem.excludedRowIds.has(row.id);
+        const secondVal = mem.mode === "grouped" ? String(row.servingCount) : row.times[0] || "\u2014";
+        const cellsHtml = matrix.nutrients.map((n) => {
+          const { text, isZero } = formatCellValue(
+            row.values[n.key] ?? 0,
+            n,
+            mem.valueMode
+          );
+          const classes = ["sc-ns-num"];
+          if (isZero) classes.push("sc-ns-zero");
+          if (mem.sortKey === n.key) classes.push("sc-ns-sort-highlight");
+          return `<td class="${classes.join(" ")}">${escapeHtml(text)}</td>`;
+        }).join("");
+        return `
+          <tr class="${isExcluded ? "is-excluded" : ""}">
+            <td class="is-sticky-check">
+              <input
+                type="checkbox"
+                data-ns-row-toggle="${escapeHtml(row.id)}"
+                aria-label="Include ${escapeHtml(row.foodName)} in totals"
+                ${isExcluded ? "" : "checked"}
+              />
+            </td>
+            <td class="is-sticky-food" title="${escapeHtml(row.foodName)}">${escapeHtml(row.foodName)}</td>
+            <td class="sc-ns-num">${escapeHtml(secondVal)}</td>
+            <td class="sc-ns-num${mem.sortKey === "grams" ? " sc-ns-sort-highlight" : ""}">${escapeHtml(formatGrams2(row.grams))} g</td>
+            ${cellsHtml}
+          </tr>
+        `;
+      }).join("");
+      const totalCellsHtml = matrix.nutrients.map((n) => {
+        const display = mem.valueMode === "percentTotal" ? n.amount > 1e-9 ? "100%" : "\u2014" : mem.valueMode === "percentRda" ? formatNutrientPercent(n.percentRda) : `${formatNutrientQuantity(n.amount)} ${n.unit}`;
+        return `<td>${escapeHtml(display)}</td>`;
+      }).join("");
+      const rdaCellsHtml = matrix.nutrients.map(
+        (n) => `<td>${n.rda !== null ? `${escapeHtml(formatNutrientQuantity(n.rda))} ${escapeHtml(n.unit)}` : "\u2014"}</td>`
+      ).join("");
+      const pctRdaCellsHtml = matrix.nutrients.map((n) => {
+        const cls = n.status === "overMax" ? ' class="sc-ns-pct-over"' : n.status === "met" ? ' class="sc-ns-pct-met"' : "";
+        return `<td${cls}>${escapeHtml(formatNutrientPercent(n.percentRda))}</td>`;
+      }).join("");
+      const hasAnyMax = matrix.nutrients.some((n) => n.max !== null);
+      const maxRowHtml = hasAnyMax ? `
+        <tr class="sc-ns-foot-sub">
+          <td class="is-sticky-check"></td>
+          <td class="is-sticky-food">Maximum</td>
+          <td></td>
+          <td></td>
+          ${matrix.nutrients.map(
+        (n) => `<td>${n.max !== null ? `${escapeHtml(formatNutrientQuantity(n.max))} ${escapeHtml(n.unit)}` : "\u2014"}</td>`
+      ).join("")}
+        </tr>
+      ` : "";
+      const includedCount = matrix.rows.length - mem.excludedRowIds.size;
+      return `
+      <table class="sc-ns-table">
+        <thead>
+          <tr>
+            <th class="is-sticky-check">
+              <input type="checkbox" data-ns-toggle-all aria-label="Toggle all foods" ${allChecked ? "checked" : ""} />
+            </th>
+            <th class="is-sticky-food is-left">
+              <button type="button" class="sc-ns-sort-btn is-left" data-ns-sort="food">
+                <span>Food${arrowFor("food")}</span>
+                <span class="sc-ns-col-unit">Uncheck for what-if</span>
+              </button>
+            </th>
+            <th>${escapeHtml(secondColLabel)}</th>
+            <th class="${mem.sortKey === "grams" ? "sc-ns-sort-highlight" : ""}">
+              <button type="button" class="sc-ns-sort-btn" data-ns-sort="grams">
+                <span>Weight${arrowFor("grams")}</span>
+                <span class="sc-ns-col-unit">g</span>
+              </button>
+            </th>
+            ${nutrientHeadersHtml}
+          </tr>
+        </thead>
+        <tbody>
+          ${bodyRowsHtml}
+        </tbody>
+        <tfoot>
+          <tr>
+            <td class="is-sticky-check"></td>
+            <td class="is-sticky-food">Total (${includedCount} included)</td>
+            <td></td>
+            <td>${escapeHtml(formatGrams2(matrix.totalGrams))} g</td>
+            ${totalCellsHtml}
+          </tr>
+          <tr class="sc-ns-foot-sub">
+            <td class="is-sticky-check"></td>
+            <td class="is-sticky-food">Daily Target (RDA)</td>
+            <td></td>
+            <td></td>
+            ${rdaCellsHtml}
+          </tr>
+          <tr>
+            <td class="is-sticky-check"></td>
+            <td class="is-sticky-food">% of RDA</td>
+            <td></td>
+            <td></td>
+            ${pctRdaCellsHtml}
+          </tr>
+          ${maxRowHtml}
+        </tfoot>
+      </table>
+    `;
+    }
+    bindEvents(state, mem) {
+      if (!this.containerEl || !state.date || !state.tabId) return;
+      const date = state.date;
+      const tabId = state.tabId;
+      const scopeSelect = this.containerEl.querySelector("[data-ns-scope]");
+      scopeSelect?.addEventListener("change", () => {
+        mem.scope = scopeSelect.value;
+        mem.statusHtml = "";
+        this.renderDom(state, mem);
+      });
+      for (const btn of Array.from(
+        this.containerEl.querySelectorAll("[data-ns-mode]")
+      )) {
+        btn.addEventListener("click", () => {
+          const nextMode = btn.dataset.nsMode === "servings" ? "servings" : "grouped";
+          if (nextMode !== mem.mode) {
+            mem.mode = nextMode;
+            mem.excludedRowIds.clear();
+            mem.statusHtml = "";
+            this.renderDom(state, mem);
+          }
+        });
+      }
+      for (const btn of Array.from(
+        this.containerEl.querySelectorAll("[data-ns-value-mode]")
+      )) {
+        btn.addEventListener("click", () => {
+          const next = btn.dataset.nsValueMode;
+          if (next && next !== mem.valueMode) {
+            mem.valueMode = next;
+            this.renderDom(state, mem);
+          }
+        });
+      }
+      const filterInput = this.containerEl.querySelector("[data-ns-filter]");
+      filterInput?.addEventListener("input", () => {
+        this.captureCurrentScroll();
+        mem.filterQuery = filterInput.value;
+        const gridWrap2 = this.containerEl?.querySelector("[data-ns-grid-wrap]");
+        if (gridWrap2) {
+          const { matrix } = this.computeMatrix(state, mem);
+          gridWrap2.innerHTML = this.buildGridHtml(state, matrix, mem);
+          this.bindGridEvents(state, mem);
+          this.restoreScroll(mem);
+        }
+      });
+      for (const btn of Array.from(
+        this.containerEl.querySelectorAll("[data-ns-action]")
+      )) {
+        btn.addEventListener("click", () => {
+          const action = btn.dataset.nsAction;
+          if (action === "open-day") {
+            this.callbacks?.onOpenDayView(date);
+          } else if (action === "close") {
+            this.callbacks?.onCloseTab(tabId);
+          } else if (action === "select-all") {
+            mem.excludedRowIds.clear();
+            this.renderDom(state, mem);
+          } else if (action === "clear-status") {
+            mem.statusHtml = "";
+            this.renderDom(state, mem);
+          } else if (action === "download-xlsx") {
+            this.handleDownloadXlsx(state, mem);
+          } else if (action === "copy-sheets") {
+            void this.handleCopyForSheets(state, mem);
+          }
+        });
+      }
+      this.bindGridEvents(state, mem);
+      const gridWrap = this.containerEl.querySelector("[data-ns-grid-wrap]");
+      gridWrap?.addEventListener(
+        "scroll",
+        () => {
+          if (this.activeTabId === tabId) {
+            mem.scrollTop = gridWrap.scrollTop;
+            mem.scrollLeft = gridWrap.scrollLeft;
+          }
+        },
+        { passive: true }
+      );
+    }
+    bindGridEvents(state, mem) {
+      if (!this.containerEl) return;
+      for (const btn of Array.from(
+        this.containerEl.querySelectorAll("[data-ns-sort]")
+      )) {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.nsSort;
+          if (!key) return;
+          this.captureCurrentScroll();
+          if (mem.sortKey === key) {
+            mem.sortDir = mem.sortDir === "desc" ? "asc" : "desc";
+          } else {
+            mem.sortKey = key;
+            mem.sortDir = key === "food" ? "asc" : "desc";
+          }
+          this.renderDom(state, mem);
+        });
+      }
+      const toggleAll = this.containerEl.querySelector("[data-ns-toggle-all]");
+      toggleAll?.addEventListener("change", () => {
+        this.captureCurrentScroll();
+        if (toggleAll.checked) {
+          mem.excludedRowIds.clear();
+        } else {
+          const { matrix } = this.computeMatrix(state, mem);
+          for (const row of matrix.rows) {
+            mem.excludedRowIds.add(row.id);
+          }
+        }
+        this.renderDom(state, mem);
+      });
+      for (const box of Array.from(
+        this.containerEl.querySelectorAll("[data-ns-row-toggle]")
+      )) {
+        box.addEventListener("change", () => {
+          const rowId = box.dataset.nsRowToggle;
+          if (!rowId) return;
+          this.captureCurrentScroll();
+          if (box.checked) {
+            mem.excludedRowIds.delete(rowId);
+          } else {
+            mem.excludedRowIds.add(rowId);
+          }
+          this.renderDom(state, mem);
+        });
+      }
+    }
+    handleDownloadXlsx(state, mem) {
+      if (!state.date) return;
+      const dateLabel = formatShortDisplayDate(state.date);
+      const isoDate = toIsoDateKey(state.date);
+      const { matrix, includedIds } = this.computeMatrix(state, mem);
+      const bytes = buildNutrientWorkbookXlsx({
+        dateLabel,
+        matrix,
+        includedRowIds: includedIds
+      });
+      const fileName = formatNutrientExportFileName(isoDate, matrix.label, "xlsx");
+      downloadXlsxBytes(bytes, fileName);
+      mem.statusHtml = `Downloaded ${escapeHtml(fileName)} with live Excel formulas (=SUM and % of RDA).`;
+      this.renderDom(state, mem);
+    }
+    async handleCopyForSheets(state, mem) {
+      if (!state.date) return;
+      const dateLabel = formatShortDisplayDate(state.date);
+      const { matrix, includedIds } = this.computeMatrix(state, mem);
+      const tsv = buildNutrientGroupMatrixTsv(matrix, dateLabel, mem.valueMode, includedIds);
+      try {
+        await navigator.clipboard.writeText(tsv);
+        mem.statusHtml = 'Copied spreadsheet TSV to clipboard \u2014 paste with Ctrl+V into <a class="sc-ns-status-link" href="https://sheets.new" target="_blank" rel="noopener noreferrer">sheets.new \u2197</a>';
+      } catch {
+        mem.statusHtml = "Clipboard access blocked. Use Download .xlsx instead.";
+      }
+      this.renderDom(state, mem);
+    }
+    captureCurrentScroll() {
+      if (!this.containerEl || this.containerEl.style.display === "none" || !this.activeTabId) {
+        return;
+      }
+      const mem = this.tabStates.get(this.activeTabId);
+      const gridWrap = this.containerEl.querySelector("[data-ns-grid-wrap]");
+      if (mem && gridWrap) {
+        mem.scrollTop = gridWrap.scrollTop;
+        mem.scrollLeft = gridWrap.scrollLeft;
+      }
+    }
+    restoreScroll(mem) {
+      const gridWrap = this.containerEl?.querySelector("[data-ns-grid-wrap]");
+      if (!gridWrap) return;
+      const apply = () => {
+        gridWrap.scrollTop = mem.scrollTop;
+        gridWrap.scrollLeft = mem.scrollLeft;
+      };
+      apply();
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function" && (mem.scrollTop > 0 || mem.scrollLeft > 0)) {
+        window.requestAnimationFrame(() => apply());
       }
     }
   };
@@ -13925,13 +16635,73 @@ ${clone.outerHTML}`;
       this.cacheClearing = false;
     }
     buildHtml(ctx) {
-      const { nutrients, palette, theme } = ctx;
+      const { nutrients, groupOrder, palette, theme } = ctx;
+      const orderedGroups = getOrderedNutrientGroups(groupOrder);
       const totalCount = NUTRIENT_CATALOG.length;
       const totalEnabled = countEnabledNutrients(nutrients);
       const isDefault = areDayViewNutrientsDefault(nutrients);
+      const isOrderDefault = isNutrientGroupOrderDefault(groupOrder);
+      const cardOrderChipsHtml = orderedGroups.map((group, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === orderedGroups.length - 1;
+        return `
+          <div style="
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 8px;
+            border: 1px solid ${palette.border};
+            border-radius: 6px;
+            background: ${palette.surface};
+            font-size: 12px;
+            color: ${palette.textPrimary};
+          ">
+            <span style="font-size: 11px; font-weight: 600; color: ${palette.textMuted};">${idx + 1}.</span>
+            <span style="font-weight: 500;">${escapeHtml(group.label)}</span>
+            <span style="display: inline-flex; gap: 2px; margin-left: 2px;">
+              <button
+                type="button"
+                data-nutrient-order-move="${group.id}"
+                data-nutrient-order-delta="-1"
+                title="Move ${escapeHtml(group.label)} earlier"
+                ${isFirst ? "disabled" : ""}
+                style="
+                  padding: 1px 5px;
+                  border: 1px solid ${palette.border};
+                  border-radius: 4px;
+                  background: ${palette.btnSecondaryBg};
+                  color: ${palette.btnSecondaryText};
+                  font-size: 11px;
+                  line-height: 1.2;
+                  cursor: ${isFirst ? "not-allowed" : "pointer"};
+                  opacity: ${isFirst ? "0.4" : "1"};
+                "
+              >\u2190</button>
+              <button
+                type="button"
+                data-nutrient-order-move="${group.id}"
+                data-nutrient-order-delta="1"
+                title="Move ${escapeHtml(group.label)} later"
+                ${isLast ? "disabled" : ""}
+                style="
+                  padding: 1px 5px;
+                  border: 1px solid ${palette.border};
+                  border-radius: 4px;
+                  background: ${palette.btnSecondaryBg};
+                  color: ${palette.btnSecondaryText};
+                  font-size: 11px;
+                  line-height: 1.2;
+                  cursor: ${isLast ? "not-allowed" : "pointer"};
+                  opacity: ${isLast ? "0.4" : "1"};
+                "
+              >\u2192</button>
+            </span>
+          </div>
+        `;
+      }).join("");
       const groupFilterButtonsHtml = [
         { id: "all", label: `All (${totalEnabled}/${totalCount})` },
-        ...NUTRIENT_GROUPS.map((group) => {
+        ...orderedGroups.map((group) => {
           const items = getNutrientsByGroup(group.id);
           const enabled = countEnabledNutrients(nutrients, group.id);
           return {
@@ -13959,7 +16729,7 @@ ${clone.outerHTML}`;
           >${escapeHtml(tab.label)}</button>
         `;
       }).join("");
-      const groupsToRender = this.selectedGroup === "all" ? NUTRIENT_GROUPS : NUTRIENT_GROUPS.filter((g) => g.id === this.selectedGroup);
+      const groupsToRender = this.selectedGroup === "all" ? orderedGroups : orderedGroups.filter((g) => g.id === this.selectedGroup);
       const normalizedQuery = this.searchQuery.trim().toLowerCase();
       const cardsHtml = groupsToRender.map(
         (group) => this.buildGroupCardHtml(group.id, group.label, nutrients, normalizedQuery, theme, palette)
@@ -13972,7 +16742,7 @@ ${clone.outerHTML}`;
             <div style="flex: 1 1 300px; min-width: 0;">
               <div style="font-size: 14px; font-weight: 600; color: ${palette.textPrimary};">Day View Nutrient Targets</div>
               <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">
-                Choose which nutrients appear in the Day View nutrient cards, along with each nutrient's Daily Target (RDA) and Maximum limit. Included in Preferences JSON export and import.
+                Choose which nutrients appear in the Day View nutrient cards, along with each nutrient's Daily Target (RDA), Maximum limit, and card order. Included in Preferences JSON export and import.
               </div>
             </div>
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;">
@@ -13994,6 +16764,24 @@ ${clone.outerHTML}`;
                 ${this.cacheClearing ? "disabled" : ""}
                 style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 11px; font-size: 12px; font-weight: 500; cursor: ${this.cacheClearing ? "not-allowed" : "pointer"}; opacity: ${this.cacheClearing ? "0.6" : "1"};"
               >${escapeHtml(cacheBtnLabel)}</button>
+            </div>
+          </div>
+
+          <div style="padding-top: 10px; border-top: 1px solid ${palette.border}; display: flex; flex-direction: column; gap: 7px;">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+              <div style="font-size: 12px; font-weight: 600; color: ${palette.textPrimary};">
+                Card display order
+                <span style="font-weight: 400; color: ${palette.textMuted}; margin-left: 6px;">Controls the order of the 5 nutrient cards in Day View</span>
+              </div>
+              <button
+                type="button"
+                id="sc-nutrients-reset-order"
+                ${isOrderDefault ? "disabled" : ""}
+                style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 3px 8px; font-size: 11px; font-weight: 500; cursor: ${isOrderDefault ? "not-allowed" : "pointer"}; opacity: ${isOrderDefault ? "0.55" : "1"};"
+              >Reset order</button>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px;">
+              ${cardOrderChipsHtml}
             </div>
           </div>
 
@@ -14149,6 +16937,22 @@ ${clone.outerHTML}`;
     }
     bindEvents(root, ctx, callbacks) {
       let working = cloneDayViewNutrients(ctx.nutrients);
+      const orderedGroups = getOrderedNutrientGroups(ctx.groupOrder);
+      for (const btn of Array.from(
+        root.querySelectorAll("[data-nutrient-order-move]")
+      )) {
+        btn.addEventListener("click", () => {
+          const groupId = btn.dataset.nutrientOrderMove;
+          const delta = btn.dataset.nutrientOrderDelta === "-1" ? -1 : 1;
+          if (!groupId) return;
+          const nextOrder = moveNutrientGroupInOrder(ctx.groupOrder, groupId, delta);
+          callbacks.onUpdateGroupOrder(nextOrder);
+        });
+      }
+      root.querySelector("#sc-nutrients-reset-order")?.addEventListener("click", () => {
+        callbacks.onUpdateGroupOrder(createDefaultNutrientGroupOrder());
+        callbacks.onStatusBanner("Nutrient card order reset to default. Click Save to apply.", "info");
+      });
       for (const btn of Array.from(
         root.querySelectorAll("[data-nutrient-group-filter]")
       )) {
@@ -14164,7 +16968,7 @@ ${clone.outerHTML}`;
         this.searchQuery = searchInput.value;
         const groupsWrap2 = root.querySelector("#sc-nutrients-groups-wrap");
         if (!groupsWrap2) return;
-        const groupsToRender = this.selectedGroup === "all" ? NUTRIENT_GROUPS : NUTRIENT_GROUPS.filter((g) => g.id === this.selectedGroup);
+        const groupsToRender = this.selectedGroup === "all" ? orderedGroups : orderedGroups.filter((g) => g.id === this.selectedGroup);
         const normalizedQuery = this.searchQuery.trim().toLowerCase();
         const cardsHtml = groupsToRender.map(
           (group) => this.buildGroupCardHtml(
@@ -14374,7 +17178,7 @@ ${clone.outerHTML}`;
     return `Updated ${date.toLocaleString()}`;
   }
   function arePreferencesEqual(a, b) {
-    return a.directMode === b.directMode && a.directAutoRefresh === b.directAutoRefresh && a.onlyShowErrorMessages === b.onlyShowErrorMessages && a.theme === b.theme && a.useCloudDrive === b.useCloudDrive && a.cloudDriveProvider === b.cloudDriveProvider && a.cloudPrefsPath === b.cloudPrefsPath && a.hideCookiePreferencesButton === b.hideCookiePreferencesButton && a.hideSupportButton === b.hideSupportButton && a.calendarPinnedMode === b.calendarPinnedMode && a.calendarPinnedYearOffset === b.calendarPinnedYearOffset && a.calendarPinnedFixedMonth === b.calendarPinnedFixedMonth && a.calendarPinnedFixedYear === b.calendarPinnedFixedYear && a.dayViewColors.light.groupHeaderBg === b.dayViewColors.light.groupHeaderBg && a.dayViewColors.light.noteRowBg === b.dayViewColors.light.noteRowBg && a.dayViewColors.light.exerciseRowBg === b.dayViewColors.light.exerciseRowBg && a.dayViewColors.dark.groupHeaderBg === b.dayViewColors.dark.groupHeaderBg && a.dayViewColors.dark.noteRowBg === b.dayViewColors.dark.noteRowBg && a.dayViewColors.dark.exerciseRowBg === b.dayViewColors.dark.exerciseRowBg && DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) && areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) && areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients);
+    return a.directMode === b.directMode && a.directAutoRefresh === b.directAutoRefresh && a.onlyShowErrorMessages === b.onlyShowErrorMessages && a.theme === b.theme && a.useCloudDrive === b.useCloudDrive && a.cloudDriveProvider === b.cloudDriveProvider && a.cloudPrefsPath === b.cloudPrefsPath && a.hideCookiePreferencesButton === b.hideCookiePreferencesButton && a.hideSupportButton === b.hideSupportButton && a.calendarPinnedMode === b.calendarPinnedMode && a.calendarPinnedYearOffset === b.calendarPinnedYearOffset && a.calendarPinnedFixedMonth === b.calendarPinnedFixedMonth && a.calendarPinnedFixedYear === b.calendarPinnedFixedYear && a.dayViewColors.light.groupHeaderBg === b.dayViewColors.light.groupHeaderBg && a.dayViewColors.light.noteRowBg === b.dayViewColors.light.noteRowBg && a.dayViewColors.light.exerciseRowBg === b.dayViewColors.light.exerciseRowBg && a.dayViewColors.dark.groupHeaderBg === b.dayViewColors.dark.groupHeaderBg && a.dayViewColors.dark.noteRowBg === b.dayViewColors.dark.noteRowBg && a.dayViewColors.dark.exerciseRowBg === b.dayViewColors.dark.exerciseRowBg && DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) && areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) && areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) && areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder);
   }
   var CronometerPreferencesView = class {
     constructor(iconCatalog) {
@@ -14548,6 +17352,7 @@ ${clone.outerHTML}`;
         bodyHtml = this.nutrientsTab.buildHtml({
           theme: effectiveTheme,
           nutrients: draft.dayViewNutrients,
+          groupOrder: draft.dayViewNutrientGroupOrder,
           palette,
           nutrientCacheCount: state.nutrientCacheCount ?? 0
         });
@@ -15540,6 +18345,7 @@ ${clone.outerHTML}`;
           {
             theme: effectiveTheme,
             nutrients: this.draftPrefs.dayViewNutrients,
+            groupOrder: this.draftPrefs.dayViewNutrientGroupOrder,
             palette,
             nutrientCacheCount: state.nutrientCacheCount ?? 0
           },
@@ -15553,6 +18359,14 @@ ${clone.outerHTML}`;
               if (rerender) {
                 this.renderContent();
               }
+            },
+            onUpdateGroupOrder: (nextOrder) => {
+              if (!this.draftPrefs) return;
+              this.draftPrefs = {
+                ...this.draftPrefs,
+                dayViewNutrientGroupOrder: nextOrder
+              };
+              this.renderContent();
             },
             onClearNutrientCache: async () => {
               if (!this.callbacks?.onClearNutrientCache) return 0;
@@ -15601,6 +18415,8 @@ ${clone.outerHTML}`;
     const cloudFileModal = new CloudFileModal();
     const calendarPanel = new CronometerCalendarPanel();
     const dayView = new CronometerDayView();
+    const nutrientBreakdownModal = new NutrientBreakdownModal();
+    const nutrientSpreadsheetView = new CronometerNutrientSpreadsheetView();
     const daySync = new CronometerDaySyncController();
     const detailExporter = new CronometerDetailExporter(folderStore);
     const controller = new CronometerSidebarController({
@@ -15616,6 +18432,8 @@ ${clone.outerHTML}`;
       cloudFileModal,
       calendarPanel,
       dayView,
+      nutrientBreakdownModal,
+      nutrientSpreadsheetView,
       daySync,
       detailExporter
     });

@@ -17,10 +17,13 @@ import {
   cloneDayViewNutrients,
   countEnabledNutrients,
   createDefaultDayViewNutrients,
+  createDefaultNutrientGroupOrder,
   formatNutrientLimitInput,
   getNutrientsByGroup,
+  getOrderedNutrientGroups,
+  isNutrientGroupOrderDefault,
+  moveNutrientGroupInOrder,
   NUTRIENT_CATALOG,
-  NUTRIENT_GROUPS,
   NutrientCatalogEntry,
   parseOptionalNutrientLimit,
   scrapeCronometerNutrientTargets,
@@ -47,12 +50,14 @@ export interface NutrientsTabPalette {
 export interface NutrientsTabRenderContext {
   theme: ThemeMode;
   nutrients: DayViewNutrientPreferences;
+  groupOrder: NutrientGroupId[];
   palette: NutrientsTabPalette;
   nutrientCacheCount: number;
 }
 
 export interface NutrientsTabCallbacks {
   onUpdateNutrientsDraft(next: DayViewNutrientPreferences, rerender: boolean): void;
+  onUpdateGroupOrder(nextOrder: NutrientGroupId[]): void;
   onClearNutrientCache(): Promise<number>;
   onStatusBanner(text: string, tone: 'success' | 'error' | 'info'): void;
   onRequestRerender(): void;
@@ -67,14 +72,77 @@ export class PreferencesNutrientsTab {
   private cacheClearing = false;
 
   public buildHtml(ctx: NutrientsTabRenderContext): string {
-    const { nutrients, palette, theme } = ctx;
+    const { nutrients, groupOrder, palette, theme } = ctx;
+    const orderedGroups = getOrderedNutrientGroups(groupOrder);
     const totalCount = NUTRIENT_CATALOG.length;
     const totalEnabled = countEnabledNutrients(nutrients);
     const isDefault = areDayViewNutrientsDefault(nutrients);
+    const isOrderDefault = isNutrientGroupOrderDefault(groupOrder);
+
+    const cardOrderChipsHtml = orderedGroups
+      .map((group, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === orderedGroups.length - 1;
+        return `
+          <div style="
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 8px;
+            border: 1px solid ${palette.border};
+            border-radius: 6px;
+            background: ${palette.surface};
+            font-size: 12px;
+            color: ${palette.textPrimary};
+          ">
+            <span style="font-size: 11px; font-weight: 600; color: ${palette.textMuted};">${idx + 1}.</span>
+            <span style="font-weight: 500;">${escapeHtml(group.label)}</span>
+            <span style="display: inline-flex; gap: 2px; margin-left: 2px;">
+              <button
+                type="button"
+                data-nutrient-order-move="${group.id}"
+                data-nutrient-order-delta="-1"
+                title="Move ${escapeHtml(group.label)} earlier"
+                ${isFirst ? 'disabled' : ''}
+                style="
+                  padding: 1px 5px;
+                  border: 1px solid ${palette.border};
+                  border-radius: 4px;
+                  background: ${palette.btnSecondaryBg};
+                  color: ${palette.btnSecondaryText};
+                  font-size: 11px;
+                  line-height: 1.2;
+                  cursor: ${isFirst ? 'not-allowed' : 'pointer'};
+                  opacity: ${isFirst ? '0.4' : '1'};
+                "
+              >←</button>
+              <button
+                type="button"
+                data-nutrient-order-move="${group.id}"
+                data-nutrient-order-delta="1"
+                title="Move ${escapeHtml(group.label)} later"
+                ${isLast ? 'disabled' : ''}
+                style="
+                  padding: 1px 5px;
+                  border: 1px solid ${palette.border};
+                  border-radius: 4px;
+                  background: ${palette.btnSecondaryBg};
+                  color: ${palette.btnSecondaryText};
+                  font-size: 11px;
+                  line-height: 1.2;
+                  cursor: ${isLast ? 'not-allowed' : 'pointer'};
+                  opacity: ${isLast ? '0.4' : '1'};
+                "
+              >→</button>
+            </span>
+          </div>
+        `;
+      })
+      .join('');
 
     const groupFilterButtonsHtml = [
       { id: 'all' as GroupFilter, label: `All (${totalEnabled}/${totalCount})` },
-      ...NUTRIENT_GROUPS.map((group) => {
+      ...orderedGroups.map((group) => {
         const items = getNutrientsByGroup(group.id);
         const enabled = countEnabledNutrients(nutrients, group.id);
         return {
@@ -107,8 +175,8 @@ export class PreferencesNutrientsTab {
 
     const groupsToRender =
       this.selectedGroup === 'all'
-        ? NUTRIENT_GROUPS
-        : NUTRIENT_GROUPS.filter((g) => g.id === this.selectedGroup);
+        ? orderedGroups
+        : orderedGroups.filter((g) => g.id === this.selectedGroup);
 
     const normalizedQuery = this.searchQuery.trim().toLowerCase();
     const cardsHtml = groupsToRender
@@ -131,7 +199,7 @@ export class PreferencesNutrientsTab {
             <div style="flex: 1 1 300px; min-width: 0;">
               <div style="font-size: 14px; font-weight: 600; color: ${palette.textPrimary};">Day View Nutrient Targets</div>
               <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">
-                Choose which nutrients appear in the Day View nutrient cards, along with each nutrient's Daily Target (RDA) and Maximum limit. Included in Preferences JSON export and import.
+                Choose which nutrients appear in the Day View nutrient cards, along with each nutrient's Daily Target (RDA), Maximum limit, and card order. Included in Preferences JSON export and import.
               </div>
             </div>
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;">
@@ -153,6 +221,24 @@ export class PreferencesNutrientsTab {
                 ${this.cacheClearing ? 'disabled' : ''}
                 style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 11px; font-size: 12px; font-weight: 500; cursor: ${this.cacheClearing ? 'not-allowed' : 'pointer'}; opacity: ${this.cacheClearing ? '0.6' : '1'};"
               >${escapeHtml(cacheBtnLabel)}</button>
+            </div>
+          </div>
+
+          <div style="padding-top: 10px; border-top: 1px solid ${palette.border}; display: flex; flex-direction: column; gap: 7px;">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+              <div style="font-size: 12px; font-weight: 600; color: ${palette.textPrimary};">
+                Card display order
+                <span style="font-weight: 400; color: ${palette.textMuted}; margin-left: 6px;">Controls the order of the 5 nutrient cards in Day View</span>
+              </div>
+              <button
+                type="button"
+                id="sc-nutrients-reset-order"
+                ${isOrderDefault ? 'disabled' : ''}
+                style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 3px 8px; font-size: 11px; font-weight: 500; cursor: ${isOrderDefault ? 'not-allowed' : 'pointer'}; opacity: ${isOrderDefault ? '0.55' : '1'};"
+              >Reset order</button>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px;">
+              ${cardOrderChipsHtml}
             </div>
           </div>
 
@@ -351,6 +437,25 @@ export class PreferencesNutrientsTab {
   ): void {
     // Keep a mutable working reference so sequential input events don't clobber each other
     let working = cloneDayViewNutrients(ctx.nutrients);
+    const orderedGroups = getOrderedNutrientGroups(ctx.groupOrder);
+
+    // Card display order buttons
+    for (const btn of Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[data-nutrient-order-move]')
+    )) {
+      btn.addEventListener('click', () => {
+        const groupId = btn.dataset.nutrientOrderMove as NutrientGroupId | undefined;
+        const delta = btn.dataset.nutrientOrderDelta === '-1' ? -1 : 1;
+        if (!groupId) return;
+        const nextOrder = moveNutrientGroupInOrder(ctx.groupOrder, groupId, delta);
+        callbacks.onUpdateGroupOrder(nextOrder);
+      });
+    }
+
+    root.querySelector('#sc-nutrients-reset-order')?.addEventListener('click', () => {
+      callbacks.onUpdateGroupOrder(createDefaultNutrientGroupOrder());
+      callbacks.onStatusBanner('Nutrient card order reset to default. Click Save to apply.', 'info');
+    });
 
     // Group filter buttons
     for (const btn of Array.from(
@@ -372,8 +477,8 @@ export class PreferencesNutrientsTab {
       if (!groupsWrap) return;
       const groupsToRender =
         this.selectedGroup === 'all'
-          ? NUTRIENT_GROUPS
-          : NUTRIENT_GROUPS.filter((g) => g.id === this.selectedGroup);
+          ? orderedGroups
+          : orderedGroups.filter((g) => g.id === this.selectedGroup);
       const normalizedQuery = this.searchQuery.trim().toLowerCase();
       const cardsHtml = groupsToRender
         .map((group) =>

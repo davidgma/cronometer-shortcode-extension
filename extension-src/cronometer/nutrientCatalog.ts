@@ -237,6 +237,96 @@ export function getNutrientCatalogEntry(key: string): NutrientCatalogEntry | und
   return CATALOG_BY_KEY.get(key);
 }
 
+const VALID_NUTRIENT_GROUP_IDS = new Set<NutrientGroupId>(NUTRIENT_GROUPS.map((g) => g.id));
+const GROUP_META_BY_ID = new Map<NutrientGroupId, NutrientGroupMeta>(
+  NUTRIENT_GROUPS.map((g) => [g.id, g])
+);
+
+/** Returns the default display order for the 5 Day View nutrient group cards. */
+export function createDefaultNutrientGroupOrder(): NutrientGroupId[] {
+  return NUTRIENT_GROUPS.map((g) => g.id);
+}
+
+/**
+ * Normalizes a stored or imported nutrient card order so every valid group appears
+ * exactly once, appending any missing groups from the fallback/default order.
+ */
+export function normalizeNutrientGroupOrder(
+  raw: unknown,
+  fallback: readonly NutrientGroupId[] = createDefaultNutrientGroupOrder()
+): NutrientGroupId[] {
+  const seen = new Set<NutrientGroupId>();
+  const ordered: NutrientGroupId[] = [];
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (
+        typeof item === 'string' &&
+        VALID_NUTRIENT_GROUP_IDS.has(item as NutrientGroupId) &&
+        !seen.has(item as NutrientGroupId)
+      ) {
+        const id = item as NutrientGroupId;
+        seen.add(id);
+        ordered.push(id);
+      }
+    }
+  }
+
+  for (const id of fallback) {
+    if (VALID_NUTRIENT_GROUP_IDS.has(id) && !seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+
+  for (const group of NUTRIENT_GROUPS) {
+    if (!seen.has(group.id)) {
+      seen.add(group.id);
+      ordered.push(group.id);
+    }
+  }
+
+  return ordered;
+}
+
+/** Returns true when two nutrient card orders have identical sequence. */
+export function areNutrientGroupOrdersEqual(
+  a: readonly NutrientGroupId[],
+  b: readonly NutrientGroupId[]
+): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((id, idx) => id === b[idx]);
+}
+
+/** Returns true when the given nutrient card order matches the built-in default order. */
+export function isNutrientGroupOrderDefault(order: readonly NutrientGroupId[]): boolean {
+  return areNutrientGroupOrdersEqual(order, createDefaultNutrientGroupOrder());
+}
+
+/** Returns NutrientGroupMeta entries arranged in the user's preferred card order. */
+export function getOrderedNutrientGroups(
+  order?: readonly NutrientGroupId[]
+): NutrientGroupMeta[] {
+  const normalized = normalizeNutrientGroupOrder(order);
+  return normalized.map((id) => GROUP_META_BY_ID.get(id)!);
+}
+
+/** Moves one nutrient group earlier (-1) or later (+1) in the order array without mutating input. */
+export function moveNutrientGroupInOrder(
+  order: readonly NutrientGroupId[],
+  groupId: NutrientGroupId,
+  delta: -1 | 1
+): NutrientGroupId[] {
+  const next = normalizeNutrientGroupOrder(order);
+  const idx = next.indexOf(groupId);
+  if (idx < 0) return next;
+  const targetIdx = idx + delta;
+  if (targetIdx < 0 || targetIdx >= next.length) return next;
+  const [moved] = next.splice(idx, 1);
+  next.splice(targetIdx, 0, moved);
+  return next;
+}
+
 /** Parses an optional non-negative target or maximum value (blank / "-" / null -> null). */
 export function parseOptionalNutrientLimit(value: unknown): number | null {
   if (value === null || value === undefined) return null;

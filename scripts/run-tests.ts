@@ -87,6 +87,8 @@ import {
 } from '../extension-src/cronometer/dayViewNutrients.ts';
 import {
   computeDayNutrientSummary,
+  computeNutrientBreakdown,
+  computeNutrientGroupMatrix,
   evaluateNutrientBarStatus,
   extractFoodNutrientProfile,
   formatNutrientPercent,
@@ -94,6 +96,16 @@ import {
   parseGetDayInfoResponse,
   resolveFoodNutrientPer100,
 } from '../extension-src/cronometer/nutrientEngine.ts';
+import {
+  buildNutrientBreakdownTsv,
+  buildNutrientGroupMatrixTsv,
+  buildNutrientWorkbookXlsx,
+  formatNutrientExportFileName,
+} from '../extension-src/cronometer/nutrientSpreadsheetExporter.ts';
+import {
+  filterNutrientMatrixRows,
+  sortNutrientMatrixRows,
+} from '../extension-src/cronometer/nutrientSpreadsheetView.ts';
 import { IndexedDbFoodNutrientCache } from '../extension-src/infrastructure/foodNutrientCache.ts';
 import {
   findCronometerDateNavButtons,
@@ -113,11 +125,17 @@ import {
 import {
   areDayViewNutrientsDefault,
   areDayViewNutrientsEqual,
+  areNutrientGroupOrdersEqual,
   countEnabledNutrients,
   createDefaultDayViewNutrients,
+  createDefaultNutrientGroupOrder,
   getNutrientCatalogEntry,
   getNutrientsByGroup,
+  getOrderedNutrientGroups,
+  isNutrientGroupOrderDefault,
+  moveNutrientGroupInOrder,
   normalizeDayViewNutrients,
+  normalizeNutrientGroupOrder,
   NUTRIENT_CATALOG,
   NUTRIENT_GROUPS,
   parseCronometerNutrientTargetsHtml,
@@ -156,9 +174,11 @@ import {
   MENU_BAR_HEIGHT,
   openMainTabState,
   parseDayMainTabId,
+  parseNutrientSheetMainTabId,
   STATUS_BAR_HEIGHT,
   TAB_BAR_HEIGHT,
   toDayMainTabId,
+  toNutrientSheetMainTabId,
 } from '../extension-src/cronometer/workbenchShell.ts';
 import {
   addMonths,
@@ -2322,6 +2342,206 @@ async function runAll(): Promise<void> {
     assert.equal(formatNutrientQuantity(12.34), '12.3');
     assert.equal(formatNutrientPercent(null), '—');
     assert.equal(formatNutrientPercent(104.6), '105%');
+  });
+
+  await test('nutrient card order preference, food breakdown engine, what-if matrix, XLSX/TSV exporters, and sheet tabs', async () => {
+    // 1. Group order normalization, movement, and unified JSON round-trip
+    const defOrder = createDefaultNutrientGroupOrder();
+    assert.deepEqual(defOrder, ['carbohydrates', 'lipids', 'vitamins', 'protein', 'minerals']);
+    assert.equal(isNutrientGroupOrderDefault(defOrder), true);
+
+    const moved = moveNutrientGroupInOrder(defOrder, 'minerals', -1);
+    assert.deepEqual(moved, ['carbohydrates', 'lipids', 'vitamins', 'minerals', 'protein']);
+    assert.equal(isNutrientGroupOrderDefault(moved), false);
+    assert.equal(areNutrientGroupOrdersEqual(moved, defOrder), false);
+
+    // Deduplicates and appends missing groups safely
+    const repaired = normalizeNutrientGroupOrder(['vitamins', 'bogus', 'vitamins', 'protein']);
+    assert.deepEqual(repaired, ['vitamins', 'protein', 'carbohydrates', 'lipids', 'minerals']);
+    assert.deepEqual(
+      getOrderedNutrientGroups(repaired).map((g) => g.id),
+      repaired
+    );
+
+    const prefs = createDefaultPreferences();
+    prefs.dayViewNutrientGroupOrder = ['minerals', 'protein', 'vitamins', 'lipids', 'carbohydrates'];
+    const exportedJson = buildUnifiedPreferencesExport({
+      preferences: prefs,
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    });
+    const reimported = parseUnifiedPreferencesImport(JSON.stringify(exportedJson), {
+      preferences: createDefaultPreferences(),
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    });
+    assert.deepEqual(
+      reimported.snapshot.preferences.dayViewNutrientGroupOrder,
+      ['minerals', 'protein', 'vitamins', 'lipids', 'carbohydrates']
+    );
+
+    // 2. First-principles breakdown across 15 foods (verifies no 11-item cap, descending sort, grouped vs servings)
+    const profiles = new Map<number, { foodId: number; name: string; nutrients: Record<number, number>; cachedAt: number }>();
+    const servings = [];
+    for (let i = 1; i <= 15; i += 1) {
+      profiles.set(i, {
+        foodId: i,
+        name: `Test Food ${String(i).padStart(2, '0')}`,
+        nutrients: {
+          401: i * 10, // Vitamin C mg per 100g
+          203: i * 2, // Protein g per 100g
+        },
+        cachedAt: 1,
+      });
+      servings.push({
+        servingId: `srv_${i}`,
+        foodId: i,
+        measureId: 1,
+        quantity: 100, // 100g each
+        group: 1,
+        order: i,
+        time: `0${Math.min(9, Math.floor(i / 2))}:00`,
+      });
+    }
+    // Add a second serving of Food 01 to verify grouped aggregation vs individual servings
+    servings.push({
+      servingId: 'srv_1b',
+      foodId: 1,
+      measureId: 1,
+      quantity: 50,
+      group: 2,
+      order: 16,
+      time: '18:30',
+    });
+
+    const nutrientPrefs = createDefaultDayViewNutrients();
+    const customSummary = computeDayNutrientSummary(
+      servings,
+      profiles,
+      nutrientPrefs,
+      ['minerals', 'protein', 'vitamins', 'lipids', 'carbohydrates']
+    );
+    assert.equal(customSummary.groups[0].id, 'minerals');
+    assert.equal(customSummary.groups[1].id, 'protein');
+    assert.equal(customSummary.groups[2].id, 'vitamins');
+
+    // Day View card HTML includes Breakdown button & row click attributes
+    const cardsHtml = buildDayViewNutrientsSectionHtml({ loading: false, computation: customSummary }, true, 3);
+    assert.ok(cardsHtml.includes('data-dv-nutrient-breakdown-group="vitamins"'));
+    assert.ok(cardsHtml.includes('data-dv-nutrient-row-group="vitamins"'));
+
+    const groupedBreakdown = computeNutrientBreakdown({
+      nutrientKey: 'vitamin_c',
+      servings,
+      profilesById: profiles,
+      nutrientPrefs,
+      mode: 'grouped',
+    });
+    assert.ok(groupedBreakdown);
+    assert.equal(groupedBreakdown.rows.length, 15, 'Should return all 15 contributing foods without capping');
+    assert.equal(groupedBreakdown.rows[0].foodId, 15, 'Highest contributor should be first');
+    assert.equal(groupedBreakdown.rows[0].amount, 150);
+    const food01Grouped = groupedBreakdown.rows.find((r) => r.foodId === 1)!;
+    assert.equal(food01Grouped.servingCount, 2);
+    assert.equal(food01Grouped.grams, 150);
+    assert.equal(food01Grouped.amount, 15);
+    assert.equal(groupedBreakdown.totalAmount, 1205); // sum(1..15)*10 + 5
+
+    const servingsBreakdown = computeNutrientBreakdown({
+      nutrientKey: 'vitamin_c',
+      servings,
+      profilesById: profiles,
+      nutrientPrefs,
+      mode: 'servings',
+    });
+    assert.ok(servingsBreakdown);
+    assert.equal(servingsBreakdown.rows.length, 16);
+
+    // 3. Matrix + live what-if recalculation + filter/sort helpers
+    const fullMatrix = computeNutrientGroupMatrix({
+      scope: 'vitamins',
+      servings,
+      profilesById: profiles,
+      nutrientPrefs,
+      mode: 'grouped',
+    });
+    assert.equal(fullMatrix.rows.length, 15);
+    const vitCFull = fullMatrix.nutrients.find((n) => n.key === 'vitamin_c')!;
+    assert.equal(vitCFull.amount, 1205);
+
+    // Exclude Food 15 (150mg Vitamin C) via what-if includedRowIds
+    const includedMinus15 = new Set(
+      fullMatrix.rows.filter((r) => r.foodId !== 15).map((r) => r.id)
+    );
+    const whatIfMatrix = computeNutrientGroupMatrix({
+      scope: 'vitamins',
+      servings,
+      profilesById: profiles,
+      nutrientPrefs,
+      mode: 'grouped',
+      includedRowIds: includedMinus15,
+    });
+    const vitCWhatIf = whatIfMatrix.nutrients.find((n) => n.key === 'vitamin_c')!;
+    assert.equal(vitCWhatIf.amount, 1055);
+    assert.equal(filterNutrientMatrixRows(fullMatrix.rows, 'Food 15').length, 1);
+    const sortedByVitC = sortNutrientMatrixRows(fullMatrix.rows, 'vitamin_c', 'desc');
+    assert.equal(sortedByVitC[0].foodId, 15);
+
+    // 4. TSV & OOXML .xlsx exporters with live Excel formulas
+    const tsvSingle = buildNutrientBreakdownTsv(groupedBreakdown, '26 Dec 2026');
+    assert.ok(tsvSingle.includes('Vitamin C (mg) — 26 Dec 2026'));
+    assert.ok(tsvSingle.includes('Test Food 15\t1\t100\t150'));
+
+    const tsvMatrix = buildNutrientGroupMatrixTsv(fullMatrix, '26 Dec 2026', 'percentRda');
+    assert.ok(tsvMatrix.includes('Vitamins (% RDA) — 26 Dec 2026'));
+    assert.ok(tsvMatrix.includes('% of RDA'));
+
+    assert.equal(
+      formatNutrientExportFileName('2026-12-26', 'Vitamin C'),
+      'cronometer-nutrients-vitamin-c-2026-12-26.xlsx'
+    );
+
+    const xlsxBytes = buildNutrientWorkbookXlsx({
+      dateLabel: '26 Dec 2026',
+      matrix: fullMatrix,
+      activeBreakdown: groupedBreakdown,
+    });
+    const zip = await JSZip.loadAsync(xlsxBytes);
+    const workbookXml = await zip.file('xl/workbook.xml')!.async('string');
+    const sheet1Xml = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+    const sheet2Xml = await zip.file('xl/worksheets/sheet2.xml')!.async('string');
+    assert.ok(workbookXml.includes('name="Vitamin C"'));
+    assert.ok(workbookXml.includes('name="Vitamins"'));
+    assert.ok(sheet1Xml.includes('<f>SUM(D3:D17)</f>'), 'Breakdown sheet should use live =SUM formula');
+    assert.ok(sheet2Xml.includes('<f>SUM('), 'Matrix sheet should use live =SUM formulas');
+    assert.ok(sheet2Xml.includes('/D19,0)</f>') || sheet2Xml.includes('IF('), 'Matrix sheet should include % of RDA formulas');
+
+    // 5. Workbench spreadsheet tab IDs and metadata
+    const sheetTabId = toNutrientSheetMainTabId({ year: 2026, month: 12, day: 26 }, 'vitamins');
+    assert.equal(sheetTabId, 'sheet:2026-12-26:vitamins');
+    assert.deepEqual(parseNutrientSheetMainTabId(sheetTabId), {
+      date: { year: 2026, month: 12, day: 26 },
+      isoDate: '2026-12-26',
+      scope: 'vitamins',
+    });
+    assert.equal(parseNutrientSheetMainTabId('sheet:2026-12-26:invalid' as never), null);
+    assert.deepEqual(getMainTabMeta(sheetTabId), {
+      icon: '📊',
+      label: 'Vitamins · Sat 26/12/2026',
+    });
+    const allTabId = toNutrientSheetMainTabId({ year: 2026, month: 12, day: 26 }, 'all');
+    assert.deepEqual(getMainTabMeta(allTabId), {
+      icon: '📊',
+      label: 'All Nutrients · Sat 26/12/2026',
+    });
   });
 
   await test('deploy script passes domain validation, Unix LF check, bash -n, and sandboxed E2E execution', async () => {

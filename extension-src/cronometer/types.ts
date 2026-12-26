@@ -26,7 +26,8 @@ export type PrimaryTabId = 'log' | 'manage' | 'spreadsheet' | 'calendar';
 export type SecondaryTabId = 'mappings' | 'drinks' | 'endings' | 'water' | 'summary';
 export type ConfigSectionKey = 'shortcodes' | 'mappings' | 'drinks' | 'endings' | 'exclusions';
 export type DayMainTabId = `day:${string}`;
-export type MainTabId = 'cronometer' | 'preferences' | DayMainTabId;
+export type NutrientSheetMainTabId = `sheet:${string}`;
+export type MainTabId = 'cronometer' | 'preferences' | DayMainTabId | NutrientSheetMainTabId;
 export type PreferencesSubTabId = 'general' | 'icons' | 'nutrients' | 'apiProfiles' | ConfigSectionKey;
 export type SidebarPosition = 'left' | 'right';
 export type ViewMode = 'classic' | 'workbench';
@@ -114,6 +115,7 @@ export interface UserPreferences {
   dayViewColumnWidths: DayViewColumnWidths;
   dayViewIcons: DayViewIconPreferences;
   dayViewNutrients: DayViewNutrientPreferences;
+  dayViewNutrientGroupOrder: NutrientGroupId[];
 }
 
 export interface CronometerConfigBundle {

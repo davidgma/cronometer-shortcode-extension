@@ -145,10 +145,35 @@ export function buildDayViewNutrientsCss(): string {
       gap: 12px;
     }
 
+    .sc-dv-nutrient-card-head-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
     .sc-dv-nutrient-card-count {
       font-size: 11px;
       font-weight: 500;
       color: var(--dv-muted);
+    }
+
+    .sc-dv-nutrient-breakdown-btn {
+      background-color: var(--dv-surface);
+      color: var(--dv-blue);
+      border: 1px solid var(--dv-blue-border);
+      border-radius: 5px;
+      padding: 2px 7px;
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1.3;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+
+    .sc-dv-nutrient-breakdown-btn:hover {
+      background-color: var(--dv-blue-tint);
+      border-color: var(--dv-blue);
     }
 
     .sc-dv-nutrient-table {
@@ -161,6 +186,7 @@ export function buildDayViewNutrientsCss(): string {
 
     .sc-dv-nutrient-table tbody tr {
       border-bottom: 1px solid var(--dv-border);
+      cursor: pointer;
       transition: background-color 0.1s ease;
     }
 
@@ -170,6 +196,10 @@ export function buildDayViewNutrientsCss(): string {
 
     .sc-dv-nutrient-table tbody tr:hover {
       background-color: var(--dv-row-hover);
+    }
+
+    .sc-dv-nutrient-table tbody tr:hover .sc-dv-nut-name {
+      color: var(--dv-blue);
     }
 
     .sc-dv-nut-name {
@@ -272,6 +302,7 @@ function buildRowTooltip(row: ComputedNutrientRow): string {
   if (row.percentRda !== null) {
     parts.push(`${Math.round(row.percentRda)}% of RDA`);
   }
+  parts.push('Click for food breakdown');
   return parts.join(' · ');
 }
 
@@ -298,7 +329,7 @@ function buildNutrientRowHtml(row: ComputedNutrientRow): string {
       : `<div class="sc-dv-nut-bar-fill ${statusCls}" style="width: ${clampedBar}%;"></div>`;
 
   return `
-    <tr title="${escapeHtml(tooltip)}" data-dv-nutrient-row="${escapeHtml(row.key)}">
+    <tr title="${escapeHtml(tooltip)}" data-dv-nutrient-row="${escapeHtml(row.key)}" data-dv-nutrient-row-group="${escapeHtml(row.group)}">
       <td class="${nameCls}" style="padding-left: ${indentPx}px;">${escapeHtml(row.name)}</td>
       <td class="sc-dv-nut-qty">${escapeHtml(formatNutrientQuantity(row.amount))} <span class="sc-dv-nut-unit">${escapeHtml(row.unit)}</span></td>
       <td class="sc-dv-nut-bar-cell">
@@ -315,7 +346,15 @@ function buildGroupCardHtml(card: ComputedNutrientGroupCard): string {
     <div class="sc-dv-nutrient-card" data-dv-nutrient-group="${escapeHtml(card.id)}">
       <div class="sc-dv-nutrient-card-head">
         <span>${escapeHtml(card.label)}</span>
-        <span class="sc-dv-nutrient-card-count">${card.rows.length}</span>
+        <span class="sc-dv-nutrient-card-head-right">
+          <span class="sc-dv-nutrient-card-count">${card.rows.length}</span>
+          <button
+            type="button"
+            class="sc-dv-nutrient-breakdown-btn"
+            data-dv-nutrient-breakdown-group="${escapeHtml(card.id)}"
+            title="Show food breakdown and spreadsheet options for ${escapeHtml(card.label)}"
+          >Breakdown</button>
+        </span>
       </div>
       <table class="sc-dv-nutrient-table">
         <tbody>
