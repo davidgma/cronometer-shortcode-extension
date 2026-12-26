@@ -24,6 +24,7 @@ import { DayDiaryEntryKind, DayDiarySnapshot, DayFoodItem } from './daySyncContr
 import {
   buildDayViewNutrientsCss,
   buildDayViewNutrientsSectionHtml,
+  computeNutrientMasonryColumnCount,
   DayViewNutrientsState,
 } from './dayViewNutrients.ts';
 import { buildDiarySummary, normalizeFoodName } from './diaryExporter.ts';
@@ -112,9 +113,16 @@ export interface DayViewCallbacks {
   onOpenNutrientPreferences?(): void;
 }
 
+export interface DayViewScrollPosition {
+  bodyScrollTop: number;
+  tableScrollLeft: number;
+}
+
 export interface DayViewPort {
   mount(callbacks: DayViewCallbacks): void;
   render(state: DayViewState): void;
+  clearTabState?(isoDate: string): void;
+  clearAllTabStates?(): void;
   dispose(): void;
 }
 
@@ -938,6 +946,7 @@ export class CronometerDayView implements DayViewPort {
   private callbacks: DayViewCallbacks | null = null;
   private containerEl: HTMLDivElement | null = null;
   private styleEl: HTMLStyleElement | null = null;
+  private resizeObserver: ResizeObserver | null = null;
 
   private lastState: DayViewState | null = null;
   private activeIsoDate: string | null = null;
@@ -945,6 +954,8 @@ export class CronometerDayView implements DayViewPort {
   private sortKey: DaySortKey | null = null;
   private sortDir: DaySortDir = 'asc';
   private activeResizeCleanup: (() => void) | null = null;
+  private readonly scrollPositions = new Map<string, DayViewScrollPosition>();
+  private lastNutrientColumnCount = 3;
 
   public mount(callbacks: DayViewCallbacks): void {
     this.callbacks = callbacks;
@@ -969,9 +980,18 @@ export class CronometerDayView implements DayViewPort {
 
     document.body.appendChild(container);
     this.containerEl = container;
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.handleContainerResize();
+      });
+      this.resizeObserver.observe(container);
+    }
   }
 
   public render(state: DayViewState): void {
+    // Capture scroll of the previously visible day tab before hiding or re-rendering
+    this.captureCurrentScroll();
     this.lastState = state;
     if (!this.containerEl) return;
 
@@ -1001,14 +1021,30 @@ export class CronometerDayView implements DayViewPort {
     this.renderDom(state);
   }
 
+  public clearTabState(isoDate: string): void {
+    this.scrollPositions.delete(isoDate);
+    if (this.activeIsoDate === isoDate) {
+      this.activeIsoDate = null;
+    }
+  }
+
+  public clearAllTabStates(): void {
+    this.scrollPositions.clear();
+    this.activeIsoDate = null;
+  }
+
   public dispose(): void {
     this.clearActiveResize();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.scrollPositions.clear();
     this.containerEl?.remove();
     this.styleEl?.remove();
     this.containerEl = null;
     this.styleEl = null;
     this.callbacks = null;
     this.lastState = null;
+    this.activeIsoDate = null;
   }
 
   private clearActiveResize(): void {
@@ -1059,6 +1095,12 @@ export class CronometerDayView implements DayViewPort {
       : '';
 
     const isDefaultWidths = areDayViewColumnWidthsDefault(state.columnWidths);
+    const nutrientGroupsCount = state.nutrientsState?.computation?.groups.length ?? 0;
+    const nutrientColumnCount = computeNutrientMasonryColumnCount(
+      this.getAvailableNutrientsWidth(state),
+      nutrientGroupsCount
+    );
+    this.lastNutrientColumnCount = nutrientColumnCount;
 
     this.clearActiveResize();
     this.containerEl.innerHTML = `
@@ -1077,7 +1119,7 @@ export class CronometerDayView implements DayViewPort {
         </div>
       </header>
 
-      <div class="sc-dv-body">
+      <div class="sc-dv-body" data-dv-body>
         ${loadingBannerHtml}
         ${warningBannerHtml}
 
@@ -1115,13 +1157,19 @@ export class CronometerDayView implements DayViewPort {
         </div>
 
         <div data-dv-nutrients-wrap>
-          ${buildDayViewNutrientsSectionHtml(state.nutrientsState, Boolean(snapshot && snapshot.foodCount > 0))}
+          ${buildDayViewNutrientsSectionHtml(
+            state.nutrientsState,
+            Boolean(snapshot && snapshot.foodCount > 0),
+            nutrientColumnCount
+          )}
         </div>
       </div>
     `;
 
     this.bindHeaderEvents(date, isoDate);
     this.bindTableEvents();
+    this.bindScrollTracking(isoDate);
+    this.restoreScroll(isoDate);
   }
 
   private formatCountHint(snapshot: DayDiarySnapshot | null): string {
@@ -1657,11 +1705,18 @@ export class CronometerDayView implements DayViewPort {
 
   private rerenderTableOnly(): void {
     if (!this.containerEl || !this.lastState) return;
+    this.captureCurrentScroll();
     this.clearActiveResize();
     const tableWrap = this.containerEl.querySelector<HTMLElement>('[data-dv-table-wrap]');
     if (tableWrap) {
       tableWrap.innerHTML = this.buildFoodsTableHtml(this.lastState);
       this.bindTableEvents();
+      if (this.activeIsoDate) {
+        const saved = this.scrollPositions.get(this.activeIsoDate);
+        if (saved) {
+          tableWrap.scrollLeft = saved.tableScrollLeft;
+        }
+      }
     }
     const countHint = this.containerEl.querySelector<HTMLElement>('[data-dv-count-hint]');
     if (countHint) {
@@ -1670,6 +1725,106 @@ export class CronometerDayView implements DayViewPort {
     const summaryWrap = this.containerEl.querySelector<HTMLElement>('[data-dv-summary-wrap]');
     if (summaryWrap) {
       summaryWrap.innerHTML = this.buildSummarySectionHtml(this.lastState);
+    }
+  }
+
+  private getAvailableNutrientsWidth(state: DayViewState): number {
+    const measured = this.containerEl?.clientWidth ?? 0;
+    const viewportFallback =
+      typeof window !== 'undefined' ? Math.max(0, window.innerWidth - state.leftOffset) : 0;
+    const containerWidth = measured > 0 ? measured : viewportFallback;
+    // Subtract .sc-dv-body horizontal padding (32px) + section border & inner padding (26px)
+    return Math.max(0, containerWidth - 58);
+  }
+
+  private handleContainerResize(): void {
+    if (!this.containerEl || this.containerEl.style.display === 'none' || !this.lastState?.visible) {
+      return;
+    }
+    const groupsCount = this.lastState.nutrientsState?.computation?.groups.length ?? 0;
+    if (groupsCount <= 1) return;
+    const nextCols = computeNutrientMasonryColumnCount(
+      this.getAvailableNutrientsWidth(this.lastState),
+      groupsCount
+    );
+    if (nextCols === this.lastNutrientColumnCount) return;
+    this.lastNutrientColumnCount = nextCols;
+
+    const nutrientsWrap = this.containerEl.querySelector<HTMLElement>('[data-dv-nutrients-wrap]');
+    if (!nutrientsWrap) return;
+    this.captureCurrentScroll();
+    nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
+      this.lastState.nutrientsState,
+      Boolean(this.lastState.snapshot && this.lastState.snapshot.foodCount > 0),
+      nextCols
+    );
+    const configBtn = nutrientsWrap.querySelector<HTMLButtonElement>(
+      '[data-dv-action="open-nutrient-prefs"]'
+    );
+    configBtn?.addEventListener('click', () => {
+      this.callbacks?.onOpenNutrientPreferences?.();
+    });
+    if (this.activeIsoDate) {
+      this.restoreScroll(this.activeIsoDate);
+    }
+  }
+
+  private captureCurrentScroll(): void {
+    if (!this.containerEl || this.containerEl.style.display === 'none' || !this.activeIsoDate) {
+      return;
+    }
+    const bodyEl = this.containerEl.querySelector<HTMLElement>('[data-dv-body]');
+    if (!bodyEl) return;
+    const tableWrap = this.containerEl.querySelector<HTMLElement>('[data-dv-table-wrap]');
+    this.scrollPositions.set(this.activeIsoDate, {
+      bodyScrollTop: bodyEl.scrollTop,
+      tableScrollLeft: tableWrap?.scrollLeft ?? 0,
+    });
+  }
+
+  private bindScrollTracking(isoDate: string): void {
+    if (!this.containerEl) return;
+    const bodyEl = this.containerEl.querySelector<HTMLElement>('[data-dv-body]');
+    const tableWrap = this.containerEl.querySelector<HTMLElement>('[data-dv-table-wrap]');
+
+    const save = (): void => {
+      if (this.activeIsoDate !== isoDate) return;
+      this.scrollPositions.set(isoDate, {
+        bodyScrollTop: bodyEl?.scrollTop ?? 0,
+        tableScrollLeft: tableWrap?.scrollLeft ?? 0,
+      });
+    };
+
+    bodyEl?.addEventListener('scroll', save, { passive: true });
+    tableWrap?.addEventListener('scroll', save, { passive: true });
+  }
+
+  private restoreScroll(isoDate: string): void {
+    if (!this.containerEl) return;
+    const saved = this.scrollPositions.get(isoDate);
+    if (!saved) return;
+    const bodyEl = this.containerEl.querySelector<HTMLElement>('[data-dv-body]');
+    const tableWrap = this.containerEl.querySelector<HTMLElement>('[data-dv-table-wrap]');
+
+    const apply = (): void => {
+      if (this.activeIsoDate !== isoDate) return;
+      if (bodyEl) {
+        bodyEl.scrollTop = saved.bodyScrollTop;
+      }
+      if (tableWrap) {
+        tableWrap.scrollLeft = saved.tableScrollLeft;
+      }
+    };
+
+    apply();
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function' &&
+      saved.bodyScrollTop > 0 &&
+      bodyEl &&
+      bodyEl.scrollTop !== saved.bodyScrollTop
+    ) {
+      window.requestAnimationFrame(() => apply());
     }
   }
 }

@@ -96,6 +96,7 @@ export interface PreferencesViewPort {
   mount(callbacks: PreferencesViewCallbacks): void;
   render(state: PreferencesViewState): void;
   resetDraft(prefs: UserPreferences): void;
+  clearScrollPositions?(): void;
   dispose(): void;
 }
 
@@ -219,6 +220,8 @@ export class CronometerPreferencesView implements PreferencesViewPort {
   private statusBanner: { text: string; tone: 'success' | 'error' | 'info' } | null = null;
   private configErrorText: string | null = null;
   private statusTimerId: number | null = null;
+  private readonly scrollPositions = new Map<PreferencesSubTabId, number>();
+  private renderedSubTab: PreferencesSubTabId | null = null;
 
   constructor(iconCatalog: IconCatalogServicePort) {
     this.iconsTab = new PreferencesIconsTab(iconCatalog);
@@ -241,7 +244,13 @@ export class CronometerPreferencesView implements PreferencesViewPort {
     }
   }
 
+  public clearScrollPositions(): void {
+    this.scrollPositions.clear();
+  }
+
   public render(state: PreferencesViewState): void {
+    // Save currently rendered sub-tab scroll before switching sub-tab or hiding Preferences
+    this.captureCurrentScroll();
     const wasVisible = this.currentState?.visible ?? false;
     const prevSaved = this.currentState?.savedPreferences;
     this.currentState = state;
@@ -256,6 +265,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
     }
 
     if (!state.visible) {
+      this.renderedSubTab = null;
       if (this.containerEl) {
         this.containerEl.style.display = 'none';
       }
@@ -267,7 +277,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
 
     this.containerEl.style.display = 'flex';
     this.containerEl.style.left = `${state.leftOffset}px`;
-    this.renderContent();
+    this.renderContent(false);
   }
 
   public dispose(): void {
@@ -276,6 +286,8 @@ export class CronometerPreferencesView implements PreferencesViewPort {
       window.clearTimeout(this.statusTimerId);
       this.statusTimerId = null;
     }
+    this.scrollPositions.clear();
+    this.renderedSubTab = null;
     this.containerEl?.remove();
     this.fileInputEl?.remove();
     this.containerEl = null;
@@ -348,10 +360,13 @@ export class CronometerPreferencesView implements PreferencesViewPort {
     }
   }
 
-  private renderContent(): void {
+  private renderContent(captureBeforeRender = true): void {
     const state = this.currentState;
     const draft = this.draftPrefs;
     if (!this.containerEl || !state || !draft) return;
+    if (captureBeforeRender) {
+      this.captureCurrentScroll();
+    }
 
     const effectiveTheme = draft.theme;
     const palette = effectiveTheme === 'light' ? LIGHT_PREFS : DARK_PREFS;
@@ -456,7 +471,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
         flex-shrink: 0;
       ">${subTabsHtml}</div>
 
-      <div style="flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; min-height: 0;">
+      <div data-prefs-scroll-body style="flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; min-height: 0;">
         ${bodyHtml}
       </div>
 
@@ -470,7 +485,55 @@ export class CronometerPreferencesView implements PreferencesViewPort {
       ">v${escapeHtml(APP_VERSION)} · ${escapeHtml(APP_LICENSE_SUMMARY)}</div>
     `;
 
+    this.renderedSubTab = state.activeSubTab;
     this.bindRenderedEvents(state);
+    this.bindScrollTracking(state.activeSubTab);
+    this.restoreScroll(state.activeSubTab);
+  }
+
+  private captureCurrentScroll(): void {
+    if (!this.containerEl || this.containerEl.style.display === 'none' || !this.renderedSubTab) {
+      return;
+    }
+    const bodyEl = this.containerEl.querySelector<HTMLElement>('[data-prefs-scroll-body]');
+    if (!bodyEl) return;
+    this.scrollPositions.set(this.renderedSubTab, bodyEl.scrollTop);
+  }
+
+  private bindScrollTracking(subTab: PreferencesSubTabId): void {
+    if (!this.containerEl) return;
+    const bodyEl = this.containerEl.querySelector<HTMLElement>('[data-prefs-scroll-body]');
+    if (!bodyEl) return;
+    bodyEl.addEventListener(
+      'scroll',
+      () => {
+        if (this.currentState?.activeSubTab === subTab) {
+          this.scrollPositions.set(subTab, bodyEl.scrollTop);
+        }
+      },
+      { passive: true }
+    );
+  }
+
+  private restoreScroll(subTab: PreferencesSubTabId): void {
+    if (!this.containerEl) return;
+    const savedTop = this.scrollPositions.get(subTab);
+    if (savedTop === undefined) return;
+    const bodyEl = this.containerEl.querySelector<HTMLElement>('[data-prefs-scroll-body]');
+    if (!bodyEl) return;
+    bodyEl.scrollTop = savedTop;
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function' &&
+      savedTop > 0 &&
+      bodyEl.scrollTop !== savedTop
+    ) {
+      window.requestAnimationFrame(() => {
+        if (this.currentState?.activeSubTab === subTab) {
+          bodyEl.scrollTop = savedTop;
+        }
+      });
+    }
   }
 
   private getSubTabCountLabel(id: PreferencesSubTabId, state: PreferencesViewState): string {

@@ -27,6 +27,61 @@ export interface DayViewNutrientsState {
   servingsUnavailable?: boolean;
 }
 
+export const NUTRIENT_MASONRY_MIN_TWO_COL_WIDTH = 640;
+export const NUTRIENT_MASONRY_MIN_THREE_COL_WIDTH = 960;
+export const NUTRIENT_MASONRY_MAX_COLUMNS = 3;
+const NUTRIENT_CARD_HEADER_ROW_WEIGHT = 2.4;
+
+/**
+ * Computes how many vertical masonry columns fit cleanly in the available Day View
+ * width (1 to 3 columns), capped by the number of non-empty nutrient group cards.
+ */
+export function computeNutrientMasonryColumnCount(
+  availableWidthPx: number,
+  cardCount: number
+): number {
+  const safeCount = Math.max(0, Math.floor(cardCount));
+  if (safeCount <= 1) return 1;
+  if (!Number.isFinite(availableWidthPx) || availableWidthPx <= 0) {
+    return Math.min(NUTRIENT_MASONRY_MAX_COLUMNS, safeCount);
+  }
+  if (availableWidthPx >= NUTRIENT_MASONRY_MIN_THREE_COL_WIDTH) {
+    return Math.min(NUTRIENT_MASONRY_MAX_COLUMNS, safeCount);
+  }
+  if (availableWidthPx >= NUTRIENT_MASONRY_MIN_TWO_COL_WIDTH) {
+    return Math.min(2, safeCount);
+  }
+  return 1;
+}
+
+/**
+ * Packs nutrient group cards into vertical columns using greedy shortest-column
+ * placement (weighted by row count + card header overhead) so cards stack tightly
+ * with no tall-row gaps while preserving left-to-right ordering across the top row.
+ */
+export function packNutrientCardsIntoColumns(
+  groups: readonly ComputedNutrientGroupCard[],
+  columnCount: number
+): ComputedNutrientGroupCard[][] {
+  if (groups.length === 0) return [];
+  const cols = Math.max(1, Math.min(Math.floor(columnCount) || 1, groups.length));
+  const columns: ComputedNutrientGroupCard[][] = Array.from({ length: cols }, () => []);
+  const heights: number[] = Array.from({ length: cols }, () => 0);
+
+  for (const group of groups) {
+    let bestIdx = 0;
+    for (let i = 1; i < cols; i += 1) {
+      if (heights[i] < heights[bestIdx]) {
+        bestIdx = i;
+      }
+    }
+    columns[bestIdx].push(group);
+    heights[bestIdx] += NUTRIENT_CARD_HEADER_ROW_WEIGHT + group.rows.length;
+  }
+
+  return columns.filter((col) => col.length > 0);
+}
+
 /** Generates Light/Dark CSS for the compact Day View Nutrient Cards section. */
 export function buildDayViewNutrientsCss(): string {
   return `
@@ -48,16 +103,27 @@ export function buildDayViewNutrientsCss(): string {
 
     .sc-dv-nutrients-wrap {
       display: flex;
-      flex-wrap: wrap;
+      flex-direction: row;
       align-items: flex-start;
       gap: 14px;
       padding: 12px;
+      overflow-x: auto;
       font-variant-numeric: tabular-nums;
     }
 
-    .sc-dv-nutrient-card {
+    .sc-dv-nutrient-col {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 14px;
       flex: 0 0 auto;
       width: fit-content;
+      max-width: 100%;
+      min-width: 0;
+    }
+
+    .sc-dv-nutrient-card {
+      width: 100%;
       max-width: 100%;
       overflow-x: auto;
       border: 1px solid var(--dv-border-strong);
@@ -86,7 +152,7 @@ export function buildDayViewNutrientsCss(): string {
     }
 
     .sc-dv-nutrient-table {
-      width: auto;
+      width: 100%;
       border-collapse: collapse;
       font-size: 11.5px;
       line-height: 1.35;
@@ -108,6 +174,7 @@ export function buildDayViewNutrientsCss(): string {
 
     .sc-dv-nut-name {
       white-space: nowrap;
+      width: 100%;
       padding: 4px 10px 4px 10px;
       color: var(--dv-text);
     }
@@ -260,12 +327,14 @@ function buildGroupCardHtml(card: ComputedNutrientGroupCard): string {
 }
 
 /**
- * Renders the full Day View Nutrients section below Summary, containing up to
- * five compact per-group cards (Carbohydrates, Lipids, Vitamins, Protein, Minerals).
+ * Renders the full Day View Nutrients section below Summary, packing up to
+ * five compact per-group cards (Carbohydrates, Lipids, Vitamins, Protein, Minerals)
+ * into balanced vertical masonry columns with zero tall-row gaps.
  */
 export function buildDayViewNutrientsSectionHtml(
   state: DayViewNutrientsState | null,
-  hasFoods: boolean
+  hasFoods: boolean,
+  columnCount = NUTRIENT_MASONRY_MAX_COLUMNS
 ): string {
   if (!hasFoods && !state?.loading && !state?.computation?.servingCount) {
     return '';
@@ -298,8 +367,14 @@ export function buildDayViewNutrientsSectionHtml(
     bodyHtml =
       '<div class="sc-dv-empty">No nutrients are enabled. Open Preferences → Nutrients to choose which nutrients to display.</div>';
   } else {
-    const cardsHtml = state.computation.groups.map((group) => buildGroupCardHtml(group)).join('');
-    bodyHtml = `<div class="sc-dv-nutrients-wrap">${cardsHtml}</div>`;
+    const columns = packNutrientCardsIntoColumns(state.computation.groups, columnCount);
+    const colsHtml = columns
+      .map(
+        (col, idx) =>
+          `<div class="sc-dv-nutrient-col" data-dv-nutrient-col="${idx}">${col.map((group) => buildGroupCardHtml(group)).join('')}</div>`
+      )
+      .join('');
+    bodyHtml = `<div class="sc-dv-nutrients-wrap" data-dv-nutrient-cols="${columns.length}">${colsHtml}</div>`;
   }
 
   return `

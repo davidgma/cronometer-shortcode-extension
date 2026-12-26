@@ -1361,6 +1361,14 @@ export class CronometerSidebarController {
   }
 
   private closeMainTab(tabId: MainTabId): void {
+    if (tabId === 'preferences') {
+      this.deps.preferencesView.clearScrollPositions?.();
+    } else {
+      const closedDay = parseDayMainTabId(tabId);
+      if (closedDay) {
+        this.deps.dayView.clearTabState?.(toIsoDateKey(closedDay));
+      }
+    }
     const next = closeMainTabState(this.openMainTabs, this.activeMainTab, tabId);
     this.openMainTabs = next.openMainTabs;
     this.activeMainTab = next.activeMainTab;
@@ -1380,6 +1388,8 @@ export class CronometerSidebarController {
   }
 
   private closeAllMainTabs(): void {
+    this.deps.dayView.clearAllTabStates?.();
+    this.deps.preferencesView.clearScrollPositions?.();
     this.openMainTabs = [];
     this.activeMainTab = null;
     this.daySyncSeq += 1;

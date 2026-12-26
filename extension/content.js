@@ -1612,7 +1612,7 @@
   };
 
   // extension-src/shared/version.ts
-  var APP_VERSION = "1.337";
+  var APP_VERSION = "1.338";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -7727,6 +7727,14 @@ ${clone.outerHTML}`;
       }
     }
     closeMainTab(tabId) {
+      if (tabId === "preferences") {
+        this.deps.preferencesView.clearScrollPositions?.();
+      } else {
+        const closedDay = parseDayMainTabId(tabId);
+        if (closedDay) {
+          this.deps.dayView.clearTabState?.(toIsoDateKey(closedDay));
+        }
+      }
       const next = closeMainTabState(this.openMainTabs, this.activeMainTab, tabId);
       this.openMainTabs = next.openMainTabs;
       this.activeMainTab = next.activeMainTab;
@@ -7744,6 +7752,8 @@ ${clone.outerHTML}`;
       this.closeMainTab(this.activeMainTab);
     }
     closeAllMainTabs() {
+      this.deps.dayView.clearAllTabStates?.();
+      this.deps.preferencesView.clearScrollPositions?.();
       this.openMainTabs = [];
       this.activeMainTab = null;
       this.daySyncSeq += 1;
@@ -10637,6 +10647,41 @@ ${clone.outerHTML}`;
   };
 
   // extension-src/cronometer/dayViewNutrients.ts
+  var NUTRIENT_MASONRY_MIN_TWO_COL_WIDTH = 640;
+  var NUTRIENT_MASONRY_MIN_THREE_COL_WIDTH = 960;
+  var NUTRIENT_MASONRY_MAX_COLUMNS = 3;
+  var NUTRIENT_CARD_HEADER_ROW_WEIGHT = 2.4;
+  function computeNutrientMasonryColumnCount(availableWidthPx, cardCount) {
+    const safeCount = Math.max(0, Math.floor(cardCount));
+    if (safeCount <= 1) return 1;
+    if (!Number.isFinite(availableWidthPx) || availableWidthPx <= 0) {
+      return Math.min(NUTRIENT_MASONRY_MAX_COLUMNS, safeCount);
+    }
+    if (availableWidthPx >= NUTRIENT_MASONRY_MIN_THREE_COL_WIDTH) {
+      return Math.min(NUTRIENT_MASONRY_MAX_COLUMNS, safeCount);
+    }
+    if (availableWidthPx >= NUTRIENT_MASONRY_MIN_TWO_COL_WIDTH) {
+      return Math.min(2, safeCount);
+    }
+    return 1;
+  }
+  function packNutrientCardsIntoColumns(groups, columnCount) {
+    if (groups.length === 0) return [];
+    const cols = Math.max(1, Math.min(Math.floor(columnCount) || 1, groups.length));
+    const columns = Array.from({ length: cols }, () => []);
+    const heights = Array.from({ length: cols }, () => 0);
+    for (const group of groups) {
+      let bestIdx = 0;
+      for (let i = 1; i < cols; i += 1) {
+        if (heights[i] < heights[bestIdx]) {
+          bestIdx = i;
+        }
+      }
+      columns[bestIdx].push(group);
+      heights[bestIdx] += NUTRIENT_CARD_HEADER_ROW_WEIGHT + group.rows.length;
+    }
+    return columns.filter((col) => col.length > 0);
+  }
   function buildDayViewNutrientsCss() {
     return `
     #cronometer-wb-day-view {
@@ -10657,16 +10702,27 @@ ${clone.outerHTML}`;
 
     .sc-dv-nutrients-wrap {
       display: flex;
-      flex-wrap: wrap;
+      flex-direction: row;
       align-items: flex-start;
       gap: 14px;
       padding: 12px;
+      overflow-x: auto;
       font-variant-numeric: tabular-nums;
     }
 
-    .sc-dv-nutrient-card {
+    .sc-dv-nutrient-col {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 14px;
       flex: 0 0 auto;
       width: fit-content;
+      max-width: 100%;
+      min-width: 0;
+    }
+
+    .sc-dv-nutrient-card {
+      width: 100%;
       max-width: 100%;
       overflow-x: auto;
       border: 1px solid var(--dv-border-strong);
@@ -10695,7 +10751,7 @@ ${clone.outerHTML}`;
     }
 
     .sc-dv-nutrient-table {
-      width: auto;
+      width: 100%;
       border-collapse: collapse;
       font-size: 11.5px;
       line-height: 1.35;
@@ -10717,6 +10773,7 @@ ${clone.outerHTML}`;
 
     .sc-dv-nut-name {
       white-space: nowrap;
+      width: 100%;
       padding: 4px 10px 4px 10px;
       color: var(--dv-text);
     }
@@ -10856,7 +10913,7 @@ ${clone.outerHTML}`;
     </div>
   `;
   }
-  function buildDayViewNutrientsSectionHtml(state, hasFoods) {
+  function buildDayViewNutrientsSectionHtml(state, hasFoods, columnCount = NUTRIENT_MASONRY_MAX_COLUMNS) {
     if (!hasFoods && !state?.loading && !state?.computation?.servingCount) {
       return "";
     }
@@ -10881,8 +10938,11 @@ ${clone.outerHTML}`;
     } else if (state.computation.groups.length === 0) {
       bodyHtml = '<div class="sc-dv-empty">No nutrients are enabled. Open Preferences \u2192 Nutrients to choose which nutrients to display.</div>';
     } else {
-      const cardsHtml = state.computation.groups.map((group) => buildGroupCardHtml(group)).join("");
-      bodyHtml = `<div class="sc-dv-nutrients-wrap">${cardsHtml}</div>`;
+      const columns = packNutrientCardsIntoColumns(state.computation.groups, columnCount);
+      const colsHtml = columns.map(
+        (col, idx) => `<div class="sc-dv-nutrient-col" data-dv-nutrient-col="${idx}">${col.map((group) => buildGroupCardHtml(group)).join("")}</div>`
+      ).join("");
+      bodyHtml = `<div class="sc-dv-nutrients-wrap" data-dv-nutrient-cols="${columns.length}">${colsHtml}</div>`;
     }
     return `
     <section class="sc-dv-section" aria-label="Nutrients">
@@ -11691,12 +11751,15 @@ ${clone.outerHTML}`;
       this.callbacks = null;
       this.containerEl = null;
       this.styleEl = null;
+      this.resizeObserver = null;
       this.lastState = null;
       this.activeIsoDate = null;
       this.filterQuery = "";
       this.sortKey = null;
       this.sortDir = "asc";
       this.activeResizeCleanup = null;
+      this.scrollPositions = /* @__PURE__ */ new Map();
+      this.lastNutrientColumnCount = 3;
     }
     mount(callbacks) {
       this.callbacks = callbacks;
@@ -11719,8 +11782,15 @@ ${clone.outerHTML}`;
       });
       document.body.appendChild(container);
       this.containerEl = container;
+      if (typeof ResizeObserver !== "undefined") {
+        this.resizeObserver = new ResizeObserver(() => {
+          this.handleContainerResize();
+        });
+        this.resizeObserver.observe(container);
+      }
     }
     render(state) {
+      this.captureCurrentScroll();
       this.lastState = state;
       if (!this.containerEl) return;
       this.ensureStyles();
@@ -11744,14 +11814,28 @@ ${clone.outerHTML}`;
       }
       this.renderDom(state);
     }
+    clearTabState(isoDate) {
+      this.scrollPositions.delete(isoDate);
+      if (this.activeIsoDate === isoDate) {
+        this.activeIsoDate = null;
+      }
+    }
+    clearAllTabStates() {
+      this.scrollPositions.clear();
+      this.activeIsoDate = null;
+    }
     dispose() {
       this.clearActiveResize();
+      this.resizeObserver?.disconnect();
+      this.resizeObserver = null;
+      this.scrollPositions.clear();
       this.containerEl?.remove();
       this.styleEl?.remove();
       this.containerEl = null;
       this.styleEl = null;
       this.callbacks = null;
       this.lastState = null;
+      this.activeIsoDate = null;
     }
     clearActiveResize() {
       if (this.activeResizeCleanup) {
@@ -11783,6 +11867,12 @@ ${clone.outerHTML}`;
       const loadingBannerHtml = state.loading ? `<div class="sc-dv-banner sc-dv-banner-info"><span>Syncing underlying Cronometer Diary to ${escapeHtml(formatShortDisplayDate(date))}\u2026</span></div>` : "";
       const warningBannerHtml = snapshot?.syncWarning ? `<div class="sc-dv-banner sc-dv-banner-warn"><span>${escapeHtml(snapshot.syncWarning)}</span><button type="button" class="sc-dv-btn" data-dv-action="open-cronometer">Open Cronometer Page</button></div>` : "";
       const isDefaultWidths = areDayViewColumnWidthsDefault(state.columnWidths);
+      const nutrientGroupsCount = state.nutrientsState?.computation?.groups.length ?? 0;
+      const nutrientColumnCount = computeNutrientMasonryColumnCount(
+        this.getAvailableNutrientsWidth(state),
+        nutrientGroupsCount
+      );
+      this.lastNutrientColumnCount = nutrientColumnCount;
       this.clearActiveResize();
       this.containerEl.innerHTML = `
       <header class="sc-dv-header">
@@ -11800,7 +11890,7 @@ ${clone.outerHTML}`;
         </div>
       </header>
 
-      <div class="sc-dv-body">
+      <div class="sc-dv-body" data-dv-body>
         ${loadingBannerHtml}
         ${warningBannerHtml}
 
@@ -11838,12 +11928,18 @@ ${clone.outerHTML}`;
         </div>
 
         <div data-dv-nutrients-wrap>
-          ${buildDayViewNutrientsSectionHtml(state.nutrientsState, Boolean(snapshot && snapshot.foodCount > 0))}
+          ${buildDayViewNutrientsSectionHtml(
+        state.nutrientsState,
+        Boolean(snapshot && snapshot.foodCount > 0),
+        nutrientColumnCount
+      )}
         </div>
       </div>
     `;
       this.bindHeaderEvents(date, isoDate);
       this.bindTableEvents();
+      this.bindScrollTracking(isoDate);
+      this.restoreScroll(isoDate);
     }
     formatCountHint(snapshot) {
       if (!snapshot) return "0 items";
@@ -12311,11 +12407,18 @@ ${clone.outerHTML}`;
     }
     rerenderTableOnly() {
       if (!this.containerEl || !this.lastState) return;
+      this.captureCurrentScroll();
       this.clearActiveResize();
       const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
       if (tableWrap) {
         tableWrap.innerHTML = this.buildFoodsTableHtml(this.lastState);
         this.bindTableEvents();
+        if (this.activeIsoDate) {
+          const saved = this.scrollPositions.get(this.activeIsoDate);
+          if (saved) {
+            tableWrap.scrollLeft = saved.tableScrollLeft;
+          }
+        }
       }
       const countHint = this.containerEl.querySelector("[data-dv-count-hint]");
       if (countHint) {
@@ -12324,6 +12427,88 @@ ${clone.outerHTML}`;
       const summaryWrap = this.containerEl.querySelector("[data-dv-summary-wrap]");
       if (summaryWrap) {
         summaryWrap.innerHTML = this.buildSummarySectionHtml(this.lastState);
+      }
+    }
+    getAvailableNutrientsWidth(state) {
+      const measured = this.containerEl?.clientWidth ?? 0;
+      const viewportFallback = typeof window !== "undefined" ? Math.max(0, window.innerWidth - state.leftOffset) : 0;
+      const containerWidth = measured > 0 ? measured : viewportFallback;
+      return Math.max(0, containerWidth - 58);
+    }
+    handleContainerResize() {
+      if (!this.containerEl || this.containerEl.style.display === "none" || !this.lastState?.visible) {
+        return;
+      }
+      const groupsCount = this.lastState.nutrientsState?.computation?.groups.length ?? 0;
+      if (groupsCount <= 1) return;
+      const nextCols = computeNutrientMasonryColumnCount(
+        this.getAvailableNutrientsWidth(this.lastState),
+        groupsCount
+      );
+      if (nextCols === this.lastNutrientColumnCount) return;
+      this.lastNutrientColumnCount = nextCols;
+      const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
+      if (!nutrientsWrap) return;
+      this.captureCurrentScroll();
+      nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
+        this.lastState.nutrientsState,
+        Boolean(this.lastState.snapshot && this.lastState.snapshot.foodCount > 0),
+        nextCols
+      );
+      const configBtn = nutrientsWrap.querySelector(
+        '[data-dv-action="open-nutrient-prefs"]'
+      );
+      configBtn?.addEventListener("click", () => {
+        this.callbacks?.onOpenNutrientPreferences?.();
+      });
+      if (this.activeIsoDate) {
+        this.restoreScroll(this.activeIsoDate);
+      }
+    }
+    captureCurrentScroll() {
+      if (!this.containerEl || this.containerEl.style.display === "none" || !this.activeIsoDate) {
+        return;
+      }
+      const bodyEl = this.containerEl.querySelector("[data-dv-body]");
+      if (!bodyEl) return;
+      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
+      this.scrollPositions.set(this.activeIsoDate, {
+        bodyScrollTop: bodyEl.scrollTop,
+        tableScrollLeft: tableWrap?.scrollLeft ?? 0
+      });
+    }
+    bindScrollTracking(isoDate) {
+      if (!this.containerEl) return;
+      const bodyEl = this.containerEl.querySelector("[data-dv-body]");
+      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
+      const save = () => {
+        if (this.activeIsoDate !== isoDate) return;
+        this.scrollPositions.set(isoDate, {
+          bodyScrollTop: bodyEl?.scrollTop ?? 0,
+          tableScrollLeft: tableWrap?.scrollLeft ?? 0
+        });
+      };
+      bodyEl?.addEventListener("scroll", save, { passive: true });
+      tableWrap?.addEventListener("scroll", save, { passive: true });
+    }
+    restoreScroll(isoDate) {
+      if (!this.containerEl) return;
+      const saved = this.scrollPositions.get(isoDate);
+      if (!saved) return;
+      const bodyEl = this.containerEl.querySelector("[data-dv-body]");
+      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
+      const apply = () => {
+        if (this.activeIsoDate !== isoDate) return;
+        if (bodyEl) {
+          bodyEl.scrollTop = saved.bodyScrollTop;
+        }
+        if (tableWrap) {
+          tableWrap.scrollLeft = saved.tableScrollLeft;
+        }
+      };
+      apply();
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function" && saved.bodyScrollTop > 0 && bodyEl && bodyEl.scrollTop !== saved.bodyScrollTop) {
+        window.requestAnimationFrame(() => apply());
       }
     }
   };
@@ -14202,6 +14387,8 @@ ${clone.outerHTML}`;
       this.statusBanner = null;
       this.configErrorText = null;
       this.statusTimerId = null;
+      this.scrollPositions = /* @__PURE__ */ new Map();
+      this.renderedSubTab = null;
       this.iconsTab = new PreferencesIconsTab(iconCatalog);
       this.unsubscribeCatalog = iconCatalog.onChange(() => {
         if (this.currentState?.visible && this.currentState.activeSubTab === "icons") {
@@ -14219,7 +14406,11 @@ ${clone.outerHTML}`;
         this.renderContent();
       }
     }
+    clearScrollPositions() {
+      this.scrollPositions.clear();
+    }
     render(state) {
+      this.captureCurrentScroll();
       const wasVisible = this.currentState?.visible ?? false;
       const prevSaved = this.currentState?.savedPreferences;
       this.currentState = state;
@@ -14227,6 +14418,7 @@ ${clone.outerHTML}`;
         this.draftPrefs = cloneUserPreferences(state.savedPreferences);
       }
       if (!state.visible) {
+        this.renderedSubTab = null;
         if (this.containerEl) {
           this.containerEl.style.display = "none";
         }
@@ -14236,7 +14428,7 @@ ${clone.outerHTML}`;
       if (!this.containerEl) return;
       this.containerEl.style.display = "flex";
       this.containerEl.style.left = `${state.leftOffset}px`;
-      this.renderContent();
+      this.renderContent(false);
     }
     dispose() {
       this.unsubscribeCatalog();
@@ -14244,6 +14436,8 @@ ${clone.outerHTML}`;
         window.clearTimeout(this.statusTimerId);
         this.statusTimerId = null;
       }
+      this.scrollPositions.clear();
+      this.renderedSubTab = null;
       this.containerEl?.remove();
       this.fileInputEl?.remove();
       this.containerEl = null;
@@ -14310,10 +14504,13 @@ ${clone.outerHTML}`;
         this.renderContent();
       }
     }
-    renderContent() {
+    renderContent(captureBeforeRender = true) {
       const state = this.currentState;
       const draft = this.draftPrefs;
       if (!this.containerEl || !state || !draft) return;
+      if (captureBeforeRender) {
+        this.captureCurrentScroll();
+      }
       const effectiveTheme = draft.theme;
       const palette = effectiveTheme === "light" ? LIGHT_PREFS : DARK_PREFS;
       const isDirty = !arePreferencesEqual(draft, state.savedPreferences);
@@ -14398,7 +14595,7 @@ ${clone.outerHTML}`;
         flex-shrink: 0;
       ">${subTabsHtml}</div>
 
-      <div style="flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; min-height: 0;">
+      <div data-prefs-scroll-body style="flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; min-height: 0;">
         ${bodyHtml}
       </div>
 
@@ -14411,7 +14608,47 @@ ${clone.outerHTML}`;
         flex-shrink: 0;
       ">v${escapeHtml(APP_VERSION)} \xB7 ${escapeHtml(APP_LICENSE_SUMMARY)}</div>
     `;
+      this.renderedSubTab = state.activeSubTab;
       this.bindRenderedEvents(state);
+      this.bindScrollTracking(state.activeSubTab);
+      this.restoreScroll(state.activeSubTab);
+    }
+    captureCurrentScroll() {
+      if (!this.containerEl || this.containerEl.style.display === "none" || !this.renderedSubTab) {
+        return;
+      }
+      const bodyEl = this.containerEl.querySelector("[data-prefs-scroll-body]");
+      if (!bodyEl) return;
+      this.scrollPositions.set(this.renderedSubTab, bodyEl.scrollTop);
+    }
+    bindScrollTracking(subTab) {
+      if (!this.containerEl) return;
+      const bodyEl = this.containerEl.querySelector("[data-prefs-scroll-body]");
+      if (!bodyEl) return;
+      bodyEl.addEventListener(
+        "scroll",
+        () => {
+          if (this.currentState?.activeSubTab === subTab) {
+            this.scrollPositions.set(subTab, bodyEl.scrollTop);
+          }
+        },
+        { passive: true }
+      );
+    }
+    restoreScroll(subTab) {
+      if (!this.containerEl) return;
+      const savedTop = this.scrollPositions.get(subTab);
+      if (savedTop === void 0) return;
+      const bodyEl = this.containerEl.querySelector("[data-prefs-scroll-body]");
+      if (!bodyEl) return;
+      bodyEl.scrollTop = savedTop;
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function" && savedTop > 0 && bodyEl.scrollTop !== savedTop) {
+        window.requestAnimationFrame(() => {
+          if (this.currentState?.activeSubTab === subTab) {
+            bodyEl.scrollTop = savedTop;
+          }
+        });
+      }
     }
     getSubTabCountLabel(id, state) {
       if (id === "icons") {

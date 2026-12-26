@@ -82,6 +82,8 @@ import {
 import {
   buildDayViewNutrientsCss,
   buildDayViewNutrientsSectionHtml,
+  computeNutrientMasonryColumnCount,
+  packNutrientCardsIntoColumns,
 } from '../extension-src/cronometer/dayViewNutrients.ts';
 import {
   computeDayNutrientSummary,
@@ -2235,8 +2237,39 @@ async function runAll(): Promise<void> {
       assert.equal(await cache.count(), 0);
       cache.dispose();
 
-      // 5. Render Day View nutrient cards HTML & CSS
-      const html = buildDayViewNutrientsSectionHtml({ loading: false, computation }, true);
+      // 5. Render Day View nutrient cards HTML & CSS (compact masonry columns)
+      assert.equal(computeNutrientMasonryColumnCount(500, 5), 1);
+      assert.equal(computeNutrientMasonryColumnCount(720, 5), 2);
+      assert.equal(computeNutrientMasonryColumnCount(1100, 5), 3);
+      assert.equal(computeNutrientMasonryColumnCount(1100, 2), 2);
+      assert.equal(computeNutrientMasonryColumnCount(1100, 1), 1);
+
+      const packed3 = packNutrientCardsIntoColumns(computation.groups, 3);
+      assert.equal(packed3.length, 3);
+      // Top row preserves Carbohydrates, Lipids, Vitamins left-to-right;
+      // Protein and Minerals tuck into the shorter columns with zero tall-row gaps
+      assert.deepEqual(
+        packed3.map((col) => col[0].id),
+        ['carbohydrates', 'lipids', 'vitamins']
+      );
+      assert.equal(
+        packed3.reduce((sum, col) => sum + col.length, 0),
+        5
+      );
+      assert.equal(packed3[2].length, 1, 'Tall Vitamins card should occupy its own column');
+
+      const packed2 = packNutrientCardsIntoColumns(computation.groups, 2);
+      assert.equal(packed2.length, 2);
+      assert.equal(
+        packed2.reduce((sum, col) => sum + col.length, 0),
+        5
+      );
+
+      const html = buildDayViewNutrientsSectionHtml({ loading: false, computation }, true, 3);
+      assert.ok(html.includes('data-dv-nutrient-cols="3"'));
+      assert.ok(html.includes('data-dv-nutrient-col="0"'));
+      assert.ok(html.includes('data-dv-nutrient-col="1"'));
+      assert.ok(html.includes('data-dv-nutrient-col="2"'));
       assert.ok(html.includes('data-dv-nutrient-group="carbohydrates"'));
       assert.ok(html.includes('data-dv-nutrient-group="lipids"'));
       assert.ok(html.includes('data-dv-nutrient-group="vitamins"'));
@@ -2246,6 +2279,7 @@ async function runAll(): Promise<void> {
       assert.ok(html.includes('1 food unavailable from Cronometer food API'));
 
       const css = buildDayViewNutrientsCss();
+      assert.ok(css.includes('.sc-dv-nutrient-col'));
       assert.ok(css.includes('width: fit-content;'));
       assert.ok(css.includes('.sc-dv-nut-bar-fill.is-met'));
       assert.ok(css.includes('.sc-dv-nut-bar-fill.is-over'));
