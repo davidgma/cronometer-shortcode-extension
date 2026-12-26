@@ -39,6 +39,7 @@ var H2BridgeError = class extends Error {
     super(message);
     this.name = "H2BridgeError";
     this.reasonCode = details.reasonCode ?? null;
+    this.supportedVersions = details.supportedVersions;
     this.currentRevision = details.currentRevision;
     this.exists = details.exists;
     this.modifiedMs = details.modifiedMs;
@@ -111,13 +112,13 @@ function validateSafeUrl(rawUrl, options = {}) {
 }
 
 // extension-src/shared/version.ts
-var APP_VERSION = "1.335";
+var APP_VERSION = "1.337";
 var APP_AUTHOR = "David Ma";
 var APP_COPYRIGHT_YEAR = "2026";
 var APP_LICENSE_SPDX = "GPL-3.0-or-later";
 var APP_LICENSE_SUMMARY = `${APP_LICENSE_SPDX} \xB7 \xA9 ${APP_COPYRIGHT_YEAR} ${APP_AUTHOR}`;
 var TARGET_DIRECTORY = "cronometer-helper";
-var DEPLOY_SCRIPT_VERSION = "1.000";
+var DEPLOY_SCRIPT_VERSION = "1.001";
 function toManifestVersion(displayVersion) {
   const match = String(displayVersion).trim().match(/^(\d+)\.(\d)(\d)(\d)$/);
   if (!match) {
@@ -138,9 +139,11 @@ var DEPLOY_SCRIPT_FILE_NAME = getDeployScriptFileName();
 // extension-src/infrastructure/h2BridgeClient.ts
 var CLOCKIE_H2_EXTENSION_ID = "kcbcgpniicljdpdopknnncgcnbkbcmnd";
 var H2_PROTOCOL = "H2_CLOUD_BRIDGE";
-var H2_PROTOCOL_VERSION = "1.6";
+var H2_PROTOCOL_VERSION = "1.7";
+var H2_SUPPORTED_VERSIONS = [H2_PROTOCOL_VERSION];
 var H2_CLIENT_NAME = "Cronometer Shortcode Companion";
 var H2_SESSION_STORAGE_KEY = "h2_bridge_session_id";
+var H2_NEGOTIATED_VERSION_STORAGE_KEY = "h2_bridge_negotiated_version";
 var CLOUD_DRIVE_PROVIDERS = ["pcloud", "gdrive", "dropbox"];
 function isCloudDriveProvider(value) {
   return value === "pcloud" || value === "gdrive" || value === "dropbox";
@@ -237,10 +240,34 @@ function parseH2ListFolderResponse(provider, requestedBasePath, res) {
     files
   };
 }
-function buildH2RequestEnvelope(type, requestId, payload = {}, sessionId) {
+function normalizeH2Capabilities(raw) {
+  const out = {};
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === "string" && item.trim()) {
+        out[item.trim()] = true;
+      }
+    }
+    return out;
+  }
+  if (raw && typeof raw === "object") {
+    for (const [key, value] of Object.entries(raw)) {
+      if (typeof value === "boolean" || typeof value === "number" && Number.isFinite(value)) {
+        out[key] = value;
+      }
+    }
+  }
+  return out;
+}
+function normalizeSupportedVersions(raw) {
+  if (!Array.isArray(raw)) return void 0;
+  const cleaned = raw.filter((v) => typeof v === "string" && v.trim().length > 0).map((v) => v.trim());
+  return cleaned.length > 0 ? cleaned : void 0;
+}
+function buildH2RequestEnvelope(type, requestId, payload = {}, sessionId, protocolVersion = H2_PROTOCOL_VERSION) {
   const envelope = {
     protocol: H2_PROTOCOL,
-    protocolVersion: H2_PROTOCOL_VERSION,
+    protocolVersion,
     requestId,
     type,
     ...payload
@@ -250,7 +277,7 @@ function buildH2RequestEnvelope(type, requestId, payload = {}, sessionId) {
   }
   return envelope;
 }
-function createDisconnectedH2Status(extensionOrigin = null, reasonCode = "UNREACHABLE", error = null) {
+function createDisconnectedH2Status(extensionOrigin = null, reasonCode = "UNREACHABLE", error = null, supportedVersions) {
   return {
     connected: false,
     checking: false,
@@ -258,16 +285,18 @@ function createDisconnectedH2Status(extensionOrigin = null, reasonCode = "UNREAC
     error,
     extensionOrigin,
     negotiatedVersion: null,
+    supportedVersions,
     accessMode: null,
     drives: {},
     connectedCloudDrives: [],
-    capabilities: []
+    capabilities: {}
   };
 }
 var H2ExtensionBridgeClient = class {
   constructor(chromeApi = getChromeApi(), targetExtensionId = CLOCKIE_H2_EXTENSION_ID, clientName = H2_CLIENT_NAME) {
     this.connectInFlight = null;
     this.lastSessionId = null;
+    this.lastNegotiatedVersion = H2_PROTOCOL_VERSION;
     this.lastStatus = null;
     this.requestCounter = 0;
     this.chromeApi = chromeApi;
@@ -397,13 +426,22 @@ var H2ExtensionBridgeClient = class {
     };
   }
   async disconnect() {
-    const sessionId = await this.readPersistedSessionId();
+    const persisted = await this.readPersistedSession();
+    const sessionId = persisted.sessionId;
+    const protocolVersion = persisted.negotiatedVersion ?? this.lastNegotiatedVersion;
     this.lastSessionId = null;
+    this.lastNegotiatedVersion = H2_PROTOCOL_VERSION;
     this.lastStatus = null;
-    await this.clearPersistedSessionId();
+    await this.clearPersistedSession();
     if (!sessionId) return;
     try {
-      const envelope = buildH2RequestEnvelope("H2_DISCONNECT_REQ", this.nextRequestId(), {}, sessionId);
+      const envelope = buildH2RequestEnvelope(
+        "H2_DISCONNECT_REQ",
+        this.nextRequestId(),
+        {},
+        sessionId,
+        protocolVersion
+      );
       await this.sendExternalRaw(envelope);
     } catch {
     }
@@ -411,6 +449,7 @@ var H2ExtensionBridgeClient = class {
   dispose() {
     this.connectInFlight = null;
     this.lastSessionId = null;
+    this.lastNegotiatedVersion = H2_PROTOCOL_VERSION;
     this.lastStatus = null;
   }
   async ensureParentFoldersExist(provider, normalizedFilePath) {
@@ -428,7 +467,7 @@ var H2ExtensionBridgeClient = class {
         });
       } catch (err) {
         if (err instanceof H2BridgeError) {
-          if (err.reasonCode === "ORIGIN_NOT_AUTHORIZED" || err.reasonCode === "READONLY_ACCESS" || err.reasonCode === "BRIDGE_DISABLED") {
+          if (err.reasonCode === "ORIGIN_NOT_AUTHORIZED" || err.reasonCode === "ORIGIN_DISABLED" || err.reasonCode === "READONLY_ACCESS" || err.reasonCode === "BRIDGE_DISABLED" || err.reasonCode === "UNSUPPORTED_VERSION") {
             throw err;
           }
         }
@@ -441,28 +480,39 @@ var H2ExtensionBridgeClient = class {
     }
     const origin = this.getExtensionOrigin();
     const task = (async () => {
-      const previousSessionId = forceReconnect ? null : await this.readPersistedSessionId();
+      const persisted = forceReconnect ? { sessionId: null, negotiatedVersion: null } : await this.readPersistedSession();
+      const previousSessionId = persisted.sessionId;
       const payload = {
         clientName: this.clientName,
-        supportedVersions: [H2_PROTOCOL_VERSION]
+        supportedVersions: [...H2_SUPPORTED_VERSIONS]
       };
       if (previousSessionId) {
         payload.previousSessionId = previousSessionId;
       }
-      const envelope = buildH2RequestEnvelope("H2_CONNECT_REQ", this.nextRequestId(), payload);
+      const envelope = buildH2RequestEnvelope(
+        "H2_CONNECT_REQ",
+        this.nextRequestId(),
+        payload,
+        void 0,
+        H2_PROTOCOL_VERSION
+      );
       try {
         const res = await this.sendExternalRaw(envelope);
+        const supportedVersions = normalizeSupportedVersions(res?.supportedVersions);
         if (!res || !res.success || !res.sessionId) {
           this.lastSessionId = null;
-          await this.clearPersistedSessionId();
+          this.lastNegotiatedVersion = H2_PROTOCOL_VERSION;
+          await this.clearPersistedSession();
           const snapshot2 = createDisconnectedH2Status(
             origin,
             res?.reasonCode ?? "CONNECT_FAILED",
-            res?.error ?? "Clockie H2 Bridge rejected the connection request."
+            res?.error ?? "Clockie H2 Bridge rejected the connection request.",
+            supportedVersions
           );
           this.lastStatus = snapshot2;
           return snapshot2;
         }
+        const negotiatedVersion = typeof res.negotiatedVersion === "string" && res.negotiatedVersion.trim() ? res.negotiatedVersion.trim() : H2_PROTOCOL_VERSION;
         const drives = res.drives ?? {};
         const connectedCloudDrives = getConnectedCloudDrives(drives);
         const snapshot = {
@@ -471,19 +521,22 @@ var H2ExtensionBridgeClient = class {
           reasonCode: null,
           error: null,
           extensionOrigin: origin,
-          negotiatedVersion: res.negotiatedVersion ?? H2_PROTOCOL_VERSION,
+          negotiatedVersion,
+          supportedVersions,
           accessMode: res.accessMode ?? "readwrite",
           drives,
           connectedCloudDrives,
-          capabilities: Array.isArray(res.capabilities) ? res.capabilities : []
+          capabilities: normalizeH2Capabilities(res.capabilities)
         };
         this.lastSessionId = res.sessionId;
+        this.lastNegotiatedVersion = negotiatedVersion;
         this.lastStatus = snapshot;
-        await this.persistSessionId(res.sessionId);
+        await this.persistSession(res.sessionId, negotiatedVersion);
         return snapshot;
       } catch (err) {
         this.lastSessionId = null;
-        await this.clearPersistedSessionId();
+        this.lastNegotiatedVersion = H2_PROTOCOL_VERSION;
+        await this.clearPersistedSession();
         const message = err instanceof Error ? err.message : String(err);
         const snapshot = createDisconnectedH2Status(
           origin,
@@ -503,31 +556,42 @@ var H2ExtensionBridgeClient = class {
       }
     }
   }
-  async ensureSessionId() {
-    if (this.lastSessionId) return this.lastSessionId;
-    const persisted = await this.readPersistedSessionId();
-    if (persisted) {
-      this.lastSessionId = persisted;
-      return persisted;
+  async ensureSession() {
+    if (this.lastSessionId) {
+      return { sessionId: this.lastSessionId, protocolVersion: this.lastNegotiatedVersion };
+    }
+    const persisted = await this.readPersistedSession();
+    if (persisted.sessionId) {
+      this.lastSessionId = persisted.sessionId;
+      this.lastNegotiatedVersion = persisted.negotiatedVersion ?? H2_PROTOCOL_VERSION;
+      return { sessionId: this.lastSessionId, protocolVersion: this.lastNegotiatedVersion };
     }
     const status = await this.connect(false);
     if (!status.connected || !this.lastSessionId) {
       throw new H2BridgeError(status.error ?? "Clockie H2 Bridge is not connected.", {
-        reasonCode: status.reasonCode
+        reasonCode: status.reasonCode,
+        supportedVersions: status.supportedVersions
       });
     }
-    return this.lastSessionId;
+    return { sessionId: this.lastSessionId, protocolVersion: this.lastNegotiatedVersion };
   }
   async sendSessionRequest(type, payload, retried = false) {
-    const sessionId = await this.ensureSessionId();
-    const envelope = buildH2RequestEnvelope(type, this.nextRequestId(), payload, sessionId);
+    const { sessionId, protocolVersion } = await this.ensureSession();
+    const envelope = buildH2RequestEnvelope(
+      type,
+      this.nextRequestId(),
+      payload,
+      sessionId,
+      protocolVersion
+    );
     const res = await this.sendExternalRaw(envelope);
     if (res && res.success) {
       return res;
     }
     if (res?.reasonCode === "SESSION_EXPIRED" && !retried) {
       this.lastSessionId = null;
-      await this.clearPersistedSessionId();
+      this.lastNegotiatedVersion = H2_PROTOCOL_VERSION;
+      await this.clearPersistedSession();
       const reconnected = await this.connect(true);
       if (reconnected.connected && this.lastSessionId) {
         return this.sendSessionRequest(type, payload, true);
@@ -537,6 +601,7 @@ var H2ExtensionBridgeClient = class {
       res?.error ?? `Clockie H2 request ${type} failed.`,
       {
         reasonCode: res?.reasonCode ?? "REQUEST_FAILED",
+        supportedVersions: normalizeSupportedVersions(res?.supportedVersions),
         currentRevision: res?.currentRevision ?? null,
         exists: res?.exists,
         modifiedMs: res?.modifiedMs,
@@ -577,37 +642,55 @@ var H2ExtensionBridgeClient = class {
     const rand = Math.random().toString(36).slice(2, 8);
     return `csc_${Date.now()}_${this.requestCounter}_${rand}`;
   }
-  readPersistedSessionId() {
+  readPersistedSession() {
     const sessionArea = this.chromeApi?.storage?.session;
-    if (!sessionArea) return Promise.resolve(this.lastSessionId);
+    if (!sessionArea) {
+      return Promise.resolve({
+        sessionId: this.lastSessionId,
+        negotiatedVersion: this.lastSessionId ? this.lastNegotiatedVersion : null
+      });
+    }
     return new Promise((resolve) => {
       try {
-        sessionArea.get([H2_SESSION_STORAGE_KEY], (items) => {
-          const val = items?.[H2_SESSION_STORAGE_KEY];
-          resolve(typeof val === "string" && val.length > 0 ? val : null);
+        sessionArea.get([H2_SESSION_STORAGE_KEY, H2_NEGOTIATED_VERSION_STORAGE_KEY], (items) => {
+          const rawSession = items?.[H2_SESSION_STORAGE_KEY];
+          const rawVersion = items?.[H2_NEGOTIATED_VERSION_STORAGE_KEY];
+          resolve({
+            sessionId: typeof rawSession === "string" && rawSession.length > 0 ? rawSession : null,
+            negotiatedVersion: typeof rawVersion === "string" && rawVersion.trim().length > 0 ? rawVersion.trim() : null
+          });
         });
       } catch {
-        resolve(null);
+        resolve({ sessionId: null, negotiatedVersion: null });
       }
     });
   }
-  persistSessionId(sessionId) {
+  persistSession(sessionId, negotiatedVersion) {
     const sessionArea = this.chromeApi?.storage?.session;
     if (!sessionArea) return Promise.resolve();
     return new Promise((resolve) => {
       try {
-        sessionArea.set({ [H2_SESSION_STORAGE_KEY]: sessionId }, () => resolve());
+        sessionArea.set(
+          {
+            [H2_SESSION_STORAGE_KEY]: sessionId,
+            [H2_NEGOTIATED_VERSION_STORAGE_KEY]: negotiatedVersion
+          },
+          () => resolve()
+        );
       } catch {
         resolve();
       }
     });
   }
-  clearPersistedSessionId() {
+  clearPersistedSession() {
     const sessionArea = this.chromeApi?.storage?.session;
     if (!sessionArea) return Promise.resolve();
     return new Promise((resolve) => {
       try {
-        sessionArea.remove(H2_SESSION_STORAGE_KEY, () => resolve());
+        sessionArea.remove(
+          [H2_SESSION_STORAGE_KEY, H2_NEGOTIATED_VERSION_STORAGE_KEY],
+          () => resolve()
+        );
       } catch {
         resolve();
       }

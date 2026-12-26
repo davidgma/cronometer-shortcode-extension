@@ -48,6 +48,7 @@
       super(message);
       this.name = "H2BridgeError";
       this.reasonCode = details.reasonCode ?? null;
+      this.supportedVersions = details.supportedVersions;
       this.currentRevision = details.currentRevision;
       this.exists = details.exists;
       this.modifiedMs = details.modifiedMs;
@@ -524,7 +525,7 @@
     }
     return clean.toLowerCase().endsWith(".json") ? clean : `${clean}.json`;
   }
-  function createDisconnectedH2Status(extensionOrigin = null, reasonCode = "UNREACHABLE", error = null) {
+  function createDisconnectedH2Status(extensionOrigin = null, reasonCode = "UNREACHABLE", error = null, supportedVersions) {
     return {
       connected: false,
       checking: false,
@@ -532,10 +533,11 @@
       error,
       extensionOrigin,
       negotiatedVersion: null,
+      supportedVersions,
       accessMode: null,
       drives: {},
       connectedCloudDrives: [],
-      capabilities: []
+      capabilities: {}
     };
   }
 
@@ -1609,6 +1611,41 @@
     }
   };
 
+  // extension-src/shared/version.ts
+  var APP_VERSION = "1.337";
+  var APP_AUTHOR = "David Ma";
+  var APP_COPYRIGHT_YEAR = "2026";
+  var APP_LICENSE_SPDX = "GPL-3.0-or-later";
+  var APP_LICENSE_SUMMARY = `${APP_LICENSE_SPDX} \xB7 \xA9 ${APP_COPYRIGHT_YEAR} ${APP_AUTHOR}`;
+  var CONFIG_EXPORT_BASE_NAME = "cronometer-shortcodes-config";
+  var TARGET_DIRECTORY = "cronometer-helper";
+  var DEPLOY_SCRIPT_VERSION = "1.001";
+  function toManifestVersion(displayVersion) {
+    const match = String(displayVersion).trim().match(/^(\d+)\.(\d)(\d)(\d)$/);
+    if (!match) {
+      throw new ValidationError(
+        `Version "${displayVersion}" must follow major.XYZ format (e.g. "1.301").`
+      );
+    }
+    const [, major, d1, d2, d3] = match;
+    return `${Number(major)}.${Number(d1)}.${Number(d2)}.${Number(d3)}`;
+  }
+  function formatConfigExportFileName(date = /* @__PURE__ */ new Date()) {
+    const pad22 = (n) => String(n).padStart(2, "0");
+    const yyyy = String(date.getFullYear());
+    const mm = pad22(date.getMonth() + 1);
+    const dd = pad22(date.getDate());
+    const hh = pad22(date.getHours());
+    const min = pad22(date.getMinutes());
+    return `${CONFIG_EXPORT_BASE_NAME} ${yyyy}${mm}${dd} ${hh}${min}.json`;
+  }
+  function getDeployScriptFileName(targetDirectory = TARGET_DIRECTORY, scriptVersion = DEPLOY_SCRIPT_VERSION) {
+    toManifestVersion(scriptVersion);
+    return `deploy-${targetDirectory}_v${scriptVersion}.sh`;
+  }
+  var MANIFEST_VERSION = toManifestVersion(APP_VERSION);
+  var DEPLOY_SCRIPT_FILE_NAME = getDeployScriptFileName();
+
   // extension-src/cronometer/cloudFileModal.ts
   var LIGHT_MODAL = {
     surface: "#ffffff",
@@ -1682,7 +1719,7 @@
       this.errorText = null;
       this.infoText = null;
       this.jsonOnly = true;
-      this.fileNameInput = options.initialFileName || "cronometer-helper-preferences.json";
+      this.fileNameInput = options.initialFileName || formatConfigExportFileName();
       this.selectedFile = null;
       this.showNewFolderRow = false;
       this.newFolderName = "";
@@ -1964,7 +2001,7 @@
         <div style="padding: 12px 14px; background: ${palette.headerBg}; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
           <label style="display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 180px; font-size: 12px; font-weight: 600; color: ${palette.textMuted};">
             File name
-            <input id="h2-modal-filename" type="text" value="${escapeHtml(this.fileNameInput)}" placeholder="cronometer-helper-preferences.json" style="flex: 1; min-width: 120px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace;" />
+            <input id="h2-modal-filename" type="text" value="${escapeHtml(this.fileNameInput)}" placeholder="${escapeHtml(formatConfigExportFileName())}" style="flex: 1; min-width: 120px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace;" />
           </label>
           <div style="display: flex; gap: 8px; flex-shrink: 0;">
             <button type="button" id="h2-modal-cancel" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;">Cancel</button>
@@ -7906,14 +7943,15 @@ ${clone.outerHTML}`;
         throw new H2BridgeError("No connected Clockie H2 cloud drive is available.");
       }
       const rememberedPath = this.cloudExportPath || this.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH;
-      const { folderPath, fileName } = splitCloudFilePath(rememberedPath);
+      const { folderPath } = splitCloudFilePath(rememberedPath);
+      const freshFileName = formatConfigExportFileName();
       const selection = await this.deps.cloudFileModal.open({
         mode: "save",
         theme: draftPrefs.theme,
         connectedDrives: this.h2Status.connectedCloudDrives,
         initialProvider,
         initialFolderPath: folderPath,
-        initialFileName: fileName,
+        initialFileName: freshFileName,
         listFolder: (p, base, folderId) => this.listCloudFolder(p, base, folderId),
         createFolder: (p, relPath) => this.createCloudFolder(p, relPath)
       });
@@ -7986,8 +8024,7 @@ ${clone.outerHTML}`;
         exclusions: this.exclusions
       });
       const jsonText = JSON.stringify(bundle, null, 2);
-      const dateStamp = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10).replace(/-/g, "");
-      const suggestedName = `cronometer-helper-preferences-${dateStamp}.json`;
+      const suggestedName = formatConfigExportFileName();
       const showSaveFilePicker = getShowSaveFilePicker();
       if (showSaveFilePicker) {
         try {
@@ -12642,31 +12679,6 @@ ${clone.outerHTML}`;
     }
   };
 
-  // extension-src/shared/version.ts
-  var APP_VERSION = "1.335";
-  var APP_AUTHOR = "David Ma";
-  var APP_COPYRIGHT_YEAR = "2026";
-  var APP_LICENSE_SPDX = "GPL-3.0-or-later";
-  var APP_LICENSE_SUMMARY = `${APP_LICENSE_SPDX} \xB7 \xA9 ${APP_COPYRIGHT_YEAR} ${APP_AUTHOR}`;
-  var TARGET_DIRECTORY = "cronometer-helper";
-  var DEPLOY_SCRIPT_VERSION = "1.000";
-  function toManifestVersion(displayVersion) {
-    const match = String(displayVersion).trim().match(/^(\d+)\.(\d)(\d)(\d)$/);
-    if (!match) {
-      throw new ValidationError(
-        `Version "${displayVersion}" must follow major.XYZ format (e.g. "1.301").`
-      );
-    }
-    const [, major, d1, d2, d3] = match;
-    return `${Number(major)}.${Number(d1)}.${Number(d2)}.${Number(d3)}`;
-  }
-  function getDeployScriptFileName(targetDirectory = TARGET_DIRECTORY, scriptVersion = DEPLOY_SCRIPT_VERSION) {
-    toManifestVersion(scriptVersion);
-    return `deploy-${targetDirectory}_v${scriptVersion}.sh`;
-  }
-  var MANIFEST_VERSION = toManifestVersion(APP_VERSION);
-  var DEPLOY_SCRIPT_FILE_NAME = getDeployScriptFileName();
-
   // extension-src/cronometer/preferencesIconsTab.ts
   var ENTRY_TYPE_META = [
     { kind: "food", label: "Food", description: "Default icon for food rows without a specific rule" },
@@ -14478,6 +14490,11 @@ ${clone.outerHTML}`;
         statusColor = palette.accentRed;
         statusLabel = "Bridge disabled";
         bridgeNote = h2.error || "Clockie H2 Bridge is currently disabled in Clockie H2 Preferences. Local file dialogs will be used.";
+      } else if (h2.reasonCode === "UNSUPPORTED_VERSION") {
+        statusColor = palette.accentRed;
+        statusLabel = "Version mismatch";
+        const supportedNote = h2.supportedVersions && h2.supportedVersions.length > 0 ? ` Clockie H2 supports bridge version(s): ${h2.supportedVersions.join(", ")}.` : "";
+        bridgeNote = `Clockie H2 Bridge rejected this extension's protocol version.${supportedNote} Update Clockie H2 or this extension to restore cloud drive Export/Import.`;
       }
       const authHelperHtml = !h2.checking && h2.reasonCode === "ORIGIN_NOT_AUTHORIZED" && h2.extensionOrigin ? `
           <div style="margin-top: 10px; padding: 10px 12px; background: ${palette.codeBg}; border: 1px solid ${palette.accentBlue}; border-radius: 6px; display: flex; flex-direction: column; gap: 6px;">

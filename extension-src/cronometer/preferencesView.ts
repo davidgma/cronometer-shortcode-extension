@@ -579,6 +579,15 @@ export class CronometerPreferencesView implements PreferencesViewPort {
       statusLabel = 'Bridge disabled';
       bridgeNote =
         h2.error || 'Clockie H2 Bridge is currently disabled in Clockie H2 Preferences. Local file dialogs will be used.';
+    } else if (h2.reasonCode === 'UNSUPPORTED_VERSION') {
+      statusColor = palette.accentRed;
+      statusLabel = 'Version mismatch';
+      const supportedNote =
+        h2.supportedVersions && h2.supportedVersions.length > 0
+          ? ` Clockie H2 supports bridge version(s): ${h2.supportedVersions.join(', ')}.`
+          : '';
+      bridgeNote =
+        `Clockie H2 Bridge rejected this extension's protocol version.${supportedNote} Update Clockie H2 or this extension to restore cloud drive Export/Import.`;
     }
 
     const authHelperHtml =

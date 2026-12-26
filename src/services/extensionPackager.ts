@@ -11,6 +11,7 @@
 
 import JSZip from 'jszip';
 import { sanitizeFileName } from '../../extension-src/shared/validation';
+import { ZIP_BASE_NAME } from '../../extension-src/shared/version';
 
 export type ExtensionFilesMap = Record<string, string>;
 
@@ -88,7 +89,7 @@ export class BrowserExtensionPackager implements ExtensionPackagerPort {
 
   public async packageAndDownload(files: ExtensionFilesMap, zipFileName: string): Promise<void> {
     const blob = await this.createZipBlob(files);
-    const safeName = sanitizeFileName(zipFileName, 'cronometer_shortcode_companion.zip');
+    const safeName = sanitizeFileName(zipFileName, `${ZIP_BASE_NAME}.zip`);
     this.triggerBrowserDownload(blob, safeName);
   }
 

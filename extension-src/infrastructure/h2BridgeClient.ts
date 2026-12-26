@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Purpose: Clockie H2 Cloud Bridge v1.6 client for Chrome MV3 extension-to-extension
- * messaging, including session persistence across service-worker idle restarts,
- * automatic single-flight reconnect on SESSION_EXPIRED, and pure path/availability helpers.
+ * Purpose: Clockie H2 Cloud Bridge v1.7 client for Chrome MV3 extension-to-extension
+ * messaging, including multi-version negotiation, session + negotiatedVersion persistence
+ * across service-worker idle restarts, automatic single-flight reconnect on SESSION_EXPIRED,
+ * and pure path/availability helpers.
  * Docs:
  * - Chrome External Messaging: https://developer.chrome.com/docs/extensions/develop/concepts/messaging#external
  * - Chrome Storage Session: https://developer.chrome.com/docs/extensions/reference/api/storage#property-session
@@ -15,11 +16,13 @@ import { H2BridgeError, ValidationError } from '../shared/errors.ts';
 
 export const CLOCKIE_H2_EXTENSION_ID = 'kcbcgpniicljdpdopknnncgcnbkbcmnd';
 export const H2_PROTOCOL = 'H2_CLOUD_BRIDGE';
-export const H2_PROTOCOL_VERSION = '1.6';
+export const H2_PROTOCOL_VERSION = '1.7';
+export const H2_SUPPORTED_VERSIONS: readonly string[] = [H2_PROTOCOL_VERSION];
 export const H2_CLIENT_NAME = 'Cronometer Shortcode Companion';
 export const DEFAULT_CLOUD_PREFS_PATH = 'CronometerHelper/preferences.json';
 
 const H2_SESSION_STORAGE_KEY = 'h2_bridge_session_id';
+const H2_NEGOTIATED_VERSION_STORAGE_KEY = 'h2_bridge_negotiated_version';
 
 export const CLOUD_DRIVE_PROVIDERS = ['pcloud', 'gdrive', 'dropbox'] as const;
 export type CloudDriveProvider = (typeof CLOUD_DRIVE_PROVIDERS)[number];
@@ -43,6 +46,7 @@ export interface H2DrivesMap {
 }
 
 export type H2AccessMode = 'readwrite' | 'readonly';
+export type H2CapabilitiesMap = Record<string, boolean | number>;
 
 export interface H2BridgeStatusSnapshot {
   connected: boolean;
@@ -51,10 +55,11 @@ export interface H2BridgeStatusSnapshot {
   error: string | null;
   extensionOrigin: string | null;
   negotiatedVersion: string | null;
+  supportedVersions?: string[];
   accessMode: H2AccessMode | null;
   drives: H2DrivesMap;
   connectedCloudDrives: CloudDriveProvider[];
-  capabilities: string[];
+  capabilities: H2CapabilitiesMap;
 }
 
 export interface H2FileStatResult {
@@ -156,15 +161,17 @@ interface H2ConnectResponse {
   sessionId?: string;
   reasonCode?: string | null;
   negotiatedVersion?: string;
+  supportedVersions?: unknown[];
   accessMode?: H2AccessMode;
   drives?: H2DrivesMap;
-  capabilities?: string[];
+  capabilities?: unknown;
   error?: string;
 }
 
 interface H2GenericResponse {
   success?: boolean;
   reasonCode?: string | null;
+  supportedVersions?: unknown[];
   error?: string;
   created?: boolean;
   exists?: boolean;
@@ -413,16 +420,46 @@ export function parseH2ListFolderResponse(
   };
 }
 
-/** Builds a strict H2_CLOUD_BRIDGE v1.6 request envelope. */
+/** Normalizes v1.7 H2_CONNECT_RES.capabilities object (or legacy string array) into a flag map. */
+export function normalizeH2Capabilities(raw: unknown): H2CapabilitiesMap {
+  const out: H2CapabilitiesMap = {};
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string' && item.trim()) {
+        out[item.trim()] = true;
+      }
+    }
+    return out;
+  }
+  if (raw && typeof raw === 'object') {
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+        out[key] = value;
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeSupportedVersions(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = raw
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => v.trim());
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+/** Builds a strict H2_CLOUD_BRIDGE v1.7+ request envelope using the session's negotiated version. */
 export function buildH2RequestEnvelope(
   type: string,
   requestId: string,
   payload: Record<string, unknown> = {},
-  sessionId?: string
+  sessionId?: string,
+  protocolVersion: string = H2_PROTOCOL_VERSION
 ): Record<string, unknown> {
   const envelope: Record<string, unknown> = {
     protocol: H2_PROTOCOL,
-    protocolVersion: H2_PROTOCOL_VERSION,
+    protocolVersion,
     requestId,
     type,
     ...payload,
@@ -436,7 +473,8 @@ export function buildH2RequestEnvelope(
 export function createDisconnectedH2Status(
   extensionOrigin: string | null = null,
   reasonCode: string | null = 'UNREACHABLE',
-  error: string | null = null
+  error: string | null = null,
+  supportedVersions?: string[]
 ): H2BridgeStatusSnapshot {
   return {
     connected: false,
@@ -445,10 +483,11 @@ export function createDisconnectedH2Status(
     error,
     extensionOrigin,
     negotiatedVersion: null,
+    supportedVersions,
     accessMode: null,
     drives: {},
     connectedCloudDrives: [],
-    capabilities: [],
+    capabilities: {},
   };
 }
 
@@ -458,6 +497,7 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
   private readonly clientName: string;
   private connectInFlight: Promise<H2BridgeStatusSnapshot> | null = null;
   private lastSessionId: string | null = null;
+  private lastNegotiatedVersion: string = H2_PROTOCOL_VERSION;
   private lastStatus: H2BridgeStatusSnapshot | null = null;
   private requestCounter = 0;
 
@@ -625,14 +665,23 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
   }
 
   public async disconnect(): Promise<void> {
-    const sessionId = await this.readPersistedSessionId();
+    const persisted = await this.readPersistedSession();
+    const sessionId = persisted.sessionId;
+    const protocolVersion = persisted.negotiatedVersion ?? this.lastNegotiatedVersion;
     this.lastSessionId = null;
+    this.lastNegotiatedVersion = H2_PROTOCOL_VERSION;
     this.lastStatus = null;
-    await this.clearPersistedSessionId();
+    await this.clearPersistedSession();
 
     if (!sessionId) return;
     try {
-      const envelope = buildH2RequestEnvelope('H2_DISCONNECT_REQ', this.nextRequestId(), {}, sessionId);
+      const envelope = buildH2RequestEnvelope(
+        'H2_DISCONNECT_REQ',
+        this.nextRequestId(),
+        {},
+        sessionId,
+        protocolVersion
+      );
       await this.sendExternalRaw<H2GenericResponse>(envelope);
     } catch {
       // Disconnecting best-effort when H2 is already closed
@@ -642,6 +691,7 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
   public dispose(): void {
     this.connectInFlight = null;
     this.lastSessionId = null;
+    this.lastNegotiatedVersion = H2_PROTOCOL_VERSION;
     this.lastStatus = null;
   }
 
@@ -667,8 +717,10 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
         if (err instanceof H2BridgeError) {
           if (
             err.reasonCode === 'ORIGIN_NOT_AUTHORIZED' ||
+            err.reasonCode === 'ORIGIN_DISABLED' ||
             err.reasonCode === 'READONLY_ACCESS' ||
-            err.reasonCode === 'BRIDGE_DISABLED'
+            err.reasonCode === 'BRIDGE_DISABLED' ||
+            err.reasonCode === 'UNSUPPORTED_VERSION'
           ) {
             throw err;
           }
@@ -684,31 +736,45 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
 
     const origin = this.getExtensionOrigin();
     const task = (async (): Promise<H2BridgeStatusSnapshot> => {
-      const previousSessionId = forceReconnect ? null : await this.readPersistedSessionId();
+      const persisted = forceReconnect ? { sessionId: null, negotiatedVersion: null } : await this.readPersistedSession();
+      const previousSessionId = persisted.sessionId;
       const payload: Record<string, unknown> = {
         clientName: this.clientName,
-        supportedVersions: [H2_PROTOCOL_VERSION],
+        supportedVersions: [...H2_SUPPORTED_VERSIONS],
       };
       if (previousSessionId) {
         payload.previousSessionId = previousSessionId;
       }
 
-      const envelope = buildH2RequestEnvelope('H2_CONNECT_REQ', this.nextRequestId(), payload);
+      const envelope = buildH2RequestEnvelope(
+        'H2_CONNECT_REQ',
+        this.nextRequestId(),
+        payload,
+        undefined,
+        H2_PROTOCOL_VERSION
+      );
 
       try {
         const res = await this.sendExternalRaw<H2ConnectResponse>(envelope);
+        const supportedVersions = normalizeSupportedVersions(res?.supportedVersions);
         if (!res || !res.success || !res.sessionId) {
           this.lastSessionId = null;
-          await this.clearPersistedSessionId();
+          this.lastNegotiatedVersion = H2_PROTOCOL_VERSION;
+          await this.clearPersistedSession();
           const snapshot = createDisconnectedH2Status(
             origin,
             res?.reasonCode ?? 'CONNECT_FAILED',
-            res?.error ?? 'Clockie H2 Bridge rejected the connection request.'
+            res?.error ?? 'Clockie H2 Bridge rejected the connection request.',
+            supportedVersions
           );
           this.lastStatus = snapshot;
           return snapshot;
         }
 
+        const negotiatedVersion =
+          typeof res.negotiatedVersion === 'string' && res.negotiatedVersion.trim()
+            ? res.negotiatedVersion.trim()
+            : H2_PROTOCOL_VERSION;
         const drives = res.drives ?? {};
         const connectedCloudDrives = getConnectedCloudDrives(drives);
         const snapshot: H2BridgeStatusSnapshot = {
@@ -717,20 +783,23 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
           reasonCode: null,
           error: null,
           extensionOrigin: origin,
-          negotiatedVersion: res.negotiatedVersion ?? H2_PROTOCOL_VERSION,
+          negotiatedVersion,
+          supportedVersions,
           accessMode: res.accessMode ?? 'readwrite',
           drives,
           connectedCloudDrives,
-          capabilities: Array.isArray(res.capabilities) ? res.capabilities : [],
+          capabilities: normalizeH2Capabilities(res.capabilities),
         };
 
         this.lastSessionId = res.sessionId;
+        this.lastNegotiatedVersion = negotiatedVersion;
         this.lastStatus = snapshot;
-        await this.persistSessionId(res.sessionId);
+        await this.persistSession(res.sessionId, negotiatedVersion);
         return snapshot;
       } catch (err) {
         this.lastSessionId = null;
-        await this.clearPersistedSessionId();
+        this.lastNegotiatedVersion = H2_PROTOCOL_VERSION;
+        await this.clearPersistedSession();
         const message = err instanceof Error ? err.message : String(err);
         const snapshot = createDisconnectedH2Status(
           origin,
@@ -752,20 +821,24 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
     }
   }
 
-  private async ensureSessionId(): Promise<string> {
-    if (this.lastSessionId) return this.lastSessionId;
-    const persisted = await this.readPersistedSessionId();
-    if (persisted) {
-      this.lastSessionId = persisted;
-      return persisted;
+  private async ensureSession(): Promise<{ sessionId: string; protocolVersion: string }> {
+    if (this.lastSessionId) {
+      return { sessionId: this.lastSessionId, protocolVersion: this.lastNegotiatedVersion };
+    }
+    const persisted = await this.readPersistedSession();
+    if (persisted.sessionId) {
+      this.lastSessionId = persisted.sessionId;
+      this.lastNegotiatedVersion = persisted.negotiatedVersion ?? H2_PROTOCOL_VERSION;
+      return { sessionId: this.lastSessionId, protocolVersion: this.lastNegotiatedVersion };
     }
     const status = await this.connect(false);
     if (!status.connected || !this.lastSessionId) {
       throw new H2BridgeError(status.error ?? 'Clockie H2 Bridge is not connected.', {
         reasonCode: status.reasonCode,
+        supportedVersions: status.supportedVersions,
       });
     }
-    return this.lastSessionId;
+    return { sessionId: this.lastSessionId, protocolVersion: this.lastNegotiatedVersion };
   }
 
   private async sendSessionRequest(
@@ -773,18 +846,25 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
     payload: Record<string, unknown>,
     retried = false
   ): Promise<H2GenericResponse> {
-    const sessionId = await this.ensureSessionId();
-    const envelope = buildH2RequestEnvelope(type, this.nextRequestId(), payload, sessionId);
+    const { sessionId, protocolVersion } = await this.ensureSession();
+    const envelope = buildH2RequestEnvelope(
+      type,
+      this.nextRequestId(),
+      payload,
+      sessionId,
+      protocolVersion
+    );
     const res = await this.sendExternalRaw<H2GenericResponse>(envelope);
 
     if (res && res.success) {
       return res;
     }
 
-    // Single automatic reconnect on SESSION_EXPIRED per H2 Bridge v1.6 guidelines
+    // Single automatic reconnect on SESSION_EXPIRED per H2 Bridge v1.7 guidelines
     if (res?.reasonCode === 'SESSION_EXPIRED' && !retried) {
       this.lastSessionId = null;
-      await this.clearPersistedSessionId();
+      this.lastNegotiatedVersion = H2_PROTOCOL_VERSION;
+      await this.clearPersistedSession();
       const reconnected = await this.connect(true);
       if (reconnected.connected && this.lastSessionId) {
         return this.sendSessionRequest(type, payload, true);
@@ -795,6 +875,7 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
       res?.error ?? `Clockie H2 request ${type} failed.`,
       {
         reasonCode: res?.reasonCode ?? 'REQUEST_FAILED',
+        supportedVersions: normalizeSupportedVersions(res?.supportedVersions),
         currentRevision: res?.currentRevision ?? null,
         exists: res?.exists,
         modifiedMs: res?.modifiedMs,
@@ -839,42 +920,65 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
     return `csc_${Date.now()}_${this.requestCounter}_${rand}`;
   }
 
-  private readPersistedSessionId(): Promise<string | null> {
+  private readPersistedSession(): Promise<{
+    sessionId: string | null;
+    negotiatedVersion: string | null;
+  }> {
     const sessionArea = this.chromeApi?.storage?.session;
-    if (!sessionArea) return Promise.resolve(this.lastSessionId);
+    if (!sessionArea) {
+      return Promise.resolve({
+        sessionId: this.lastSessionId,
+        negotiatedVersion: this.lastSessionId ? this.lastNegotiatedVersion : null,
+      });
+    }
 
-    return new Promise<string | null>((resolve) => {
+    return new Promise((resolve) => {
       try {
-        sessionArea.get([H2_SESSION_STORAGE_KEY], (items) => {
-          const val = items?.[H2_SESSION_STORAGE_KEY];
-          resolve(typeof val === 'string' && val.length > 0 ? val : null);
+        sessionArea.get([H2_SESSION_STORAGE_KEY, H2_NEGOTIATED_VERSION_STORAGE_KEY], (items) => {
+          const rawSession = items?.[H2_SESSION_STORAGE_KEY];
+          const rawVersion = items?.[H2_NEGOTIATED_VERSION_STORAGE_KEY];
+          resolve({
+            sessionId: typeof rawSession === 'string' && rawSession.length > 0 ? rawSession : null,
+            negotiatedVersion:
+              typeof rawVersion === 'string' && rawVersion.trim().length > 0
+                ? rawVersion.trim()
+                : null,
+          });
         });
       } catch {
-        resolve(null);
+        resolve({ sessionId: null, negotiatedVersion: null });
       }
     });
   }
 
-  private persistSessionId(sessionId: string): Promise<void> {
+  private persistSession(sessionId: string, negotiatedVersion: string): Promise<void> {
     const sessionArea = this.chromeApi?.storage?.session;
     if (!sessionArea) return Promise.resolve();
 
     return new Promise<void>((resolve) => {
       try {
-        sessionArea.set({ [H2_SESSION_STORAGE_KEY]: sessionId }, () => resolve());
+        sessionArea.set(
+          {
+            [H2_SESSION_STORAGE_KEY]: sessionId,
+            [H2_NEGOTIATED_VERSION_STORAGE_KEY]: negotiatedVersion,
+          },
+          () => resolve()
+        );
       } catch {
         resolve();
       }
     });
   }
 
-  private clearPersistedSessionId(): Promise<void> {
+  private clearPersistedSession(): Promise<void> {
     const sessionArea = this.chromeApi?.storage?.session;
     if (!sessionArea) return Promise.resolve();
 
     return new Promise<void>((resolve) => {
       try {
-        sessionArea.remove(H2_SESSION_STORAGE_KEY, () => resolve());
+        sessionArea.remove([H2_SESSION_STORAGE_KEY, H2_NEGOTIATED_VERSION_STORAGE_KEY], () =>
+          resolve()
+        );
       } catch {
         resolve();
       }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Purpose: OOP Cloud File Open/Save Picker Modal backed by Clockie H2 Bridge v1.6
+ * Purpose: OOP Cloud File Open/Save Picker Modal backed by Clockie H2 Bridge v1.7
  * (H2_LIST_FOLDER_REQ / H2_CREATE_FOLDER_REQ), supporting drive switching,
  * breadcrumb browsing, inline folder creation, JSON filtering, and overwrite confirmation.
  * Docs:
@@ -22,6 +22,7 @@ import {
   joinCloudPath,
 } from '../infrastructure/h2BridgeClient.ts';
 import { escapeHtml } from '../shared/validation.ts';
+import { formatConfigExportFileName } from '../shared/version.ts';
 import { ThemeMode } from './types.ts';
 
 export type CloudFileModalMode = 'open' | 'save';
@@ -145,7 +146,7 @@ export class CloudFileModal implements CloudFileModalPort {
     this.errorText = null;
     this.infoText = null;
     this.jsonOnly = true;
-    this.fileNameInput = options.initialFileName || 'cronometer-helper-preferences.json';
+    this.fileNameInput = options.initialFileName || formatConfigExportFileName();
     this.selectedFile = null;
     this.showNewFolderRow = false;
     this.newFolderName = '';
@@ -478,7 +479,7 @@ export class CloudFileModal implements CloudFileModalPort {
         <div style="padding: 12px 14px; background: ${palette.headerBg}; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
           <label style="display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 180px; font-size: 12px; font-weight: 600; color: ${palette.textMuted};">
             File name
-            <input id="h2-modal-filename" type="text" value="${escapeHtml(this.fileNameInput)}" placeholder="cronometer-helper-preferences.json" style="flex: 1; min-width: 120px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace;" />
+            <input id="h2-modal-filename" type="text" value="${escapeHtml(this.fileNameInput)}" placeholder="${escapeHtml(formatConfigExportFileName())}" style="flex: 1; min-width: 120px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace;" />
           </label>
           <div style="display: flex; gap: 8px; flex-shrink: 0;">
             <button type="button" id="h2-modal-cancel" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;">Cancel</button>

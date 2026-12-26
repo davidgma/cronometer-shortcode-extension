@@ -43,6 +43,7 @@ import {
 import { H2BridgeError, ValidationError } from '../shared/errors.ts';
 import { mergeUniqueExclusions } from '../shared/exclusions.ts';
 import { validateStringArray, validateStringMap } from '../shared/validation.ts';
+import { formatConfigExportFileName } from '../shared/version.ts';
 import {
   applyTraceToApiProfiles,
   CapturedNetworkTrace,
@@ -1616,7 +1617,8 @@ export class CronometerSidebarController {
     }
 
     const rememberedPath = this.cloudExportPath || this.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH;
-    const { folderPath, fileName } = splitCloudFilePath(rememberedPath);
+    const { folderPath } = splitCloudFilePath(rememberedPath);
+    const freshFileName = formatConfigExportFileName();
 
     const selection = await this.deps.cloudFileModal.open({
       mode: 'save',
@@ -1624,7 +1626,7 @@ export class CronometerSidebarController {
       connectedDrives: this.h2Status.connectedCloudDrives,
       initialProvider,
       initialFolderPath: folderPath,
-      initialFileName: fileName,
+      initialFileName: freshFileName,
       listFolder: (p, base, folderId) => this.listCloudFolder(p, base, folderId),
       createFolder: (p, relPath) => this.createCloudFolder(p, relPath),
     });
@@ -1704,8 +1706,7 @@ export class CronometerSidebarController {
       exclusions: this.exclusions,
     });
     const jsonText = JSON.stringify(bundle, null, 2);
-    const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const suggestedName = `cronometer-helper-preferences-${dateStamp}.json`;
+    const suggestedName = formatConfigExportFileName();
 
     const showSaveFilePicker = getShowSaveFilePicker();
     if (showSaveFilePicker) {

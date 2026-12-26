@@ -118,7 +118,7 @@ export class BackgroundServiceWorker {
       void this.handleToolbarClick(tab);
     });
 
-    // 2. Cross-origin image fetch proxy + Clockie H2 Cloud Bridge v1.6 relay
+    // 2. Cross-origin image fetch proxy + Clockie H2 Cloud Bridge v1.7 relay
     this.unsubscribeMessages = this.messageBus.onMessage((message) => {
       if (message.action === 'fetch_image_blob') {
         return this.handleFetchImage(message.url);

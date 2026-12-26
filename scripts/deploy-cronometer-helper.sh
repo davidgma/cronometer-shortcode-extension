@@ -6,9 +6,9 @@
 set -euo pipefail
 
 # Script & extension identifiers (kept in sync with extension-src/shared/version.ts)
-scriptVersion="1.000"
+scriptVersion="1.001"
 targetDirectory="cronometer-helper"
-zipBaseName="cronometer_shortcode_companion"
+zipBaseName="cronometer-shortcodes"
 
 # Base directories
 targetBaseDirectory="$HOME/local/setup/chrome"

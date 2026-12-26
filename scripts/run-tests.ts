@@ -13,8 +13,10 @@ import JSZip from 'jszip';
 
 import {
   APP_VERSION,
+  CONFIG_EXPORT_BASE_NAME,
   DEPLOY_SCRIPT_FILE_NAME,
   DEPLOY_SCRIPT_VERSION,
+  formatConfigExportFileName,
   getExtensionZipFileName,
   MANIFEST_VERSION,
   TARGET_DIRECTORY,
@@ -32,10 +34,12 @@ import {
   getConnectedCloudDrives,
   H2_PROTOCOL,
   H2_PROTOCOL_VERSION,
+  H2_SUPPORTED_VERSIONS,
   H2ExtensionBridgeClient,
   joinCloudPath,
   normalizeCloudFolderPath,
   normalizeCloudRelativePath,
+  normalizeH2Capabilities,
   parseH2ListFolderResponse,
   resolveCloudDriveEnabledState,
   splitCloudFilePath,
@@ -229,6 +233,21 @@ async function runAll(): Promise<void> {
     assert.equal(MANIFEST_VERSION, toManifestVersion(APP_VERSION));
     assert.throws(() => toManifestVersion('1.30'), ValidationError);
     assert.throws(() => toManifestVersion('v1.305'), ValidationError);
+  });
+
+  await test('standardized ZIP, deploy script, and timestamped config export filenames match spec', () => {
+    assert.equal(ZIP_BASE_NAME, 'cronometer-shortcodes');
+    assert.equal(CONFIG_EXPORT_BASE_NAME, 'cronometer-shortcodes-config');
+    assert.equal(DEPLOY_SCRIPT_VERSION, '1.001');
+    assert.equal(getExtensionZipFileName('1.336'), 'cronometer-shortcodes_v1.336.zip');
+    assert.equal(
+      formatConfigExportFileName(new Date(2026, 11, 24, 15, 12)),
+      'cronometer-shortcodes-config 20261224 1512.json'
+    );
+    assert.equal(
+      formatConfigExportFileName(new Date(2026, 0, 5, 7, 9)),
+      'cronometer-shortcodes-config 20260105 0709.json'
+    );
   });
 
   await test('validateSafeUrl enforces HTTPS and allowlisted image hosts', () => {
@@ -1221,7 +1240,14 @@ async function runAll(): Promise<void> {
     assert.equal(daySummary.macros.saturatedFat, '11.4g');
   });
 
-  await test('Clockie H2 Bridge v1.6 validates paths, defaults Use cloud drive when available, and handles SESSION_EXPIRED / CONFLICT / ORIGIN_NOT_AUTHORIZED', async () => {
+  await test('Clockie H2 Bridge v1.7 negotiates versions, validates paths, parses capabilities, and handles SESSION_EXPIRED / CONFLICT / UNSUPPORTED_VERSION / ORIGIN_NOT_AUTHORIZED', async () => {
+    assert.equal(H2_PROTOCOL_VERSION, '1.7');
+    assert.deepEqual([...H2_SUPPORTED_VERSIONS], ['1.7']);
+    assert.deepEqual(
+      normalizeH2Capabilities({ listFolder: true, save: true, maxPayloadBytes: 33554432, ignored: 'x' }),
+      { listFolder: true, save: true, maxPayloadBytes: 33554432 }
+    );
+    assert.deepEqual(normalizeH2Capabilities(['stat', 'read']), { stat: true, read: true });
     // 1. Pure helpers: cloud drive filtering & default-on rule
     const drives = {
       pcloud: { connected: true, visible: true },
@@ -1278,7 +1304,7 @@ async function runAll(): Promise<void> {
     assert.throws(() => normalizeCloudRelativePath('my-crypto-vault/prefs.json'), ValidationError);
     assert.throws(() => normalizeCloudRelativePath('   '), ValidationError);
 
-    // 2b. Verify v1.6 H2_LIST_FOLDER_RES response parsing
+    // 2b. Verify v1.7 H2_LIST_FOLDER_RES response parsing
     const parsedListing = parseH2ListFolderResponse('pcloud', 'CronometerHelper', {
       basePath: 'CronometerHelper',
       baseFolderId: 'fld_root_1',
@@ -1321,10 +1347,18 @@ async function runAll(): Promise<void> {
 
     const env = buildH2RequestEnvelope('H2_READ_FILE_REQ', 'req-1', { provider: 'pcloud' }, 'sess-1');
     assert.equal(env.protocol, H2_PROTOCOL);
-    assert.equal(env.protocolVersion, H2_PROTOCOL_VERSION);
+    assert.equal(env.protocolVersion, '1.7');
     assert.equal(env.sessionId, 'sess-1');
+    const customVerEnv = buildH2RequestEnvelope(
+      'H2_READ_FILE_REQ',
+      'req-2',
+      { provider: 'pcloud' },
+      'sess-1',
+      '1.8'
+    );
+    assert.equal(customVerEnv.protocolVersion, '1.8');
 
-    // 3. Mock Chrome runtime verifying H2_CONNECT_REQ, SESSION_EXPIRED single reconnect, and CONFLICT
+    // 3. Mock Chrome runtime verifying H2_CONNECT_REQ v1.7, negotiatedVersion stamping, SESSION_EXPIRED single reconnect, and CONFLICT
     const sessionStore: Record<string, unknown> = {};
     const sentMessages: Array<{ extId: string; msg: Record<string, unknown> }> = [];
     let connectCount = 0;
@@ -1351,10 +1385,18 @@ async function runAll(): Promise<void> {
             cb({
               success: true,
               sessionId: `sess_${connectCount}`,
-              negotiatedVersion: '1.6',
+              negotiatedVersion: connectCount === 1 ? '1.7' : '1.7',
+              supportedVersions: ['1.8', '1.7'],
               accessMode: 'readwrite',
               drives: { pcloud: { connected: true, visible: true } },
-              capabilities: ['stat', 'read', 'save', 'create_folder'],
+              capabilities: {
+                listFolder: true,
+                statFile: true,
+                save: true,
+                createFolders: true,
+                launchedDrivePaths: true,
+                maxPayloadBytes: 33554432,
+              },
             });
             return;
           }
@@ -1460,16 +1502,36 @@ async function runAll(): Promise<void> {
     const client = new H2ExtensionBridgeClient(mockChrome);
     const status = await client.getStatus();
     assert.equal(status.connected, true);
+    assert.equal(status.negotiatedVersion, '1.7');
+    assert.deepEqual(status.supportedVersions, ['1.8', '1.7']);
+    assert.equal(status.capabilities.listFolder, true);
+    assert.equal(status.capabilities.launchedDrivePaths, true);
+    assert.equal(status.capabilities.maxPayloadBytes, 33554432);
     assert.equal(status.extensionOrigin, 'chrome-extension://abcdefghijklmnopabcdefghijklmnop');
     assert.deepEqual(status.connectedCloudDrives, ['pcloud']);
     assert.equal(sentMessages[0].extId, CLOCKIE_H2_EXTENSION_ID);
+    assert.equal(sentMessages[0].msg.protocolVersion, '1.7');
+    assert.deepEqual(sentMessages[0].msg.supportedVersions, ['1.7']);
     assert.equal(sessionStore.h2_bridge_session_id, 'sess_1');
+    assert.equal(sessionStore.h2_bridge_negotiated_version, '1.7');
 
     // Read triggers SESSION_EXPIRED -> auto reconnect -> succeeds on retry
     const readRes = await client.readTextFile('pcloud', 'CronometerHelper/preferences.json');
     assert.equal(readRes.revision, 'rev-42');
     assert.equal(connectCount, 2);
     assert.equal(sessionStore.h2_bridge_session_id, 'sess_2');
+    assert.equal(sessionStore.h2_bridge_negotiated_version, '1.7');
+
+    // Simulate MV3 service-worker wake hydrating persisted sessionId + negotiatedVersion
+    sessionStore.h2_bridge_negotiated_version = '1.8';
+    const wokenClient = new H2ExtensionBridgeClient(mockChrome);
+    await wokenClient.listFolder('pcloud', '');
+    const wokenMsg = sentMessages[sentMessages.length - 1].msg;
+    assert.equal(wokenMsg.type, 'H2_LIST_FOLDER_REQ');
+    assert.equal(wokenMsg.sessionId, 'sess_2');
+    assert.equal(wokenMsg.protocolVersion, '1.8');
+    sessionStore.h2_bridge_negotiated_version = '1.7';
+    wokenClient.dispose();
 
     // Save with stale expectedRevision surfaces H2BridgeError with CONFLICT metadata
     let conflictErr: unknown = null;
@@ -1522,8 +1584,31 @@ async function runAll(): Promise<void> {
       unauthStatus.extensionOrigin,
       'chrome-extension://abcdefghijklmnopabcdefghijklmnop'
     );
+
+    // 5. UNSUPPORTED_VERSION preserves supportedVersions from Clockie H2 error payload
+    const unsupportedChrome: ChromeApiLike = {
+      ...mockChrome,
+      runtime: {
+        ...mockChrome.runtime!,
+        sendMessage(_extId: unknown, _msg: unknown, cb?: (res: unknown) => void): void {
+          cb?.({
+            success: false,
+            reasonCode: 'UNSUPPORTED_VERSION',
+            supportedVersions: ['2.0'],
+            error: 'Protocol version not supported',
+          });
+        },
+      },
+    };
+    const unsupportedClient = new H2ExtensionBridgeClient(unsupportedChrome);
+    const unsupportedStatus = await unsupportedClient.getStatus();
+    assert.equal(unsupportedStatus.connected, false);
+    assert.equal(unsupportedStatus.reasonCode, 'UNSUPPORTED_VERSION');
+    assert.deepEqual(unsupportedStatus.supportedVersions, ['2.0']);
+
     client.dispose();
     unauthClient.dispose();
+    unsupportedClient.dispose();
   });
 
   await test('API Watcher classifies Cronometer traces, redacts auth tokens, and updates learned API profiles', () => {

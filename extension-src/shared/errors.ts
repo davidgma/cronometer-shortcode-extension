@@ -51,6 +51,7 @@ export class ExtensionContextInvalidatedError extends Error {
 
 export interface H2BridgeErrorDetails {
   reasonCode?: string | null;
+  supportedVersions?: string[];
   currentRevision?: string | null;
   exists?: boolean;
   modifiedMs?: number;
@@ -60,6 +61,7 @@ export interface H2BridgeErrorDetails {
 
 export class H2BridgeError extends Error {
   public readonly reasonCode: string | null;
+  public readonly supportedVersions?: string[];
   public readonly currentRevision?: string | null;
   public readonly exists?: boolean;
   public readonly modifiedMs?: number;
@@ -70,6 +72,7 @@ export class H2BridgeError extends Error {
     super(message);
     this.name = 'H2BridgeError';
     this.reasonCode = details.reasonCode ?? null;
+    this.supportedVersions = details.supportedVersions;
     this.currentRevision = details.currentRevision;
     this.exists = details.exists;
     this.modifiedMs = details.modifiedMs;

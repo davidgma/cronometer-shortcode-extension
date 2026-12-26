@@ -36,13 +36,13 @@ function escapeHtml(value) {
 }
 
 // extension-src/shared/version.ts
-var APP_VERSION = "1.335";
+var APP_VERSION = "1.337";
 var APP_AUTHOR = "David Ma";
 var APP_COPYRIGHT_YEAR = "2026";
 var APP_LICENSE_SPDX = "GPL-3.0-or-later";
 var APP_LICENSE_SUMMARY = `${APP_LICENSE_SPDX} \xB7 \xA9 ${APP_COPYRIGHT_YEAR} ${APP_AUTHOR}`;
 var TARGET_DIRECTORY = "cronometer-helper";
-var DEPLOY_SCRIPT_VERSION = "1.000";
+var DEPLOY_SCRIPT_VERSION = "1.001";
 function toManifestVersion(displayVersion) {
   const match = String(displayVersion).trim().match(/^(\d+)\.(\d)(\d)(\d)$/);
   if (!match) {

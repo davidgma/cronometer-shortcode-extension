@@ -1,0 +1,836 @@
+# Clockie H2 + File Manager — External Web App & Chrome Extension Bridge Specification (v1.7)
+
+Paste this prompt + specification into Google AI Studio (or any external web app or Chrome extension)
+so it connects cleanly via H2_CLOUD_BRIDGE v1.7 with multi-version negotiation (v1.7+ baseline for
+risk-free v1.8+ evolution), full drive-root cold-launch metadata on launchedScope, prerender-safe
+activation, MV3 session persistence, structured SESSION_EXPIRED recovery, real-time file/folder
+observation, optimistic concurrency (revision / expectedRevision), lightweight stat, and binary
+Base64 transfer (e.g. SQLite databases).
+Both web pages (window.postMessage) and authorised Chrome extensions (chrome.runtime.sendMessage /
+chrome.runtime.connect) share the exact same v1.7 message payloads below.
+
+================================================================================
+Protocol Changelog (Newest First — Review Before Updating Client Apps)
+================================================================================
+## v1.7 (2026-12-26) — Multi-Version Negotiation Baseline & Cold-Launch Drive-Root Paths
+
+### Breaking Changes (v1.6 -> v1.7)
+- Protocol floor raised to v1.7: clients sending protocolVersion <= "1.6" (or omitting
+  protocolVersion) are rejected with reasonCode: "UNSUPPORTED_VERSION" and
+  supportedVersions: ["1.7"] in the error response.
+- H2_CONNECT_RES.launchedScope.rootPath now strictly uses the universal no-leading-slash,
+  no-trailing-slash convention (e.g. "Public Folder/food-data", or "" at drive root)
+  instead of provider-prefixed "/..." paths, matching H2_LIST_FOLDER_RES,
+  H2_CREATE_FOLDER_RES, and H2_OPEN_TARGET_EVENT.
+
+### Added
+- Multi-version negotiation (v1.7+ baseline for risk-free v1.8+ evolution):
+  * H2_BRIDGE_READY, H2_CONNECT_RES, and UNSUPPORTED_VERSION errors now include
+    supportedVersions (ordered newest-first, e.g. ["1.7"]).
+  * H2_CONNECT_REQ accepts supportedVersions (ordered newest-first, e.g. ["1.7"]).
+  * H2_CONNECT_RES returns negotiatedVersion; future minor releases (1.8, 1.9, ...) will
+    be strictly additive and served concurrently alongside v1.7 so existing apps never break.
+- Symmetric cold-launch drive-root and target metadata on H2_CONNECT_RES.launchedScope:
+  * driveRelativePath  : full drive-root path of the launched file or folder
+                         (e.g. "Public Folder/food-data/20261224 summary.txt" or "Public Folder/food-data")
+  * rootPath           : full drive-root path of the launched scope folder (no leading slash;
+                         e.g. "Public Folder/food-data", or "" at drive root)
+  * parentRelativePath : immediate parent folder of the launched item
+                         (e.g. "Public Folder/food-data" for a file; "Public Folder" for a folder)
+  * primaryRelativePath: scope-relative path ("20261224 summary.txt" for a file; "" for a folder)
+  * fileId, folderId, parentFolderId, name, mimeType, sizeBytes, modifiedMs (matching
+    H2_OPEN_TARGET_EVENT for complete cold-launch / hot-open parity).
+- H2_OPEN_TARGET_EVENT adds parentRelativePath (immediate parent folder, no leading slash).
+- capabilities.launchedDrivePaths: true advertises full cold-launch drive-root metadata.
+
+### Fixed / Improved
+- pCloud single-file launches now preserve the full parent folder path instead of truncating it.
+- Google Drive cold launches resolve the full ancestor chain up to My Drive root (with
+  CryptoGuard protection enforced on the resolved path).
+- Dropbox cold launches and H2_OPEN_TARGET_EVENT payloads preserve real display casing
+  (pathDisplay) rather than lowercased path_lower strings.
+- All post-connect replies and pushed events (H2_FILE_CHANGED_EVENT, H2_FOLDER_CHANGED_EVENT,
+  H2_OPEN_TARGET_EVENT) stamp the session's negotiated protocolVersion on the envelope.
+
+### Client Migration Checklist (v1.6 -> v1.7)
+1. Update protocolVersion to "1.7" and send supportedVersions: ["1.7"] in H2_CONNECT_REQ.
+2. Store reply.negotiatedVersion from H2_CONNECT_RES and stamp it as protocolVersion on
+   every subsequent request for that session.
+3. Do NOT reject a higher protocolVersion on H2_BRIDGE_READY; inspect supportedVersions
+   instead so your app continues working seamlessly when Clockie H2 ships v1.8+.
+4. Remove any assumption that launchedScope.rootPath begins with a leading "/".
+5. For full-drive Explorer/IDE views (driveRoot: true), read launchedScope.driveRelativePath,
+   parentRelativePath, and fileId/folderId directly on cold launch rather than reconstructing
+   paths from primaryRelativePath.
+6. Optionally consume parentRelativePath on H2_OPEN_TARGET_EVENT and inspect
+   capabilities.launchedDrivePaths for feature detection.
+7. Ignore unknown additive fields on responses and events so future v1.8+ additions remain
+   100% backwards-compatible.
+
+## v1.6 (Baseline — Superseded by v1.7)
+- Established zero-URL session binding (per-tab sessionStorage), prerender-safe activation,
+  MV3 chrome.storage.session persistence, SESSION_EXPIRED recovery, multi-drive operations
+  (pCloud, Google Drive, Dropbox, Local Drive), optimistic concurrency (revision /
+  expectedRevision), lightweight stat, binary Base64 transfer, real-time file/folder
+  observation, and hot-open H2_OPEN_TARGET_EVENT into existing tabs.
+
+================================================================================
+Prompt for External Web App or Chrome Extension (Google AI Studio)
+================================================================================
+Implement support for the Clockie H2 Extension Bridge Protocol v1.7 (H2_CLOUD_BRIDGE):
+- Zero-URL Session Binding (Critical):
+  * Never read, write, or expect #h2Session or ?h2Session in window.location. The URL stays
+    100% clean so SPA hash/path routing works untouched and URLs can be shared safely.
+  * Store the active sessionId strictly in per-tab window.sessionStorage (for example key
+    "h2_bridge_session_id"), never in localStorage.
+- Multi-Version Negotiation & Forward-Compatible Startup Flow (v1.7+):
+  * Initiate connection with H2_CONNECT_REQ containing protocolVersion: "1.7",
+    supportedVersions: ["1.7"], clientName, and previousSessionId read from sessionStorage.
+  * On H2_CONNECT_RES (success: true), read reply.negotiatedVersion (defaulting to "1.7") and
+    stamp that negotiatedVersion as protocolVersion on EVERY subsequent request for that session.
+  * Ignore unknown additive response fields and prefer capabilities.* flags for feature detection.
+  * Never reject a newer protocolVersion on H2_BRIDGE_READY; inspect supportedVersions if needed.
+  * Legacy v1.6 and earlier clients and H2_HANDSHAKE_REQ are rejected with reasonCode:
+    "UNSUPPORTED_VERSION" (and supportedVersions: ["1.7"] in the error payload).
+  * Content script injects at document_start and emits H2_BRIDGE_READY; H2_CONNECT_REQ also
+    works immediately on page boot because listeners attach synchronously at document_start.
+  * Chrome Omnibox / Speculation Rules Prerendering: while document.prerendering === true,
+    the content script defers H2_BRIDGE_READY and silently queues early H2_CONNECT_REQ calls until
+    prerenderingchange fires on tab activation. The service worker also rejects any non-standard
+    prerender connection with reasonCode: "PRERENDERING".
+  * MV3 Persistence, Tab Replacement & Recovery: active sessions persist in chrome.storage.session
+    across MV3 service worker idle restarts, survive chrome.tabs.onReplaced tab swaps, and are
+    protected against mid-load tabs.onUpdated races. If a session is ever invalidated (e.g. closed
+    in Preferences or tab mismatch), Clockie H2 returns success: false with reasonCode:
+    "SESSION_EXPIRED" across all request types so direct-mode clients can auto-reconnect once.
+  * If the user opened this tab from the File Manager, the extension binds the launch to the
+    browser tabId and returns H2_CONNECT_RES with sessionMode: "launched" and launchedScope
+    (provider, rootName, rootFolderId, rootPath, launchedItemType, primaryRelativePath,
+    driveRelativePath, parentRelativePath, fileId, folderId, parentFolderId, name, mimeType,
+    sizeBytes, modifiedMs). Apps loading full drive trees (driveRoot: true) should use
+    launchedScope.driveRelativePath (and launchedScope.parentRelativePath / fileId) directly to
+    expand the right Explorer folders, display the full path, and read/save/observe the file.
+  * If the user opened the site directly — or refreshed the tab (F5) — the extension tears
+    down the prior session, mints a brand-new sessionId (sessionMode: "direct", provider: "all"),
+    and the app overwrites sessionStorage with the new sessionId for a clean fresh start.
+- Real-Time File & Folder Observation:
+  * Call H2_OBSERVE_FILE_REQ or H2_OBSERVE_FOLDER_REQ to subscribe to live change pushes
+    (H2_FILE_CHANGED_EVENT / H2_FOLDER_CHANGED_EVENT). While >= 1 observation is active, the
+    extension automatically holds a chrome.runtime.Port open with 20s heartbeats to keep the MV3
+    service worker awake, and closes it once all observations stop or the tab closes/refreshes.
+  * Watch quality by provider: Dropbox uses native longpoll ("cloud-push"), pCloud (/diff) and
+    Google Drive (changes.list) poll at 4s ("cloud-poll"), Local Drive uses FileSystemObserver
+    ("native") in the File Manager tab or 3s stat polling ("local-poll"). All mutations made
+    through Clockie H2 bridge sessions or the File Manager UI are pushed immediately (0ms).
+  * Echo suppression: every change event includes originSessionId (and originClientName).
+    Compare event.originSessionId === client.sessionId to skip reloading your own saves.
+  * Handle eventType === "resync_required" (emitted after SW restart/sleep-wake or cloud cursor
+    reset) by re-statting or reloading the observed file/folder.
+- Optimistic Concurrency & Clash-Free Writes:
+  * H2_STAT_FILE_RES, H2_READ_FILE_RES, H2_SAVE_FILE_RES, H2_MOVE_FILE_RES, tree nodes, and
+    change events return a normalized provider-agnostic revision string.
+  * Pass expectedRevision on H2_SAVE_FILE_REQ (or expectedRevision: "NONE" for create-only).
+    If another tab/device modified the file in the meantime, Clockie H2 rejects the write with
+    success: false, reasonCode: "CONFLICT", currentRevision, exists, modifiedMs, sizeBytes.
+- Binary Base64 Transfer & Size Guard:
+  * For binary files (including .sqlite, .sqlite3, .db -> application/vnd.sqlite3), send and
+    receive contentType: "binary" + encoding: "base64" (Uint8Array <-> Base64 string).
+  * Single-message payload limit is 32 MB raw bytes (capabilities.maxPayloadBytes = 33554432);
+    larger reads/saves fail cleanly with reasonCode: "PAYLOAD_TOO_LARGE".
+- Standardized Timestamps, Sizes & Paths:
+  * All v1.7 responses and push events standardize on modifiedMs (epoch ms), sizeBytes, and
+    POSIX-style forward-slash relative paths with NO leading slash and NO trailing slash ("" = root).
+- Crypto Folder Protection (Always On):
+  * Root-level folders containing "crypto" (case-insensitive) and encrypted pCloud items are hidden
+    and permanently blocked across all read/write/create/delete/move/observe operations.
+- Check accessMode ("readwrite" | "readonly") & capabilities before editing.
+
+================================================================================
+1. Versioning, Negotiation & Compatibility Policy (v1.7+)
+================================================================================
+1. URL is always clean: https://your-app.example/#/any-spa-route
+2. On boot: read prev = sessionStorage.getItem("h2_bridge_session_id"), clear it, and send
+   H2_CONNECT_REQ with protocolVersion: "1.7", supportedVersions: ["1.7"], and previousSessionId: prev.
+3. Negotiation: the extension intersects client supportedVersions (falling back to [protocolVersion]
+   if omitted) with its own supportedVersions list (ordered newest-first) and binds the highest common
+   version to the session. Every reply and push event for that session stamps that negotiatedVersion.
+4. On H2_CONNECT_RES (success: true):
+   - Save reply.sessionId into sessionStorage.setItem("h2_bridge_session_id", reply.sessionId).
+   - Store client.protocolVersion = reply.negotiatedVersion || "1.7" for all subsequent requests.
+   - If reply.sessionMode === "launched": open/focus reply.launchedScope (use driveRelativePath +
+     parentRelativePath + fileId/folderId when browsing driveRoot: true, or primaryRelativePath
+     when working inside the launched folder with driveRoot: false).
+   - If reply.sessionMode === "direct": show drive switcher for connected drives (reply.drives).
+5. Forward-compatibility rules for v1.8+:
+   - Minor versions (1.7 -> 1.8 -> 1.9): strictly additive fields, message types, and capabilities.
+     The extension serves multiple 1.x versions concurrently; existing v1.7 clients keep negotiating
+     "1.7" without breaking user space.
+   - Major versions (2.0+): reserved for breaking changes, always shipped with an overlap window
+     serving both 1.x and 2.0 concurrently.
+6. On page refresh (F5) or tab close: pagehide + tab listener tear down the old session & observations.
+
+================================================================================
+2. All Bridge v1.7 Message Types
+================================================================================
+
+Common Envelope Fields:
+  protocol: "H2_CLOUD_BRIDGE"
+  protocolVersion: "<negotiatedVersion>" (send "1.7" on H2_CONNECT_REQ, then use reply.negotiatedVersion)
+  sessionId: "<sessionId>" (omit on H2_CONNECT_REQ)
+  requestId: "<unique correlation ID>" (omitted on unsolicited push events)
+  type: "<MESSAGE_TYPE>"
+  (Extension replies and push events include __h2FromExtension: true and source: "CLOCKIE_H2_EXTENSION".)
+
+--- Type 0: H2_BRIDGE_READY (Extension -> Web App on document_start & DOMContentLoaded, deferred if prerendering) ---
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "supportedVersions": ["1.7"], "type": "H2_BRIDGE_READY", "source": "CLOCKIE_H2_EXTENSION", "__h2FromExtension": true }
+
+--- Type 1a: H2_CONNECT_REQ (Web App -> Extension) ---
+{
+  "protocol": "H2_CLOUD_BRIDGE",
+  "protocolVersion": "1.7",
+  "type": "H2_CONNECT_REQ",
+  "requestId": "conn_1",
+  "clientName": "My Web App",
+  "previousSessionId": "<optional previous sessionId from sessionStorage>",
+  "supportedVersions": ["1.7"]
+}
+
+--- Type 1b: H2_CONNECT_RES (Extension -> Web App) ---
+{
+  "protocol": "H2_CLOUD_BRIDGE",
+  "protocolVersion": "1.7",
+  "type": "H2_CONNECT_RES",
+  "sessionId": "<newly active sessionId or null if refused>",
+  "requestId": "conn_1",
+  "source": "CLOCKIE_H2_EXTENSION",
+  "__h2FromExtension": true,
+  "success": true,
+  "reasonCode": null, // On failure: "ORIGIN_NOT_AUTHORIZED" | "ORIGIN_DISABLED" | "BRIDGE_DISABLED" | "UNSUPPORTED_VERSION" | "PRERENDERING" (and "SESSION_EXPIRED" on post-connect requests)
+  "negotiatedVersion": "1.7",
+  "supportedVersions": ["1.7"],
+  "sessionMode": "launched" | "direct",
+  "provider": "pcloud" | "all",
+  "rootName": "food-data" | "All Connected Drives",
+  "launchedItemType": "file" | "folder" | "workspace",
+  "primaryRelativePath": "20261224 summary.txt", // Scope-relative filename when launched on a file ("" on folder/direct)
+  "launchedScope": {
+    // Example when sessionMode === "launched" on a FILE (null when sessionMode === "direct"):
+    "provider": "pcloud",
+    "rootName": "food-data",
+    "rootFolderId": "123456",
+    "rootPath": "Public Folder/food-data",                          // Drive-root path of scope folder (no leading slash; "" at drive root)
+    "launchedItemType": "file",                                     // "file" | "folder"
+    "primaryRelativePath": "20261224 summary.txt",                  // Scope-relative path for driveRoot: false ("" on folder)
+    "driveRelativePath": "Public Folder/food-data/20261224 summary.txt", // Full drive-root path of launched item (pass to driveRoot: true)
+    "parentRelativePath": "Public Folder/food-data",                // Immediate parent folder of launched item ("" at drive root)
+    "fileId": "345678",                                             // Populated when launchedItemType === "file" (may be "" on local)
+    "folderId": "",                                                 // Populated when launchedItemType === "folder"
+    "parentFolderId": "123456",                                     // Immediate parent folder ID when available
+    "name": "20261224 summary.txt",
+    "mimeType": "text/plain",
+    "sizeBytes": 2048,
+    "modifiedMs": 1766563200000
+    // Example differences when launchedItemType === "folder" (Public Folder/food-data):
+    //   rootPath: "Public Folder/food-data", primaryRelativePath: "",
+    //   driveRelativePath: "Public Folder/food-data", parentRelativePath: "Public Folder",
+    //   fileId: "", folderId: "123456", parentFolderId: "98765", name: "food-data", mimeType: "inode/directory", sizeBytes: 0
+  },
+  "accessMode": "readwrite", // or "readonly"
+  "drives": {
+    "pcloud": { "connected": true, "visible": true },
+    "gdrive": { "connected": true, "visible": false },
+    "dropbox": { "connected": false, "visible": true },
+    "local": { "connected": true, "visible": true }
+  },
+  "capabilities": {
+    "lazyTree": true, "lazyRead": true, "listFolder": true, "workspaceTreeDepth": true,
+    "statFile": true, "observeFiles": true, "observeFolders": true, "pushOpenTarget": true,
+    "launchedDrivePaths": true, "expectedRevision": true, "binaryBase64": true, "maxPayloadBytes": 33554432,
+    "multiDrive": true, "driveRootSwitch": true,
+    "save": true, "createFiles": true, "createFolders": true,
+    "deleteFiles": true, "deleteFolders": true, "moveFiles": true, "moveFolders": true,
+    "nativeMove": true, "crossDriveMove": false, "trashByDefault": true
+  },
+  "error": null
+}
+
+--- Type 2a/2b/2c: H2_WORKSPACE_TREE_REQ / H2_LIST_FOLDER_REQ -> H2_WORKSPACE_TREE / H2_LIST_FOLDER_RES ---
+// Both requests return the same response shape (response type is H2_WORKSPACE_TREE or H2_LIST_FOLDER_RES).
+// Use H2_LIST_FOLDER_REQ with maxDepth: 1 and driveRoot: true for fast, lazy file-picker / file-saver modals.
+// Pass baseFolderId (optional) alongside or instead of basePath when you already have a folderId.
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_WORKSPACE_TREE_REQ", "sessionId": "<sessionId>", "requestId": "tree_1", "provider": "pcloud", "driveRoot": false, "basePath": "", "maxDepth": 2 }
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_LIST_FOLDER_REQ", "sessionId": "<sessionId>", "requestId": "ls_1", "provider": "pcloud", "driveRoot": true, "basePath": "2026/docs", "maxDepth": 1 }
+// Single-provider response (H2_LIST_FOLDER_RES / H2_WORKSPACE_TREE):
+{
+  "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_LIST_FOLDER_RES",
+  "sessionId": "<sessionId>", "requestId": "ls_1", "source": "CLOCKIE_H2_EXTENSION", "__h2FromExtension": true,
+  "success": true,
+  "provider": "pcloud",
+  "basePath": "2026/docs",
+  "baseFolderId": "123456",
+  "maxDepth": 1,
+  "rootName": "docs",
+  "rootFolderId": "123456",
+  "launchedItemType": "workspace", // "file" | "folder" | "workspace"
+  "primaryRelativePath": "",
+  "stats": { "totalFolders": 1, "totalFiles": 1, "totalBytes": 4096 },
+  "folders": [
+    {
+      "itemType": "folder",
+      "name": "archive",
+      "relativePath": "2026/docs/archive",
+      "parentRelativePath": "2026/docs",
+      "folderId": "789012",
+      "parentFolderId": "123456",
+      "childrenLoaded": false, // false when truncated by maxDepth; call H2_LIST_FOLDER_REQ on expand
+      "modifiedMs": 1765000000000
+    }
+  ],
+  "files": [
+    {
+      "itemType": "file",
+      "name": "notes.md",
+      "relativePath": "2026/docs/notes.md",
+      "parentRelativePath": "2026/docs",
+      "fileId": "345678",
+      "parentFolderId": "123456",
+      "mimeType": "text/markdown",
+      "contentType": "text", // "text" | "binary"
+      "encoding": "utf-8",   // "utf-8" | "base64"
+      "revision": "pcloud:h:...", // or null if unavailable
+      "sizeBytes": 4096,
+      "modifiedMs": 1765000000000
+    }
+  ],
+  "tree": {
+    "itemType": "folder", "name": "docs", "relativePath": "2026/docs", "folderId": "123456",
+    "childrenLoaded": true,
+    "children": [ /* nested folder nodes (with children: []) and file nodes sorted by relativePath */ ]
+  },
+  "error": null
+}
+// Multi-drive fan-out response when provider: "all" (one entry per connected & visible drive):
+{
+  "success": true, "provider": "all", "basePath": "", "maxDepth": 1,
+  "drives": {
+    "pcloud": { "success": true, "provider": "pcloud", "basePath": "", "folders": [...], "files": [...], "tree": {...}, "stats": {...}, "error": null },
+    "dropbox": { "success": false, "provider": "dropbox", "folders": [], "files": [], "tree": null, "error": "Drive scan failed" }
+  },
+  "stats": { "totalFolders": 4, "totalFiles": 12, "totalBytes": 98304 },
+  "error": null
+}
+
+--- Type 3: H2_STAT_FILE_REQ / H2_STAT_FILE_RES (metadata + revision without downloading bytes) ---
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_STAT_FILE_REQ", "sessionId": "<sessionId>", "requestId": "stat_1", "provider": "dropbox", "driveRoot": true, "relativePath": "Gawkyy/data.sqlite", "fileId": "<optional>" }
+// Response (note field is "filename", not "name"; missing targets return success: true, exists: false, itemType: null):
+{ "success": true, "provider": "dropbox", "exists": true, "itemType": "file", "fileId": "id:...", "parentFolderId": "", "providerPath": "/Gawkyy/data.sqlite", "filename": "data.sqlite", "relativePath": "Gawkyy/data.sqlite", "mimeType": "application/vnd.sqlite3", "contentType": "binary", "encoding": "base64", "revision": "dropbox:015f...", "sizeBytes": 163840, "modifiedMs": 1765000000000, "error": null }
+
+--- Type 4: H2_READ_FILE_REQ / H2_READ_FILE_RES (text utf-8 or binary base64; returns revision) ---
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_READ_FILE_REQ", "sessionId": "<sessionId>", "requestId": "read_1", "provider": "dropbox", "driveRoot": true, "relativePath": "Gawkyy/data.sqlite", "fileId": "<optional>", "encoding": "base64" }
+// Response:
+{ "success": true, "provider": "dropbox", "fileId": "id:...", "parentFolderId": "", "filename": "data.sqlite", "relativePath": "Gawkyy/data.sqlite", "mimeType": "application/vnd.sqlite3", "contentType": "binary", "encoding": "base64", "revision": "dropbox:015f...", "content": "<base64 or utf-8 text>", "sizeBytes": 163840, "modifiedMs": 1765000000000, "error": null }
+// Size guard (> 32 MB): { "success": false, "reasonCode": "PAYLOAD_TOO_LARGE", "sizeBytes": 41943040, "maxPayloadBytes": 33554432, "error": "..." }
+
+--- Type 5: H2_SAVE_FILE_REQ / H2_SAVE_FILE_RES (optional expectedRevision clash protection) ---
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_SAVE_FILE_REQ", "sessionId": "<sessionId>", "requestId": "save_1", "provider": "dropbox", "driveRoot": true, "relativePath": "Gawkyy/data.sqlite", "mimeType": "application/vnd.sqlite3", "contentType": "binary", "encoding": "base64", "content": "<base64>", "expectedRevision": "dropbox:015f..." }
+// Pass expectedRevision: "NONE" to require create-only (fails if file already exists).
+// On success: { "success": true, "created": false, "provider": "dropbox", "fileId": "id:...", "parentFolderId": "", "filename": "data.sqlite", "relativePath": "Gawkyy/data.sqlite", "revision": "dropbox:0160...", "sizeBytes": 163840, "modifiedMs": 1765000001000, "error": null }
+// On clash:   { "success": false, "reasonCode": "CONFLICT", "currentRevision": "dropbox:0160...", "exists": true, "modifiedMs": 1765000001000, "sizeBytes": 163840, "fileId": "id:...", "error": "..." }
+
+--- Type 6-10: File & Folder Mutations (DELETE_FILE, CREATE_FOLDER, DELETE_FOLDER, MOVE_FILE, MOVE_FOLDER) ---
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_DELETE_FILE_REQ", "sessionId": "<sessionId>", "requestId": "del_1", "provider": "pcloud", "driveRoot": false, "relativePath": "old.ts", "fileId": "<optional>", "permanent": false }
+// H2_DELETE_FILE_RES:   { "success": true, "provider": "pcloud", "itemType": "file", "fileId": "...", "relativePath": "old.ts", "trashed": true, "error": null }
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_CREATE_FOLDER_REQ", "sessionId": "<sessionId>", "requestId": "mkdir_1", "provider": "pcloud", "driveRoot": false, "relativePath": "src/components" }
+// H2_CREATE_FOLDER_RES: { "success": true, "created": true, "provider": "pcloud", "folderId": "...", "folderName": "components", "relativePath": "src/components", "parentRelativePath": "src", "providerPath": "/Projects/src/components", "error": null }
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_DELETE_FOLDER_REQ", "sessionId": "<sessionId>", "requestId": "rmdir_1", "provider": "pcloud", "driveRoot": false, "relativePath": "old-dir", "permanent": false }
+// H2_DELETE_FOLDER_RES: { "success": true, "provider": "pcloud", "itemType": "folder", "folderId": "...", "relativePath": "old-dir", "trashed": true, "error": null }
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_MOVE_FILE_REQ", "sessionId": "<sessionId>", "requestId": "mv_f_1", "provider": "pcloud", "driveRoot": false, "relativePath": "a/file.txt", "targetRelativePath": "b/renamed.txt", "overwrite": false }
+// H2_MOVE_FILE_RES:     { "success": true, "moved": true, "provider": "pcloud", "itemType": "file", "fileId": "...", "parentFolderId": "...", "name": "renamed.txt", "oldRelativePath": "a/file.txt", "relativePath": "b/renamed.txt", "revision": "pcloud:h:...", "sizeBytes": 128, "modifiedMs": 1765000000000, "error": null }
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_MOVE_FOLDER_REQ", "sessionId": "<sessionId>", "requestId": "mv_d_1", "provider": "pcloud", "driveRoot": false, "relativePath": "src/old", "targetRelativePath": "archive/old", "overwrite": false }
+// H2_MOVE_FOLDER_RES:   { "success": true, "moved": true, "provider": "pcloud", "itemType": "folder", "folderId": "...", "parentFolderId": "...", "name": "old", "oldRelativePath": "src/old", "relativePath": "archive/old", "modifiedMs": 1765000000000, "error": null }
+
+--- Type 11a/11b: H2_OBSERVE_FILE_REQ / H2_OBSERVE_FILE_RES ---
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_OBSERVE_FILE_REQ", "sessionId": "<sessionId>", "requestId": "obs_1", "provider": "dropbox", "driveRoot": true, "relativePath": "Gawkyy/data.sqlite", "pollIntervalMs": 4000, "debounceMs": 300 }
+// Response: { "success": true, "observationId": "obs_f_...", "provider": "dropbox", "relativePath": "Gawkyy/data.sqlite", "fileId": "id:...", "exists": true, "revision": "dropbox:...", "modifiedMs": 1765000000000, "sizeBytes": 163840, "watchQuality": "cloud-push" | "cloud-poll" | "native" | "local-poll", "pollIntervalMs": 0, "debounceMs": 300, "error": null }
+
+--- Type 12a/12b: H2_OBSERVE_FOLDER_REQ / H2_OBSERVE_FOLDER_RES ---
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_OBSERVE_FOLDER_REQ", "sessionId": "<sessionId>", "requestId": "obs_d_1", "provider": "pcloud", "driveRoot": true, "relativePath": "Gawkyy", "recursive": false, "pollIntervalMs": 4000, "debounceMs": 300 }
+// Response: { "success": true, "observationId": "obs_d_...", "provider": "pcloud", "relativePath": "Gawkyy", "folderId": "...", "recursive": false, "watchQuality": "cloud-poll", "pollIntervalMs": 4000, "debounceMs": 300, "error": null }
+
+--- Type 13a/13b: H2_UNOBSERVE_REQ / H2_UNOBSERVE_RES ---
+// Cancel one observation by observationId, or cancel all for this session with all: true.
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_UNOBSERVE_REQ", "sessionId": "<sessionId>", "requestId": "unobs_1", "observationId": "obs_f_..." }
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_UNOBSERVE_REQ", "sessionId": "<sessionId>", "requestId": "unobs_all", "all": true }
+// Response: { "success": true, "removedObservationIds": ["obs_f_..."], "removedCount": 1, "remainingCount": 0, "error": null }
+
+--- Type 14: H2_FILE_CHANGED_EVENT (Extension -> Web App push, no requestId) ---
+{
+  "protocol": "H2_CLOUD_BRIDGE",
+  "protocolVersion": "1.7",
+  "type": "H2_FILE_CHANGED_EVENT",
+  "sessionId": "<sessionId>",
+  "source": "CLOCKIE_H2_EXTENSION",
+  "__h2FromExtension": true,
+  "observationId": "obs_f_...",
+  "eventType": "modified" | "created" | "deleted" | "moved" | "renamed" | "resync_required" | "watch_error",
+  "provider": "dropbox",
+  "relativePath": "Gawkyy/data.sqlite",
+  "newRelativePath": "<present on moved/renamed>",
+  "fileId": "id:...",
+  "revision": "dropbox:0161...",
+  "modifiedMs": 1765000000000,
+  "sizeBytes": 163840,
+  "originSessionId": "<sessionId of writer, "CLOCKIE_FILE_MANAGER", or null if external>",
+  "originClientName": "<client name or null>",
+  "timestampMs": 1765000000500
+}
+
+--- Type 15: H2_FOLDER_CHANGED_EVENT (Extension -> Web App push, no requestId) ---
+{
+  "protocol": "H2_CLOUD_BRIDGE",
+  "protocolVersion": "1.7",
+  "type": "H2_FOLDER_CHANGED_EVENT",
+  "sessionId": "<sessionId>",
+  "source": "CLOCKIE_H2_EXTENSION",
+  "__h2FromExtension": true,
+  "observationId": "obs_d_...",
+  "eventType": "created" | "modified" | "deleted" | "moved" | "renamed" | "resync_required" | "watch_error",
+  "itemType": "file" | "folder",
+  "provider": "pcloud",
+  "watchedRelativePath": "Gawkyy",
+  "relativePath": "Gawkyy/notes.sqlite",
+  "newRelativePath": "<present on moved/renamed>",
+  "fileId": "...",
+  "revision": "pcloud:h:...",
+  "modifiedMs": 1765000000000,
+  "sizeBytes": 81920,
+  "originSessionId": "<writer sessionId or null>",
+  "originClientName": "<writer clientName or null>",
+  "timestampMs": 1765000000500
+}
+
+--- Type 16a/16b: H2_DISCONNECT_REQ / H2_DISCONNECT_RES ---
+{ "protocol": "H2_CLOUD_BRIDGE", "protocolVersion": "1.7", "type": "H2_DISCONNECT_REQ", "sessionId": "<sessionId>", "requestId": "disc_1" }
+// Response: { "success": true, "error": null }
+
+--- Type 17: H2_OPEN_TARGET_EVENT (Extension -> Web App push, no requestId) ---
+// Pushed by Clockie H2 when opening a file/folder into an existing active Bridge tab for this origin
+// (any Bridge-enabled Type Open or Specific Open option with Target browser tab = Existing tab).
+// Always uses driveRoot: true so the app can read/save/observe targets from any folder or connected drive.
+// Recommended handling for itemType === "file": focus existing tab if (provider + relativePath/fileId) is
+// already open; otherwise open a new tab and call H2_READ_FILE_REQ with { provider, driveRoot: true, relativePath, fileId }.
+{
+  "protocol": "H2_CLOUD_BRIDGE",
+  "protocolVersion": "1.7",
+  "type": "H2_OPEN_TARGET_EVENT",
+  "sessionId": "<sessionId>",
+  "source": "CLOCKIE_H2_EXTENSION",
+  "__h2FromExtension": true,
+  "itemType": "file",                           // "file" | "folder"
+  "provider": "pcloud",                         // "pcloud" | "gdrive" | "dropbox" | "local"
+  "driveRoot": true,                            // Always true: relativePath is relative to the drive root
+  "relativePath": "Public Folder/food-data/20261224 summary.txt", // Drive-root-relative path (no leading slash)
+  "parentRelativePath": "Public Folder/food-data",                // Immediate parent folder path (no leading slash; "" at root)
+  "fileId": "345678",                           // Populated when itemType === "file" (may be "" on local)
+  "folderId": "",                               // Populated when itemType === "folder"
+  "parentFolderId": "123456",                   // Immediate parent folder ID when available
+  "name": "20261224 summary.txt",               // Display filename or folder name
+  "mimeType": "text/plain",
+  "sizeBytes": 2048,
+  "modifiedMs": 1766563200000,
+  "openInNewTab": true,
+  "timestampMs": 1766563200500
+}
+
+--- Error Responses & Structured reasonCode Reference ---
+// Any failed request returns: { "success": false, "reasonCode": "<optional code>", "error": "<human-readable message>" }
+// Coded reasonCode values:
+//   "ORIGIN_NOT_AUTHORIZED"     - Caller origin/extension ID is not on the Authorised Bridge Origins list
+//   "ORIGIN_DISABLED"           - Origin is listed in Preferences but currently toggled off
+//   "BRIDGE_DISABLED"           - External Bridge is globally disabled in Preferences
+//   "MISSING_ORIGIN"            - Sender did not provide a valid web origin or extension ID
+//   "UNSUPPORTED_VERSION"       - No overlap between client supportedVersions and extension supportedVersions (includes supportedVersions array)
+//   "PRERENDERING"              - Rejected while tab is still prerendering (retry after activation)
+//   "CONNECT_ERROR"             - Unexpected error during H2_CONNECT_REQ session initialization
+//   "SESSION_EXPIRED"           - Session was closed, expired, or bound to a different tab (reconnect once in direct mode)
+//   "CONFLICT"                  - H2_SAVE_FILE_REQ expectedRevision mismatch (includes currentRevision, exists, modifiedMs, sizeBytes, fileId)
+//   "PAYLOAD_TOO_LARGE"         - File exceeds 32 MB bridge limit (includes sizeBytes, maxPayloadBytes: 33554432)
+//   "INTERNAL_ACTION_FORBIDDEN" - External caller attempted an extension-internal action
+
+================================================================================
+3. Drop-In Client Helper (JavaScript / TypeScript v1.7)
+================================================================================
+const H2_SESSION_STORAGE_KEY = "h2_bridge_session_id";
+const H2_CLIENT_SUPPORTED_VERSIONS = ["1.7"];
+
+export function uint8ToBase64(bytes) {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+export function base64ToUint8(b64) {
+  const bin = atob(b64 || "");
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export class H2BridgeClient {
+  constructor(clientName = "External Web App", storageKey = H2_SESSION_STORAGE_KEY) {
+    this.clientName = clientName;
+    this.storageKey = storageKey;
+    this.supportedVersions = H2_CLIENT_SUPPORTED_VERSIONS.slice();
+    this.protocolVersion = this.supportedVersions[0];
+    this.sessionId = null;
+    this.pending = new Map();
+    this.sessionInfo = null;
+    this._reconnectPromise = null;
+    this.onReady = null;
+    this._fileListeners = new Set();
+    this._folderListeners = new Set();
+    this._openTargetListeners = new Set();
+    this._onMsg = (event) => {
+      if (event.source !== window || event.origin !== window.location.origin) return;
+      const d = event.data;
+      if (!d || d.protocol !== "H2_CLOUD_BRIDGE" || !d.__h2FromExtension) return;
+      if (d.type === "H2_BRIDGE_READY") {
+        if (typeof this.onReady === "function") this.onReady(d);
+        return;
+      }
+      if (d.type === "H2_FILE_CHANGED_EVENT") {
+        if (this.sessionId && d.sessionId && d.sessionId !== this.sessionId) return;
+        this._fileListeners.forEach((fn) => { try { fn(d); } catch {} });
+        return;
+      }
+      if (d.type === "H2_FOLDER_CHANGED_EVENT") {
+        if (this.sessionId && d.sessionId && d.sessionId !== this.sessionId) return;
+        this._folderListeners.forEach((fn) => { try { fn(d); } catch {} });
+        return;
+      }
+      if (d.type === "H2_OPEN_TARGET_EVENT") {
+        if (this.sessionId && d.sessionId && d.sessionId !== this.sessionId) return;
+        this._openTargetListeners.forEach((fn) => { try { fn(d); } catch {} });
+        return;
+      }
+      const entry = this.pending.get(d.requestId);
+      if (entry) {
+        if (this.sessionId && d.sessionId && d.sessionId !== this.sessionId) return;
+        this.pending.delete(d.requestId);
+        if (d.success) {
+          if (d.negotiatedVersion) {
+            this.protocolVersion = String(d.negotiatedVersion);
+          }
+          if (d.sessionId) {
+            this.sessionId = d.sessionId;
+            try { window.sessionStorage.setItem(this.storageKey, d.sessionId); } catch {}
+          }
+          entry.resolve(d);
+        } else {
+          const err = new Error(d.error || "Bridge request failed");
+          err.reasonCode = d.reasonCode || null;
+          if (Array.isArray(d.supportedVersions)) err.supportedVersions = d.supportedVersions;
+          if (d.currentRevision !== undefined) err.currentRevision = d.currentRevision;
+          if (d.exists !== undefined) err.exists = d.exists;
+          if (d.modifiedMs !== undefined) err.modifiedMs = d.modifiedMs;
+          if (d.sizeBytes !== undefined) err.sizeBytes = d.sizeBytes;
+          if (d.maxPayloadBytes !== undefined) err.maxPayloadBytes = d.maxPayloadBytes;
+          entry.reject(err);
+        }
+      }
+    };
+    window.addEventListener("message", this._onMsg);
+  }
+  static async connect(clientName = "External Web App", storageKey = H2_SESSION_STORAGE_KEY) {
+    const client = new H2BridgeClient(clientName, storageKey);
+    await client.reconnect();
+    return client;
+  }
+  async reconnect() {
+    if (this._reconnectPromise) return this._reconnectPromise;
+    this._reconnectPromise = (async () => {
+      let previousSessionId = this.sessionId;
+      try {
+        if (!previousSessionId) previousSessionId = window.sessionStorage.getItem(this.storageKey);
+        window.sessionStorage.removeItem(this.storageKey);
+      } catch {}
+      this.sessionId = null;
+      this.protocolVersion = this.supportedVersions[0];
+      this.sessionInfo = await this._sendOnce("H2_CONNECT_REQ", {
+        clientName: this.clientName,
+        previousSessionId: previousSessionId || undefined,
+        supportedVersions: this.supportedVersions
+      }, 15000);
+      if (this.sessionInfo && this.sessionInfo.negotiatedVersion) {
+        this.protocolVersion = String(this.sessionInfo.negotiatedVersion);
+      }
+      return this.sessionInfo;
+    })().finally(() => { this._reconnectPromise = null; });
+    return this._reconnectPromise;
+  }
+  onFileChanged(handler) {
+    this._fileListeners.add(handler);
+    return () => this._fileListeners.delete(handler);
+  }
+  onFolderChanged(handler) {
+    this._folderListeners.add(handler);
+    return () => this._folderListeners.delete(handler);
+  }
+  onOpenTarget(handler) {
+    this._openTargetListeners.add(handler);
+    return () => this._openTargetListeners.delete(handler);
+  }
+  _post(type, payload = {}, explicitReqId) {
+    const requestId = explicitReqId || (type + "_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7));
+    window.postMessage({ protocol: "H2_CLOUD_BRIDGE", protocolVersion: this.protocolVersion, sessionId: this.sessionId, requestId, type, ...payload }, window.location.origin);
+    return requestId;
+  }
+  _sendOnce(type, payload = {}, timeoutMs = 60000) {
+    return new Promise((resolve, reject) => {
+      const requestId = this._post(type, payload);
+      const timer = setTimeout(() => { this.pending.delete(requestId); reject(new Error(type + " timed out")); }, timeoutMs);
+      this.pending.set(requestId, {
+        resolve: (d) => { clearTimeout(timer); resolve(d); },
+        reject: (e) => { clearTimeout(timer); reject(e); }
+      });
+    });
+  }
+  async request(type, payload = {}, timeoutMs = 60000) {
+    try {
+      return await this._sendOnce(type, payload, timeoutMs);
+    } catch (err) {
+      // Automatically reconnect once on SESSION_EXPIRED in direct mode (single-flight safe)
+      if (err && err.reasonCode === "SESSION_EXPIRED" && type !== "H2_CONNECT_REQ" && type !== "H2_DISCONNECT_REQ" && (!this.sessionInfo || this.sessionInfo.sessionMode === "direct")) {
+        await this.reconnect();
+        return await this._sendOnce(type, payload, timeoutMs);
+      }
+      throw err;
+    }
+  }
+  requestTree({ provider, driveRoot = false, basePath, baseFolderId, maxDepth } = {}) {
+    return this.request("H2_WORKSPACE_TREE_REQ", { provider, driveRoot, basePath, baseFolderId, maxDepth });
+  }
+  switchDriveRoot(provider, maxDepth = 1) {
+    return this.requestTree({ provider, driveRoot: true, maxDepth });
+  }
+  listFolder({ provider, driveRoot = false, basePath, baseFolderId, maxDepth = 1 } = {}) {
+    return this.request("H2_LIST_FOLDER_REQ", { provider, driveRoot, basePath, baseFolderId, maxDepth });
+  }
+  statFile({ provider, driveRoot = false, relativePath, fileId } = {}) {
+    return this.request("H2_STAT_FILE_REQ", { provider, driveRoot, relativePath, fileId });
+  }
+  readFile(relativePath, fileId, encoding, provider, driveRoot = false) {
+    return this.request("H2_READ_FILE_REQ", { provider, driveRoot, relativePath, fileId, encoding });
+  }
+  async readBinaryFile({ provider, driveRoot = false, relativePath, fileId } = {}) {
+    const res = await this.request("H2_READ_FILE_REQ", { provider, driveRoot, relativePath, fileId, encoding: "base64" });
+    return { ...res, bytes: base64ToUint8(res.content || "") };
+  }
+  readFiles(items) {
+    return Promise.all(items.map((it) => this.readFile(it.relativePath, it.fileId, it.encoding, it.provider, it.driveRoot)));
+  }
+  saveFile({ provider, driveRoot = false, relativePath, fileId, mimeType, contentType = "text", encoding = "utf-8", content, expectedRevision }) {
+    return this.request("H2_SAVE_FILE_REQ", { provider, driveRoot, relativePath, fileId, mimeType, contentType, encoding, content, expectedRevision });
+  }
+  saveBinaryFile({ provider, driveRoot = false, relativePath, fileId, mimeType = "application/vnd.sqlite3", bytes, expectedRevision }) {
+    return this.saveFile({ provider, driveRoot, relativePath, fileId, mimeType, contentType: "binary", encoding: "base64", content: uint8ToBase64(bytes), expectedRevision });
+  }
+  observeFile({ provider, driveRoot = false, relativePath, fileId, pollIntervalMs, debounceMs } = {}) {
+    return this.request("H2_OBSERVE_FILE_REQ", { provider, driveRoot, relativePath, fileId, pollIntervalMs, debounceMs });
+  }
+  observeFolder({ provider, driveRoot = false, relativePath = "", folderId, recursive = false, pollIntervalMs, debounceMs } = {}) {
+    return this.request("H2_OBSERVE_FOLDER_REQ", { provider, driveRoot, relativePath, folderId, recursive, pollIntervalMs, debounceMs });
+  }
+  unobserve(observationIdOrOptions) {
+    const payload = typeof observationIdOrOptions === "string" ? { observationId: observationIdOrOptions } : (observationIdOrOptions || { all: true });
+    return this.request("H2_UNOBSERVE_REQ", payload);
+  }
+  createFolder({ provider, driveRoot = false, relativePath, parentRelativePath, parentFolderId, folderName }) {
+    return this.request("H2_CREATE_FOLDER_REQ", { provider, driveRoot, relativePath, parentRelativePath, parentFolderId, folderName });
+  }
+  deleteFile({ provider, driveRoot = false, relativePath, fileId, permanent = false }) {
+    return this.request("H2_DELETE_FILE_REQ", { provider, driveRoot, relativePath, fileId, permanent });
+  }
+  deleteFolder({ provider, driveRoot = false, relativePath, folderId, permanent = false }) {
+    return this.request("H2_DELETE_FOLDER_REQ", { provider, driveRoot, relativePath, folderId, permanent });
+  }
+  deleteItem({ provider, driveRoot = false, itemType = "file", relativePath, fileId, folderId, permanent = false }) {
+    if (itemType === "folder") return this.deleteFolder({ provider, driveRoot, relativePath, folderId, permanent });
+    return this.deleteFile({ provider, driveRoot, relativePath, fileId, permanent });
+  }
+  moveFile({ provider, targetProvider, driveRoot = false, relativePath, fileId, targetRelativePath, targetParentPath, newName, overwrite = false }) {
+    return this.request("H2_MOVE_FILE_REQ", { provider, targetProvider, driveRoot, relativePath, fileId, targetRelativePath, targetParentPath, newName, overwrite });
+  }
+  moveFolder({ provider, targetProvider, driveRoot = false, relativePath, folderId, targetRelativePath, targetParentPath, newName, overwrite = false }) {
+    return this.request("H2_MOVE_FOLDER_REQ", { provider, targetProvider, driveRoot, relativePath, folderId, targetRelativePath, targetParentPath, newName, overwrite });
+  }
+  async disconnect() {
+    try { window.sessionStorage.removeItem(this.storageKey); } catch {}
+    if (this.sessionId) {
+      await this.request("H2_DISCONNECT_REQ", {}, 5000).catch(() => {});
+      this.sessionId = null;
+    }
+    this.destroy();
+  }
+  destroy() {
+    this._fileListeners.clear();
+    this._folderListeners.clear();
+    this._openTargetListeners.clear();
+    window.removeEventListener("message", this._onMsg);
+  }
+}
+
+================================================================================
+4. Chrome Extension-to-Extension Transport (Same Bridge v1.7 Payloads)
+================================================================================
+Another Chrome extension can talk directly to Clockie H2 using Chrome external messaging
+(chrome.runtime.sendMessage / chrome.runtime.connect) without needing a content script or web page.
+All request/response message schemas (H2_CONNECT_REQ, H2_WORKSPACE_TREE_REQ, H2_LIST_FOLDER_REQ,
+H2_STAT_FILE_REQ, H2_READ_FILE_REQ, H2_SAVE_FILE_REQ, H2_DELETE_FILE_REQ, H2_CREATE_FOLDER_REQ,
+H2_DELETE_FOLDER_REQ, H2_MOVE_FILE_REQ, H2_MOVE_FOLDER_REQ, H2_OBSERVE_FILE_REQ,
+H2_OBSERVE_FOLDER_REQ, H2_UNOBSERVE_REQ, H2_DISCONNECT_REQ) stay 100% identical to v1.7 above.
+
+- Clockie H2 Permanent Extension ID: kcbcgpniicljdpdopknnncgcnbkbcmnd
+- Authorisation & Security:
+  * Chrome sets sender.id natively on every external message and port connection — another
+    extension cannot spoof an authorised Extension ID.
+  * Add your calling extension's 32-character Extension ID in Clockie H2 under:
+    Preferences -> General -> Authorised Bridge Origins (stored as chrome-extension://<id>).
+  * No special permissions are required in the calling extension's manifest.json to call
+    chrome.runtime.sendMessage("kcbcgpniicljdpdopknnncgcnbkbcmnd", ...).
+- Real-Time Push Observations (H2_OBSERVE_FILE_REQ / H2_OBSERVE_FOLDER_REQ):
+  * Before or after calling H2_OBSERVE_*_REQ, open a persistent external port:
+    const port = chrome.runtime.connect("kcbcgpniicljdpdopknnncgcnbkbcmnd", { name: "h2_bridge_observer" });
+    port.postMessage({ type: "H2_PORT_BIND", sessionId });
+  * Live H2_FILE_CHANGED_EVENT and H2_FOLDER_CHANGED_EVENT messages arrive on port.onMessage.
+
+--- Drop-In Chrome Extension Client Helper (v1.7) ---
+export const CLOCKIE_H2_EXTENSION_ID = "kcbcgpniicljdpdopknnncgcnbkbcmnd";
+
+export class H2ExtensionBridgeClient {
+  constructor(clientName = "External Chrome Extension", targetExtensionId = CLOCKIE_H2_EXTENSION_ID) {
+    this.clientName = clientName;
+    this.targetExtensionId = targetExtensionId;
+    this.supportedVersions = H2_CLIENT_SUPPORTED_VERSIONS.slice();
+    this.protocolVersion = this.supportedVersions[0];
+    this.sessionId = null;
+    this.sessionInfo = null;
+    this._reconnectPromise = null;
+    this._port = null;
+    this._heartbeatTimer = null;
+    this._fileListeners = new Set();
+    this._folderListeners = new Set();
+  }
+  static async connect(clientName = "External Chrome Extension", targetExtensionId = CLOCKIE_H2_EXTENSION_ID) {
+    const client = new H2ExtensionBridgeClient(clientName, targetExtensionId);
+    await client.reconnect();
+    return client;
+  }
+  _sendOnce(type, payload = {}) {
+    return new Promise((resolve, reject) => {
+      const requestId = type + "_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+      const msg = {
+        protocol: "H2_CLOUD_BRIDGE",
+        protocolVersion: this.protocolVersion,
+        sessionId: this.sessionId,
+        requestId,
+        type,
+        ...payload
+      };
+      chrome.runtime.sendMessage(this.targetExtensionId, msg, (reply) => {
+        const rtErr = chrome.runtime.lastError;
+        if (rtErr) return reject(new Error(rtErr.message || "Clockie H2 extension unreachable"));
+        if (!reply || !reply.success) {
+          const err = new Error((reply && reply.error) || "Bridge request failed");
+          err.reasonCode = (reply && reply.reasonCode) || null;
+          if (reply && Array.isArray(reply.supportedVersions)) err.supportedVersions = reply.supportedVersions;
+          if (reply && reply.currentRevision !== undefined) err.currentRevision = reply.currentRevision;
+          if (reply && reply.exists !== undefined) err.exists = reply.exists;
+          if (reply && reply.modifiedMs !== undefined) err.modifiedMs = reply.modifiedMs;
+          if (reply && reply.sizeBytes !== undefined) err.sizeBytes = reply.sizeBytes;
+          if (reply && reply.maxPayloadBytes !== undefined) err.maxPayloadBytes = reply.maxPayloadBytes;
+          return reject(err);
+        }
+        if (reply.negotiatedVersion) this.protocolVersion = String(reply.negotiatedVersion);
+        if (reply.sessionId) this.sessionId = reply.sessionId;
+        resolve(reply);
+      });
+    });
+  }
+  async reconnect() {
+    if (this._reconnectPromise) return this._reconnectPromise;
+    this._reconnectPromise = (async () => {
+      const previousSessionId = this.sessionId || undefined;
+      this.sessionId = null;
+      this.protocolVersion = this.supportedVersions[0];
+      this.sessionInfo = await this._sendOnce("H2_CONNECT_REQ", {
+        clientName: this.clientName,
+        previousSessionId,
+        supportedVersions: this.supportedVersions
+      });
+      if (this.sessionInfo && this.sessionInfo.negotiatedVersion) {
+        this.protocolVersion = String(this.sessionInfo.negotiatedVersion);
+      }
+      if (this._port && this.sessionId) {
+        try { this._port.postMessage({ type: "H2_PORT_BIND", sessionId: this.sessionId }); } catch {}
+      }
+      return this.sessionInfo;
+    })().finally(() => { this._reconnectPromise = null; });
+    return this._reconnectPromise;
+  }
+  async request(type, payload = {}) {
+    try {
+      return await this._sendOnce(type, payload);
+    } catch (err) {
+      if (err && err.reasonCode === "SESSION_EXPIRED" && type !== "H2_CONNECT_REQ" && type !== "H2_DISCONNECT_REQ") {
+        await this.reconnect();
+        return await this._sendOnce(type, payload);
+      }
+      throw err;
+    }
+  }
+  _ensureObserverPort() {
+    if (this._port || !this.sessionId) return;
+    const port = chrome.runtime.connect(this.targetExtensionId, { name: "h2_bridge_observer" });
+    this._port = port;
+    port.onMessage.addListener((d) => {
+      if (!d || d.protocol !== "H2_CLOUD_BRIDGE") return;
+      if (d.type === "H2_FILE_CHANGED_EVENT") {
+        this._fileListeners.forEach((fn) => { try { fn(d); } catch {} });
+      } else if (d.type === "H2_FOLDER_CHANGED_EVENT") {
+        this._folderListeners.forEach((fn) => { try { fn(d); } catch {} });
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      this._port = null;
+      if (this._heartbeatTimer) { clearInterval(this._heartbeatTimer); this._heartbeatTimer = null; }
+    });
+    port.postMessage({ type: "H2_PORT_BIND", sessionId: this.sessionId });
+    this._heartbeatTimer = setInterval(() => {
+      try { if (this._port) this._port.postMessage({ type: "H2_KEEPALIVE_PING" }); } catch {}
+    }, 20000);
+  }
+  onFileChanged(handler) { this._fileListeners.add(handler); return () => this._fileListeners.delete(handler); }
+  onFolderChanged(handler) { this._folderListeners.add(handler); return () => this._folderListeners.delete(handler); }
+  requestTree(opts = {}) { return this.request("H2_WORKSPACE_TREE_REQ", { driveRoot: true, ...opts }); }
+  listFolder(opts = {}) { return this.request("H2_LIST_FOLDER_REQ", { driveRoot: true, maxDepth: 1, ...opts }); }
+  statFile(opts = {}) { return this.request("H2_STAT_FILE_REQ", { driveRoot: true, ...opts }); }
+  readFile(opts = {}) { return this.request("H2_READ_FILE_REQ", { driveRoot: true, ...opts }); }
+  saveFile(opts = {}) { return this.request("H2_SAVE_FILE_REQ", { driveRoot: true, ...opts }); }
+  async observeFile(opts = {}) { this._ensureObserverPort(); return this.request("H2_OBSERVE_FILE_REQ", { driveRoot: true, ...opts }); }
+  async observeFolder(opts = {}) { this._ensureObserverPort(); return this.request("H2_OBSERVE_FOLDER_REQ", { driveRoot: true, ...opts }); }
+  unobserve(opts) { return this.request("H2_UNOBSERVE_REQ", typeof opts === "string" ? { observationId: opts } : (opts || { all: true })); }
+  async disconnect() {
+    if (this._heartbeatTimer) { clearInterval(this._heartbeatTimer); this._heartbeatTimer = null; }
+    if (this._port) { try { this._port.disconnect(); } catch {} this._port = null; }
+    if (this.sessionId) {
+      await this.request("H2_DISCONNECT_REQ", {}).catch(() => {});
+      this.sessionId = null;
+    }
+    this._fileListeners.clear();
+    this._folderListeners.clear();
+  }
+}
