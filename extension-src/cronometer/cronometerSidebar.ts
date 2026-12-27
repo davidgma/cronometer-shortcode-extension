@@ -1795,7 +1795,7 @@ export class CronometerSidebarController {
   private async createGoogleSheetFromWorkbook(
     req: CreateGoogleSheetRequest
   ): Promise<CreateGoogleSheetResult> {
-    if (!this.h2Status.connected) {
+    if (!this.h2Status.connected || this.h2Status.capabilities.googleDriveConvert !== true) {
       await this.refreshH2BridgeStatus(false);
     }
 
@@ -1806,9 +1806,17 @@ export class CronometerSidebarController {
       this.h2Status.accessMode !== 'readonly';
 
     if (canDirectConvert) {
-      const relativePath = this.googleSheetsExportFolderPath
-        ? joinCloudPath(this.googleSheetsExportFolderPath, req.title)
-        : req.title;
+      const explicitParentFolderId =
+        this.googleSheetsExportFolderId && this.googleSheetsExportFolderId !== 'root'
+          ? this.googleSheetsExportFolderId
+          : undefined;
+      // Clockie H2 v1.8 rejects combining parentFolderId with folder slashes in relativePath
+      // to avoid placement ambiguity: pass leaf-only title when targeting by parentFolderId.
+      const relativePath = explicitParentFolderId
+        ? req.title
+        : this.googleSheetsExportFolderPath
+          ? joinCloudPath(this.googleSheetsExportFolderPath, req.title)
+          : req.title;
 
       const res = await this.deps.messageBus.sendRuntimeMessage<H2BridgeSaveResponse>({
         action: 'h2_bridge_save_binary_file',
@@ -1817,7 +1825,7 @@ export class CronometerSidebarController {
         contentBase64: uint8ToBase64(req.xlsxBytes),
         mimeType: XLSX_MIME_TYPE,
         targetMimeType: GOOGLE_SHEET_MIME_TYPE,
-        parentFolderId: this.googleSheetsExportFolderId || undefined,
+        parentFolderId: explicitParentFolderId,
       });
 
       if (!res?.success) {

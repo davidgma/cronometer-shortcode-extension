@@ -112,7 +112,7 @@ function validateSafeUrl(rawUrl, options = {}) {
 }
 
 // extension-src/shared/version.ts
-var APP_VERSION = "1.340";
+var APP_VERSION = "1.341";
 var APP_AUTHOR = "David Ma";
 var APP_COPYRIGHT_YEAR = "2026";
 var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -142,6 +142,13 @@ var H2_PROTOCOL = "H2_CLOUD_BRIDGE";
 var H2_PROTOCOL_VERSION = "1.8";
 var H2_SUPPORTED_VERSIONS = ["1.8", "1.7"];
 var H2_CLIENT_NAME = "Cronometer Shortcode Companion";
+var GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES = [
+  "application/vnd.google-apps.spreadsheet",
+  "application/vnd.google-apps.document",
+  "application/vnd.google-apps.presentation",
+  "application/vnd.google-apps.drawing"
+];
+var GOOGLE_DRIVE_CONVERTIBLE_MIME_SET = new Set(GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES);
 var GOOGLE_SHEETS_ALLOWED_HOSTS = /* @__PURE__ */ new Set([
   "docs.google.com",
   "sheets.google.com",
@@ -160,6 +167,9 @@ function isValidGoogleDriveFolderId(value) {
   if (!trimmed) return false;
   if (trimmed === "root") return true;
   return /^[A-Za-z0-9_-]{4,128}$/.test(trimmed);
+}
+function isAllowedGoogleDriveTargetMimeType(value) {
+  return typeof value === "string" && GOOGLE_DRIVE_CONVERTIBLE_MIME_SET.has(value.trim());
 }
 function validateGoogleSheetsUrl(rawUrl) {
   const trimmed = String(rawUrl ?? "").trim();
@@ -463,6 +473,8 @@ var H2ExtensionBridgeClient = class {
       modifiedMs: typeof res.modifiedMs === "number" ? res.modifiedMs : void 0,
       sizeBytes: typeof res.sizeBytes === "number" ? res.sizeBytes : void 0,
       fileId: typeof res.fileId === "string" ? res.fileId : void 0,
+      filename: typeof res.filename === "string" ? res.filename : void 0,
+      mimeType: typeof res.mimeType === "string" ? res.mimeType : void 0,
       webViewLink: safeWebViewLink
     };
   }
@@ -478,11 +490,40 @@ var H2ExtensionBridgeClient = class {
     if (!cleanMime) {
       throw new ValidationError("mimeType must not be empty for binary uploads.", "mimeType");
     }
-    const parentFolderId = typeof options.parentFolderId === "string" && options.parentFolderId.trim() ? options.parentFolderId.trim() : void 0;
-    if (parentFolderId && !isValidGoogleDriveFolderId(parentFolderId)) {
-      throw new ValidationError(`Invalid Google Drive folder ID "${parentFolderId}".`, "parentFolderId");
+    const rawTargetMime = typeof options.targetMimeType === "string" && options.targetMimeType.trim() ? options.targetMimeType.trim() : void 0;
+    if (rawTargetMime) {
+      if (provider !== "gdrive") {
+        throw new ValidationError(
+          `targetMimeType conversion is only supported for Google Drive (received "${provider}").`,
+          "targetMimeType"
+        );
+      }
+      if (!isAllowedGoogleDriveTargetMimeType(rawTargetMime)) {
+        throw new ValidationError(
+          `Unsupported Google Drive conversion targetMimeType "${rawTargetMime}".`,
+          "targetMimeType"
+        );
+      }
     }
-    if (!parentFolderId) {
+    const rawParentId = typeof options.parentFolderId === "string" && options.parentFolderId.trim() ? options.parentFolderId.trim() : void 0;
+    if (rawParentId && !isValidGoogleDriveFolderId(rawParentId)) {
+      throw new ValidationError(`Invalid Google Drive folder ID "${rawParentId}".`, "parentFolderId");
+    }
+    const parentFolderId = rawParentId && rawParentId !== "root" ? rawParentId : void 0;
+    if (parentFolderId) {
+      if (provider !== "gdrive") {
+        throw new ValidationError(
+          `parentFolderId targeting is only supported for Google Drive (received "${provider}").`,
+          "parentFolderId"
+        );
+      }
+      if (safePath.includes("/")) {
+        throw new ValidationError(
+          "relativePath must be a leaf filename without folder slashes when parentFolderId is specified.",
+          "relativePath"
+        );
+      }
+    } else {
       await this.ensureParentFoldersExist(provider, safePath);
     }
     const payload = {
@@ -494,8 +535,8 @@ var H2ExtensionBridgeClient = class {
       encoding: "base64",
       content: contentBase64
     };
-    if (options.targetMimeType && options.targetMimeType.trim()) {
-      payload.targetMimeType = options.targetMimeType.trim();
+    if (rawTargetMime) {
+      payload.targetMimeType = rawTargetMime;
     }
     if (parentFolderId) {
       payload.parentFolderId = parentFolderId;
@@ -519,6 +560,8 @@ var H2ExtensionBridgeClient = class {
       modifiedMs: typeof res.modifiedMs === "number" ? res.modifiedMs : void 0,
       sizeBytes: typeof res.sizeBytes === "number" ? res.sizeBytes : void 0,
       fileId: typeof res.fileId === "string" ? res.fileId : void 0,
+      filename: typeof res.filename === "string" ? res.filename : void 0,
+      mimeType: typeof res.mimeType === "string" ? res.mimeType : void 0,
       webViewLink: safeWebViewLink
     };
   }

@@ -443,7 +443,14 @@
   // extension-src/infrastructure/h2BridgeClient.ts
   var DEFAULT_CLOUD_PREFS_PATH = "CronometerHelper/preferences.json";
   var GOOGLE_SHEET_MIME_TYPE = "application/vnd.google-apps.spreadsheet";
+  var GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES = [
+    "application/vnd.google-apps.spreadsheet",
+    "application/vnd.google-apps.document",
+    "application/vnd.google-apps.presentation",
+    "application/vnd.google-apps.drawing"
+  ];
   var XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  var GOOGLE_DRIVE_CONVERTIBLE_MIME_SET = new Set(GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES);
   var CLOUD_DRIVE_LABELS = {
     pcloud: "pCloud",
     gdrive: "Google Drive",
@@ -1647,7 +1654,7 @@
   };
 
   // extension-src/shared/version.ts
-  var APP_VERSION = "1.340";
+  var APP_VERSION = "1.341";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -8447,12 +8454,13 @@ ${clone.outerHTML}`;
       return { folderPath, folderId };
     }
     async createGoogleSheetFromWorkbook(req) {
-      if (!this.h2Status.connected) {
+      if (!this.h2Status.connected || this.h2Status.capabilities.googleDriveConvert !== true) {
         await this.refreshH2BridgeStatus(false);
       }
       const canDirectConvert = this.h2Status.connected && this.h2Status.connectedCloudDrives.includes("gdrive") && this.h2Status.capabilities.googleDriveConvert === true && this.h2Status.accessMode !== "readonly";
       if (canDirectConvert) {
-        const relativePath = this.googleSheetsExportFolderPath ? joinCloudPath(this.googleSheetsExportFolderPath, req.title) : req.title;
+        const explicitParentFolderId = this.googleSheetsExportFolderId && this.googleSheetsExportFolderId !== "root" ? this.googleSheetsExportFolderId : void 0;
+        const relativePath = explicitParentFolderId ? req.title : this.googleSheetsExportFolderPath ? joinCloudPath(this.googleSheetsExportFolderPath, req.title) : req.title;
         const res = await this.deps.messageBus.sendRuntimeMessage({
           action: "h2_bridge_save_binary_file",
           provider: "gdrive",
@@ -8460,7 +8468,7 @@ ${clone.outerHTML}`;
           contentBase64: uint8ToBase64(req.xlsxBytes),
           mimeType: XLSX_MIME_TYPE,
           targetMimeType: GOOGLE_SHEET_MIME_TYPE,
-          parentFolderId: this.googleSheetsExportFolderId || void 0
+          parentFolderId: explicitParentFolderId
         });
         if (!res?.success) {
           throw new H2BridgeError(

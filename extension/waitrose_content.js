@@ -274,6 +274,13 @@
   };
 
   // extension-src/infrastructure/h2BridgeClient.ts
+  var GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES = [
+    "application/vnd.google-apps.spreadsheet",
+    "application/vnd.google-apps.document",
+    "application/vnd.google-apps.presentation",
+    "application/vnd.google-apps.drawing"
+  ];
+  var GOOGLE_DRIVE_CONVERTIBLE_MIME_SET = new Set(GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES);
   function isCloudDriveProvider(value) {
     return value === "pcloud" || value === "gdrive" || value === "dropbox";
   }

@@ -36,7 +36,7 @@ function escapeHtml(value) {
 }
 
 // extension-src/shared/version.ts
-var APP_VERSION = "1.340";
+var APP_VERSION = "1.341";
 var APP_AUTHOR = "David Ma";
 var APP_COPYRIGHT_YEAR = "2026";
 var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -61,6 +61,13 @@ var MANIFEST_VERSION = toManifestVersion(APP_VERSION);
 var DEPLOY_SCRIPT_FILE_NAME = getDeployScriptFileName();
 
 // extension-src/infrastructure/h2BridgeClient.ts
+var GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES = [
+  "application/vnd.google-apps.spreadsheet",
+  "application/vnd.google-apps.document",
+  "application/vnd.google-apps.presentation",
+  "application/vnd.google-apps.drawing"
+];
+var GOOGLE_DRIVE_CONVERTIBLE_MIME_SET = new Set(GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES);
 function isCloudDriveProvider(value) {
   return value === "pcloud" || value === "gdrive" || value === "dropbox";
 }

@@ -38,6 +38,7 @@ import {
   H2_PROTOCOL_VERSION,
   H2_SUPPORTED_VERSIONS,
   H2ExtensionBridgeClient,
+  isAllowedGoogleDriveTargetMimeType,
   isValidGoogleDriveFolderId,
   joinCloudPath,
   normalizeCloudFolderPath,
@@ -2635,6 +2636,8 @@ async function runAll(): Promise<void> {
             cb?.({
               success: true,
               fileId: '1sheetId_ABC',
+              filename: String(payload.relativePath ?? ''),
+              mimeType: String(payload.targetMimeType ?? payload.mimeType ?? ''),
               revision: 'rev-1',
               webViewLink:
                 payload.relativePath === 'UnsafeLinkTest'
@@ -2671,9 +2674,13 @@ async function runAll(): Promise<void> {
     assert.equal(v18Status.negotiatedVersion, '1.8');
     assert.equal(v18Status.capabilities.googleDriveConvert, true);
 
+    assert.equal(isAllowedGoogleDriveTargetMimeType(GOOGLE_SHEET_MIME_TYPE), true);
+    assert.equal(isAllowedGoogleDriveTargetMimeType('application/vnd.google-apps.folder'), false);
+
+    // Leaf-only relativePath alongside explicit parentFolderId (Clockie H2 v1.8 rule)
     const binRes = await v18Client.saveBinaryFile(
       'gdrive',
-      'Cronometer/Vitamins 2026-12-27 0905',
+      'Cronometer Vitamins 2026-12-27 0905',
       uint8ToBase64(xlsxBytes),
       {
         mimeType: XLSX_MIME_TYPE,
@@ -2682,14 +2689,55 @@ async function runAll(): Promise<void> {
       }
     );
     assert.equal(binRes.fileId, '1sheetId_ABC');
+    assert.equal(binRes.filename, 'Cronometer Vitamins 2026-12-27 0905');
+    assert.equal(binRes.mimeType, GOOGLE_SHEET_MIME_TYPE);
     assert.equal(binRes.webViewLink, 'https://docs.google.com/spreadsheets/d/1sheetId_ABC/edit');
     const saveReq = v18Sent.find((m) => m.type === 'H2_SAVE_FILE_REQ')!;
     assert.equal(saveReq.protocolVersion, '1.8');
+    assert.equal(saveReq.relativePath, 'Cronometer Vitamins 2026-12-27 0905');
     assert.equal(saveReq.contentType, 'binary');
     assert.equal(saveReq.encoding, 'base64');
     assert.equal(saveReq.mimeType, XLSX_MIME_TYPE);
     assert.equal(saveReq.targetMimeType, GOOGLE_SHEET_MIME_TYPE);
     assert.equal(saveReq.parentFolderId, '1FolderId_Valid-12345');
+
+    // parentFolderId: 'root' is omitted on the wire so Drive saves cleanly to My Drive root
+    await v18Client.saveBinaryFile('gdrive', 'RootSheet', 'SGVsbG8=', {
+      mimeType: XLSX_MIME_TYPE,
+      targetMimeType: GOOGLE_SHEET_MIME_TYPE,
+      parentFolderId: 'root',
+    });
+    const rootReq = v18Sent[v18Sent.length - 1];
+    assert.equal(rootReq.parentFolderId, undefined);
+
+    // Combining parentFolderId with folder slashes in relativePath must be rejected
+    await assert.rejects(
+      () =>
+        v18Client.saveBinaryFile('gdrive', 'Subfolder/LeafName', 'SGVsbG8=', {
+          mimeType: XLSX_MIME_TYPE,
+          targetMimeType: GOOGLE_SHEET_MIME_TYPE,
+          parentFolderId: '1FolderId_Valid-12345',
+        }),
+      ValidationError
+    );
+
+    // targetMimeType on non-gdrive provider or disallowed targetMimeType must be rejected
+    await assert.rejects(
+      () =>
+        v18Client.saveBinaryFile('pcloud', 'LeafName', 'SGVsbG8=', {
+          mimeType: XLSX_MIME_TYPE,
+          targetMimeType: GOOGLE_SHEET_MIME_TYPE,
+        }),
+      ValidationError
+    );
+    await assert.rejects(
+      () =>
+        v18Client.saveBinaryFile('gdrive', 'LeafName', 'SGVsbG8=', {
+          mimeType: XLSX_MIME_TYPE,
+          targetMimeType: 'application/vnd.google-apps.folder',
+        }),
+      ValidationError
+    );
 
     // Unsafe webViewLink returned by bridge must be discarded
     const unsafeRes = await v18Client.saveBinaryFile('gdrive', 'UnsafeLinkTest', 'SGVsbG8=', {

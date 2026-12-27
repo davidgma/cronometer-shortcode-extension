@@ -22,8 +22,16 @@ export const H2_SUPPORTED_VERSIONS: readonly string[] = ['1.8', '1.7'];
 export const H2_CLIENT_NAME = 'Cronometer Shortcode Companion';
 export const DEFAULT_CLOUD_PREFS_PATH = 'CronometerHelper/preferences.json';
 export const GOOGLE_SHEET_MIME_TYPE = 'application/vnd.google-apps.spreadsheet';
+export const GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES: readonly string[] = [
+  'application/vnd.google-apps.spreadsheet',
+  'application/vnd.google-apps.document',
+  'application/vnd.google-apps.presentation',
+  'application/vnd.google-apps.drawing',
+];
 export const XLSX_MIME_TYPE =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+const GOOGLE_DRIVE_CONVERTIBLE_MIME_SET = new Set<string>(GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES);
 
 const GOOGLE_SHEETS_ALLOWED_HOSTS = new Set([
   'docs.google.com',
@@ -138,6 +146,8 @@ export interface H2SaveFileResult {
   modifiedMs?: number;
   sizeBytes?: number;
   fileId?: string;
+  filename?: string;
+  mimeType?: string;
   webViewLink?: string;
 }
 
@@ -207,6 +217,8 @@ interface H2GenericResponse {
   modifiedMs?: number;
   sizeBytes?: number;
   fileId?: string;
+  filename?: string;
+  mimeType?: string;
   webViewLink?: string;
   folderId?: string;
   folderName?: string;
@@ -250,6 +262,11 @@ export function isValidGoogleDriveFolderId(value: unknown): boolean {
   if (!trimmed) return false;
   if (trimmed === 'root') return true;
   return /^[A-Za-z0-9_-]{4,128}$/.test(trimmed);
+}
+
+/** Checks whether a targetMimeType is in the Clockie H2 v1.8 convertible Google Workspace allowlist. */
+export function isAllowedGoogleDriveTargetMimeType(value: unknown): boolean {
+  return typeof value === 'string' && GOOGLE_DRIVE_CONVERTIBLE_MIME_SET.has(value.trim());
 }
 
 /** Validates that a URL is an HTTPS Google Sheets / Drive URL safe to open in a browser tab. */
@@ -753,6 +770,8 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
       modifiedMs: typeof res.modifiedMs === 'number' ? res.modifiedMs : undefined,
       sizeBytes: typeof res.sizeBytes === 'number' ? res.sizeBytes : undefined,
       fileId: typeof res.fileId === 'string' ? res.fileId : undefined,
+      filename: typeof res.filename === 'string' ? res.filename : undefined,
+      mimeType: typeof res.mimeType === 'string' ? res.mimeType : undefined,
       webViewLink: safeWebViewLink,
     };
   }
@@ -774,15 +793,50 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
     if (!cleanMime) {
       throw new ValidationError('mimeType must not be empty for binary uploads.', 'mimeType');
     }
-    const parentFolderId =
+
+    const rawTargetMime =
+      typeof options.targetMimeType === 'string' && options.targetMimeType.trim()
+        ? options.targetMimeType.trim()
+        : undefined;
+    if (rawTargetMime) {
+      if (provider !== 'gdrive') {
+        throw new ValidationError(
+          `targetMimeType conversion is only supported for Google Drive (received "${provider}").`,
+          'targetMimeType'
+        );
+      }
+      if (!isAllowedGoogleDriveTargetMimeType(rawTargetMime)) {
+        throw new ValidationError(
+          `Unsupported Google Drive conversion targetMimeType "${rawTargetMime}".`,
+          'targetMimeType'
+        );
+      }
+    }
+
+    const rawParentId =
       typeof options.parentFolderId === 'string' && options.parentFolderId.trim()
         ? options.parentFolderId.trim()
         : undefined;
-    if (parentFolderId && !isValidGoogleDriveFolderId(parentFolderId)) {
-      throw new ValidationError(`Invalid Google Drive folder ID "${parentFolderId}".`, 'parentFolderId');
+    if (rawParentId && !isValidGoogleDriveFolderId(rawParentId)) {
+      throw new ValidationError(`Invalid Google Drive folder ID "${rawParentId}".`, 'parentFolderId');
     }
-
-    if (!parentFolderId) {
+    // Per Clockie H2 v1.8 spec: omit parentFolderId for My Drive root, and require leaf-only
+    // relativePath (no folder slashes) whenever an explicit parentFolderId is supplied.
+    const parentFolderId = rawParentId && rawParentId !== 'root' ? rawParentId : undefined;
+    if (parentFolderId) {
+      if (provider !== 'gdrive') {
+        throw new ValidationError(
+          `parentFolderId targeting is only supported for Google Drive (received "${provider}").`,
+          'parentFolderId'
+        );
+      }
+      if (safePath.includes('/')) {
+        throw new ValidationError(
+          'relativePath must be a leaf filename without folder slashes when parentFolderId is specified.',
+          'relativePath'
+        );
+      }
+    } else {
       await this.ensureParentFoldersExist(provider, safePath);
     }
 
@@ -795,8 +849,8 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
       encoding: 'base64',
       content: contentBase64,
     };
-    if (options.targetMimeType && options.targetMimeType.trim()) {
-      payload.targetMimeType = options.targetMimeType.trim();
+    if (rawTargetMime) {
+      payload.targetMimeType = rawTargetMime;
     }
     if (parentFolderId) {
       payload.parentFolderId = parentFolderId;
@@ -824,6 +878,8 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
       modifiedMs: typeof res.modifiedMs === 'number' ? res.modifiedMs : undefined,
       sizeBytes: typeof res.sizeBytes === 'number' ? res.sizeBytes : undefined,
       fileId: typeof res.fileId === 'string' ? res.fileId : undefined,
+      filename: typeof res.filename === 'string' ? res.filename : undefined,
+      mimeType: typeof res.mimeType === 'string' ? res.mimeType : undefined,
       webViewLink: safeWebViewLink,
     };
   }
