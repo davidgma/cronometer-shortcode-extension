@@ -118,6 +118,7 @@ export interface UserPreferences {
   dayViewNutrientGroupOrder: NutrientGroupId[];
   googleSheetsExportFolderPath: string;
   googleSheetsExportFolderId: string;
+  dailyCalorieTargetOverride: number | null;
 }
 
 export interface CronometerConfigBundle {

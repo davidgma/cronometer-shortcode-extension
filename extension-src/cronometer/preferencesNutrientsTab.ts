@@ -13,6 +13,7 @@
 
 import { H2BridgeStatusSnapshot } from '../infrastructure/h2BridgeClient.ts';
 import { escapeHtml } from '../shared/validation.ts';
+import { scrapeCronometerCalorieTarget } from './diaryExporter.ts';
 import {
   areDayViewNutrientsDefault,
   cloneDayViewNutrients,
@@ -29,6 +30,11 @@ import {
   parseOptionalNutrientLimit,
   scrapeCronometerNutrientTargets,
 } from './nutrientCatalog.ts';
+import {
+  MAX_DAILY_CALORIE_TARGET_KCAL,
+  MIN_DAILY_CALORIE_TARGET_KCAL,
+  normalizeOptionalCalorieTarget,
+} from './preferencesSchema.ts';
 import { DayViewNutrientPreferences, NutrientGroupId, ThemeMode } from './types.ts';
 
 export interface NutrientsTabPalette {
@@ -52,6 +58,8 @@ export interface NutrientsTabRenderContext {
   theme: ThemeMode;
   nutrients: DayViewNutrientPreferences;
   groupOrder: NutrientGroupId[];
+  dailyCalorieTargetOverride: number | null;
+  detectedCalorieTargetKcal: number | null;
   googleSheetsExportFolderPath: string;
   googleSheetsExportFolderId: string;
   h2Status: H2BridgeStatusSnapshot;
@@ -62,6 +70,8 @@ export interface NutrientsTabRenderContext {
 export interface NutrientsTabCallbacks {
   onUpdateNutrientsDraft(next: DayViewNutrientPreferences, rerender: boolean): void;
   onUpdateGroupOrder(nextOrder: NutrientGroupId[]): void;
+  onUpdateCalorieTargetOverride(next: number | null, rerender: boolean): void;
+  onDetectedCalorieTarget?(kcal: number): void;
   onChooseGoogleSheetsFolder?(): Promise<{ folderPath: string; folderId: string } | null>;
   onClearGoogleSheetsFolder(): void;
   onClearNutrientCache(): Promise<number>;
@@ -225,6 +235,14 @@ export class PreferencesNutrientsTab {
         ? palette.accentBlue
         : palette.textMuted;
 
+    const detectedTargetText =
+      ctx.detectedCalorieTargetKcal !== null
+        ? `Auto-detected from Cronometer: ${ctx.detectedCalorieTargetKcal.toLocaleString()} kcal`
+        : 'Not detected yet — open Cronometer Diary or More → Targets + Profile to detect automatically.';
+    const hasCalorieOverride = ctx.dailyCalorieTargetOverride !== null;
+    const calorieOverrideInputValue =
+      ctx.dailyCalorieTargetOverride !== null ? String(ctx.dailyCalorieTargetOverride) : '';
+
     return `
       <div style="max-width: 1040px; width: 100%; display: flex; flex-direction: column; gap: 14px;">
         <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
@@ -239,7 +257,7 @@ export class PreferencesNutrientsTab {
               <button
                 type="button"
                 id="sc-nutrients-import-cronometer"
-                title="Reads Visible, Daily Target, Maximum, and Units from Cronometer's Nutrient Targets page"
+                title="Reads Visible, Daily Target, Maximum, Units, and Energy Target from Cronometer"
                 style="background: ${palette.accentBlue}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;"
               >Import from Cronometer</button>
               <button
@@ -292,6 +310,39 @@ export class PreferencesNutrientsTab {
                 <span>Visible only</span>
               </label>
             </div>
+          </div>
+        </div>
+
+        <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+            <div style="flex: 1 1 280px; min-width: 0;">
+              <div style="font-size: 13.5px; font-weight: 600; color: ${palette.textPrimary};">Daily Calorie Target</div>
+              <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">
+                Used as the denominator for the Day View summary percentage (Net calories ÷ Daily target). Leave override blank to use the live target detected from Cronometer.
+              </div>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;">
+              <label for="sc-nutrients-calorie-target-override" style="font-size: 12px; color: ${palette.textMuted};">Override (kcal):</label>
+              <input
+                type="number"
+                id="sc-nutrients-calorie-target-override"
+                min="${MIN_DAILY_CALORIE_TARGET_KCAL}"
+                max="${MAX_DAILY_CALORIE_TARGET_KCAL}"
+                step="1"
+                placeholder="Auto"
+                value="${escapeHtml(calorieOverrideInputValue)}"
+                style="width: 104px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 8px; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; outline: none;"
+              />
+              <button
+                type="button"
+                id="sc-nutrients-calorie-target-clear"
+                ${hasCalorieOverride ? '' : 'disabled'}
+                style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 500; cursor: ${hasCalorieOverride ? 'pointer' : 'not-allowed'}; opacity: ${hasCalorieOverride ? '1' : '0.55'};"
+              >Clear</button>
+            </div>
+          </div>
+          <div style="font-size: 12px; color: ${ctx.detectedCalorieTargetKcal !== null ? palette.accentGreen : palette.textMuted};">
+            ${escapeHtml(detectedTargetText)}
           </div>
         </div>
 
@@ -612,20 +663,78 @@ export class PreferencesNutrientsTab {
         callbacks.onRequestRerender();
       });
 
-    // Import from Cronometer Nutrient Targets page
+    // Daily calorie target override input & clear
+    const calorieOverrideInput = root.querySelector<HTMLInputElement>(
+      '#sc-nutrients-calorie-target-override'
+    );
+    calorieOverrideInput?.addEventListener('input', () => {
+      const raw = calorieOverrideInput.value.trim();
+      if (!raw) {
+        callbacks.onUpdateCalorieTargetOverride(null, false);
+        return;
+      }
+      const parsed = normalizeOptionalCalorieTarget(raw, null);
+      if (parsed !== null) {
+        callbacks.onUpdateCalorieTargetOverride(parsed, false);
+      }
+    });
+    calorieOverrideInput?.addEventListener('change', () => {
+      const raw = calorieOverrideInput.value.trim();
+      if (!raw) {
+        callbacks.onUpdateCalorieTargetOverride(null, true);
+        return;
+      }
+      const parsed = normalizeOptionalCalorieTarget(raw, null);
+      if (parsed === null) {
+        callbacks.onStatusBanner(
+          `Daily calorie target override must be between ${MIN_DAILY_CALORIE_TARGET_KCAL} and ${MAX_DAILY_CALORIE_TARGET_KCAL.toLocaleString()} kcal.`,
+          'error'
+        );
+        callbacks.onRequestRerender();
+        return;
+      }
+      callbacks.onUpdateCalorieTargetOverride(parsed, true);
+    });
+    root.querySelector('#sc-nutrients-calorie-target-clear')?.addEventListener('click', () => {
+      callbacks.onUpdateCalorieTargetOverride(null, true);
+      callbacks.onStatusBanner(
+        'Cleared daily calorie target override (using Cronometer target). Click Save to apply.',
+        'info'
+      );
+    });
+
+    // Import from Cronometer Nutrient Targets / Targets + Profile page
     root.querySelector('#sc-nutrients-import-cronometer')?.addEventListener('click', () => {
       const result = scrapeCronometerNutrientTargets(document, working);
-      if (!result.found) {
+      const detectedTarget = scrapeCronometerCalorieTarget(document);
+      if (detectedTarget !== null) {
+        callbacks.onDetectedCalorieTarget?.(detectedTarget);
+      }
+
+      if (!result.found && detectedTarget === null) {
         callbacks.onStatusBanner(
-          'Open Cronometer -> More -> Targets + Profile -> Nutrient Targets, then click Import from Cronometer again.',
+          'Open Cronometer -> More -> Targets + Profile -> Nutrient Targets (or Diary), then click Import from Cronometer again.',
           'info'
         );
         return;
       }
+
+      if (!result.found && detectedTarget !== null) {
+        callbacks.onStatusBanner(
+          `Detected daily calorie target (${detectedTarget.toLocaleString()} kcal) from Cronometer.`,
+          'success'
+        );
+        return;
+      }
+
       working = cloneDayViewNutrients(result.preferences);
       callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), false);
+      const targetSuffix =
+        detectedTarget !== null
+          ? ` and detected daily calorie target (${detectedTarget.toLocaleString()} kcal)`
+          : '';
       callbacks.onStatusBanner(
-        `Imported ${result.matchedCount} nutrient targets (${result.enabledCount} visible) from Cronometer. Click Save to apply.`,
+        `Imported ${result.matchedCount} nutrient targets (${result.enabledCount} visible)${targetSuffix} from Cronometer. Click Save to apply.`,
         'success'
       );
     });

@@ -78,6 +78,7 @@ export interface PreferencesViewState {
   endings: string[];
   exclusions: string[];
   nutrientCacheCount?: number;
+  detectedCalorieTargetKcal?: number | null;
 }
 
 export interface PreferencesViewCallbacks {
@@ -94,6 +95,7 @@ export interface PreferencesViewCallbacks {
   onResetApiProfiles(): Promise<void>;
   onClearApiCaptures(): Promise<void>;
   onClearNutrientCache?(): Promise<number>;
+  onDetectedCalorieTarget?(kcal: number): void;
   onChooseGoogleSheetsFolder?(
     draftPrefs: UserPreferences
   ): Promise<{ folderPath: string; folderId: string } | null>;
@@ -103,6 +105,7 @@ export interface PreferencesViewPort {
   mount(callbacks: PreferencesViewCallbacks): void;
   render(state: PreferencesViewState): void;
   resetDraft(prefs: UserPreferences): void;
+  openIconRuleForEntry?(entryName: string, savedPrefs: UserPreferences): void;
   clearScrollPositions?(): void;
   dispose(): void;
 }
@@ -214,7 +217,8 @@ function arePreferencesEqual(a: UserPreferences, b: UserPreferences): boolean {
     areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) &&
     areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder) &&
     a.googleSheetsExportFolderPath === b.googleSheetsExportFolderPath &&
-    a.googleSheetsExportFolderId === b.googleSheetsExportFolderId
+    a.googleSheetsExportFolderId === b.googleSheetsExportFolderId &&
+    a.dailyCalorieTargetOverride === b.dailyCalorieTargetOverride
   );
 }
 
@@ -252,6 +256,20 @@ export class CronometerPreferencesView implements PreferencesViewPort {
     if (this.currentState?.visible) {
       this.renderContent();
     }
+  }
+
+  public openIconRuleForEntry(entryName: string, savedPrefs: UserPreferences): void {
+    this.draftPrefs = cloneUserPreferences(savedPrefs);
+    this.configErrorText = null;
+    const outcome = this.iconsTab.openOrCreateRuleForEntry(
+      entryName,
+      this.draftPrefs.dayViewIcons
+    );
+    const banner =
+      outcome.mode === 'existing'
+        ? `Editing existing icon rule "${outcome.ruleName}".`
+        : `New icon rule pre-filled for "${outcome.ruleName}". Choose an icon and click Save.`;
+    this.setStatusBanner(banner, 'info');
   }
 
   public clearScrollPositions(): void {
@@ -430,6 +448,8 @@ export class CronometerPreferencesView implements PreferencesViewPort {
         theme: effectiveTheme,
         nutrients: draft.dayViewNutrients,
         groupOrder: draft.dayViewNutrientGroupOrder,
+        dailyCalorieTargetOverride: draft.dailyCalorieTargetOverride,
+        detectedCalorieTargetKcal: state.detectedCalorieTargetKcal ?? null,
         googleSheetsExportFolderPath: draft.googleSheetsExportFolderPath,
         googleSheetsExportFolderId: draft.googleSheetsExportFolderId,
         h2Status: state.h2Status,
@@ -1626,6 +1646,8 @@ export class CronometerPreferencesView implements PreferencesViewPort {
           theme: effectiveTheme,
           nutrients: this.draftPrefs.dayViewNutrients,
           groupOrder: this.draftPrefs.dayViewNutrientGroupOrder,
+          dailyCalorieTargetOverride: this.draftPrefs.dailyCalorieTargetOverride,
+          detectedCalorieTargetKcal: state.detectedCalorieTargetKcal ?? null,
           googleSheetsExportFolderPath: this.draftPrefs.googleSheetsExportFolderPath,
           googleSheetsExportFolderId: this.draftPrefs.googleSheetsExportFolderId,
           h2Status: state.h2Status,
@@ -1650,6 +1672,19 @@ export class CronometerPreferencesView implements PreferencesViewPort {
               dayViewNutrientGroupOrder: nextOrder,
             };
             this.renderContent();
+          },
+          onUpdateCalorieTargetOverride: (nextTarget, rerender) => {
+            if (!this.draftPrefs) return;
+            this.draftPrefs = {
+              ...this.draftPrefs,
+              dailyCalorieTargetOverride: nextTarget,
+            };
+            if (rerender) {
+              this.renderContent();
+            }
+          },
+          onDetectedCalorieTarget: (kcal) => {
+            this.callbacks?.onDetectedCalorieTarget?.(kcal);
           },
           onChooseGoogleSheetsFolder: async () => {
             if (!this.draftPrefs || !this.callbacks?.onChooseGoogleSheetsFolder) return null;

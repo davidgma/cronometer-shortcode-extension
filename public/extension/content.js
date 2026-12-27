@@ -442,7 +442,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.342";
+  var APP_VERSION = "1.343";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -3073,6 +3073,66 @@
       saturatedFat
     };
   }
+  var KJ_PER_KCAL = 4.184;
+  var MIN_SCRAPED_ENERGY_TARGET_KCAL = 100;
+  var MAX_SCRAPED_ENERGY_TARGET_KCAL = 25e3;
+  function normalizeParsedEnergyTargetKcal(rawNumber, rawUnit) {
+    const numeric = Number.parseFloat(String(rawNumber || "").replace(/,/g, ""));
+    if (!Number.isFinite(numeric) || numeric <= 0) return null;
+    const kcal = rawUnit.toLowerCase() === "kj" ? numeric / KJ_PER_KCAL : numeric;
+    const rounded = Math.round(kcal);
+    if (rounded < MIN_SCRAPED_ENERGY_TARGET_KCAL || rounded > MAX_SCRAPED_ENERGY_TARGET_KCAL) {
+      return null;
+    }
+    return rounded;
+  }
+  function parseEnergyTargetBarText(rawText) {
+    const cleaned = String(rawText || "").replace(/\s+/g, " ").trim();
+    if (!cleaned) return null;
+    const match = cleaned.match(/\d[\d.,]*(?:\s*\([^)]*\))?\s*\/\s*(\d[\d.,]*)\s*(kcal|kj)\b/i);
+    if (!match) return null;
+    return normalizeParsedEnergyTargetKcal(match[1], match[2]);
+  }
+  function parseEnergyTargetValueText(rawText) {
+    const cleaned = String(rawText || "").replace(/\s+/g, " ").trim();
+    if (!cleaned) return null;
+    const match = cleaned.match(/(\d[\d.,]*)\s*(kcal|kj)\b/i);
+    if (!match) return null;
+    return normalizeParsedEnergyTargetKcal(match[1], match[2]);
+  }
+  function scrapeDiaryCalorieTarget(doc = document) {
+    const barEls = Array.from(doc.querySelectorAll('[class*="target-bar"]'));
+    for (const el of barEls) {
+      const parsed = parseEnergyTargetBarText(el.textContent ?? "");
+      if (parsed !== null) return parsed;
+    }
+    const labelEls = Array.from(doc.querySelectorAll(".gwt-Label"));
+    for (const el of labelEls) {
+      const txt = (el.textContent ?? "").trim();
+      if (!txt || txt.length > 80 || !txt.includes("/")) continue;
+      const parsed = parseEnergyTargetBarText(txt);
+      if (parsed !== null) return parsed;
+    }
+    return null;
+  }
+  function scrapeProfileCalorieTarget(doc = document) {
+    const candidates = Array.from(doc.querySelectorAll(".gwt-Label, div"));
+    for (const el of candidates) {
+      if (el.children.length > 0) continue;
+      const label = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (!/^(?:custom\s+)?energy\s+target$/i.test(label)) continue;
+      const siblingText = el.nextElementSibling?.textContent ?? "";
+      const fromSibling = parseEnergyTargetValueText(siblingText);
+      if (fromSibling !== null) return fromSibling;
+      const parentText = el.parentElement?.textContent ?? "";
+      const fromParent = parseEnergyTargetValueText(parentText);
+      if (fromParent !== null) return fromParent;
+    }
+    return null;
+  }
+  function scrapeCronometerCalorieTarget(doc = document) {
+    return scrapeDiaryCalorieTarget(doc) ?? scrapeProfileCalorieTarget(doc);
+  }
   function buildDiarySummary(rows, drinks, macros) {
     const foodMap = /* @__PURE__ */ new Map();
     const normalizedDrinks = new Set(drinks.map((d) => d.trim().toLowerCase()));
@@ -3668,6 +3728,9 @@ ${clone.outerHTML}`;
         error: err instanceof Error ? err.message : "Invalid regular expression."
       };
     }
+  }
+  function escapeRegexLiteral(text) {
+    return String(text ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
   function testIconRegexMatch(pattern, sampleName) {
     const check = validateIconRegexPattern(pattern);
@@ -4782,10 +4845,32 @@ ${clone.outerHTML}`;
       exerciseRowBg: "#052e16"
     }
   };
+  var MIN_DAILY_CALORIE_TARGET_KCAL = 100;
+  var MAX_DAILY_CALORIE_TARGET_KCAL = 25e3;
   function clampInt(value, min, max, fallback) {
     const num = typeof value === "number" ? value : Number(value);
     if (!Number.isFinite(num)) return fallback;
     return Math.max(min, Math.min(max, Math.trunc(num)));
+  }
+  function normalizeOptionalCalorieTarget(value, fallback = null) {
+    if (value === void 0) return fallback;
+    if (value === null) return null;
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      const parsed = Number.parseFloat(trimmed.replace(/,/g, ""));
+      if (!Number.isFinite(parsed) || parsed < MIN_DAILY_CALORIE_TARGET_KCAL || parsed > MAX_DAILY_CALORIE_TARGET_KCAL) {
+        return fallback;
+      }
+      return Math.round(parsed);
+    }
+    if (typeof value === "number") {
+      if (!Number.isFinite(value) || value < MIN_DAILY_CALORIE_TARGET_KCAL || value > MAX_DAILY_CALORIE_TARGET_KCAL) {
+        return fallback;
+      }
+      return Math.round(value);
+    }
+    return fallback;
   }
   function normalizeHexColor(value, fallback) {
     if (typeof value !== "string") return fallback;
@@ -4900,7 +4985,8 @@ ${clone.outerHTML}`;
       dayViewNutrients: createDefaultDayViewNutrients(),
       dayViewNutrientGroupOrder: createDefaultNutrientGroupOrder(),
       googleSheetsExportFolderPath: "",
-      googleSheetsExportFolderId: ""
+      googleSheetsExportFolderId: "",
+      dailyCalorieTargetOverride: null
     };
   }
   function normalizePreferences(raw, fallback = createDefaultPreferences()) {
@@ -4966,7 +5052,11 @@ ${clone.outerHTML}`;
         const trimmed = obj.googleSheetsExportFolderId.trim();
         if (!trimmed) return "";
         return isValidGoogleDriveFolderId(trimmed) ? trimmed : fallback.googleSheetsExportFolderId;
-      })()
+      })(),
+      dailyCalorieTargetOverride: normalizeOptionalCalorieTarget(
+        obj.dailyCalorieTargetOverride,
+        fallback.dailyCalorieTargetOverride
+      )
     };
   }
   function shouldDisplayToast(tone, onlyShowErrorMessages) {
@@ -6176,6 +6266,7 @@ ${clone.outerHTML}`;
       this.editDropdownEl = null;
       this.selectTriggerEl = null;
       this.selectSubmenuEl = null;
+      this.defineIconItemEl = null;
       this.tabsSubmenuEl = null;
       this.closeActiveTabItemEl = null;
       this.closeAllTabsItemEl = null;
@@ -6315,6 +6406,12 @@ ${clone.outerHTML}`;
           item.style.cursor = isDayTabActive ? "pointer" : "default";
         }
       }
+      if (this.defineIconItemEl) {
+        const canDefineIcon = isDayTabActive && (state.daySelectedRowCount ?? 0) === 1;
+        this.defineIconItemEl.disabled = !canDefineIcon;
+        this.defineIconItemEl.style.opacity = canDefineIcon ? "1" : "0.45";
+        this.defineIconItemEl.style.cursor = canDefineIcon ? "pointer" : "default";
+      }
       if (this.closeActiveTabItemEl) {
         const disabled = !isWorkbench || state.activeMainTab === null;
         this.closeActiveTabItemEl.disabled = disabled;
@@ -6382,6 +6479,7 @@ ${clone.outerHTML}`;
       this.editDropdownEl = null;
       this.selectTriggerEl = null;
       this.selectSubmenuEl = null;
+      this.defineIconItemEl = null;
       this.tabsSubmenuEl = null;
       this.closeActiveTabItemEl = null;
       this.closeAllTabsItemEl = null;
@@ -6697,6 +6795,16 @@ ${clone.outerHTML}`;
       selectWrapper.appendChild(selectTrigger);
       selectWrapper.appendChild(selectSubmenu);
       editGroup.dropdown.appendChild(selectWrapper);
+      const defineIconItem = this.createMenuItem({
+        id: "cronometer-wb-menu-define-icon",
+        label: "Define Icon",
+        onClick: () => {
+          if (defineIconItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onDefineIconForSelectedRow?.();
+        }
+      });
+      editGroup.dropdown.appendChild(defineIconItem);
       editGroup.dropdown.appendChild(this.createDivider());
       const tabsWrapper = document.createElement("div");
       tabsWrapper.style.position = "relative";
@@ -6888,6 +6996,7 @@ ${clone.outerHTML}`;
       this.editDropdownEl = editGroup.dropdown;
       this.selectTriggerEl = selectTrigger;
       this.selectSubmenuEl = selectSubmenu;
+      this.defineIconItemEl = defineIconItem;
       this.tabsSubmenuEl = tabsSubmenu;
       this.closeActiveTabItemEl = closeActiveItem;
       this.closeAllTabsItemEl = closeAllItem;
@@ -7457,6 +7566,9 @@ ${clone.outerHTML}`;
       this.dayViewNutrientGroupOrder = createDefaultNutrientGroupOrder();
       this.googleSheetsExportFolderPath = "";
       this.googleSheetsExportFolderId = "";
+      this.dailyCalorieTargetOverride = null;
+      this.detectedCalorieTargetKcal = null;
+      this.daySelectedRowCount = 0;
       this.useCloudDriveExplicit = null;
       this.cloudDriveProvider = "";
       this.cloudPrefsPath = DEFAULT_CLOUD_PREFS_PATH;
@@ -7545,6 +7657,9 @@ ${clone.outerHTML}`;
           }
           return cleared;
         },
+        onDetectedCalorieTarget: (kcal) => {
+          this.captureDetectedCalorieTarget(kcal);
+        },
         onChooseGoogleSheetsFolder: (draftPrefs) => this.chooseGoogleSheetsExportFolder(draftPrefs)
       });
       this.deps.dayView.mount({
@@ -7562,6 +7677,15 @@ ${clone.outerHTML}`;
         onOpenNutrientPreferences: () => this.openPreferencesTab("nutrients"),
         onOpenNutrientBreakdown: (isoDate, groupId, nutrientKey, selectionContext) => {
           this.openNutrientBreakdownModal(isoDate, groupId, nutrientKey, selectionContext);
+        },
+        onDefineIcon: (entryName) => {
+          this.openDefineIconForEntry(entryName);
+        },
+        onSelectionChange: (selectedCount) => {
+          if (this.daySelectedRowCount !== selectedCount) {
+            this.daySelectedRowCount = selectedCount;
+            this.deps.workbenchShell.render(this.getLayoutState());
+          }
         }
       });
       this.deps.nutrientSpreadsheetView.mount({
@@ -7583,6 +7707,12 @@ ${clone.outerHTML}`;
         onCloseActiveMainTab: () => this.closeActiveMainTab(),
         onCloseAllMainTabs: () => this.closeAllMainTabs(),
         onSelectCommand: (cmd) => this.deps.dayView.runSelectCommand?.(cmd),
+        onDefineIconForSelectedRow: () => {
+          const entryName = this.deps.dayView.getSingleSelectedEntryName?.();
+          if (entryName) {
+            this.openDefineIconForEntry(entryName);
+          }
+        },
         onStartWatch: (target) => this.startApiWatch(target),
         onStopWatch: () => this.stopApiWatch(true),
         onOpenApiProfiles: () => this.openPreferencesTab("apiProfiles")
@@ -7612,6 +7742,7 @@ ${clone.outerHTML}`;
           existing && (existing.foodCount !== fresh.foodCount || existing.totalCalories !== fresh.totalCalories || existing.totalWeightGrams !== fresh.totalWeightGrams)
         );
         this.daySnapshots.set(targetIso, fresh);
+        this.captureDetectedCalorieTarget(fresh.calorieTargetKcal);
         if (this.dayLoadingIso === targetIso && (fresh.foods.length > 0 || fresh.notes.length > 0)) {
           this.dayLoadingIso = null;
         }
@@ -7638,6 +7769,7 @@ ${clone.outerHTML}`;
       );
       this.cleanups.push(
         this.deps.daySync.observeDiaryChanges(() => {
+          this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document));
           const outcome = refreshActiveDayViewFromDom();
           if (outcome?.foodsChanged && this.dayLoadingIso === null) {
             void this.loadDayNutrients(outcome.activeDay, { forceFetchDayInfo: true });
@@ -7756,6 +7888,18 @@ ${clone.outerHTML}`;
             const rawId = String(changes.sc_google_sheets_folder_id.newValue ?? "").trim();
             this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(rawId) ? rawId : "";
           }
+          if (changes.sc_daily_calorie_target_override !== void 0) {
+            this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
+              changes.sc_daily_calorie_target_override.newValue,
+              null
+            );
+          }
+          if (changes.sc_detected_calorie_target_kcal !== void 0) {
+            this.detectedCalorieTargetKcal = normalizeOptionalCalorieTarget(
+              changes.sc_detected_calorie_target_kcal.newValue,
+              null
+            );
+          }
           if (changes.sc_use_cloud_drive !== void 0) {
             this.useCloudDriveExplicit = typeof changes.sc_use_cloud_drive.newValue === "boolean" ? changes.sc_use_cloud_drive.newValue : null;
           }
@@ -7873,6 +8017,8 @@ ${clone.outerHTML}`;
         "sc_day_view_nutrient_group_order",
         "sc_google_sheets_folder_path",
         "sc_google_sheets_folder_id",
+        "sc_daily_calorie_target_override",
+        "sc_detected_calorie_target_kcal",
         "sc_use_cloud_drive",
         "sc_cloud_drive_provider",
         "sc_cloud_prefs_path",
@@ -7925,6 +8071,15 @@ ${clone.outerHTML}`;
       );
       const storedFolderId = typeof data.sc_google_sheets_folder_id === "string" ? data.sc_google_sheets_folder_id.trim() : "";
       this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(storedFolderId) ? storedFolderId : "";
+      this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
+        data.sc_daily_calorie_target_override,
+        null
+      );
+      this.detectedCalorieTargetKcal = normalizeOptionalCalorieTarget(
+        data.sc_detected_calorie_target_kcal,
+        null
+      );
+      this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document), false);
       this.preloadConfiguredLucideIcons();
       this.useCloudDriveExplicit = typeof data.sc_use_cloud_drive === "boolean" ? data.sc_use_cloud_drive : null;
       this.cloudDriveProvider = isCloudDriveProvider(data.sc_cloud_drive_provider) ? data.sc_cloud_drive_provider : "";
@@ -8240,8 +8395,29 @@ ${clone.outerHTML}`;
         dayViewNutrients: normalizeDayViewNutrients(this.dayViewNutrients),
         dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(this.dayViewNutrientGroupOrder),
         googleSheetsExportFolderPath: this.googleSheetsExportFolderPath,
-        googleSheetsExportFolderId: this.googleSheetsExportFolderId
+        googleSheetsExportFolderId: this.googleSheetsExportFolderId,
+        dailyCalorieTargetOverride: this.dailyCalorieTargetOverride
       };
+    }
+    captureDetectedCalorieTarget(rawKcal, rerender = true) {
+      const normalized = normalizeOptionalCalorieTarget(rawKcal, null);
+      if (normalized === null || normalized === this.detectedCalorieTargetKcal) return;
+      this.detectedCalorieTargetKcal = normalized;
+      void this.deps.storage.set({ sc_detected_calorie_target_kcal: normalized });
+      if (rerender) {
+        this.renderDayView();
+        this.renderPreferencesView();
+      }
+    }
+    resolveEffectiveCalorieTarget(snapshot) {
+      if (this.dailyCalorieTargetOverride !== null) {
+        return { targetKcal: this.dailyCalorieTargetOverride, isOverride: true };
+      }
+      const liveTarget = normalizeOptionalCalorieTarget(snapshot?.calorieTargetKcal, null);
+      if (liveTarget !== null) {
+        return { targetKcal: liveTarget, isOverride: false };
+      }
+      return { targetKcal: this.detectedCalorieTargetKcal, isOverride: false };
     }
     /** Lazily loads bundled Lucide SVGs (and any CDN-only SVGs) referenced by active Day View icon settings. */
     preloadConfiguredLucideIcons() {
@@ -8284,6 +8460,12 @@ ${clone.outerHTML}`;
       this.updatePinnedUI();
       void this.refreshH2BridgeStatus(false);
     }
+    openDefineIconForEntry(entryName) {
+      const trimmed = entryName.trim();
+      if (!trimmed) return;
+      this.openPreferencesTab("icons");
+      this.deps.preferencesView.openIconRuleForEntry?.(trimmed, this.getCurrentUserPreferences());
+    }
     openCronometerPageTab() {
       this.ensureWorkbenchView();
       const next = openMainTabState(this.openMainTabs, "cronometer");
@@ -8310,6 +8492,7 @@ ${clone.outerHTML}`;
         const snapshot = await this.deps.daySync.syncAndReadDay(date);
         if (seq !== this.daySyncSeq) return;
         this.daySnapshots.set(iso, snapshot);
+        this.captureDetectedCalorieTarget(snapshot.calorieTargetKcal, false);
       } catch (err) {
         if (seq !== this.daySyncSeq) return;
         const message = err instanceof Error ? err.message : String(err);
@@ -8553,12 +8736,14 @@ ${clone.outerHTML}`;
       const visible = Boolean(activeDayDate);
       const iso = activeDayDate ? toIsoDateKey(activeDayDate) : null;
       const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, this.workbenchSideWidth);
+      const snapshot = iso ? this.daySnapshots.get(iso) ?? null : null;
+      const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
       this.deps.dayView.render({
         visible,
         leftOffset,
         theme: this.theme,
         date: activeDayDate,
-        snapshot: iso ? this.daySnapshots.get(iso) ?? null : null,
+        snapshot,
         nutrientsState: iso ? this.dayNutrientsMap.get(iso) ?? null : null,
         servings: iso ? this.deps.daySync.getCapturedServings(iso) ?? [] : [],
         profilesById: iso ? this.dayNutrientProfiles.get(iso) ?? /* @__PURE__ */ new Map() : /* @__PURE__ */ new Map(),
@@ -8571,6 +8756,8 @@ ${clone.outerHTML}`;
         drinks: this.drinks,
         mappings: this.mappings,
         endings: this.endings,
+        calorieTargetKcal: effectiveTarget.targetKcal,
+        calorieTargetIsOverride: effectiveTarget.isOverride,
         resolveLucideSvg: (name) => this.deps.iconCatalog.getLucideInnerSvg(name)
       });
     }
@@ -8617,7 +8804,8 @@ ${clone.outerHTML}`;
         drinks: this.drinks,
         endings: this.endings,
         exclusions: this.exclusions,
-        nutrientCacheCount: this.nutrientCacheCount
+        nutrientCacheCount: this.nutrientCacheCount,
+        detectedCalorieTargetKcal: this.detectedCalorieTargetKcal
       });
     }
     getLastCloudTargetLabel() {
@@ -8700,6 +8888,10 @@ ${clone.outerHTML}`;
       );
       const trimmedFolderId = String(nextPrefs.googleSheetsExportFolderId ?? "").trim();
       this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(trimmedFolderId) ? trimmedFolderId : "";
+      this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
+        nextPrefs.dailyCalorieTargetOverride,
+        null
+      );
       this.preloadConfiguredLucideIcons();
       this.theme = nextPrefs.theme;
       this.cloudPrefsPath = safePath;
@@ -8720,6 +8912,7 @@ ${clone.outerHTML}`;
         sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
         sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
         sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
+        sc_daily_calorie_target_override: this.dailyCalorieTargetOverride,
         sc_theme: this.theme,
         sc_cloud_prefs_path: this.cloudPrefsPath
       };
@@ -9080,6 +9273,10 @@ ${clone.outerHTML}`;
       );
       const importedFolderId = String(snapshot.preferences.googleSheetsExportFolderId ?? "").trim();
       this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(importedFolderId) ? importedFolderId : "";
+      this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
+        snapshot.preferences.dailyCalorieTargetOverride,
+        null
+      );
       this.preloadConfiguredLucideIcons();
       this.theme = snapshot.preferences.theme;
       this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
@@ -9109,6 +9306,7 @@ ${clone.outerHTML}`;
         sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
         sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
         sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
+        sc_daily_calorie_target_override: this.dailyCalorieTargetOverride,
         sc_theme: this.theme,
         sc_use_cloud_drive: this.useCloudDriveExplicit,
         sc_cloud_drive_provider: this.cloudDriveProvider,
@@ -9261,7 +9459,8 @@ ${clone.outerHTML}`;
         watchTarget: this.watchTarget,
         watchCaptureCount: this.watchCaptureCount,
         hideCookiePreferencesButton: this.hideCookiePreferencesButton,
-        hideSupportButton: this.hideSupportButton
+        hideSupportButton: this.hideSupportButton,
+        daySelectedRowCount: this.daySelectedRowCount
       };
     }
     toggleSidebar() {
@@ -11036,6 +11235,7 @@ ${clone.outerHTML}`;
     }
     const firstUnitEntry = foods.find((entry) => Boolean(entry.calorieType));
     const macros = scrapeMacroTargets(doc);
+    const calorieTargetKcal = scrapeDiaryCalorieTarget(doc);
     return {
       isoDate: toIsoDateKey(targetDate),
       date: { ...targetDate },
@@ -11050,6 +11250,7 @@ ${clone.outerHTML}`;
       exerciseCalories,
       netCalories: totalCalories + exerciseCalories,
       calorieType: firstUnitEntry?.calorieType || defaultCalorieUnit,
+      calorieTargetKcal,
       macros,
       syncedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
       syncWarning
@@ -11335,7 +11536,8 @@ ${clone.outerHTML}`;
       const pageDate = this.getCurrentPageDate();
       const dateKey = pageDate ? toIsoDateKey(pageDate) : "";
       const m = scrapeMacroTargets(document);
-      return `${dateKey}#${this.captureDiaryDomSignature()}#${m.fatPercent}|${m.carbsPercent}|${m.proteinPercent}|${m.saturatedFat}`;
+      const targetKcal = scrapeCronometerCalorieTarget(document);
+      return `${dateKey}#${this.captureDiaryDomSignature()}#${m.fatPercent}|${m.carbsPercent}|${m.proteinPercent}|${m.saturatedFat}#${targetKcal ?? ""}`;
     }
     ensureDiaryObserverActive() {
       if (this.disposed || this.diaryObserver || typeof MutationObserver === "undefined") return;
@@ -12360,6 +12562,8 @@ ${clone.outerHTML}`;
     const summary = buildDiarySummary(diaryRows, drinks, macros);
     const kcalPerG = summary.weightEaten > 0 ? (summary.caloriesEaten / summary.weightEaten).toFixed(1) : "0.0";
     const firstUnit = items.find((entry) => Boolean(entry.calorieType))?.calorieType;
+    const calorieTargetKcal = typeof params.calorieTargetKcal === "number" && Number.isFinite(params.calorieTargetKcal) && params.calorieTargetKcal > 0 ? Math.round(params.calorieTargetKcal) : null;
+    const calorieTargetPercent = calorieTargetKcal !== null ? Math.round(summary.netCalories / calorieTargetKcal * 100) : null;
     return {
       foodCount,
       exerciseCount,
@@ -12371,6 +12575,8 @@ ${clone.outerHTML}`;
       kcalPerG,
       totalExercise: summary.totalExercise,
       netCalories: summary.netCalories,
+      calorieTargetKcal,
+      calorieTargetPercent,
       macros,
       calorieType: params.calorieType || firstUnit || "kcal"
     };
@@ -13130,10 +13336,78 @@ ${clone.outerHTML}`;
       color: var(--dv-green);
     }
 
+    .sc-dv-summary-value-red {
+      color: var(--dv-red);
+    }
+
     .sc-dv-summary-sub {
       font-size: 10.5px;
       color: var(--dv-muted);
       line-height: 1.3;
+    }
+
+    #cronometer-wb-dv-context-menu {
+      position: fixed;
+      z-index: 1000013;
+      min-width: 196px;
+      max-width: 280px;
+      padding: 5px;
+      border-radius: 7px;
+      background-color: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
+      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12.5px;
+      box-sizing: border-box;
+    }
+
+    #cronometer-wb-dv-context-menu[data-theme="dark"] {
+      background-color: #1e293b;
+      border-color: #334155;
+      color: #f1f5f9;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-header {
+      padding: 4px 8px 6px;
+      margin-bottom: 4px;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 11px;
+      font-weight: 600;
+      color: #64748b;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #cronometer-wb-dv-context-menu[data-theme="dark"] .sc-dv-ctx-header {
+      border-bottom-color: #334155;
+      color: #94a3b8;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 6px 8px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: inherit;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:hover,
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:focus-visible {
+      background-color: #2563eb;
+      color: #ffffff;
+      outline: none;
     }
 
     .sc-dv-macro-row {
@@ -13183,6 +13457,8 @@ ${clone.outerHTML}`;
       this.resizeObserver = null;
       this.keydownHandler = null;
       this.patternModalEl = null;
+      this.contextMenuEl = null;
+      this.contextMenuCleanup = null;
       this.lastState = null;
       this.activeIsoDate = null;
       this.filterQuery = "";
@@ -13193,6 +13469,7 @@ ${clone.outerHTML}`;
       this.scrollPositions = /* @__PURE__ */ new Map();
       this.selectionByIso = /* @__PURE__ */ new Map();
       this.lastNutrientColumnCount = 3;
+      this.lastReportedSelectionCount = -1;
     }
     mount(callbacks) {
       this.callbacks = callbacks;
@@ -13241,6 +13518,8 @@ ${clone.outerHTML}`;
       if (!state.visible || !state.date) {
         this.clearActiveResize();
         this.closePatternModal();
+        this.closeContextMenu();
+        this.notifySelectionChange(0);
         return;
       }
       const nextIso = toIsoDateKey(state.date);
@@ -13250,11 +13529,25 @@ ${clone.outerHTML}`;
         this.sortKey = null;
         this.sortDir = "asc";
         this.closePatternModal();
+        this.closeContextMenu();
       }
       if (this.patternModalEl) {
         this.patternModalEl.dataset.theme = state.theme;
       }
+      if (this.contextMenuEl) {
+        this.contextMenuEl.dataset.theme = state.theme;
+      }
       this.renderDom(state);
+    }
+    getSingleSelectedEntryName() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size !== 1) return null;
+      const [onlyId] = Array.from(selection.selectedIds);
+      const idx = Number.parseInt(onlyId, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
+      return state.snapshot.foods[idx].name || null;
     }
     runSelectCommand(cmd) {
       const state = this.lastState;
@@ -13282,6 +13575,8 @@ ${clone.outerHTML}`;
       if (this.activeIsoDate === isoDate) {
         this.activeIsoDate = null;
         this.closePatternModal();
+        this.closeContextMenu();
+        this.notifySelectionChange(0);
       }
     }
     clearAllTabStates() {
@@ -13289,10 +13584,13 @@ ${clone.outerHTML}`;
       this.selectionByIso.clear();
       this.activeIsoDate = null;
       this.closePatternModal();
+      this.closeContextMenu();
+      this.notifySelectionChange(0);
     }
     dispose() {
       this.clearActiveResize();
       this.closePatternModal();
+      this.closeContextMenu();
       if (this.keydownHandler) {
         window.removeEventListener("keydown", this.keydownHandler);
         this.keydownHandler = null;
@@ -13308,6 +13606,12 @@ ${clone.outerHTML}`;
       this.callbacks = null;
       this.lastState = null;
       this.activeIsoDate = null;
+      this.lastReportedSelectionCount = -1;
+    }
+    notifySelectionChange(count) {
+      if (this.lastReportedSelectionCount === count) return;
+      this.lastReportedSelectionCount = count;
+      this.callbacks?.onSelectionChange?.(count);
     }
     clearActiveResize() {
       if (this.activeResizeCleanup) {
@@ -13579,6 +13883,7 @@ ${clone.outerHTML}`;
       this.bindTableEvents();
       this.bindScrollTracking(isoDate);
       this.restoreScroll(isoDate);
+      this.notifySelectionChange(scope.selectedCount);
     }
     formatCountHint(snapshot) {
       if (!snapshot) return "0 items";
@@ -13807,12 +14112,16 @@ ${clone.outerHTML}`;
         mappings: state.mappings,
         endings: state.endings,
         macros: scope.active ? scope.macros : snapshot.macros,
-        calorieType: snapshot.calorieType
+        calorieType: snapshot.calorieType,
+        calorieTargetKcal: state.calorieTargetKcal ?? snapshot.calorieTargetKcal ?? null
       });
       const drinkNote = summary.excludedDrinkCount > 0 ? `Excludes ${summary.excludedDrinkCount} ${summary.excludedDrinkCount === 1 ? "drink" : "drinks"}` : "Drinks excluded per settings";
       const fullDaySubHtml = isFiltered ? '<div class="sc-dv-summary-sub">Full day</div>' : "";
       const selectionBadgeHtml = scope.selectionLabel ? `<span class="sc-dv-selection-badge">${escapeHtml(scope.selectionLabel)}</span>` : "";
       const summaryHintHtml = isFiltered ? '<span class="sc-dv-count-hint">Filtered entries \xB7 macros &amp; saturated fat reflect full day</span>' : "";
+      const targetPercentText = summary.calorieTargetPercent !== null ? `${summary.calorieTargetPercent}%` : "\u2014";
+      const targetPercentClass = summary.calorieTargetPercent === null ? "" : summary.calorieTargetPercent > 100 ? " sc-dv-summary-value-red" : summary.calorieTargetPercent >= 85 ? " sc-dv-summary-value-green" : " sc-dv-summary-value-blue";
+      const targetSubText = summary.calorieTargetKcal !== null ? `of ${formatCompactMetric(summary.calorieTargetKcal)} kcal${state.calorieTargetIsOverride ? " (override)" : ""}` : "No target detected";
       return `
       <section class="sc-dv-section" aria-label="Day Summary">
         <div class="sc-dv-toolbar">
@@ -13847,6 +14156,11 @@ ${clone.outerHTML}`;
             <div class="sc-dv-summary-label">Net calories</div>
             <div class="sc-dv-summary-value">${escapeHtml(formatCompactMetric(Math.round(summary.netCalories)))} ${escapeHtml(summary.calorieType)}</div>
             <div class="sc-dv-summary-sub">Eaten minus exercise</div>
+          </div>
+          <div class="sc-dv-summary-card">
+            <div class="sc-dv-summary-label">Calorie target</div>
+            <div class="sc-dv-summary-value${targetPercentClass}">${escapeHtml(targetPercentText)}</div>
+            <div class="sc-dv-summary-sub">${escapeHtml(targetSubText)}</div>
           </div>
           <div class="sc-dv-summary-card">
             <div class="sc-dv-summary-label">Saturated fat</div>
@@ -14076,6 +14390,19 @@ ${clone.outerHTML}`;
           this.selectionByIso.set(this.activeIsoDate, next);
           this.rerenderSelectionDependentSections();
         });
+        rowEl.addEventListener("contextmenu", (ev) => {
+          const highlighted = typeof window !== "undefined" ? window.getSelection()?.toString().trim() : "";
+          if (highlighted) return;
+          const rowId = rowEl.dataset.dvRowId;
+          if (!rowId || !this.lastState?.snapshot) return;
+          const idx = Number.parseInt(rowId, 10);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) return;
+          const entry = this.lastState.snapshot.foods[idx];
+          if (!entry?.name) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.openContextMenu(ev.clientX, ev.clientY, entry.name);
+        });
       }
       for (const groupEl of Array.from(
         this.containerEl.querySelectorAll("tr[data-dv-group-row]")
@@ -14174,6 +14501,14 @@ ${clone.outerHTML}`;
       }
     }
     handleWindowKeyDown(ev) {
+      if (this.contextMenuEl) {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeContextMenu();
+        }
+        return;
+      }
       if (this.patternModalEl) {
         if (ev.key === "Escape") {
           ev.preventDefault();
@@ -14313,10 +14648,67 @@ ${clone.outerHTML}`;
       this.patternModalEl.remove();
       this.patternModalEl = null;
     }
+    openContextMenu(clientX, clientY, entryName) {
+      this.closeContextMenu();
+      const theme = this.lastState?.theme ?? "light";
+      const menu = document.createElement("div");
+      menu.id = "cronometer-wb-dv-context-menu";
+      menu.dataset.theme = theme;
+      menu.setAttribute("role", "menu");
+      menu.style.left = `${clientX}px`;
+      menu.style.top = `${clientY}px`;
+      menu.innerHTML = `
+      <div class="sc-dv-ctx-header" title="${escapeHtml(entryName)}">${escapeHtml(entryName)}</div>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="define-icon">
+        <span>Define Icon</span>
+      </button>
+    `;
+      const defineBtn = menu.querySelector('[data-dv-ctx-action="define-icon"]');
+      defineBtn?.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeContextMenu();
+        this.callbacks?.onDefineIcon?.(entryName);
+      });
+      document.body.appendChild(menu);
+      this.contextMenuEl = menu;
+      const rect = menu.getBoundingClientRect();
+      const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+      const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+      menu.style.left = `${Math.max(8, Math.min(clientX, maxLeft))}px`;
+      menu.style.top = `${Math.max(8, Math.min(clientY, maxTop))}px`;
+      const onOutsideMouseDown = (ev) => {
+        if (this.contextMenuEl && !this.contextMenuEl.contains(ev.target)) {
+          this.closeContextMenu();
+        }
+      };
+      const onScrollOrResize = () => {
+        this.closeContextMenu();
+      };
+      document.addEventListener("mousedown", onOutsideMouseDown, true);
+      document.addEventListener("scroll", onScrollOrResize, true);
+      window.addEventListener("resize", onScrollOrResize);
+      this.contextMenuCleanup = () => {
+        document.removeEventListener("mousedown", onOutsideMouseDown, true);
+        document.removeEventListener("scroll", onScrollOrResize, true);
+        window.removeEventListener("resize", onScrollOrResize);
+      };
+    }
+    closeContextMenu() {
+      if (this.contextMenuCleanup) {
+        this.contextMenuCleanup();
+        this.contextMenuCleanup = null;
+      }
+      if (this.contextMenuEl) {
+        this.contextMenuEl.remove();
+        this.contextMenuEl = null;
+      }
+    }
     rerenderSelectionDependentSections() {
       if (!this.containerEl || !this.lastState) return;
       this.captureCurrentScroll();
       this.clearActiveResize();
+      this.closeContextMenu();
       const state = this.lastState;
       const scope = this.resolveSelectionScope(state);
       const selectionToolbar = this.containerEl.querySelector(
@@ -14364,6 +14756,7 @@ ${clone.outerHTML}`;
       if (this.activeIsoDate) {
         this.restoreScroll(this.activeIsoDate);
       }
+      this.notifySelectionChange(scope.selectedCount);
     }
     rerenderTableOnly() {
       this.rerenderSelectionDependentSections();
@@ -17156,6 +17549,42 @@ ${clone.outerHTML}`;
         this.loadDraftForSelection(icons);
       }
     }
+    /**
+     * Opens an existing icon rule matching `entryName` (case-insensitive by setting name),
+     * or pre-fills a new rule draft with `name`, escaped regex `pattern`, and `target: 'any'`.
+     */
+    openOrCreateRuleForEntry(entryName, icons) {
+      const cleanName = String(entryName ?? "").trim().slice(0, 120);
+      const needle = cleanName.toLowerCase();
+      const existing = icons.rules.find((r) => r.name.trim().toLowerCase() === needle);
+      this.formError = null;
+      this.testSampleText = cleanName;
+      if (existing) {
+        this.selection = { mode: "rule", ruleId: existing.id };
+        this.loadDraftForSelection(icons);
+        return {
+          mode: "existing",
+          ruleName: existing.name,
+          pattern: existing.pattern,
+          target: existing.target
+        };
+      }
+      const escapedPattern = escapeRegexLiteral(cleanName);
+      this.selection = { mode: "newRule" };
+      this.editorDraft = {
+        name: cleanName,
+        target: "any",
+        pattern: escapedPattern,
+        icon: { ...icons.defaults.food }
+      };
+      this.activePickerKind = icons.defaults.food.kind;
+      return {
+        mode: "new",
+        ruleName: cleanName,
+        pattern: escapedPattern,
+        target: "any"
+      };
+    }
     buildHtml(ctx) {
       this.syncFromIcons(ctx.icons);
       const draft = this.editorDraft ?? this.createFallbackDraft(ctx.icons);
@@ -18283,6 +18712,9 @@ ${clone.outerHTML}`;
       const folderSummaryText = ctx.googleSheetsExportFolderPath ? `Google Drive / ${ctx.googleSheetsExportFolderPath}` : ctx.googleSheetsExportFolderId ? `Google Drive folder (${ctx.googleSheetsExportFolderId})` : "Google Drive root (default)";
       const sheetsStatusText = directConvertReady ? `Direct in-memory .xlsx \u2192 Google Sheet conversion ready (Clockie H2 v${ctx.h2Status.negotiatedVersion || "1.8"})` : gdriveConnected && ctx.h2Status.accessMode === "readonly" ? "Clockie H2 is in read-only mode \u2014 Create in Google Sheets will open this folder and copy TSV to paste." : gdriveConnected ? `Clockie H2 v${ctx.h2Status.negotiatedVersion || "1.7"} connected \u2014 Create in Google Sheets opens this folder and copies TSV to paste. Upgrade H2 to v1.8 for one-click populated sheets.` : "Connect Google Drive in Clockie H2 to choose a target folder (otherwise exports open sheets.new with TSV copied).";
       const sheetsStatusColor = directConvertReady ? palette.accentGreen : gdriveConnected ? palette.accentBlue : palette.textMuted;
+      const detectedTargetText = ctx.detectedCalorieTargetKcal !== null ? `Auto-detected from Cronometer: ${ctx.detectedCalorieTargetKcal.toLocaleString()} kcal` : "Not detected yet \u2014 open Cronometer Diary or More \u2192 Targets + Profile to detect automatically.";
+      const hasCalorieOverride = ctx.dailyCalorieTargetOverride !== null;
+      const calorieOverrideInputValue = ctx.dailyCalorieTargetOverride !== null ? String(ctx.dailyCalorieTargetOverride) : "";
       return `
       <div style="max-width: 1040px; width: 100%; display: flex; flex-direction: column; gap: 14px;">
         <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
@@ -18297,7 +18729,7 @@ ${clone.outerHTML}`;
               <button
                 type="button"
                 id="sc-nutrients-import-cronometer"
-                title="Reads Visible, Daily Target, Maximum, and Units from Cronometer's Nutrient Targets page"
+                title="Reads Visible, Daily Target, Maximum, Units, and Energy Target from Cronometer"
                 style="background: ${palette.accentBlue}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;"
               >Import from Cronometer</button>
               <button
@@ -18350,6 +18782,39 @@ ${clone.outerHTML}`;
                 <span>Visible only</span>
               </label>
             </div>
+          </div>
+        </div>
+
+        <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+            <div style="flex: 1 1 280px; min-width: 0;">
+              <div style="font-size: 13.5px; font-weight: 600; color: ${palette.textPrimary};">Daily Calorie Target</div>
+              <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">
+                Used as the denominator for the Day View summary percentage (Net calories \xF7 Daily target). Leave override blank to use the live target detected from Cronometer.
+              </div>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;">
+              <label for="sc-nutrients-calorie-target-override" style="font-size: 12px; color: ${palette.textMuted};">Override (kcal):</label>
+              <input
+                type="number"
+                id="sc-nutrients-calorie-target-override"
+                min="${MIN_DAILY_CALORIE_TARGET_KCAL}"
+                max="${MAX_DAILY_CALORIE_TARGET_KCAL}"
+                step="1"
+                placeholder="Auto"
+                value="${escapeHtml(calorieOverrideInputValue)}"
+                style="width: 104px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 8px; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; outline: none;"
+              />
+              <button
+                type="button"
+                id="sc-nutrients-calorie-target-clear"
+                ${hasCalorieOverride ? "" : "disabled"}
+                style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 500; cursor: ${hasCalorieOverride ? "pointer" : "not-allowed"}; opacity: ${hasCalorieOverride ? "1" : "0.55"};"
+              >Clear</button>
+            </div>
+          </div>
+          <div style="font-size: 12px; color: ${ctx.detectedCalorieTargetKcal !== null ? palette.accentGreen : palette.textMuted};">
+            ${escapeHtml(detectedTargetText)}
           </div>
         </div>
 
@@ -18595,19 +19060,69 @@ ${clone.outerHTML}`;
         this.showVisibleOnly = ev.target.checked;
         callbacks.onRequestRerender();
       });
+      const calorieOverrideInput = root.querySelector(
+        "#sc-nutrients-calorie-target-override"
+      );
+      calorieOverrideInput?.addEventListener("input", () => {
+        const raw = calorieOverrideInput.value.trim();
+        if (!raw) {
+          callbacks.onUpdateCalorieTargetOverride(null, false);
+          return;
+        }
+        const parsed = normalizeOptionalCalorieTarget(raw, null);
+        if (parsed !== null) {
+          callbacks.onUpdateCalorieTargetOverride(parsed, false);
+        }
+      });
+      calorieOverrideInput?.addEventListener("change", () => {
+        const raw = calorieOverrideInput.value.trim();
+        if (!raw) {
+          callbacks.onUpdateCalorieTargetOverride(null, true);
+          return;
+        }
+        const parsed = normalizeOptionalCalorieTarget(raw, null);
+        if (parsed === null) {
+          callbacks.onStatusBanner(
+            `Daily calorie target override must be between ${MIN_DAILY_CALORIE_TARGET_KCAL} and ${MAX_DAILY_CALORIE_TARGET_KCAL.toLocaleString()} kcal.`,
+            "error"
+          );
+          callbacks.onRequestRerender();
+          return;
+        }
+        callbacks.onUpdateCalorieTargetOverride(parsed, true);
+      });
+      root.querySelector("#sc-nutrients-calorie-target-clear")?.addEventListener("click", () => {
+        callbacks.onUpdateCalorieTargetOverride(null, true);
+        callbacks.onStatusBanner(
+          "Cleared daily calorie target override (using Cronometer target). Click Save to apply.",
+          "info"
+        );
+      });
       root.querySelector("#sc-nutrients-import-cronometer")?.addEventListener("click", () => {
         const result = scrapeCronometerNutrientTargets(document, working);
-        if (!result.found) {
+        const detectedTarget = scrapeCronometerCalorieTarget(document);
+        if (detectedTarget !== null) {
+          callbacks.onDetectedCalorieTarget?.(detectedTarget);
+        }
+        if (!result.found && detectedTarget === null) {
           callbacks.onStatusBanner(
-            "Open Cronometer -> More -> Targets + Profile -> Nutrient Targets, then click Import from Cronometer again.",
+            "Open Cronometer -> More -> Targets + Profile -> Nutrient Targets (or Diary), then click Import from Cronometer again.",
             "info"
+          );
+          return;
+        }
+        if (!result.found && detectedTarget !== null) {
+          callbacks.onStatusBanner(
+            `Detected daily calorie target (${detectedTarget.toLocaleString()} kcal) from Cronometer.`,
+            "success"
           );
           return;
         }
         working = cloneDayViewNutrients(result.preferences);
         callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), false);
+        const targetSuffix = detectedTarget !== null ? ` and detected daily calorie target (${detectedTarget.toLocaleString()} kcal)` : "";
         callbacks.onStatusBanner(
-          `Imported ${result.matchedCount} nutrient targets (${result.enabledCount} visible) from Cronometer. Click Save to apply.`,
+          `Imported ${result.matchedCount} nutrient targets (${result.enabledCount} visible)${targetSuffix} from Cronometer. Click Save to apply.`,
           "success"
         );
       });
@@ -18783,7 +19298,7 @@ ${clone.outerHTML}`;
     return `Updated ${date.toLocaleString()}`;
   }
   function arePreferencesEqual(a, b) {
-    return a.directMode === b.directMode && a.directAutoRefresh === b.directAutoRefresh && a.onlyShowErrorMessages === b.onlyShowErrorMessages && a.theme === b.theme && a.useCloudDrive === b.useCloudDrive && a.cloudDriveProvider === b.cloudDriveProvider && a.cloudPrefsPath === b.cloudPrefsPath && a.hideCookiePreferencesButton === b.hideCookiePreferencesButton && a.hideSupportButton === b.hideSupportButton && a.calendarPinnedMode === b.calendarPinnedMode && a.calendarPinnedYearOffset === b.calendarPinnedYearOffset && a.calendarPinnedFixedMonth === b.calendarPinnedFixedMonth && a.calendarPinnedFixedYear === b.calendarPinnedFixedYear && a.dayViewColors.light.groupHeaderBg === b.dayViewColors.light.groupHeaderBg && a.dayViewColors.light.noteRowBg === b.dayViewColors.light.noteRowBg && a.dayViewColors.light.exerciseRowBg === b.dayViewColors.light.exerciseRowBg && a.dayViewColors.dark.groupHeaderBg === b.dayViewColors.dark.groupHeaderBg && a.dayViewColors.dark.noteRowBg === b.dayViewColors.dark.noteRowBg && a.dayViewColors.dark.exerciseRowBg === b.dayViewColors.dark.exerciseRowBg && DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) && areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) && areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) && areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder) && a.googleSheetsExportFolderPath === b.googleSheetsExportFolderPath && a.googleSheetsExportFolderId === b.googleSheetsExportFolderId;
+    return a.directMode === b.directMode && a.directAutoRefresh === b.directAutoRefresh && a.onlyShowErrorMessages === b.onlyShowErrorMessages && a.theme === b.theme && a.useCloudDrive === b.useCloudDrive && a.cloudDriveProvider === b.cloudDriveProvider && a.cloudPrefsPath === b.cloudPrefsPath && a.hideCookiePreferencesButton === b.hideCookiePreferencesButton && a.hideSupportButton === b.hideSupportButton && a.calendarPinnedMode === b.calendarPinnedMode && a.calendarPinnedYearOffset === b.calendarPinnedYearOffset && a.calendarPinnedFixedMonth === b.calendarPinnedFixedMonth && a.calendarPinnedFixedYear === b.calendarPinnedFixedYear && a.dayViewColors.light.groupHeaderBg === b.dayViewColors.light.groupHeaderBg && a.dayViewColors.light.noteRowBg === b.dayViewColors.light.noteRowBg && a.dayViewColors.light.exerciseRowBg === b.dayViewColors.light.exerciseRowBg && a.dayViewColors.dark.groupHeaderBg === b.dayViewColors.dark.groupHeaderBg && a.dayViewColors.dark.noteRowBg === b.dayViewColors.dark.noteRowBg && a.dayViewColors.dark.exerciseRowBg === b.dayViewColors.dark.exerciseRowBg && DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) && areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) && areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) && areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder) && a.googleSheetsExportFolderPath === b.googleSheetsExportFolderPath && a.googleSheetsExportFolderId === b.googleSheetsExportFolderId && a.dailyCalorieTargetOverride === b.dailyCalorieTargetOverride;
   }
   var CronometerPreferencesView = class {
     constructor(iconCatalog) {
@@ -18814,6 +19329,16 @@ ${clone.outerHTML}`;
       if (this.currentState?.visible) {
         this.renderContent();
       }
+    }
+    openIconRuleForEntry(entryName, savedPrefs) {
+      this.draftPrefs = cloneUserPreferences(savedPrefs);
+      this.configErrorText = null;
+      const outcome = this.iconsTab.openOrCreateRuleForEntry(
+        entryName,
+        this.draftPrefs.dayViewIcons
+      );
+      const banner = outcome.mode === "existing" ? `Editing existing icon rule "${outcome.ruleName}".` : `New icon rule pre-filled for "${outcome.ruleName}". Choose an icon and click Save.`;
+      this.setStatusBanner(banner, "info");
     }
     clearScrollPositions() {
       this.scrollPositions.clear();
@@ -18958,6 +19483,8 @@ ${clone.outerHTML}`;
           theme: effectiveTheme,
           nutrients: draft.dayViewNutrients,
           groupOrder: draft.dayViewNutrientGroupOrder,
+          dailyCalorieTargetOverride: draft.dailyCalorieTargetOverride,
+          detectedCalorieTargetKcal: state.detectedCalorieTargetKcal ?? null,
           googleSheetsExportFolderPath: draft.googleSheetsExportFolderPath,
           googleSheetsExportFolderId: draft.googleSheetsExportFolderId,
           h2Status: state.h2Status,
@@ -19954,6 +20481,8 @@ ${clone.outerHTML}`;
             theme: effectiveTheme,
             nutrients: this.draftPrefs.dayViewNutrients,
             groupOrder: this.draftPrefs.dayViewNutrientGroupOrder,
+            dailyCalorieTargetOverride: this.draftPrefs.dailyCalorieTargetOverride,
+            detectedCalorieTargetKcal: state.detectedCalorieTargetKcal ?? null,
             googleSheetsExportFolderPath: this.draftPrefs.googleSheetsExportFolderPath,
             googleSheetsExportFolderId: this.draftPrefs.googleSheetsExportFolderId,
             h2Status: state.h2Status,
@@ -19978,6 +20507,19 @@ ${clone.outerHTML}`;
                 dayViewNutrientGroupOrder: nextOrder
               };
               this.renderContent();
+            },
+            onUpdateCalorieTargetOverride: (nextTarget, rerender) => {
+              if (!this.draftPrefs) return;
+              this.draftPrefs = {
+                ...this.draftPrefs,
+                dailyCalorieTargetOverride: nextTarget
+              };
+              if (rerender) {
+                this.renderContent();
+              }
+            },
+            onDetectedCalorieTarget: (kcal) => {
+              this.callbacks?.onDetectedCalorieTarget?.(kcal);
             },
             onChooseGoogleSheetsFolder: async () => {
               if (!this.draftPrefs || !this.callbacks?.onChooseGoogleSheetsFolder) return null;

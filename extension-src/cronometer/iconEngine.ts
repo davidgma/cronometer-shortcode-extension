@@ -209,6 +209,11 @@ export function validateIconRegexPattern(pattern: string): { valid: boolean; err
   }
 }
 
+/** Escapes RegExp metacharacters so a literal food/exercise/note name matches itself safely. */
+export function escapeRegexLiteral(text: string): string {
+  return String(text ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /** Tests whether a pattern matches a sample entry name case-insensitively. */
 export function testIconRegexMatch(pattern: string, sampleName: string): boolean {
   const check = validateIconRegexPattern(pattern);

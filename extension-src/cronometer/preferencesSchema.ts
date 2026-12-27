@@ -94,10 +94,49 @@ export interface UnifiedPreferencesExport extends UnifiedPreferencesSnapshot {
   exportedAt: string;
 }
 
+export const MIN_DAILY_CALORIE_TARGET_KCAL = 100;
+export const MAX_DAILY_CALORIE_TARGET_KCAL = 25000;
+
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.max(min, Math.min(max, Math.trunc(num)));
+}
+
+/**
+ * Validates and normalizes an optional daily calorie target override (kcal).
+ * Explicit null or blank string clears the override; out-of-range or malformed values keep fallback.
+ */
+export function normalizeOptionalCalorieTarget(
+  value: unknown,
+  fallback: number | null = null
+): number | null {
+  if (value === undefined) return fallback;
+  if (value === null) return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Number.parseFloat(trimmed.replace(/,/g, ''));
+    if (
+      !Number.isFinite(parsed) ||
+      parsed < MIN_DAILY_CALORIE_TARGET_KCAL ||
+      parsed > MAX_DAILY_CALORIE_TARGET_KCAL
+    ) {
+      return fallback;
+    }
+    return Math.round(parsed);
+  }
+  if (typeof value === 'number') {
+    if (
+      !Number.isFinite(value) ||
+      value < MIN_DAILY_CALORIE_TARGET_KCAL ||
+      value > MAX_DAILY_CALORIE_TARGET_KCAL
+    ) {
+      return fallback;
+    }
+    return Math.round(value);
+  }
+  return fallback;
 }
 
 /** Validates and normalizes a 3- or 6-digit CSS hex colour string to lowercase #rrggbb. */
@@ -251,6 +290,7 @@ export function createDefaultPreferences(): UserPreferences {
     dayViewNutrientGroupOrder: createDefaultNutrientGroupOrder(),
     googleSheetsExportFolderPath: '',
     googleSheetsExportFolderId: '',
+    dailyCalorieTargetOverride: null,
   };
 }
 
@@ -346,6 +386,10 @@ export function normalizePreferences(
         ? trimmed
         : fallback.googleSheetsExportFolderId;
     })(),
+    dailyCalorieTargetOverride: normalizeOptionalCalorieTarget(
+      obj.dailyCalorieTargetOverride,
+      fallback.dailyCalorieTargetOverride
+    ),
   };
 }
 

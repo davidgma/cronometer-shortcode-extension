@@ -77,6 +77,7 @@ import {
   buildDiarySummary,
   CronometerDetailExporter,
   getCronometerPageDateStr,
+  scrapeCronometerCalorieTarget,
   scrapeDiaryRows,
   scrapeMacroTargets,
 } from './diaryExporter.ts';
@@ -115,6 +116,7 @@ import {
   createDefaultDayViewColumnWidths,
   normalizeDayViewColors,
   normalizeDayViewColumnWidths,
+  normalizeOptionalCalorieTarget,
   parseUnifiedPreferencesImport,
   shouldDisplayToast,
 } from './preferencesSchema.ts';
@@ -232,6 +234,9 @@ export class CronometerSidebarController {
   private dayViewNutrientGroupOrder: NutrientGroupId[] = createDefaultNutrientGroupOrder();
   private googleSheetsExportFolderPath = '';
   private googleSheetsExportFolderId = '';
+  private dailyCalorieTargetOverride: number | null = null;
+  private detectedCalorieTargetKcal: number | null = null;
+  private daySelectedRowCount = 0;
   private useCloudDriveExplicit: boolean | null = null;
   private cloudDriveProvider: CloudDriveProvider | '' = '';
   private cloudPrefsPath: string = DEFAULT_CLOUD_PREFS_PATH;
@@ -328,6 +333,9 @@ export class CronometerSidebarController {
         }
         return cleared;
       },
+      onDetectedCalorieTarget: (kcal) => {
+        this.captureDetectedCalorieTarget(kcal);
+      },
       onChooseGoogleSheetsFolder: (draftPrefs) =>
         this.chooseGoogleSheetsExportFolder(draftPrefs),
     });
@@ -346,6 +354,15 @@ export class CronometerSidebarController {
       onOpenNutrientPreferences: () => this.openPreferencesTab('nutrients'),
       onOpenNutrientBreakdown: (isoDate, groupId, nutrientKey, selectionContext) => {
         this.openNutrientBreakdownModal(isoDate, groupId, nutrientKey, selectionContext);
+      },
+      onDefineIcon: (entryName) => {
+        this.openDefineIconForEntry(entryName);
+      },
+      onSelectionChange: (selectedCount) => {
+        if (this.daySelectedRowCount !== selectedCount) {
+          this.daySelectedRowCount = selectedCount;
+          this.deps.workbenchShell.render(this.getLayoutState());
+        }
       },
     });
     this.deps.nutrientSpreadsheetView.mount({
@@ -367,6 +384,12 @@ export class CronometerSidebarController {
       onCloseActiveMainTab: () => this.closeActiveMainTab(),
       onCloseAllMainTabs: () => this.closeAllMainTabs(),
       onSelectCommand: (cmd) => this.deps.dayView.runSelectCommand?.(cmd),
+      onDefineIconForSelectedRow: () => {
+        const entryName = this.deps.dayView.getSingleSelectedEntryName?.();
+        if (entryName) {
+          this.openDefineIconForEntry(entryName);
+        }
+      },
       onStartWatch: (target) => this.startApiWatch(target),
       onStopWatch: () => this.stopApiWatch(true),
       onOpenApiProfiles: () => this.openPreferencesTab('apiProfiles'),
@@ -413,6 +436,7 @@ export class CronometerSidebarController {
             existing.totalWeightGrams !== fresh.totalWeightGrams)
       );
       this.daySnapshots.set(targetIso, fresh);
+      this.captureDetectedCalorieTarget(fresh.calorieTargetKcal);
       if (this.dayLoadingIso === targetIso && (fresh.foods.length > 0 || fresh.notes.length > 0)) {
         this.dayLoadingIso = null;
       }
@@ -441,6 +465,7 @@ export class CronometerSidebarController {
 
     this.cleanups.push(
       this.deps.daySync.observeDiaryChanges(() => {
+        this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document));
         const outcome = refreshActiveDayViewFromDom();
         if (outcome?.foodsChanged && this.dayLoadingIso === null) {
           void this.loadDayNutrients(outcome.activeDay, { forceFetchDayInfo: true });
@@ -574,6 +599,18 @@ export class CronometerSidebarController {
           const rawId = String(changes.sc_google_sheets_folder_id.newValue ?? '').trim();
           this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(rawId) ? rawId : '';
         }
+        if (changes.sc_daily_calorie_target_override !== undefined) {
+          this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
+            changes.sc_daily_calorie_target_override.newValue,
+            null
+          );
+        }
+        if (changes.sc_detected_calorie_target_kcal !== undefined) {
+          this.detectedCalorieTargetKcal = normalizeOptionalCalorieTarget(
+            changes.sc_detected_calorie_target_kcal.newValue,
+            null
+          );
+        }
         if (changes.sc_use_cloud_drive !== undefined) {
           this.useCloudDriveExplicit =
             typeof changes.sc_use_cloud_drive.newValue === 'boolean'
@@ -700,6 +737,8 @@ export class CronometerSidebarController {
       sc_day_view_nutrient_group_order?: NutrientGroupId[];
       sc_google_sheets_folder_path?: string;
       sc_google_sheets_folder_id?: string;
+      sc_daily_calorie_target_override?: number | null;
+      sc_detected_calorie_target_kcal?: number | null;
       sc_use_cloud_drive?: boolean;
       sc_cloud_drive_provider?: string;
       sc_cloud_prefs_path?: string;
@@ -740,6 +779,8 @@ export class CronometerSidebarController {
       'sc_day_view_nutrient_group_order',
       'sc_google_sheets_folder_path',
       'sc_google_sheets_folder_id',
+      'sc_daily_calorie_target_override',
+      'sc_detected_calorie_target_kcal',
       'sc_use_cloud_drive',
       'sc_cloud_drive_provider',
       'sc_cloud_prefs_path',
@@ -819,6 +860,15 @@ export class CronometerSidebarController {
     this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(storedFolderId)
       ? storedFolderId
       : '';
+    this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
+      data.sc_daily_calorie_target_override,
+      null
+    );
+    this.detectedCalorieTargetKcal = normalizeOptionalCalorieTarget(
+      data.sc_detected_calorie_target_kcal,
+      null
+    );
+    this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document), false);
     this.preloadConfiguredLucideIcons();
     this.useCloudDriveExplicit =
       typeof data.sc_use_cloud_drive === 'boolean' ? data.sc_use_cloud_drive : null;
@@ -1211,7 +1261,36 @@ export class CronometerSidebarController {
       dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(this.dayViewNutrientGroupOrder),
       googleSheetsExportFolderPath: this.googleSheetsExportFolderPath,
       googleSheetsExportFolderId: this.googleSheetsExportFolderId,
+      dailyCalorieTargetOverride: this.dailyCalorieTargetOverride,
     };
+  }
+
+  private captureDetectedCalorieTarget(
+    rawKcal: number | null | undefined,
+    rerender = true
+  ): void {
+    const normalized = normalizeOptionalCalorieTarget(rawKcal, null);
+    if (normalized === null || normalized === this.detectedCalorieTargetKcal) return;
+    this.detectedCalorieTargetKcal = normalized;
+    void this.deps.storage.set({ sc_detected_calorie_target_kcal: normalized });
+    if (rerender) {
+      this.renderDayView();
+      this.renderPreferencesView();
+    }
+  }
+
+  private resolveEffectiveCalorieTarget(snapshot: DayDiarySnapshot | null): {
+    targetKcal: number | null;
+    isOverride: boolean;
+  } {
+    if (this.dailyCalorieTargetOverride !== null) {
+      return { targetKcal: this.dailyCalorieTargetOverride, isOverride: true };
+    }
+    const liveTarget = normalizeOptionalCalorieTarget(snapshot?.calorieTargetKcal, null);
+    if (liveTarget !== null) {
+      return { targetKcal: liveTarget, isOverride: false };
+    }
+    return { targetKcal: this.detectedCalorieTargetKcal, isOverride: false };
   }
 
   /** Lazily loads bundled Lucide SVGs (and any CDN-only SVGs) referenced by active Day View icon settings. */
@@ -1259,6 +1338,13 @@ export class CronometerSidebarController {
     void this.refreshH2BridgeStatus(false);
   }
 
+  private openDefineIconForEntry(entryName: string): void {
+    const trimmed = entryName.trim();
+    if (!trimmed) return;
+    this.openPreferencesTab('icons');
+    this.deps.preferencesView.openIconRuleForEntry?.(trimmed, this.getCurrentUserPreferences());
+  }
+
   private openCronometerPageTab(): void {
     this.ensureWorkbenchView();
     const next = openMainTabState(this.openMainTabs, 'cronometer');
@@ -1291,6 +1377,7 @@ export class CronometerSidebarController {
       const snapshot = await this.deps.daySync.syncAndReadDay(date);
       if (seq !== this.daySyncSeq) return;
       this.daySnapshots.set(iso, snapshot);
+      this.captureDetectedCalorieTarget(snapshot.calorieTargetKcal, false);
     } catch (err) {
       if (seq !== this.daySyncSeq) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -1578,12 +1665,15 @@ export class CronometerSidebarController {
     const iso = activeDayDate ? toIsoDateKey(activeDayDate) : null;
     const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, this.workbenchSideWidth);
 
+    const snapshot = iso ? (this.daySnapshots.get(iso) ?? null) : null;
+    const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
+
     this.deps.dayView.render({
       visible,
       leftOffset,
       theme: this.theme,
       date: activeDayDate,
-      snapshot: iso ? (this.daySnapshots.get(iso) ?? null) : null,
+      snapshot,
       nutrientsState: iso ? (this.dayNutrientsMap.get(iso) ?? null) : null,
       servings: iso ? (this.deps.daySync.getCapturedServings(iso) ?? []) : [],
       profilesById: iso
@@ -1598,6 +1688,8 @@ export class CronometerSidebarController {
       drinks: this.drinks,
       mappings: this.mappings,
       endings: this.endings,
+      calorieTargetKcal: effectiveTarget.targetKcal,
+      calorieTargetIsOverride: effectiveTarget.isOverride,
       resolveLucideSvg: (name) => this.deps.iconCatalog.getLucideInnerSvg(name),
     });
   }
@@ -1659,6 +1751,7 @@ export class CronometerSidebarController {
       endings: this.endings,
       exclusions: this.exclusions,
       nutrientCacheCount: this.nutrientCacheCount,
+      detectedCalorieTargetKcal: this.detectedCalorieTargetKcal,
     });
   }
 
@@ -1753,6 +1846,10 @@ export class CronometerSidebarController {
     this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(trimmedFolderId)
       ? trimmedFolderId
       : '';
+    this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
+      nextPrefs.dailyCalorieTargetOverride,
+      null
+    );
     this.preloadConfiguredLucideIcons();
     this.theme = nextPrefs.theme;
     this.cloudPrefsPath = safePath;
@@ -1774,6 +1871,7 @@ export class CronometerSidebarController {
       sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
       sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
       sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
+      sc_daily_calorie_target_override: this.dailyCalorieTargetOverride,
       sc_theme: this.theme,
       sc_cloud_prefs_path: this.cloudPrefsPath,
     };
@@ -2230,6 +2328,10 @@ export class CronometerSidebarController {
     this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(importedFolderId)
       ? importedFolderId
       : '';
+    this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
+      snapshot.preferences.dailyCalorieTargetOverride,
+      null
+    );
     this.preloadConfiguredLucideIcons();
     this.theme = snapshot.preferences.theme;
     this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
@@ -2263,6 +2365,7 @@ export class CronometerSidebarController {
       sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
       sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
       sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
+      sc_daily_calorie_target_override: this.dailyCalorieTargetOverride,
       sc_theme: this.theme,
       sc_use_cloud_drive: this.useCloudDriveExplicit,
       sc_cloud_drive_provider: this.cloudDriveProvider,
@@ -2438,6 +2541,7 @@ export class CronometerSidebarController {
       watchCaptureCount: this.watchCaptureCount,
       hideCookiePreferencesButton: this.hideCookiePreferencesButton,
       hideSupportButton: this.hideSupportButton,
+      daySelectedRowCount: this.daySelectedRowCount,
     };
   }
 

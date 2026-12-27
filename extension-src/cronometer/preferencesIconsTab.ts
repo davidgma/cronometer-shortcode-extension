@@ -18,6 +18,7 @@ import {
   createIconRuleId,
   DayEntryIconKind,
   DEFAULT_ENTRY_TYPE_ICONS,
+  escapeRegexLiteral,
   getLucideSpecColor,
   isValidLucideIconName,
   LUCIDE_COLOR_PRESETS,
@@ -124,6 +125,49 @@ export class PreferencesIconsTab {
     if (!this.editorDraft) {
       this.loadDraftForSelection(icons);
     }
+  }
+
+  /**
+   * Opens an existing icon rule matching `entryName` (case-insensitive by setting name),
+   * or pre-fills a new rule draft with `name`, escaped regex `pattern`, and `target: 'any'`.
+   */
+  public openOrCreateRuleForEntry(
+    entryName: string,
+    icons: DayViewIconPreferences
+  ): { mode: 'existing' | 'new'; ruleName: string; pattern: string; target: IconRuleTarget } {
+    const cleanName = String(entryName ?? '').trim().slice(0, 120);
+    const needle = cleanName.toLowerCase();
+    const existing = icons.rules.find((r) => r.name.trim().toLowerCase() === needle);
+
+    this.formError = null;
+    this.testSampleText = cleanName;
+
+    if (existing) {
+      this.selection = { mode: 'rule', ruleId: existing.id };
+      this.loadDraftForSelection(icons);
+      return {
+        mode: 'existing',
+        ruleName: existing.name,
+        pattern: existing.pattern,
+        target: existing.target,
+      };
+    }
+
+    const escapedPattern = escapeRegexLiteral(cleanName);
+    this.selection = { mode: 'newRule' };
+    this.editorDraft = {
+      name: cleanName,
+      target: 'any',
+      pattern: escapedPattern,
+      icon: { ...icons.defaults.food },
+    };
+    this.activePickerKind = icons.defaults.food.kind;
+    return {
+      mode: 'new',
+      ruleName: cleanName,
+      pattern: escapedPattern,
+      target: 'any',
+    };
   }
 
   public buildHtml(ctx: IconsTabRenderContext): string {

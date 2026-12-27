@@ -73,6 +73,8 @@ import {
   buildDiarySummary,
   normalizeFoodName,
   parseCronometerDateText,
+  parseEnergyTargetBarText,
+  parseEnergyTargetValueText,
 } from '../extension-src/cronometer/diaryExporter.ts';
 import { extractLastTokenPrefix } from '../extension-src/cronometer/listRenderers.ts';
 import { sanitizeSummaryPath } from '../extension-src/cronometer/cronometerSidebar.ts';
@@ -175,6 +177,7 @@ import {
   normalizeDayViewColors,
   normalizeDayViewColumnWidths,
   normalizeHexColor,
+  normalizeOptionalCalorieTarget,
   normalizePreferences,
   parseUnifiedPreferencesImport,
   shouldDisplayToast,
@@ -242,6 +245,7 @@ import {
   areDayViewIconsEqual,
   BUILTIN_LUCIDE_INNER_SVGS,
   createDefaultDayViewIcons,
+  escapeRegexLiteral,
   normalizeDayViewIcons,
   renderIconSpecHtml,
   resolveEntryIcon,
@@ -255,6 +259,7 @@ import {
   filterLucideEntries,
   IconCatalogService,
 } from '../extension-src/cronometer/iconCatalogService.ts';
+import { PreferencesIconsTab } from '../extension-src/cronometer/preferencesIconsTab.ts';
 import { validateDeployScriptSource } from '../src/domain/deployScript.ts';
 import { parseManifestMetadata } from '../src/domain/extensionManifest.ts';
 import { BrowserExtensionPackager } from '../src/services/extensionPackager.ts';
@@ -3126,6 +3131,169 @@ async function runAll(): Promise<void> {
     );
     assert.ok(scopedHtml.includes('sc-dv-selection-badge'));
     assert.ok(scopedHtml.includes('Selection · 1 food'));
+  });
+
+  await test('daily calorie target parsing, summary percentage math, and preference override round-trip', () => {
+    // Diary target bar parser (over-target with net, under-target without net, commas, kJ conversion)
+    assert.equal(parseEnergyTargetBarText('2609 (2503 net) / 2200 kcal'), 2200);
+    assert.equal(parseEnergyTargetBarText('1,850 / 2,200 kcal'), 2200);
+    assert.equal(parseEnergyTargetBarText('9205 (8800 net) / 9205 kJ'), 2200);
+    assert.equal(parseEnergyTargetBarText('No slash here 2200 kcal'), null);
+    assert.equal(parseEnergyTargetBarText('10 / 20 kcal'), null); // below minimum sanity bound
+
+    // Targets + Profiles standalone energy target value parser
+    assert.equal(parseEnergyTargetValueText('2200 kcal'), 2200);
+    assert.equal(parseEnergyTargetValueText('2,450.4 kcal'), 2450);
+    assert.equal(parseEnergyTargetValueText('9205 kJ'), 2200);
+    assert.equal(parseEnergyTargetValueText('not a number'), null);
+
+    // Day View summary percentage uses net calories over fixed daily calorie target
+    const dayItems: DayFoodItem[] = [
+      { kind: 'food', meal: 'Breakfast', time: '08:00', name: 'Oats', weight: 100, weightType: 'g', calories: 1500, calorieType: 'kcal' },
+      { kind: 'food', meal: 'Dinner', time: '19:00', name: 'Pasta', weight: 200, weightType: 'g', calories: 1109, calorieType: 'kcal' },
+      { kind: 'exercise', meal: 'Exercise', time: '17:00', name: 'Walking', weight: 30, weightType: 'min', calories: -106, calorieType: 'kcal' },
+    ];
+    // Full day: 2609 eaten - 106 exercise = 2503 net; 2503 / 2200 = 114%
+    const fullSummary = computeDayViewSummary({
+      items: dayItems,
+      drinks: [],
+      mappings: {},
+      endings: [],
+      calorieTargetKcal: 2200,
+    });
+    assert.equal(fullSummary.netCalories, 2503);
+    assert.equal(fullSummary.calorieTargetKcal, 2200);
+    assert.equal(fullSummary.calorieTargetPercent, 114);
+
+    // Partial selection (1 food only, exercise NOT selected): 1500 / 2200 = 68%
+    const foodOnlySummary = computeDayViewSummary({
+      items: [dayItems[0]],
+      drinks: [],
+      mappings: {},
+      endings: [],
+      calorieTargetKcal: 2200,
+    });
+    assert.equal(foodOnlySummary.netCalories, 1500);
+    assert.equal(foodOnlySummary.calorieTargetPercent, 68);
+
+    // Partial selection (1 food + 1 exercise): (1500 - 106) = 1394 / 2200 = 63%
+    const foodAndExerciseSummary = computeDayViewSummary({
+      items: [dayItems[0], dayItems[2]],
+      drinks: [],
+      mappings: {},
+      endings: [],
+      calorieTargetKcal: 2200,
+    });
+    assert.equal(foodAndExerciseSummary.netCalories, 1394);
+    assert.equal(foodAndExerciseSummary.calorieTargetPercent, 63);
+
+    // Exercise-only selection: -106 / 2200 = -5% (signed negative percentage)
+    const exerciseOnlySummary = computeDayViewSummary({
+      items: [dayItems[2]],
+      drinks: [],
+      mappings: {},
+      endings: [],
+      calorieTargetKcal: 2200,
+    });
+    assert.equal(exerciseOnlySummary.netCalories, -106);
+    assert.equal(exerciseOnlySummary.calorieTargetPercent, -5);
+
+    // Missing target yields null percentage
+    const noTargetSummary = computeDayViewSummary({
+      items: dayItems,
+      drinks: [],
+      mappings: {},
+      endings: [],
+      calorieTargetKcal: null,
+    });
+    assert.equal(noTargetSummary.calorieTargetKcal, null);
+    assert.equal(noTargetSummary.calorieTargetPercent, null);
+
+    // Preference override normalization and unified JSON round-trip
+    assert.equal(normalizeOptionalCalorieTarget('2,250', null), 2250);
+    assert.equal(normalizeOptionalCalorieTarget('', 2200), null);
+    assert.equal(normalizeOptionalCalorieTarget(null, 2200), null);
+    assert.equal(normalizeOptionalCalorieTarget(undefined, 2200), 2200);
+    assert.equal(normalizeOptionalCalorieTarget(50, 2200), 2200); // out of range retains fallback
+
+    const defaults = createDefaultPreferences();
+    assert.equal(defaults.dailyCalorieTargetOverride, null);
+    const customized = normalizePreferences({ dailyCalorieTargetOverride: 2150 }, defaults);
+    assert.equal(customized.dailyCalorieTargetOverride, 2150);
+
+    const exported = buildUnifiedPreferencesExport({
+      preferences: customized,
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    });
+    const reimported = parseUnifiedPreferencesImport(JSON.stringify(exported), {
+      preferences: defaults,
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    });
+    assert.equal(reimported.snapshot.preferences.dailyCalorieTargetOverride, 2150);
+  });
+
+  await test('Define Icon regex escaping and Preferences -> Icons rule pre-fill / existing lookup', () => {
+    const trickyName = 'Oats (100% Organic) + Honey [2.5g]';
+    const escaped = escapeRegexLiteral(trickyName);
+    assert.equal(validateIconRegexPattern(escaped).valid, true);
+    assert.equal(testIconRegexMatch(escaped, trickyName), true);
+    assert.equal(testIconRegexMatch(escaped, 'Oats 100% Organic + Honey 2X5g'), false);
+
+    const catalog = new IconCatalogService(
+      {
+        get: async () => ({}),
+        set: async () => {},
+        remove: async () => {},
+        loadOrMigrateExclusions: async () => [],
+        saveExclusions: async (items: string[]) => items,
+        onChange: () => () => {},
+        dispose: () => {},
+      },
+      {
+        sendRuntimeMessage: async <Res = unknown>() => ({ success: false }) as Res,
+        sendTabMessage: async <Res = unknown>() => null as Res | null,
+        queryActiveTab: async () => null,
+        openTab: () => {},
+        onMessage: () => () => {},
+        dispose: () => {},
+      }
+    );
+    const iconsTab = new PreferencesIconsTab(catalog);
+    const icons = createDefaultDayViewIcons();
+    icons.rules.push({
+      id: 'rule-coffee',
+      name: 'Espresso Coffee',
+      target: 'food',
+      pattern: 'espresso',
+      icon: { kind: 'emoji', value: '☕' },
+    });
+
+    // New rule pre-fill: sets name, escaped regex pattern, and target 'any'
+    const created = iconsTab.openOrCreateRuleForEntry(trickyName, icons);
+    assert.equal(created.mode, 'new');
+    assert.equal(created.ruleName, trickyName);
+    assert.equal(created.pattern, escaped);
+    assert.equal(created.target, 'any');
+    assert.equal(testIconRegexMatch(created.pattern, trickyName), true);
+
+    // Existing rule lookup (case-insensitive by setting name): selects existing rule for editing
+    const existing = iconsTab.openOrCreateRuleForEntry('  espresso coffee  ', icons);
+    assert.equal(existing.mode, 'existing');
+    assert.equal(existing.ruleName, 'Espresso Coffee');
+    assert.equal(existing.pattern, 'espresso');
+    assert.equal(existing.target, 'food');
+
+    catalog.dispose();
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

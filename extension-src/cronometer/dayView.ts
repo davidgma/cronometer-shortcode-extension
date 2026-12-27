@@ -109,6 +109,8 @@ export interface DayViewState {
   drinks: readonly string[];
   mappings: MappingsMap;
   endings: readonly string[];
+  calorieTargetKcal?: number | null;
+  calorieTargetIsOverride?: boolean;
   resolveLucideSvg(name: string): string | null;
 }
 
@@ -123,6 +125,8 @@ export interface DayViewSummaryMetrics {
   kcalPerG: string;
   totalExercise: number;
   netCalories: number;
+  calorieTargetKcal: number | null;
+  calorieTargetPercent: number | null;
   macros: MacroTargetsSnapshot;
   calorieType: string;
 }
@@ -146,6 +150,8 @@ export interface DayViewCallbacks {
     nutrientKey?: string,
     selectionContext?: DayViewNutrientSelectionContext
   ): void;
+  onDefineIcon?(entryName: string): void;
+  onSelectionChange?(selectedCount: number): void;
 }
 
 export interface DayViewScrollPosition {
@@ -157,6 +163,7 @@ export interface DayViewPort {
   mount(callbacks: DayViewCallbacks): void;
   render(state: DayViewState): void;
   runSelectCommand?(cmd: DaySelectMenuCommand): void;
+  getSingleSelectedEntryName?(): string | null;
   clearTabState?(isoDate: string): void;
   clearAllTabStates?(): void;
   dispose(): void;
@@ -218,6 +225,7 @@ export function computeDayViewSummary(params: {
   endings: readonly string[];
   macros?: MacroTargetsSnapshot;
   calorieType?: string;
+  calorieTargetKcal?: number | null;
 }): DayViewSummaryMetrics {
   const { items, drinks, mappings, endings } = params;
   const macros: MacroTargetsSnapshot = {
@@ -284,6 +292,16 @@ export function computeDayViewSummary(params: {
   const kcalPerG =
     summary.weightEaten > 0 ? (summary.caloriesEaten / summary.weightEaten).toFixed(1) : '0.0';
   const firstUnit = items.find((entry) => Boolean(entry.calorieType))?.calorieType;
+  const calorieTargetKcal =
+    typeof params.calorieTargetKcal === 'number' &&
+    Number.isFinite(params.calorieTargetKcal) &&
+    params.calorieTargetKcal > 0
+      ? Math.round(params.calorieTargetKcal)
+      : null;
+  const calorieTargetPercent =
+    calorieTargetKcal !== null
+      ? Math.round((summary.netCalories / calorieTargetKcal) * 100)
+      : null;
 
   return {
     foodCount,
@@ -296,6 +314,8 @@ export function computeDayViewSummary(params: {
     kcalPerG,
     totalExercise: summary.totalExercise,
     netCalories: summary.netCalories,
+    calorieTargetKcal,
+    calorieTargetPercent,
     macros,
     calorieType: params.calorieType || firstUnit || 'kcal',
   };
@@ -1117,10 +1137,78 @@ export function buildDayViewCss(): string {
       color: var(--dv-green);
     }
 
+    .sc-dv-summary-value-red {
+      color: var(--dv-red);
+    }
+
     .sc-dv-summary-sub {
       font-size: 10.5px;
       color: var(--dv-muted);
       line-height: 1.3;
+    }
+
+    #cronometer-wb-dv-context-menu {
+      position: fixed;
+      z-index: 1000013;
+      min-width: 196px;
+      max-width: 280px;
+      padding: 5px;
+      border-radius: 7px;
+      background-color: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
+      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12.5px;
+      box-sizing: border-box;
+    }
+
+    #cronometer-wb-dv-context-menu[data-theme="dark"] {
+      background-color: #1e293b;
+      border-color: #334155;
+      color: #f1f5f9;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-header {
+      padding: 4px 8px 6px;
+      margin-bottom: 4px;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 11px;
+      font-weight: 600;
+      color: #64748b;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #cronometer-wb-dv-context-menu[data-theme="dark"] .sc-dv-ctx-header {
+      border-bottom-color: #334155;
+      color: #94a3b8;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 6px 8px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: inherit;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:hover,
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:focus-visible {
+      background-color: #2563eb;
+      color: #ffffff;
+      outline: none;
     }
 
     .sc-dv-macro-row {
@@ -1174,6 +1262,8 @@ export class CronometerDayView implements DayViewPort {
   private resizeObserver: ResizeObserver | null = null;
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
   private patternModalEl: HTMLDivElement | null = null;
+  private contextMenuEl: HTMLDivElement | null = null;
+  private contextMenuCleanup: (() => void) | null = null;
 
   private lastState: DayViewState | null = null;
   private activeIsoDate: string | null = null;
@@ -1185,6 +1275,7 @@ export class CronometerDayView implements DayViewPort {
   private readonly scrollPositions = new Map<string, DayViewScrollPosition>();
   private readonly selectionByIso = new Map<string, DayRowSelectionState>();
   private lastNutrientColumnCount = 3;
+  private lastReportedSelectionCount = -1;
 
   public mount(callbacks: DayViewCallbacks): void {
     this.callbacks = callbacks;
@@ -1242,6 +1333,8 @@ export class CronometerDayView implements DayViewPort {
     if (!state.visible || !state.date) {
       this.clearActiveResize();
       this.closePatternModal();
+      this.closeContextMenu();
+      this.notifySelectionChange(0);
       return;
     }
 
@@ -1252,13 +1345,28 @@ export class CronometerDayView implements DayViewPort {
       this.sortKey = null;
       this.sortDir = 'asc';
       this.closePatternModal();
+      this.closeContextMenu();
     }
 
     if (this.patternModalEl) {
       this.patternModalEl.dataset.theme = state.theme;
     }
+    if (this.contextMenuEl) {
+      this.contextMenuEl.dataset.theme = state.theme;
+    }
 
     this.renderDom(state);
+  }
+
+  public getSingleSelectedEntryName(): string | null {
+    const state = this.lastState;
+    if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+    const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+    if (selection.selectedIds.size !== 1) return null;
+    const [onlyId] = Array.from(selection.selectedIds);
+    const idx = Number.parseInt(onlyId, 10);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
+    return state.snapshot.foods[idx].name || null;
   }
 
   public runSelectCommand(cmd: DaySelectMenuCommand): void {
@@ -1289,6 +1397,8 @@ export class CronometerDayView implements DayViewPort {
     if (this.activeIsoDate === isoDate) {
       this.activeIsoDate = null;
       this.closePatternModal();
+      this.closeContextMenu();
+      this.notifySelectionChange(0);
     }
   }
 
@@ -1297,11 +1407,14 @@ export class CronometerDayView implements DayViewPort {
     this.selectionByIso.clear();
     this.activeIsoDate = null;
     this.closePatternModal();
+    this.closeContextMenu();
+    this.notifySelectionChange(0);
   }
 
   public dispose(): void {
     this.clearActiveResize();
     this.closePatternModal();
+    this.closeContextMenu();
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler);
       this.keydownHandler = null;
@@ -1317,6 +1430,13 @@ export class CronometerDayView implements DayViewPort {
     this.callbacks = null;
     this.lastState = null;
     this.activeIsoDate = null;
+    this.lastReportedSelectionCount = -1;
+  }
+
+  private notifySelectionChange(count: number): void {
+    if (this.lastReportedSelectionCount === count) return;
+    this.lastReportedSelectionCount = count;
+    this.callbacks?.onSelectionChange?.(count);
   }
 
   private clearActiveResize(): void {
@@ -1643,6 +1763,7 @@ export class CronometerDayView implements DayViewPort {
     this.bindTableEvents();
     this.bindScrollTracking(isoDate);
     this.restoreScroll(isoDate);
+    this.notifySelectionChange(scope.selectedCount);
   }
 
   private formatCountHint(snapshot: DayDiarySnapshot | null): string {
@@ -1929,6 +2050,7 @@ export class CronometerDayView implements DayViewPort {
       endings: state.endings,
       macros: scope.active ? scope.macros : snapshot.macros,
       calorieType: snapshot.calorieType,
+      calorieTargetKcal: state.calorieTargetKcal ?? snapshot.calorieTargetKcal ?? null,
     });
 
     const drinkNote =
@@ -1942,6 +2064,21 @@ export class CronometerDayView implements DayViewPort {
     const summaryHintHtml = isFiltered
       ? '<span class="sc-dv-count-hint">Filtered entries · macros &amp; saturated fat reflect full day</span>'
       : '';
+
+    const targetPercentText =
+      summary.calorieTargetPercent !== null ? `${summary.calorieTargetPercent}%` : '—';
+    const targetPercentClass =
+      summary.calorieTargetPercent === null
+        ? ''
+        : summary.calorieTargetPercent > 100
+          ? ' sc-dv-summary-value-red'
+          : summary.calorieTargetPercent >= 85
+            ? ' sc-dv-summary-value-green'
+            : ' sc-dv-summary-value-blue';
+    const targetSubText =
+      summary.calorieTargetKcal !== null
+        ? `of ${formatCompactMetric(summary.calorieTargetKcal)} kcal${state.calorieTargetIsOverride ? ' (override)' : ''}`
+        : 'No target detected';
 
     return `
       <section class="sc-dv-section" aria-label="Day Summary">
@@ -1977,6 +2114,11 @@ export class CronometerDayView implements DayViewPort {
             <div class="sc-dv-summary-label">Net calories</div>
             <div class="sc-dv-summary-value">${escapeHtml(formatCompactMetric(Math.round(summary.netCalories)))} ${escapeHtml(summary.calorieType)}</div>
             <div class="sc-dv-summary-sub">Eaten minus exercise</div>
+          </div>
+          <div class="sc-dv-summary-card">
+            <div class="sc-dv-summary-label">Calorie target</div>
+            <div class="sc-dv-summary-value${targetPercentClass}">${escapeHtml(targetPercentText)}</div>
+            <div class="sc-dv-summary-sub">${escapeHtml(targetSubText)}</div>
           </div>
           <div class="sc-dv-summary-card">
             <div class="sc-dv-summary-label">Saturated fat</div>
@@ -2228,6 +2370,22 @@ export class CronometerDayView implements DayViewPort {
         this.selectionByIso.set(this.activeIsoDate, next);
         this.rerenderSelectionDependentSections();
       });
+      rowEl.addEventListener('contextmenu', (ev) => {
+        // Preserve native browser Copy menu when the user has actively highlighted text
+        const highlighted = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() : '';
+        if (highlighted) return;
+
+        const rowId = rowEl.dataset.dvRowId;
+        if (!rowId || !this.lastState?.snapshot) return;
+        const idx = Number.parseInt(rowId, 10);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) return;
+        const entry = this.lastState.snapshot.foods[idx];
+        if (!entry?.name) return;
+
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.openContextMenu(ev.clientX, ev.clientY, entry.name);
+      });
     }
 
     // Meal group heading click selection (toggle group; Shift adds group without unselecting)
@@ -2339,6 +2497,15 @@ export class CronometerDayView implements DayViewPort {
   }
 
   private handleWindowKeyDown(ev: KeyboardEvent): void {
+    if (this.contextMenuEl) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeContextMenu();
+      }
+      return;
+    }
+
     if (this.patternModalEl) {
       if (ev.key === 'Escape') {
         ev.preventDefault();
@@ -2509,10 +2676,76 @@ export class CronometerDayView implements DayViewPort {
     this.patternModalEl = null;
   }
 
+  private openContextMenu(clientX: number, clientY: number, entryName: string): void {
+    this.closeContextMenu();
+    const theme = this.lastState?.theme ?? 'light';
+
+    const menu = document.createElement('div');
+    menu.id = 'cronometer-wb-dv-context-menu';
+    menu.dataset.theme = theme;
+    menu.setAttribute('role', 'menu');
+    menu.style.left = `${clientX}px`;
+    menu.style.top = `${clientY}px`;
+
+    menu.innerHTML = `
+      <div class="sc-dv-ctx-header" title="${escapeHtml(entryName)}">${escapeHtml(entryName)}</div>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="define-icon">
+        <span>Define Icon</span>
+      </button>
+    `;
+
+    const defineBtn = menu.querySelector<HTMLButtonElement>('[data-dv-ctx-action="define-icon"]');
+    defineBtn?.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.closeContextMenu();
+      this.callbacks?.onDefineIcon?.(entryName);
+    });
+
+    document.body.appendChild(menu);
+    this.contextMenuEl = menu;
+
+    // Clamp menu position inside viewport bounds after layout
+    const rect = menu.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+    menu.style.left = `${Math.max(8, Math.min(clientX, maxLeft))}px`;
+    menu.style.top = `${Math.max(8, Math.min(clientY, maxTop))}px`;
+
+    const onOutsideMouseDown = (ev: MouseEvent): void => {
+      if (this.contextMenuEl && !this.contextMenuEl.contains(ev.target as Node | null)) {
+        this.closeContextMenu();
+      }
+    };
+    const onScrollOrResize = (): void => {
+      this.closeContextMenu();
+    };
+    document.addEventListener('mousedown', onOutsideMouseDown, true);
+    document.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
+    this.contextMenuCleanup = () => {
+      document.removeEventListener('mousedown', onOutsideMouseDown, true);
+      document.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+  }
+
+  private closeContextMenu(): void {
+    if (this.contextMenuCleanup) {
+      this.contextMenuCleanup();
+      this.contextMenuCleanup = null;
+    }
+    if (this.contextMenuEl) {
+      this.contextMenuEl.remove();
+      this.contextMenuEl = null;
+    }
+  }
+
   private rerenderSelectionDependentSections(): void {
     if (!this.containerEl || !this.lastState) return;
     this.captureCurrentScroll();
     this.clearActiveResize();
+    this.closeContextMenu();
 
     const state = this.lastState;
     const scope = this.resolveSelectionScope(state);
@@ -2567,6 +2800,7 @@ export class CronometerDayView implements DayViewPort {
     if (this.activeIsoDate) {
       this.restoreScroll(this.activeIsoDate);
     }
+    this.notifySelectionChange(scope.selectedCount);
   }
 
   private rerenderTableOnly(): void {

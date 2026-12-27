@@ -205,6 +205,7 @@ export interface WorkbenchLayoutState {
   watchCaptureCount: number;
   hideCookiePreferencesButton: boolean;
   hideSupportButton: boolean;
+  daySelectedRowCount?: number;
 }
 
 export interface WorkbenchShellCallbacks {
@@ -219,6 +220,7 @@ export interface WorkbenchShellCallbacks {
   onCloseActiveMainTab(): void;
   onCloseAllMainTabs(): void;
   onSelectCommand?(cmd: DaySelectMenuCommand): void;
+  onDefineIconForSelectedRow?(): void;
   onStartWatch(target: ApiWatchTarget): void;
   onStopWatch(): void;
   onOpenApiProfiles(): void;
@@ -794,6 +796,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private editDropdownEl: HTMLDivElement | null = null;
   private selectTriggerEl: HTMLButtonElement | null = null;
   private selectSubmenuEl: HTMLDivElement | null = null;
+  private defineIconItemEl: HTMLButtonElement | null = null;
   private tabsSubmenuEl: HTMLDivElement | null = null;
   private closeActiveTabItemEl: HTMLButtonElement | null = null;
   private closeAllTabsItemEl: HTMLButtonElement | null = null;
@@ -948,6 +951,13 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       }
     }
 
+    if (this.defineIconItemEl) {
+      const canDefineIcon = isDayTabActive && (state.daySelectedRowCount ?? 0) === 1;
+      this.defineIconItemEl.disabled = !canDefineIcon;
+      this.defineIconItemEl.style.opacity = canDefineIcon ? '1' : '0.45';
+      this.defineIconItemEl.style.cursor = canDefineIcon ? 'pointer' : 'default';
+    }
+
     if (this.closeActiveTabItemEl) {
       const disabled = !isWorkbench || state.activeMainTab === null;
       this.closeActiveTabItemEl.disabled = disabled;
@@ -1026,6 +1036,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.editDropdownEl = null;
     this.selectTriggerEl = null;
     this.selectSubmenuEl = null;
+    this.defineIconItemEl = null;
     this.tabsSubmenuEl = null;
     this.closeActiveTabItemEl = null;
     this.closeAllTabsItemEl = null;
@@ -1381,6 +1392,17 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     selectWrapper.appendChild(selectSubmenu);
     editGroup.dropdown.appendChild(selectWrapper);
 
+    const defineIconItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-define-icon',
+      label: 'Define Icon',
+      onClick: () => {
+        if (defineIconItem.disabled) return;
+        this.closeMenus();
+        this.callbacks?.onDefineIconForSelectedRow?.();
+      },
+    });
+    editGroup.dropdown.appendChild(defineIconItem);
+
     editGroup.dropdown.appendChild(this.createDivider());
 
     const tabsWrapper = document.createElement('div');
@@ -1595,6 +1617,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.editDropdownEl = editGroup.dropdown;
     this.selectTriggerEl = selectTrigger;
     this.selectSubmenuEl = selectSubmenu;
+    this.defineIconItemEl = defineIconItem;
     this.tabsSubmenuEl = tabsSubmenu;
     this.closeActiveTabItemEl = closeActiveItem;
     this.closeAllTabsItemEl = closeAllItem;

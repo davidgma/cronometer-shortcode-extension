@@ -19,7 +19,11 @@ import {
   toIsoDateKey,
 } from './calendarPanel.ts';
 import { findCronometerDateNavButtons } from './directApiClient.ts';
-import { scrapeMacroTargets } from './diaryExporter.ts';
+import {
+  scrapeCronometerCalorieTarget,
+  scrapeDiaryCalorieTarget,
+  scrapeMacroTargets,
+} from './diaryExporter.ts';
 import { DayServingRef, parseGetDayInfoResponse } from './nutrientEngine.ts';
 import { MacroTargetsSnapshot } from './types.ts';
 
@@ -82,6 +86,7 @@ export interface DayDiarySnapshot {
   exerciseCalories: number;
   netCalories: number;
   calorieType: string;
+  calorieTargetKcal?: number | null;
   macros?: MacroTargetsSnapshot;
   syncedAtIso: string;
   syncWarning?: string;
@@ -546,6 +551,7 @@ export function scrapeCronometerDaySnapshot(
 
   const firstUnitEntry = foods.find((entry) => Boolean(entry.calorieType));
   const macros = scrapeMacroTargets(doc);
+  const calorieTargetKcal = scrapeDiaryCalorieTarget(doc);
 
   return {
     isoDate: toIsoDateKey(targetDate),
@@ -561,6 +567,7 @@ export function scrapeCronometerDaySnapshot(
     exerciseCalories,
     netCalories: totalCalories + exerciseCalories,
     calorieType: firstUnitEntry?.calorieType || defaultCalorieUnit,
+    calorieTargetKcal,
     macros,
     syncedAtIso: new Date().toISOString(),
     syncWarning,
@@ -936,7 +943,8 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
     const pageDate = this.getCurrentPageDate();
     const dateKey = pageDate ? toIsoDateKey(pageDate) : '';
     const m = scrapeMacroTargets(document);
-    return `${dateKey}#${this.captureDiaryDomSignature()}#${m.fatPercent}|${m.carbsPercent}|${m.proteinPercent}|${m.saturatedFat}`;
+    const targetKcal = scrapeCronometerCalorieTarget(document);
+    return `${dateKey}#${this.captureDiaryDomSignature()}#${m.fatPercent}|${m.carbsPercent}|${m.proteinPercent}|${m.saturatedFat}#${targetKcal ?? ''}`;
   }
 
   private ensureDiaryObserverActive(): void {

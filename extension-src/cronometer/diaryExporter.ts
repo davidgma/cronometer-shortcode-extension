@@ -217,6 +217,100 @@ export function scrapeMacroTargets(doc: Document = document): MacroTargetsSnapsh
   };
 }
 
+const KJ_PER_KCAL = 4.184;
+const MIN_SCRAPED_ENERGY_TARGET_KCAL = 100;
+const MAX_SCRAPED_ENERGY_TARGET_KCAL = 25000;
+
+function normalizeParsedEnergyTargetKcal(rawNumber: string, rawUnit: string): number | null {
+  const numeric = Number.parseFloat(String(rawNumber || '').replace(/,/g, ''));
+  if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  const kcal = rawUnit.toLowerCase() === 'kj' ? numeric / KJ_PER_KCAL : numeric;
+  const rounded = Math.round(kcal);
+  if (rounded < MIN_SCRAPED_ENERGY_TARGET_KCAL || rounded > MAX_SCRAPED_ENERGY_TARGET_KCAL) {
+    return null;
+  }
+  return rounded;
+}
+
+/**
+ * Parses the daily calorie target from Cronometer's Diary energy target bar label, e.g.:
+ * - "2609 (2503 net) / 2200 kcal" -> 2200
+ * - "1,850 / 2,200 kcal" -> 2200
+ * - "9205 / 9205 kJ" -> 2200 (converted to kcal)
+ */
+export function parseEnergyTargetBarText(rawText: string): number | null {
+  const cleaned = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+  const match = cleaned.match(/\d[\d.,]*(?:\s*\([^)]*\))?\s*\/\s*(\d[\d.,]*)\s*(kcal|kj)\b/i);
+  if (!match) return null;
+  return normalizeParsedEnergyTargetKcal(match[1], match[2]);
+}
+
+/**
+ * Parses a standalone energy target value label from Cronometer's Targets and Profiles view, e.g.:
+ * - "2200 kcal" -> 2200
+ * - "2,200 kcal" -> 2200
+ * - "9205 kJ" -> 2200
+ */
+export function parseEnergyTargetValueText(rawText: string): number | null {
+  const cleaned = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+  const match = cleaned.match(/(\d[\d.,]*)\s*(kcal|kj)\b/i);
+  if (!match) return null;
+  return normalizeParsedEnergyTargetKcal(match[1], match[2]);
+}
+
+/**
+ * Scrapes the daily calorie target (in kcal) from Cronometer's main Diary energy target bar
+ * (e.g. `<div class="gwt-Label target-bar-over">2609 (2503 net) / 2200 kcal</div>`).
+ */
+export function scrapeDiaryCalorieTarget(doc: Document = document): number | null {
+  const barEls = Array.from(doc.querySelectorAll('[class*="target-bar"]'));
+  for (const el of barEls) {
+    const parsed = parseEnergyTargetBarText(el.textContent ?? '');
+    if (parsed !== null) return parsed;
+  }
+
+  // Fallback for minor Cronometer class renames: inspect concise GWT labels with "/ NNN kcal"
+  const labelEls = Array.from(doc.querySelectorAll('.gwt-Label'));
+  for (const el of labelEls) {
+    const txt = (el.textContent ?? '').trim();
+    if (!txt || txt.length > 80 || !txt.includes('/')) continue;
+    const parsed = parseEnergyTargetBarText(txt);
+    if (parsed !== null) return parsed;
+  }
+
+  return null;
+}
+
+/**
+ * Scrapes the daily calorie target (in kcal) from Cronometer's More -> Targets and Profiles card
+ * (e.g. `<div class="gwt-Label fw-semi-bold">Custom Energy Target</div><div class="gwt-Label fw-normal">2200 kcal</div>`).
+ */
+export function scrapeProfileCalorieTarget(doc: Document = document): number | null {
+  const candidates = Array.from(doc.querySelectorAll('.gwt-Label, div'));
+  for (const el of candidates) {
+    if (el.children.length > 0) continue;
+    const label = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (!/^(?:custom\s+)?energy\s+target$/i.test(label)) continue;
+
+    const siblingText = el.nextElementSibling?.textContent ?? '';
+    const fromSibling = parseEnergyTargetValueText(siblingText);
+    if (fromSibling !== null) return fromSibling;
+
+    const parentText = el.parentElement?.textContent ?? '';
+    const fromParent = parseEnergyTargetValueText(parentText);
+    if (fromParent !== null) return fromParent;
+  }
+
+  return null;
+}
+
+/** Scrapes Cronometer's daily calorie target from either the Diary target bar or Targets + Profiles. */
+export function scrapeCronometerCalorieTarget(doc: Document = document): number | null {
+  return scrapeDiaryCalorieTarget(doc) ?? scrapeProfileCalorieTarget(doc);
+}
+
 /**
  * Pure summary aggregator producing Cronometer's exact multi-line summary text
  * and numeric totals. Reused by both full Summary and selected-row Water Summary.
