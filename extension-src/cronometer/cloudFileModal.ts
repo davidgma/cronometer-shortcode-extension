@@ -25,21 +25,24 @@ import { escapeHtml } from '../shared/validation.ts';
 import { formatConfigExportFileName } from '../shared/version.ts';
 import { ThemeMode } from './types.ts';
 
-export type CloudFileModalMode = 'open' | 'save';
+export type CloudFileModalMode = 'open' | 'save' | 'pick-folder';
 
 export interface CloudFileSelection {
   provider: CloudDriveProvider;
   relativePath: string;
   fileId?: string;
+  folderId?: string;
   existingRevision?: string | null;
 }
 
 export interface CloudFileModalOptions {
   mode: CloudFileModalMode;
+  title?: string;
   theme: ThemeMode;
   connectedDrives: CloudDriveProvider[];
   initialProvider: CloudDriveProvider;
   initialFolderPath: string;
+  initialFolderId?: string;
   initialFileName: string;
   listFolder(
     provider: CloudDriveProvider,
@@ -139,7 +142,7 @@ export class CloudFileModal implements CloudFileModalPort {
       ? options.initialProvider
       : options.connectedDrives[0];
     this.currentPath = options.initialFolderPath || '';
-    this.currentFolderId = undefined;
+    this.currentFolderId = options.initialFolderId || undefined;
     this.folders = [];
     this.files = [];
     this.loading = true;
@@ -157,7 +160,7 @@ export class CloudFileModal implements CloudFileModalPort {
       this.resolver = resolve;
       this.mountOverlay();
       this.render();
-      void this.loadDirectory(this.currentPath, undefined, true);
+      void this.loadDirectory(this.currentPath, this.currentFolderId, true);
     });
   }
 
@@ -309,6 +312,15 @@ export class CloudFileModal implements CloudFileModalPort {
     });
   }
 
+  private handleSubmitPickFolder(): void {
+    if (!this.options || this.loading) return;
+    this.closeWithResult({
+      provider: this.provider,
+      relativePath: this.currentPath,
+      folderId: this.currentFolderId,
+    });
+  }
+
   private async handleCreateFolder(): Promise<void> {
     if (!this.options || this.creatingFolder) return;
     const rawName = this.newFolderName.trim();
@@ -350,9 +362,15 @@ export class CloudFileModal implements CloudFileModalPort {
     const opts = this.options;
     const palette = opts.theme === 'light' ? LIGHT_MODAL : DARK_MODAL;
     const isSave = opts.mode === 'save';
-    const title = isSave
-      ? 'Export Preferences JSON to Cloud Drive'
-      : 'Import Preferences JSON from Cloud Drive';
+    const isPickFolder = opts.mode === 'pick-folder';
+    const canCreateFolder = isSave || isPickFolder;
+    const title =
+      opts.title ||
+      (isPickFolder
+        ? `Choose ${formatCloudDriveLabel(this.provider)} Folder`
+        : isSave
+          ? 'Export Preferences JSON to Cloud Drive'
+          : 'Import Preferences JSON from Cloud Drive');
 
     const driveButtonsHtml = opts.connectedDrives
       .map((drv) => {
@@ -385,14 +403,16 @@ export class CloudFileModal implements CloudFileModalPort {
       }),
     ].join('');
 
-    const visibleFiles = this.getVisibleFiles();
+    const visibleFiles = isPickFolder ? [] : this.getVisibleFiles();
     const listBodyHtml = this.loading
       ? `<div style="padding: 28px 16px; text-align: center; color: ${palette.textMuted}; font-size: 12px;">Loading ${escapeHtml(formatCloudDriveLabel(this.provider))} folder...</div>`
       : this.folders.length === 0 && visibleFiles.length === 0
         ? `<div style="padding: 28px 16px; text-align: center; color: ${palette.textMuted}; font-size: 12px;">${
-            this.files.length > 0 && this.jsonOnly
-              ? 'No .json files in this folder. Uncheck "Show .json files only" to see all files.'
-              : 'This folder is empty.'
+            isPickFolder
+              ? 'No subfolders here — click "Select this folder" to use this location.'
+              : this.files.length > 0 && this.jsonOnly
+                ? 'No .json files in this folder. Uncheck "Show .json files only" to see all files.'
+                : 'This folder is empty.'
           }</div>`
         : [
             ...this.folders.map(
@@ -450,7 +470,7 @@ export class CloudFileModal implements CloudFileModalPort {
           ].join('');
 
     const newFolderRowHtml =
-      isSave && this.showNewFolderRow
+      canCreateFolder && this.showNewFolderRow
         ? `
           <div style="padding: 8px 14px; background: ${palette.subtleBg}; border-bottom: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
             <input id="h2-modal-new-folder-input" type="text" value="${escapeHtml(this.newFolderName)}" placeholder="New folder name" style="flex: 1 1 180px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 5px 8px; font-size: 12px;" />
@@ -474,34 +494,54 @@ export class CloudFileModal implements CloudFileModalPort {
       `
       : '';
 
-    const footerHtml = isSave
+    const folderDisplayLabel = this.currentPath
+      ? `${formatCloudDriveLabel(this.provider)} / ${this.currentPath}`
+      : `${formatCloudDriveLabel(this.provider)} root`;
+
+    const footerHtml = isPickFolder
       ? `
-        <div style="padding: 12px 14px; background: ${palette.headerBg}; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-          <label style="display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 180px; font-size: 12px; font-weight: 600; color: ${palette.textMuted};">
-            File name
-            <input id="h2-modal-filename" type="text" value="${escapeHtml(this.fileNameInput)}" placeholder="${escapeHtml(formatConfigExportFileName())}" style="flex: 1; min-width: 120px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace;" />
-          </label>
-          <div style="display: flex; gap: 8px; flex-shrink: 0;">
-            <button type="button" id="h2-modal-cancel" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;">Cancel</button>
-            <button type="button" id="h2-modal-confirm" ${this.loading ? 'disabled' : ''} style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: ${this.loading ? 'not-allowed' : 'pointer'}; opacity: ${this.loading ? '0.6' : '1'};">Export JSON</button>
-          </div>
-        </div>
-      `
-      : `
         <div style="padding: 12px 14px; background: ${palette.headerBg}; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
-          <div style="font-size: 12px; color: ${palette.textMuted}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 200px;">
-            ${
-              this.selectedFile
-                ? `Selected: <strong style="color: ${palette.textPrimary}; font-family: 'JetBrains Mono', ui-monospace, monospace;">${escapeHtml(this.selectedFile.name)}</strong>`
-                : 'Select a .json file above to import.'
+          <div style="font-size: 12px; color: ${palette.textMuted}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 220px;">
+            Folder: <strong style="color: ${palette.textPrimary};">${escapeHtml(folderDisplayLabel)}</strong>${
+              this.currentFolderId
+                ? ` <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px;">(${escapeHtml(this.currentFolderId)})</span>`
+                : ''
             }
           </div>
           <div style="display: flex; gap: 8px; flex-shrink: 0;">
             <button type="button" id="h2-modal-cancel" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;">Cancel</button>
-            <button type="button" id="h2-modal-confirm" ${!this.selectedFile || this.loading ? 'disabled' : ''} style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: ${!this.selectedFile || this.loading ? 'not-allowed' : 'pointer'}; opacity: ${!this.selectedFile || this.loading ? '0.55' : '1'};">Import JSON</button>
+            <button type="button" id="h2-modal-confirm" ${this.loading ? 'disabled' : ''} style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: ${this.loading ? 'not-allowed' : 'pointer'}; opacity: ${this.loading ? '0.6' : '1'};">Select this folder</button>
           </div>
         </div>
-      `;
+      `
+      : isSave
+        ? `
+          <div style="padding: 12px 14px; background: ${palette.headerBg}; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+            <label style="display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 180px; font-size: 12px; font-weight: 600; color: ${palette.textMuted};">
+              File name
+              <input id="h2-modal-filename" type="text" value="${escapeHtml(this.fileNameInput)}" placeholder="${escapeHtml(formatConfigExportFileName())}" style="flex: 1; min-width: 120px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace;" />
+            </label>
+            <div style="display: flex; gap: 8px; flex-shrink: 0;">
+              <button type="button" id="h2-modal-cancel" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;">Cancel</button>
+              <button type="button" id="h2-modal-confirm" ${this.loading ? 'disabled' : ''} style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: ${this.loading ? 'not-allowed' : 'pointer'}; opacity: ${this.loading ? '0.6' : '1'};">Export JSON</button>
+            </div>
+          </div>
+        `
+        : `
+          <div style="padding: 12px 14px; background: ${palette.headerBg}; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+            <div style="font-size: 12px; color: ${palette.textMuted}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 200px;">
+              ${
+                this.selectedFile
+                  ? `Selected: <strong style="color: ${palette.textPrimary}; font-family: 'JetBrains Mono', ui-monospace, monospace;">${escapeHtml(this.selectedFile.name)}</strong>`
+                  : 'Select a .json file above to import.'
+              }
+            </div>
+            <div style="display: flex; gap: 8px; flex-shrink: 0;">
+              <button type="button" id="h2-modal-cancel" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;">Cancel</button>
+              <button type="button" id="h2-modal-confirm" ${!this.selectedFile || this.loading ? 'disabled' : ''} style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: ${!this.selectedFile || this.loading ? 'not-allowed' : 'pointer'}; opacity: ${!this.selectedFile || this.loading ? '0.55' : '1'};">Import JSON</button>
+            </div>
+          </div>
+        `;
 
     this.overlayEl.innerHTML = `
       <div role="dialog" aria-modal="true" style="
@@ -526,10 +566,14 @@ export class CloudFileModal implements CloudFileModalPort {
           <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px;">
             ${driveButtonsHtml}
           </div>
-          <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: ${palette.textMuted}; cursor: pointer;">
-            <input type="checkbox" id="h2-modal-json-only" ${this.jsonOnly ? 'checked' : ''} style="margin: 0; accent-color: ${palette.accentBlue};" />
-            Show .json files only
-          </label>
+          ${
+            isPickFolder
+              ? `<span style="font-size: 11px; color: ${palette.textMuted};">Open a folder to navigate, then click Select this folder</span>`
+              : `<label style="display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: ${palette.textMuted}; cursor: pointer;">
+                  <input type="checkbox" id="h2-modal-json-only" ${this.jsonOnly ? 'checked' : ''} style="margin: 0; accent-color: ${palette.accentBlue};" />
+                  Show .json files only
+                </label>`
+          }
         </div>
 
         <div style="padding: 7px 14px; background: ${palette.subtleBg}; border-bottom: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
@@ -539,7 +583,7 @@ export class CloudFileModal implements CloudFileModalPort {
           </div>
           <div style="display: flex; gap: 6px; flex-shrink: 0;">
             ${
-              isSave
+              canCreateFolder
                 ? `<button type="button" id="h2-modal-new-folder-btn" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 4px 9px; font-size: 11px; font-weight: 500; cursor: pointer;">New Folder</button>`
                 : ''
             }
@@ -699,7 +743,9 @@ export class CloudFileModal implements CloudFileModalPort {
     });
 
     root.querySelector('#h2-modal-confirm')?.addEventListener('click', () => {
-      if (this.options?.mode === 'save') {
+      if (this.options?.mode === 'pick-folder') {
+        this.handleSubmitPickFolder();
+      } else if (this.options?.mode === 'save') {
         this.handleSubmitSave(false);
       } else {
         this.handleSubmitOpen();

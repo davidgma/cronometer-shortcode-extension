@@ -116,6 +116,8 @@ export interface UserPreferences {
   dayViewIcons: DayViewIconPreferences;
   dayViewNutrients: DayViewNutrientPreferences;
   dayViewNutrientGroupOrder: NutrientGroupId[];
+  googleSheetsExportFolderPath: string;
+  googleSheetsExportFolderId: string;
 }
 
 export interface CronometerConfigBundle {

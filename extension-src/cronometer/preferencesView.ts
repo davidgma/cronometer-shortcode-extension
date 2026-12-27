@@ -94,6 +94,9 @@ export interface PreferencesViewCallbacks {
   onResetApiProfiles(): Promise<void>;
   onClearApiCaptures(): Promise<void>;
   onClearNutrientCache?(): Promise<number>;
+  onChooseGoogleSheetsFolder?(
+    draftPrefs: UserPreferences
+  ): Promise<{ folderPath: string; folderId: string } | null>;
 }
 
 export interface PreferencesViewPort {
@@ -209,7 +212,9 @@ function arePreferencesEqual(a: UserPreferences, b: UserPreferences): boolean {
     DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) &&
     areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) &&
     areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) &&
-    areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder)
+    areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder) &&
+    a.googleSheetsExportFolderPath === b.googleSheetsExportFolderPath &&
+    a.googleSheetsExportFolderId === b.googleSheetsExportFolderId
   );
 }
 
@@ -425,6 +430,9 @@ export class CronometerPreferencesView implements PreferencesViewPort {
         theme: effectiveTheme,
         nutrients: draft.dayViewNutrients,
         groupOrder: draft.dayViewNutrientGroupOrder,
+        googleSheetsExportFolderPath: draft.googleSheetsExportFolderPath,
+        googleSheetsExportFolderId: draft.googleSheetsExportFolderId,
+        h2Status: state.h2Status,
         palette,
         nutrientCacheCount: state.nutrientCacheCount ?? 0,
       });
@@ -1618,6 +1626,9 @@ export class CronometerPreferencesView implements PreferencesViewPort {
           theme: effectiveTheme,
           nutrients: this.draftPrefs.dayViewNutrients,
           groupOrder: this.draftPrefs.dayViewNutrientGroupOrder,
+          googleSheetsExportFolderPath: this.draftPrefs.googleSheetsExportFolderPath,
+          googleSheetsExportFolderId: this.draftPrefs.googleSheetsExportFolderId,
+          h2Status: state.h2Status,
           palette,
           nutrientCacheCount: state.nutrientCacheCount ?? 0,
         },
@@ -1637,6 +1648,29 @@ export class CronometerPreferencesView implements PreferencesViewPort {
             this.draftPrefs = {
               ...this.draftPrefs,
               dayViewNutrientGroupOrder: nextOrder,
+            };
+            this.renderContent();
+          },
+          onChooseGoogleSheetsFolder: async () => {
+            if (!this.draftPrefs || !this.callbacks?.onChooseGoogleSheetsFolder) return null;
+            const picked = await this.callbacks.onChooseGoogleSheetsFolder(
+              cloneUserPreferences(this.draftPrefs)
+            );
+            if (!picked || !this.draftPrefs) return null;
+            this.draftPrefs = {
+              ...this.draftPrefs,
+              googleSheetsExportFolderPath: picked.folderPath,
+              googleSheetsExportFolderId: picked.folderId,
+            };
+            this.renderContent();
+            return picked;
+          },
+          onClearGoogleSheetsFolder: () => {
+            if (!this.draftPrefs) return;
+            this.draftPrefs = {
+              ...this.draftPrefs,
+              googleSheetsExportFolderPath: '',
+              googleSheetsExportFolderId: '',
             };
             this.renderContent();
           },

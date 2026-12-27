@@ -12,6 +12,8 @@
 import {
   DEFAULT_CLOUD_PREFS_PATH,
   isCloudDriveProvider,
+  isValidGoogleDriveFolderId,
+  normalizeCloudFolderPath,
 } from '../infrastructure/h2BridgeClient.ts';
 import { ValidationError } from '../shared/errors.ts';
 import { mergeUniqueExclusions } from '../shared/exclusions.ts';
@@ -247,6 +249,8 @@ export function createDefaultPreferences(): UserPreferences {
     dayViewIcons: createDefaultDayViewIcons(),
     dayViewNutrients: createDefaultDayViewNutrients(),
     dayViewNutrientGroupOrder: createDefaultNutrientGroupOrder(),
+    googleSheetsExportFolderPath: '',
+    googleSheetsExportFolderId: '',
   };
 }
 
@@ -322,6 +326,26 @@ export function normalizePreferences(
       obj.dayViewNutrientGroupOrder,
       fallback.dayViewNutrientGroupOrder
     ),
+    googleSheetsExportFolderPath: (() => {
+      if (typeof obj.googleSheetsExportFolderPath !== 'string') {
+        return fallback.googleSheetsExportFolderPath;
+      }
+      try {
+        return normalizeCloudFolderPath(obj.googleSheetsExportFolderPath);
+      } catch {
+        return fallback.googleSheetsExportFolderPath;
+      }
+    })(),
+    googleSheetsExportFolderId: (() => {
+      if (typeof obj.googleSheetsExportFolderId !== 'string') {
+        return fallback.googleSheetsExportFolderId;
+      }
+      const trimmed = obj.googleSheetsExportFolderId.trim();
+      if (!trimmed) return '';
+      return isValidGoogleDriveFolderId(trimmed)
+        ? trimmed
+        : fallback.googleSheetsExportFolderId;
+    })(),
   };
 }
 

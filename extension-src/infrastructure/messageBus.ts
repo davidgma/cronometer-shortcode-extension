@@ -57,9 +57,26 @@ export type ExtensionMessage =
       mimeType?: string;
       fileId?: string;
     }
+  | {
+      action: 'h2_bridge_save_binary_file';
+      provider: CloudDriveProvider;
+      relativePath: string;
+      contentBase64: string;
+      mimeType: string;
+      targetMimeType?: string;
+      parentFolderId?: string;
+      expectedRevision?: string;
+      fileId?: string;
+    }
   | { action: 'h2_bridge_disconnect' }
+  | { action: 'open_tab_url'; url: string }
   | { action: 'fetch_lucide_tags' }
   | { action: 'fetch_lucide_svg'; name: string };
+
+export interface OpenTabUrlResponse {
+  success: boolean;
+  error?: string;
+}
 
 export interface FetchImageResponse {
   success: boolean;
@@ -190,6 +207,21 @@ function isExtensionMessage(raw: unknown): raw is ExtensionMessage {
       (obj.mimeType === undefined || typeof obj.mimeType === 'string') &&
       (obj.fileId === undefined || typeof obj.fileId === 'string')
     );
+  }
+  if (action === 'h2_bridge_save_binary_file') {
+    return (
+      isCloudDriveProvider(obj.provider) &&
+      typeof obj.relativePath === 'string' &&
+      typeof obj.contentBase64 === 'string' &&
+      typeof obj.mimeType === 'string' &&
+      (obj.targetMimeType === undefined || typeof obj.targetMimeType === 'string') &&
+      (obj.parentFolderId === undefined || typeof obj.parentFolderId === 'string') &&
+      (obj.expectedRevision === undefined || typeof obj.expectedRevision === 'string') &&
+      (obj.fileId === undefined || typeof obj.fileId === 'string')
+    );
+  }
+  if (action === 'open_tab_url') {
+    return typeof obj.url === 'string' && obj.url.trim().length > 0;
   }
   return false;
 }

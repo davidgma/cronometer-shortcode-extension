@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Purpose: Clockie H2 Cloud Bridge v1.7 client for Chrome MV3 extension-to-extension
+ * Purpose: Clockie H2 Cloud Bridge v1.8/v1.7 client for Chrome MV3 extension-to-extension
  * messaging, including multi-version negotiation, session + negotiatedVersion persistence
  * across service-worker idle restarts, automatic single-flight reconnect on SESSION_EXPIRED,
- * and pure path/availability helpers.
+ * in-memory binary upload with optional Google Drive conversion (targetMimeType),
+ * and pure path/URL/availability helpers.
  * Docs:
  * - Chrome External Messaging: https://developer.chrome.com/docs/extensions/develop/concepts/messaging#external
  * - Chrome Storage Session: https://developer.chrome.com/docs/extensions/reference/api/storage#property-session
@@ -16,10 +17,20 @@ import { H2BridgeError, ValidationError } from '../shared/errors.ts';
 
 export const CLOCKIE_H2_EXTENSION_ID = 'kcbcgpniicljdpdopknnncgcnbkbcmnd';
 export const H2_PROTOCOL = 'H2_CLOUD_BRIDGE';
-export const H2_PROTOCOL_VERSION = '1.7';
-export const H2_SUPPORTED_VERSIONS: readonly string[] = [H2_PROTOCOL_VERSION];
+export const H2_PROTOCOL_VERSION = '1.8';
+export const H2_SUPPORTED_VERSIONS: readonly string[] = ['1.8', '1.7'];
 export const H2_CLIENT_NAME = 'Cronometer Shortcode Companion';
 export const DEFAULT_CLOUD_PREFS_PATH = 'CronometerHelper/preferences.json';
+export const GOOGLE_SHEET_MIME_TYPE = 'application/vnd.google-apps.spreadsheet';
+export const XLSX_MIME_TYPE =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+const GOOGLE_SHEETS_ALLOWED_HOSTS = new Set([
+  'docs.google.com',
+  'sheets.google.com',
+  'sheets.new',
+  'drive.google.com',
+]);
 
 const H2_SESSION_STORAGE_KEY = 'h2_bridge_session_id';
 const H2_NEGOTIATED_VERSION_STORAGE_KEY = 'h2_bridge_negotiated_version';
@@ -127,6 +138,15 @@ export interface H2SaveFileResult {
   modifiedMs?: number;
   sizeBytes?: number;
   fileId?: string;
+  webViewLink?: string;
+}
+
+export interface H2SaveBinaryFileOptions {
+  mimeType: string;
+  targetMimeType?: string;
+  parentFolderId?: string;
+  expectedRevision?: string;
+  fileId?: string;
 }
 
 export interface H2BridgeClientPort {
@@ -151,6 +171,12 @@ export interface H2BridgeClientPort {
     relativePath: string,
     content: string,
     options?: { expectedRevision?: string; mimeType?: string; fileId?: string }
+  ): Promise<H2SaveFileResult>;
+  saveBinaryFile(
+    provider: CloudDriveProvider,
+    relativePath: string,
+    contentBase64: string,
+    options: H2SaveBinaryFileOptions
   ): Promise<H2SaveFileResult>;
   disconnect(): Promise<void>;
   dispose(): void;
@@ -181,6 +207,7 @@ interface H2GenericResponse {
   modifiedMs?: number;
   sizeBytes?: number;
   fileId?: string;
+  webViewLink?: string;
   folderId?: string;
   folderName?: string;
   relativePath?: string;
@@ -199,6 +226,61 @@ export function isCloudDriveProvider(value: unknown): value is CloudDriveProvide
 
 export function formatCloudDriveLabel(provider: CloudDriveProvider): string {
   return CLOUD_DRIVE_LABELS[provider];
+}
+
+/** Encodes a Uint8Array into base64 in 32 KB chunks without overflowing call-stack limits. */
+export function uint8ToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength));
+    let chunk = '';
+    for (let j = 0; j < slice.length; j += 1) {
+      chunk += String.fromCharCode(slice[j]);
+    }
+    parts.push(chunk);
+  }
+  return btoa(parts.join(''));
+}
+
+/** Validates a Google Drive folder ID (alphanumeric, dashes, underscores, or "root"). */
+export function isValidGoogleDriveFolderId(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed === 'root') return true;
+  return /^[A-Za-z0-9_-]{4,128}$/.test(trimmed);
+}
+
+/** Validates that a URL is an HTTPS Google Sheets / Drive URL safe to open in a browser tab. */
+export function validateGoogleSheetsUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed) {
+    throw new ValidationError('Google Sheets URL must not be empty.', 'url');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ValidationError(`Invalid URL "${trimmed}".`, 'url');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new ValidationError('Google Sheets URL must use HTTPS.', 'url');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!GOOGLE_SHEETS_ALLOWED_HOSTS.has(host)) {
+    throw new ValidationError(`Host "${host}" is not an allowlisted Google Sheets host.`, 'url');
+  }
+  return parsed.toString();
+}
+
+/** Builds a Google Sheets creation URL targeted to a specific Drive folder when a valid folderId is provided. */
+export function buildGoogleSheetsCreateUrl(folderId?: string | null): string {
+  const trimmed = typeof folderId === 'string' ? folderId.trim() : '';
+  if (trimmed && trimmed !== 'root' && isValidGoogleDriveFolderId(trimmed)) {
+    return `https://docs.google.com/spreadsheets/create?usp=drive_web&folder=${encodeURIComponent(trimmed)}`;
+  }
+  return 'https://sheets.new';
 }
 
 /** Extracts connected remote cloud drives (excluding local folders) from an H2 drives snapshot. */
@@ -656,11 +738,93 @@ export class H2ExtensionBridgeClient implements H2BridgeClientPort {
     }
 
     const res = await this.sendSessionRequest('H2_SAVE_FILE_REQ', payload);
+    const safeWebViewLink =
+      typeof res.webViewLink === 'string' && res.webViewLink.trim()
+        ? (() => {
+            try {
+              return validateGoogleSheetsUrl(res.webViewLink);
+            } catch {
+              return undefined;
+            }
+          })()
+        : undefined;
     return {
       revision: typeof res.revision === 'string' ? res.revision : null,
       modifiedMs: typeof res.modifiedMs === 'number' ? res.modifiedMs : undefined,
       sizeBytes: typeof res.sizeBytes === 'number' ? res.sizeBytes : undefined,
       fileId: typeof res.fileId === 'string' ? res.fileId : undefined,
+      webViewLink: safeWebViewLink,
+    };
+  }
+
+  public async saveBinaryFile(
+    provider: CloudDriveProvider,
+    relativePath: string,
+    contentBase64: string,
+    options: H2SaveBinaryFileOptions
+  ): Promise<H2SaveFileResult> {
+    if (!isCloudDriveProvider(provider)) {
+      throw new ValidationError(`Unsupported cloud provider "${String(provider)}".`, 'provider');
+    }
+    const safePath = normalizeCloudRelativePath(relativePath);
+    if (typeof contentBase64 !== 'string' || contentBase64.length === 0) {
+      throw new ValidationError('Binary file base64 content must not be empty.', 'contentBase64');
+    }
+    const cleanMime = String(options?.mimeType ?? '').trim();
+    if (!cleanMime) {
+      throw new ValidationError('mimeType must not be empty for binary uploads.', 'mimeType');
+    }
+    const parentFolderId =
+      typeof options.parentFolderId === 'string' && options.parentFolderId.trim()
+        ? options.parentFolderId.trim()
+        : undefined;
+    if (parentFolderId && !isValidGoogleDriveFolderId(parentFolderId)) {
+      throw new ValidationError(`Invalid Google Drive folder ID "${parentFolderId}".`, 'parentFolderId');
+    }
+
+    if (!parentFolderId) {
+      await this.ensureParentFoldersExist(provider, safePath);
+    }
+
+    const payload: Record<string, unknown> = {
+      provider,
+      driveRoot: true,
+      relativePath: safePath,
+      mimeType: cleanMime,
+      contentType: 'binary',
+      encoding: 'base64',
+      content: contentBase64,
+    };
+    if (options.targetMimeType && options.targetMimeType.trim()) {
+      payload.targetMimeType = options.targetMimeType.trim();
+    }
+    if (parentFolderId) {
+      payload.parentFolderId = parentFolderId;
+    }
+    if (options.expectedRevision) {
+      payload.expectedRevision = options.expectedRevision;
+    }
+    if (options.fileId) {
+      payload.fileId = options.fileId;
+    }
+
+    const res = await this.sendSessionRequest('H2_SAVE_FILE_REQ', payload);
+    const safeWebViewLink =
+      typeof res.webViewLink === 'string' && res.webViewLink.trim()
+        ? (() => {
+            try {
+              return validateGoogleSheetsUrl(res.webViewLink);
+            } catch {
+              return undefined;
+            }
+          })()
+        : undefined;
+    return {
+      revision: typeof res.revision === 'string' ? res.revision : null,
+      modifiedMs: typeof res.modifiedMs === 'number' ? res.modifiedMs : undefined,
+      sizeBytes: typeof res.sizeBytes === 'number' ? res.sizeBytes : undefined,
+      fileId: typeof res.fileId === 'string' ? res.fileId : undefined,
+      webViewLink: safeWebViewLink,
     };
   }
 

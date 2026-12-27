@@ -27,7 +27,9 @@ import {
 import {
   buildNutrientBreakdownTsv,
   buildNutrientWorkbookXlsx,
+  CreateGoogleSheetHandler,
   downloadXlsxBytes,
+  formatGoogleSheetTitle,
   formatNutrientExportFileName,
 } from './nutrientSpreadsheetExporter.ts';
 import {
@@ -54,6 +56,7 @@ export interface NutrientBreakdownModalContext {
     focusNutrientKey?: string;
     mode: NutrientBreakdownMode;
   }): void;
+  onCreateGoogleSheet?: CreateGoogleSheetHandler;
 }
 
 export interface NutrientBreakdownModalPort {
@@ -497,6 +500,7 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
   private mode: NutrientBreakdownMode = 'grouped';
   private includeZero = false;
   private statusHtml = '';
+  private creatingGoogleSheet = false;
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
   public open(context: NutrientBreakdownModalContext): void {
@@ -506,6 +510,7 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
     this.mode = 'grouped';
     this.includeZero = false;
     this.statusHtml = '';
+    this.creatingGoogleSheet = false;
 
     const groupNutrients = this.getEnabledGroupNutrients(context);
     const hasInitial =
@@ -550,6 +555,7 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
     this.overlayEl = null;
     this.context = null;
     this.statusHtml = '';
+    this.creatingGoogleSheet = false;
   }
 
   public dispose(): void {
@@ -750,8 +756,8 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
           <div class="sc-nbm-status" data-nbm-status>${this.statusHtml}</div>
           <div class="sc-nbm-footer-actions">
             <button type="button" class="sc-nbm-btn sc-nbm-btn-primary" data-nbm-action="open-sheet">Open Spreadsheet Tab</button>
-            <button type="button" class="sc-nbm-btn sc-nbm-btn-green" data-nbm-action="download-xlsx">Download .xlsx</button>
-            <button type="button" class="sc-nbm-btn" data-nbm-action="copy-sheets">Copy for Google Sheets</button>
+            <button type="button" class="sc-nbm-btn sc-nbm-btn-green" data-nbm-action="create-gsheet"${this.creatingGoogleSheet ? ' disabled' : ''}>${this.creatingGoogleSheet ? 'Creating…' : 'Create in Google Sheets'}</button>
+            <button type="button" class="sc-nbm-btn" data-nbm-action="download-xlsx">Download .xlsx</button>
             <button type="button" class="sc-nbm-btn" data-nbm-action="close">Close</button>
           </div>
         </div>
@@ -819,8 +825,8 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
           this.handleDownloadXlsx(ctx);
           return;
         }
-        if (action === 'copy-sheets') {
-          void this.handleCopyForSheets(ctx);
+        if (action === 'create-gsheet') {
+          void this.handleCreateGoogleSheet(ctx);
         }
       });
     }
@@ -856,8 +862,10 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
     this.setStatusHtml(`Downloaded ${escapeHtml(fileName)}`);
   }
 
-  private async handleCopyForSheets(ctx: NutrientBreakdownModalContext): Promise<void> {
+  private async handleCreateGoogleSheet(ctx: NutrientBreakdownModalContext): Promise<void> {
+    if (this.creatingGoogleSheet) return;
     const dateLabel = formatShortDisplayDate(ctx.date);
+    const isoDate = toIsoDateKey(ctx.date);
     const breakdown = computeNutrientBreakdown({
       nutrientKey: this.activeNutrientKey,
       servings: ctx.servings,
@@ -867,14 +875,54 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
       includeZeroContributors: this.includeZero,
     });
     if (!breakdown) return;
+    const matrix = computeNutrientGroupMatrix({
+      scope: ctx.groupId,
+      servings: ctx.servings,
+      profilesById: ctx.profilesById,
+      nutrientPrefs: ctx.nutrientPrefs,
+      groupOrder: ctx.groupOrder,
+      mode: this.mode,
+    });
+    const xlsxBytes = buildNutrientWorkbookXlsx({
+      dateLabel,
+      matrix,
+      activeBreakdown: breakdown,
+    });
     const tsv = buildNutrientBreakdownTsv(breakdown, dateLabel);
+    const title = formatGoogleSheetTitle(breakdown.nutrient.name || matrix.label, isoDate);
+
+    if (!ctx.onCreateGoogleSheet) {
+      try {
+        await navigator.clipboard.writeText(tsv);
+        this.setStatusHtml(
+          'Copied TSV to clipboard — paste with Ctrl+V into <a class="sc-nbm-status-link" href="https://sheets.new" target="_blank" rel="noopener noreferrer">sheets.new ↗</a>'
+        );
+      } catch {
+        this.setStatusHtml('Clipboard access blocked. Use Download .xlsx instead.');
+      }
+      return;
+    }
+
+    this.creatingGoogleSheet = true;
+    this.statusHtml = 'Creating Google Sheet…';
+    this.render();
+
     try {
-      await navigator.clipboard.writeText(tsv);
-      this.setStatusHtml(
-        'Copied TSV to clipboard — paste with Ctrl+V into <a class="sc-nbm-status-link" href="https://sheets.new" target="_blank" rel="noopener noreferrer">sheets.new ↗</a>'
-      );
-    } catch {
-      this.setStatusHtml('Clipboard access blocked. Use Download .xlsx instead.');
+      const result = await ctx.onCreateGoogleSheet({ title, xlsxBytes, tsv });
+      if (!this.overlayEl || this.context !== ctx) return;
+      const linkHtml = result.url
+        ? ` <a class="sc-nbm-status-link" href="${escapeHtml(result.url)}" target="_blank" rel="noopener noreferrer">Open Google Sheet ↗</a>`
+        : '';
+      this.statusHtml = `${escapeHtml(result.message)}${linkHtml}`;
+    } catch (err) {
+      if (!this.overlayEl || this.context !== ctx) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.statusHtml = `Could not create Google Sheet: ${escapeHtml(msg)}`;
+    } finally {
+      if (this.overlayEl && this.context === ctx) {
+        this.creatingGoogleSheet = false;
+        this.render();
+      }
     }
   }
 

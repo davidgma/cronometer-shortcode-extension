@@ -11,6 +11,7 @@
  * - MDN Document.querySelectorAll: https://developer.mozilla.org/en-US/docs/Web/API/Document/querySelectorAll
  */
 
+import { H2BridgeStatusSnapshot } from '../infrastructure/h2BridgeClient.ts';
 import { escapeHtml } from '../shared/validation.ts';
 import {
   areDayViewNutrientsDefault,
@@ -51,6 +52,9 @@ export interface NutrientsTabRenderContext {
   theme: ThemeMode;
   nutrients: DayViewNutrientPreferences;
   groupOrder: NutrientGroupId[];
+  googleSheetsExportFolderPath: string;
+  googleSheetsExportFolderId: string;
+  h2Status: H2BridgeStatusSnapshot;
   palette: NutrientsTabPalette;
   nutrientCacheCount: number;
 }
@@ -58,6 +62,8 @@ export interface NutrientsTabRenderContext {
 export interface NutrientsTabCallbacks {
   onUpdateNutrientsDraft(next: DayViewNutrientPreferences, rerender: boolean): void;
   onUpdateGroupOrder(nextOrder: NutrientGroupId[]): void;
+  onChooseGoogleSheetsFolder?(): Promise<{ folderPath: string; folderId: string } | null>;
+  onClearGoogleSheetsFolder(): void;
   onClearNutrientCache(): Promise<number>;
   onStatusBanner(text: string, tone: 'success' | 'error' | 'info'): void;
   onRequestRerender(): void;
@@ -192,6 +198,33 @@ export class PreferencesNutrientsTab {
         ? `Clear nutrient cache (${ctx.nutrientCacheCount})`
         : 'Clear nutrient cache';
 
+    const gdriveConnected =
+      ctx.h2Status.connected && ctx.h2Status.connectedCloudDrives.includes('gdrive');
+    const directConvertReady =
+      gdriveConnected &&
+      ctx.h2Status.capabilities.googleDriveConvert === true &&
+      ctx.h2Status.accessMode !== 'readonly';
+    const hasCustomFolder = Boolean(
+      ctx.googleSheetsExportFolderPath || ctx.googleSheetsExportFolderId
+    );
+    const folderSummaryText = ctx.googleSheetsExportFolderPath
+      ? `Google Drive / ${ctx.googleSheetsExportFolderPath}`
+      : ctx.googleSheetsExportFolderId
+        ? `Google Drive folder (${ctx.googleSheetsExportFolderId})`
+        : 'Google Drive root (default)';
+    const sheetsStatusText = directConvertReady
+      ? `Direct in-memory .xlsx → Google Sheet conversion ready (Clockie H2 v${ctx.h2Status.negotiatedVersion || '1.8'})`
+      : gdriveConnected && ctx.h2Status.accessMode === 'readonly'
+        ? 'Clockie H2 is in read-only mode — Create in Google Sheets will open this folder and copy TSV to paste.'
+        : gdriveConnected
+          ? `Clockie H2 v${ctx.h2Status.negotiatedVersion || '1.7'} connected — Create in Google Sheets opens this folder and copies TSV to paste. Upgrade H2 to v1.8 for one-click populated sheets.`
+          : 'Connect Google Drive in Clockie H2 to choose a target folder (otherwise exports open sheets.new with TSV copied).';
+    const sheetsStatusColor = directConvertReady
+      ? palette.accentGreen
+      : gdriveConnected
+        ? palette.accentBlue
+        : palette.textMuted;
+
     return `
       <div style="max-width: 1040px; width: 100%; display: flex; flex-direction: column; gap: 14px;">
         <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
@@ -259,6 +292,44 @@ export class PreferencesNutrientsTab {
                 <span>Visible only</span>
               </label>
             </div>
+          </div>
+        </div>
+
+        <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;">
+          <div style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px;">
+            <div style="flex: 1 1 300px; min-width: 0;">
+              <div style="font-size: 13.5px; font-weight: 600; color: ${palette.textPrimary};">Google Sheets Export Folder</div>
+              <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">
+                Choose the Google Drive folder used when clicking <strong>Create in Google Sheets</strong> from a nutrient breakdown modal or spreadsheet tab.
+              </div>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;">
+              <button
+                type="button"
+                id="sc-nutrients-choose-gsheets-folder"
+                ${gdriveConnected ? '' : 'disabled'}
+                title="${gdriveConnected ? 'Browse Google Drive folders via Clockie H2 Bridge' : 'Connect Google Drive in Clockie H2 first'}"
+                style="background: ${palette.accentBlue}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: ${gdriveConnected ? 'pointer' : 'not-allowed'}; opacity: ${gdriveConnected ? '1' : '0.55'};"
+              >Choose folder</button>
+              <button
+                type="button"
+                id="sc-nutrients-clear-gsheets-folder"
+                ${hasCustomFolder ? '' : 'disabled'}
+                style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 11px; font-size: 12px; font-weight: 500; cursor: ${hasCustomFolder ? 'pointer' : 'not-allowed'}; opacity: ${hasCustomFolder ? '1' : '0.55'};"
+              >Clear</button>
+            </div>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: ${palette.textPrimary};">
+            <span style="color: ${palette.textMuted};">Target folder:</span>
+            <strong style="font-weight: 600;">${escapeHtml(folderSummaryText)}</strong>
+            ${
+              ctx.googleSheetsExportFolderId
+                ? `<code style="background: ${palette.codeBg}; border: 1px solid ${palette.border}; border-radius: 4px; padding: 1px 6px; font-size: 11px; color: ${palette.textMuted};">ID: ${escapeHtml(ctx.googleSheetsExportFolderId)}</code>`
+                : ''
+            }
+          </div>
+          <div style="font-size: 11.5px; color: ${sheetsStatusColor}; line-height: 1.4;">
+            ${escapeHtml(sheetsStatusText)}
           </div>
         </div>
 
@@ -455,6 +526,37 @@ export class PreferencesNutrientsTab {
     root.querySelector('#sc-nutrients-reset-order')?.addEventListener('click', () => {
       callbacks.onUpdateGroupOrder(createDefaultNutrientGroupOrder());
       callbacks.onStatusBanner('Nutrient card order reset to default. Click Save to apply.', 'info');
+    });
+
+    // Google Sheets export folder chooser & clear
+    root.querySelector('#sc-nutrients-choose-gsheets-folder')?.addEventListener('click', () => {
+      if (!callbacks.onChooseGoogleSheetsFolder) return;
+      void callbacks
+        .onChooseGoogleSheetsFolder()
+        .then((picked) => {
+          if (!picked) return;
+          const label = picked.folderPath
+            ? `Google Drive / ${picked.folderPath}`
+            : 'Google Drive root';
+          callbacks.onStatusBanner(
+            `Selected ${label} for Google Sheets exports. Click Save to apply.`,
+            'success'
+          );
+        })
+        .catch((err) => {
+          callbacks.onStatusBanner(
+            err instanceof Error ? err.message : 'Could not choose Google Drive folder.',
+            'error'
+          );
+        });
+    });
+
+    root.querySelector('#sc-nutrients-clear-gsheets-folder')?.addEventListener('click', () => {
+      callbacks.onClearGoogleSheetsFolder();
+      callbacks.onStatusBanner(
+        'Cleared Google Sheets export folder (reverted to Drive root). Click Save to apply.',
+        'info'
+      );
     });
 
     // Group filter buttons

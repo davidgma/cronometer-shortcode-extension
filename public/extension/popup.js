@@ -36,7 +36,7 @@ function escapeHtml(value) {
 }
 
 // extension-src/shared/version.ts
-var APP_VERSION = "1.339";
+var APP_VERSION = "1.340";
 var APP_AUTHOR = "David Ma";
 var APP_COPYRIGHT_YEAR = "2026";
 var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -93,6 +93,12 @@ function isExtensionMessage(raw) {
   }
   if (action === "h2_bridge_save_file") {
     return isCloudDriveProvider(obj.provider) && typeof obj.relativePath === "string" && typeof obj.content === "string" && (obj.expectedRevision === void 0 || typeof obj.expectedRevision === "string") && (obj.mimeType === void 0 || typeof obj.mimeType === "string") && (obj.fileId === void 0 || typeof obj.fileId === "string");
+  }
+  if (action === "h2_bridge_save_binary_file") {
+    return isCloudDriveProvider(obj.provider) && typeof obj.relativePath === "string" && typeof obj.contentBase64 === "string" && typeof obj.mimeType === "string" && (obj.targetMimeType === void 0 || typeof obj.targetMimeType === "string") && (obj.parentFolderId === void 0 || typeof obj.parentFolderId === "string") && (obj.expectedRevision === void 0 || typeof obj.expectedRevision === "string") && (obj.fileId === void 0 || typeof obj.fileId === "string");
+  }
+  if (action === "open_tab_url") {
+    return typeof obj.url === "string" && obj.url.trim().length > 0;
   }
   return false;
 }

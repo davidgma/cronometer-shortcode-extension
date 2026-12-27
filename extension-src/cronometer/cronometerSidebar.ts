@@ -14,17 +14,24 @@ import {
   FoodNutrientCachePort,
 } from '../infrastructure/foodNutrientCache.ts';
 import {
+  buildGoogleSheetsCreateUrl,
   CloudDriveProvider,
   createDisconnectedH2Status,
   DEFAULT_CLOUD_PREFS_PATH,
   formatCloudDriveLabel,
+  GOOGLE_SHEET_MIME_TYPE,
   H2BridgeStatusSnapshot,
   H2CreateFolderResult,
   H2ListFolderResult,
   isCloudDriveProvider,
+  isValidGoogleDriveFolderId,
+  joinCloudPath,
+  normalizeCloudFolderPath,
   normalizeCloudRelativePath,
   resolveCloudDriveEnabledState,
   splitCloudFilePath,
+  uint8ToBase64,
+  XLSX_MIME_TYPE,
 } from '../infrastructure/h2BridgeClient.ts';
 import {
   H2BridgeCreateFolderResponse,
@@ -33,6 +40,7 @@ import {
   H2BridgeSaveResponse,
   H2BridgeStatusResponse,
   MessageBusPort,
+  OpenTabUrlResponse,
 } from '../infrastructure/messageBus.ts';
 import { StorageRepositoryPort } from '../infrastructure/storageRepository.ts';
 import {
@@ -96,6 +104,10 @@ import {
   computeDayNutrientSummary,
   NutrientBreakdownMode,
 } from './nutrientEngine.ts';
+import {
+  CreateGoogleSheetRequest,
+  CreateGoogleSheetResult,
+} from './nutrientSpreadsheetExporter.ts';
 import { NutrientSpreadsheetViewPort } from './nutrientSpreadsheetView.ts';
 import {
   buildUnifiedPreferencesExport,
@@ -218,6 +230,8 @@ export class CronometerSidebarController {
   private dayViewIcons: DayViewIconPreferences = createDefaultDayViewIcons();
   private dayViewNutrients: DayViewNutrientPreferences = createDefaultDayViewNutrients();
   private dayViewNutrientGroupOrder: NutrientGroupId[] = createDefaultNutrientGroupOrder();
+  private googleSheetsExportFolderPath = '';
+  private googleSheetsExportFolderId = '';
   private useCloudDriveExplicit: boolean | null = null;
   private cloudDriveProvider: CloudDriveProvider | '' = '';
   private cloudPrefsPath: string = DEFAULT_CLOUD_PREFS_PATH;
@@ -313,6 +327,8 @@ export class CronometerSidebarController {
         }
         return cleared;
       },
+      onChooseGoogleSheetsFolder: (draftPrefs) =>
+        this.chooseGoogleSheetsExportFolder(draftPrefs),
     });
     this.deps.dayView.mount({
       onRefresh: (date) => {
@@ -336,6 +352,7 @@ export class CronometerSidebarController {
         void this.openDayTab(date);
       },
       onCloseTab: (tabId) => this.closeMainTab(tabId),
+      onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req),
     });
     this.deps.workbenchShell.mount({
       onToggleView: () => this.toggleViewMode(),
@@ -546,6 +563,15 @@ export class CronometerSidebarController {
           );
           this.invalidateAndRecomputeNutrients();
         }
+        if (changes.sc_google_sheets_folder_path !== undefined) {
+          this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
+            String(changes.sc_google_sheets_folder_path.newValue ?? '')
+          );
+        }
+        if (changes.sc_google_sheets_folder_id !== undefined) {
+          const rawId = String(changes.sc_google_sheets_folder_id.newValue ?? '').trim();
+          this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(rawId) ? rawId : '';
+        }
         if (changes.sc_use_cloud_drive !== undefined) {
           this.useCloudDriveExplicit =
             typeof changes.sc_use_cloud_drive.newValue === 'boolean'
@@ -670,6 +696,8 @@ export class CronometerSidebarController {
       sc_day_view_icons?: DayViewIconPreferences;
       sc_day_view_nutrients?: DayViewNutrientPreferences;
       sc_day_view_nutrient_group_order?: NutrientGroupId[];
+      sc_google_sheets_folder_path?: string;
+      sc_google_sheets_folder_id?: string;
       sc_use_cloud_drive?: boolean;
       sc_cloud_drive_provider?: string;
       sc_cloud_prefs_path?: string;
@@ -708,6 +736,8 @@ export class CronometerSidebarController {
       'sc_day_view_icons',
       'sc_day_view_nutrients',
       'sc_day_view_nutrient_group_order',
+      'sc_google_sheets_folder_path',
+      'sc_google_sheets_folder_id',
       'sc_use_cloud_drive',
       'sc_cloud_drive_provider',
       'sc_cloud_prefs_path',
@@ -777,6 +807,16 @@ export class CronometerSidebarController {
     this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
       data.sc_day_view_nutrient_group_order
     );
+    this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
+      typeof data.sc_google_sheets_folder_path === 'string' ? data.sc_google_sheets_folder_path : ''
+    );
+    const storedFolderId =
+      typeof data.sc_google_sheets_folder_id === 'string'
+        ? data.sc_google_sheets_folder_id.trim()
+        : '';
+    this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(storedFolderId)
+      ? storedFolderId
+      : '';
     this.preloadConfiguredLucideIcons();
     this.useCloudDriveExplicit =
       typeof data.sc_use_cloud_drive === 'boolean' ? data.sc_use_cloud_drive : null;
@@ -1167,6 +1207,8 @@ export class CronometerSidebarController {
       dayViewIcons: normalizeDayViewIcons(this.dayViewIcons),
       dayViewNutrients: normalizeDayViewNutrients(this.dayViewNutrients),
       dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(this.dayViewNutrientGroupOrder),
+      googleSheetsExportFolderPath: this.googleSheetsExportFolderPath,
+      googleSheetsExportFolderId: this.googleSheetsExportFolderId,
     };
   }
 
@@ -1302,6 +1344,7 @@ export class CronometerSidebarController {
       onOpenSpreadsheet: ({ date: targetDate, scope, focusNutrientKey, mode }) => {
         this.openNutrientSpreadsheetTab(targetDate, scope, focusNutrientKey, mode);
       },
+      onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req),
     });
   }
 
@@ -1670,6 +1713,13 @@ export class CronometerSidebarController {
     this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
       nextPrefs.dayViewNutrientGroupOrder
     );
+    this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
+      nextPrefs.googleSheetsExportFolderPath
+    );
+    const trimmedFolderId = String(nextPrefs.googleSheetsExportFolderId ?? '').trim();
+    this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(trimmedFolderId)
+      ? trimmedFolderId
+      : '';
     this.preloadConfiguredLucideIcons();
     this.theme = nextPrefs.theme;
     this.cloudPrefsPath = safePath;
@@ -1689,6 +1739,8 @@ export class CronometerSidebarController {
       sc_day_view_icons: this.dayViewIcons,
       sc_day_view_nutrients: this.dayViewNutrients,
       sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
+      sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
+      sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
       sc_theme: this.theme,
       sc_cloud_prefs_path: this.cloudPrefsPath,
     };
@@ -1705,6 +1757,136 @@ export class CronometerSidebarController {
     this.invalidateAndRecomputeNutrients();
     this.updatePinnedUI();
     return 'Preferences saved.';
+  }
+
+  private async chooseGoogleSheetsExportFolder(
+    draftPrefs: UserPreferences
+  ): Promise<{ folderPath: string; folderId: string } | null> {
+    if (!this.h2Status.connected) {
+      await this.refreshH2BridgeStatus(false);
+    }
+    if (!this.h2Status.connected || !this.h2Status.connectedCloudDrives.includes('gdrive')) {
+      throw new H2BridgeError(
+        'Google Drive is not currently connected in Clockie H2 Bridge. Connect Google Drive in Clockie H2 and click Refresh Status.'
+      );
+    }
+
+    const selection = await this.deps.cloudFileModal.open({
+      mode: 'pick-folder',
+      title: 'Choose Google Sheets Export Folder (Google Drive)',
+      theme: draftPrefs.theme,
+      connectedDrives: ['gdrive'],
+      initialProvider: 'gdrive',
+      initialFolderPath: draftPrefs.googleSheetsExportFolderPath,
+      initialFolderId: draftPrefs.googleSheetsExportFolderId || undefined,
+      initialFileName: '',
+      listFolder: (p, base, folderId) => this.listCloudFolder(p, base, folderId),
+      createFolder: (p, relPath) => this.createCloudFolder(p, relPath),
+    });
+
+    if (!selection) return null;
+
+    const folderPath = normalizeCloudFolderPath(selection.relativePath);
+    const rawId = String(selection.folderId ?? '').trim();
+    const folderId = isValidGoogleDriveFolderId(rawId) ? rawId : '';
+    return { folderPath, folderId };
+  }
+
+  private async createGoogleSheetFromWorkbook(
+    req: CreateGoogleSheetRequest
+  ): Promise<CreateGoogleSheetResult> {
+    if (!this.h2Status.connected) {
+      await this.refreshH2BridgeStatus(false);
+    }
+
+    const canDirectConvert =
+      this.h2Status.connected &&
+      this.h2Status.connectedCloudDrives.includes('gdrive') &&
+      this.h2Status.capabilities.googleDriveConvert === true &&
+      this.h2Status.accessMode !== 'readonly';
+
+    if (canDirectConvert) {
+      const relativePath = this.googleSheetsExportFolderPath
+        ? joinCloudPath(this.googleSheetsExportFolderPath, req.title)
+        : req.title;
+
+      const res = await this.deps.messageBus.sendRuntimeMessage<H2BridgeSaveResponse>({
+        action: 'h2_bridge_save_binary_file',
+        provider: 'gdrive',
+        relativePath,
+        contentBase64: uint8ToBase64(req.xlsxBytes),
+        mimeType: XLSX_MIME_TYPE,
+        targetMimeType: GOOGLE_SHEET_MIME_TYPE,
+        parentFolderId: this.googleSheetsExportFolderId || undefined,
+      });
+
+      if (!res?.success) {
+        throw new H2BridgeError(
+          res?.error ?? 'Clockie H2 Bridge could not create the Google Sheet in Drive.',
+          { reasonCode: res?.reasonCode }
+        );
+      }
+
+      const sheetUrl =
+        res.result?.webViewLink ||
+        (res.result?.fileId
+          ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(res.result.fileId)}/edit`
+          : '');
+
+      if (sheetUrl) {
+        await this.deps.messageBus.sendRuntimeMessage<OpenTabUrlResponse>({
+          action: 'open_tab_url',
+          url: sheetUrl,
+        });
+      }
+
+      const targetLabel = this.googleSheetsExportFolderPath
+        ? `Google Drive / ${this.googleSheetsExportFolderPath}`
+        : 'Google Drive';
+      this.showToast(`Created Google Sheet in ${targetLabel}.`, 'success', 3200);
+      return {
+        mode: 'created',
+        url: sheetUrl,
+        message: `Created populated Google Sheet “${req.title}” in ${targetLabel}.`,
+      };
+    }
+
+    // Fallback (H2 v1.7 / disconnected / read-only): copy TSV to clipboard and open a new Sheet
+    // in the chosen Drive folder (when configured) via background chrome.tabs.create.
+    let copied = true;
+    try {
+      await navigator.clipboard.writeText(req.tsv);
+    } catch {
+      copied = false;
+    }
+
+    const fallbackUrl = buildGoogleSheetsCreateUrl(this.googleSheetsExportFolderId);
+    const openRes = await this.deps.messageBus.sendRuntimeMessage<OpenTabUrlResponse>({
+      action: 'open_tab_url',
+      url: fallbackUrl,
+    });
+
+    if (!openRes?.success && !copied) {
+      throw new H2BridgeError(
+        openRes?.error ?? 'Could not open Google Sheets or copy TSV to clipboard.'
+      );
+    }
+
+    const folderNote = this.googleSheetsExportFolderPath
+      ? ` in ${this.googleSheetsExportFolderPath}`
+      : this.googleSheetsExportFolderId
+        ? ' in your chosen Drive folder'
+        : '';
+
+    const message = copied
+      ? `Copied TSV and opened a new Google Sheet${folderNote} — press Ctrl+V to paste.`
+      : `Opened a new Google Sheet${folderNote} (clipboard was blocked — use Download .xlsx if needed).`;
+
+    return {
+      mode: 'fallback',
+      url: fallbackUrl,
+      message,
+    };
   }
 
   private async listCloudFolder(
@@ -2000,6 +2182,13 @@ export class CronometerSidebarController {
     this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
       snapshot.preferences.dayViewNutrientGroupOrder
     );
+    this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
+      snapshot.preferences.googleSheetsExportFolderPath
+    );
+    const importedFolderId = String(snapshot.preferences.googleSheetsExportFolderId ?? '').trim();
+    this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(importedFolderId)
+      ? importedFolderId
+      : '';
     this.preloadConfiguredLucideIcons();
     this.theme = snapshot.preferences.theme;
     this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
@@ -2031,6 +2220,8 @@ export class CronometerSidebarController {
       sc_day_view_icons: this.dayViewIcons,
       sc_day_view_nutrients: this.dayViewNutrients,
       sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
+      sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
+      sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
       sc_theme: this.theme,
       sc_use_cloud_drive: this.useCloudDriveExplicit,
       sc_cloud_drive_provider: this.cloudDriveProvider,

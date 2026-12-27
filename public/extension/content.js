@@ -442,6 +442,8 @@
 
   // extension-src/infrastructure/h2BridgeClient.ts
   var DEFAULT_CLOUD_PREFS_PATH = "CronometerHelper/preferences.json";
+  var GOOGLE_SHEET_MIME_TYPE = "application/vnd.google-apps.spreadsheet";
+  var XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   var CLOUD_DRIVE_LABELS = {
     pcloud: "pCloud",
     gdrive: "Google Drive",
@@ -452,6 +454,33 @@
   }
   function formatCloudDriveLabel(provider) {
     return CLOUD_DRIVE_LABELS[provider];
+  }
+  function uint8ToBase64(bytes) {
+    const chunkSize = 32768;
+    const parts = [];
+    for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+      const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength));
+      let chunk = "";
+      for (let j = 0; j < slice.length; j += 1) {
+        chunk += String.fromCharCode(slice[j]);
+      }
+      parts.push(chunk);
+    }
+    return btoa(parts.join(""));
+  }
+  function isValidGoogleDriveFolderId(value) {
+    if (typeof value !== "string") return false;
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    if (trimmed === "root") return true;
+    return /^[A-Za-z0-9_-]{4,128}$/.test(trimmed);
+  }
+  function buildGoogleSheetsCreateUrl(folderId) {
+    const trimmed = typeof folderId === "string" ? folderId.trim() : "";
+    if (trimmed && trimmed !== "root" && isValidGoogleDriveFolderId(trimmed)) {
+      return `https://docs.google.com/spreadsheets/create?usp=drive_web&folder=${encodeURIComponent(trimmed)}`;
+    }
+    return "https://sheets.new";
   }
   function resolveCloudDriveEnabledState(availableCloudDrives, storedExplicitPreference) {
     if (availableCloudDrives.length === 0) {
@@ -569,6 +598,12 @@
     }
     if (action === "h2_bridge_save_file") {
       return isCloudDriveProvider(obj.provider) && typeof obj.relativePath === "string" && typeof obj.content === "string" && (obj.expectedRevision === void 0 || typeof obj.expectedRevision === "string") && (obj.mimeType === void 0 || typeof obj.mimeType === "string") && (obj.fileId === void 0 || typeof obj.fileId === "string");
+    }
+    if (action === "h2_bridge_save_binary_file") {
+      return isCloudDriveProvider(obj.provider) && typeof obj.relativePath === "string" && typeof obj.contentBase64 === "string" && typeof obj.mimeType === "string" && (obj.targetMimeType === void 0 || typeof obj.targetMimeType === "string") && (obj.parentFolderId === void 0 || typeof obj.parentFolderId === "string") && (obj.expectedRevision === void 0 || typeof obj.expectedRevision === "string") && (obj.fileId === void 0 || typeof obj.fileId === "string");
+    }
+    if (action === "open_tab_url") {
+      return typeof obj.url === "string" && obj.url.trim().length > 0;
     }
     return false;
   }
@@ -1612,7 +1647,7 @@
   };
 
   // extension-src/shared/version.ts
-  var APP_VERSION = "1.339";
+  var APP_VERSION = "1.340";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -1712,7 +1747,7 @@
       this.options = options;
       this.provider = options.connectedDrives.includes(options.initialProvider) ? options.initialProvider : options.connectedDrives[0];
       this.currentPath = options.initialFolderPath || "";
-      this.currentFolderId = void 0;
+      this.currentFolderId = options.initialFolderId || void 0;
       this.folders = [];
       this.files = [];
       this.loading = true;
@@ -1729,7 +1764,7 @@
         this.resolver = resolve;
         this.mountOverlay();
         this.render();
-        void this.loadDirectory(this.currentPath, void 0, true);
+        void this.loadDirectory(this.currentPath, this.currentFolderId, true);
       });
     }
     dispose() {
@@ -1859,6 +1894,14 @@
         existingRevision: file.revision ?? null
       });
     }
+    handleSubmitPickFolder() {
+      if (!this.options || this.loading) return;
+      this.closeWithResult({
+        provider: this.provider,
+        relativePath: this.currentPath,
+        folderId: this.currentFolderId
+      });
+    }
     async handleCreateFolder() {
       if (!this.options || this.creatingFolder) return;
       const rawName = this.newFolderName.trim();
@@ -1896,7 +1939,9 @@
       const opts = this.options;
       const palette = opts.theme === "light" ? LIGHT_MODAL : DARK_MODAL;
       const isSave = opts.mode === "save";
-      const title = isSave ? "Export Preferences JSON to Cloud Drive" : "Import Preferences JSON from Cloud Drive";
+      const isPickFolder = opts.mode === "pick-folder";
+      const canCreateFolder = isSave || isPickFolder;
+      const title = opts.title || (isPickFolder ? `Choose ${formatCloudDriveLabel(this.provider)} Folder` : isSave ? "Export Preferences JSON to Cloud Drive" : "Import Preferences JSON from Cloud Drive");
       const driveButtonsHtml = opts.connectedDrives.map((drv) => {
         const active = drv === this.provider;
         return `
@@ -1924,8 +1969,8 @@
         `;
         })
       ].join("");
-      const visibleFiles = this.getVisibleFiles();
-      const listBodyHtml = this.loading ? `<div style="padding: 28px 16px; text-align: center; color: ${palette.textMuted}; font-size: 12px;">Loading ${escapeHtml(formatCloudDriveLabel(this.provider))} folder...</div>` : this.folders.length === 0 && visibleFiles.length === 0 ? `<div style="padding: 28px 16px; text-align: center; color: ${palette.textMuted}; font-size: 12px;">${this.files.length > 0 && this.jsonOnly ? 'No .json files in this folder. Uncheck "Show .json files only" to see all files.' : "This folder is empty."}</div>` : [
+      const visibleFiles = isPickFolder ? [] : this.getVisibleFiles();
+      const listBodyHtml = this.loading ? `<div style="padding: 28px 16px; text-align: center; color: ${palette.textMuted}; font-size: 12px;">Loading ${escapeHtml(formatCloudDriveLabel(this.provider))} folder...</div>` : this.folders.length === 0 && visibleFiles.length === 0 ? `<div style="padding: 28px 16px; text-align: center; color: ${palette.textMuted}; font-size: 12px;">${isPickFolder ? 'No subfolders here \u2014 click "Select this folder" to use this location.' : this.files.length > 0 && this.jsonOnly ? 'No .json files in this folder. Uncheck "Show .json files only" to see all files.' : "This folder is empty."}</div>` : [
         ...this.folders.map(
           (folder, idx) => `
                 <button type="button" data-h2-folder-idx="${idx}" style="
@@ -1979,7 +2024,7 @@
               `;
         })
       ].join("");
-      const newFolderRowHtml = isSave && this.showNewFolderRow ? `
+      const newFolderRowHtml = canCreateFolder && this.showNewFolderRow ? `
           <div style="padding: 8px 14px; background: ${palette.subtleBg}; border-bottom: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
             <input id="h2-modal-new-folder-input" type="text" value="${escapeHtml(this.newFolderName)}" placeholder="New folder name" style="flex: 1 1 180px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 5px 8px; font-size: 12px;" />
             <button type="button" id="h2-modal-new-folder-create" ${this.creatingFolder ? "disabled" : ""} style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 5px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer;">${this.creatingFolder ? "Creating..." : "Create"}</button>
@@ -1997,28 +2042,39 @@
           </div>
         </div>
       ` : "";
-      const footerHtml = isSave ? `
-        <div style="padding: 12px 14px; background: ${palette.headerBg}; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-          <label style="display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 180px; font-size: 12px; font-weight: 600; color: ${palette.textMuted};">
-            File name
-            <input id="h2-modal-filename" type="text" value="${escapeHtml(this.fileNameInput)}" placeholder="${escapeHtml(formatConfigExportFileName())}" style="flex: 1; min-width: 120px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace;" />
-          </label>
-          <div style="display: flex; gap: 8px; flex-shrink: 0;">
-            <button type="button" id="h2-modal-cancel" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;">Cancel</button>
-            <button type="button" id="h2-modal-confirm" ${this.loading ? "disabled" : ""} style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: ${this.loading ? "not-allowed" : "pointer"}; opacity: ${this.loading ? "0.6" : "1"};">Export JSON</button>
-          </div>
-        </div>
-      ` : `
+      const folderDisplayLabel = this.currentPath ? `${formatCloudDriveLabel(this.provider)} / ${this.currentPath}` : `${formatCloudDriveLabel(this.provider)} root`;
+      const footerHtml = isPickFolder ? `
         <div style="padding: 12px 14px; background: ${palette.headerBg}; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
-          <div style="font-size: 12px; color: ${palette.textMuted}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 200px;">
-            ${this.selectedFile ? `Selected: <strong style="color: ${palette.textPrimary}; font-family: 'JetBrains Mono', ui-monospace, monospace;">${escapeHtml(this.selectedFile.name)}</strong>` : "Select a .json file above to import."}
+          <div style="font-size: 12px; color: ${palette.textMuted}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 220px;">
+            Folder: <strong style="color: ${palette.textPrimary};">${escapeHtml(folderDisplayLabel)}</strong>${this.currentFolderId ? ` <span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px;">(${escapeHtml(this.currentFolderId)})</span>` : ""}
           </div>
           <div style="display: flex; gap: 8px; flex-shrink: 0;">
             <button type="button" id="h2-modal-cancel" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;">Cancel</button>
-            <button type="button" id="h2-modal-confirm" ${!this.selectedFile || this.loading ? "disabled" : ""} style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: ${!this.selectedFile || this.loading ? "not-allowed" : "pointer"}; opacity: ${!this.selectedFile || this.loading ? "0.55" : "1"};">Import JSON</button>
+            <button type="button" id="h2-modal-confirm" ${this.loading ? "disabled" : ""} style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: ${this.loading ? "not-allowed" : "pointer"}; opacity: ${this.loading ? "0.6" : "1"};">Select this folder</button>
           </div>
         </div>
-      `;
+      ` : isSave ? `
+          <div style="padding: 12px 14px; background: ${palette.headerBg}; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+            <label style="display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 180px; font-size: 12px; font-weight: 600; color: ${palette.textMuted};">
+              File name
+              <input id="h2-modal-filename" type="text" value="${escapeHtml(this.fileNameInput)}" placeholder="${escapeHtml(formatConfigExportFileName())}" style="flex: 1; min-width: 120px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace;" />
+            </label>
+            <div style="display: flex; gap: 8px; flex-shrink: 0;">
+              <button type="button" id="h2-modal-cancel" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;">Cancel</button>
+              <button type="button" id="h2-modal-confirm" ${this.loading ? "disabled" : ""} style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: ${this.loading ? "not-allowed" : "pointer"}; opacity: ${this.loading ? "0.6" : "1"};">Export JSON</button>
+            </div>
+          </div>
+        ` : `
+          <div style="padding: 12px 14px; background: ${palette.headerBg}; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+            <div style="font-size: 12px; color: ${palette.textMuted}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 200px;">
+              ${this.selectedFile ? `Selected: <strong style="color: ${palette.textPrimary}; font-family: 'JetBrains Mono', ui-monospace, monospace;">${escapeHtml(this.selectedFile.name)}</strong>` : "Select a .json file above to import."}
+            </div>
+            <div style="display: flex; gap: 8px; flex-shrink: 0;">
+              <button type="button" id="h2-modal-cancel" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer;">Cancel</button>
+              <button type="button" id="h2-modal-confirm" ${!this.selectedFile || this.loading ? "disabled" : ""} style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: ${!this.selectedFile || this.loading ? "not-allowed" : "pointer"}; opacity: ${!this.selectedFile || this.loading ? "0.55" : "1"};">Import JSON</button>
+            </div>
+          </div>
+        `;
       this.overlayEl.innerHTML = `
       <div role="dialog" aria-modal="true" style="
         width: 100%;
@@ -2042,10 +2098,10 @@
           <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px;">
             ${driveButtonsHtml}
           </div>
-          <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: ${palette.textMuted}; cursor: pointer;">
-            <input type="checkbox" id="h2-modal-json-only" ${this.jsonOnly ? "checked" : ""} style="margin: 0; accent-color: ${palette.accentBlue};" />
-            Show .json files only
-          </label>
+          ${isPickFolder ? `<span style="font-size: 11px; color: ${palette.textMuted};">Open a folder to navigate, then click Select this folder</span>` : `<label style="display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: ${palette.textMuted}; cursor: pointer;">
+                  <input type="checkbox" id="h2-modal-json-only" ${this.jsonOnly ? "checked" : ""} style="margin: 0; accent-color: ${palette.accentBlue};" />
+                  Show .json files only
+                </label>`}
         </div>
 
         <div style="padding: 7px 14px; background: ${palette.subtleBg}; border-bottom: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
@@ -2054,7 +2110,7 @@
             ${breadcrumbsHtml}
           </div>
           <div style="display: flex; gap: 6px; flex-shrink: 0;">
-            ${isSave ? `<button type="button" id="h2-modal-new-folder-btn" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 4px 9px; font-size: 11px; font-weight: 500; cursor: pointer;">New Folder</button>` : ""}
+            ${canCreateFolder ? `<button type="button" id="h2-modal-new-folder-btn" style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 4px 9px; font-size: 11px; font-weight: 500; cursor: pointer;">New Folder</button>` : ""}
             <button type="button" id="h2-modal-refresh" ${this.loading ? "disabled" : ""} style="background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 4px 9px; font-size: 11px; font-weight: 500; cursor: ${this.loading ? "not-allowed" : "pointer"};">Refresh</button>
           </div>
         </div>
@@ -2188,7 +2244,9 @@
         this.handleSubmitSave(true);
       });
       root.querySelector("#h2-modal-confirm")?.addEventListener("click", () => {
-        if (this.options?.mode === "save") {
+        if (this.options?.mode === "pick-folder") {
+          this.handleSubmitPickFolder();
+        } else if (this.options?.mode === "save") {
           this.handleSubmitSave(false);
         } else {
           this.handleSubmitOpen();
@@ -4832,7 +4890,9 @@ ${clone.outerHTML}`;
       dayViewColumnWidths: createDefaultDayViewColumnWidths(),
       dayViewIcons: createDefaultDayViewIcons(),
       dayViewNutrients: createDefaultDayViewNutrients(),
-      dayViewNutrientGroupOrder: createDefaultNutrientGroupOrder()
+      dayViewNutrientGroupOrder: createDefaultNutrientGroupOrder(),
+      googleSheetsExportFolderPath: "",
+      googleSheetsExportFolderId: ""
     };
   }
   function normalizePreferences(raw, fallback = createDefaultPreferences()) {
@@ -4880,7 +4940,25 @@ ${clone.outerHTML}`;
       dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(
         obj.dayViewNutrientGroupOrder,
         fallback.dayViewNutrientGroupOrder
-      )
+      ),
+      googleSheetsExportFolderPath: (() => {
+        if (typeof obj.googleSheetsExportFolderPath !== "string") {
+          return fallback.googleSheetsExportFolderPath;
+        }
+        try {
+          return normalizeCloudFolderPath(obj.googleSheetsExportFolderPath);
+        } catch {
+          return fallback.googleSheetsExportFolderPath;
+        }
+      })(),
+      googleSheetsExportFolderId: (() => {
+        if (typeof obj.googleSheetsExportFolderId !== "string") {
+          return fallback.googleSheetsExportFolderId;
+        }
+        const trimmed = obj.googleSheetsExportFolderId.trim();
+        if (!trimmed) return "";
+        return isValidGoogleDriveFolderId(trimmed) ? trimmed : fallback.googleSheetsExportFolderId;
+      })()
     };
   }
   function shouldDisplayToast(tone, onlyShowErrorMessages) {
@@ -7084,6 +7162,8 @@ ${clone.outerHTML}`;
       this.dayViewIcons = createDefaultDayViewIcons();
       this.dayViewNutrients = createDefaultDayViewNutrients();
       this.dayViewNutrientGroupOrder = createDefaultNutrientGroupOrder();
+      this.googleSheetsExportFolderPath = "";
+      this.googleSheetsExportFolderId = "";
       this.useCloudDriveExplicit = null;
       this.cloudDriveProvider = "";
       this.cloudPrefsPath = DEFAULT_CLOUD_PREFS_PATH;
@@ -7170,7 +7250,8 @@ ${clone.outerHTML}`;
             void this.loadDayNutrients(activeSheet.date);
           }
           return cleared;
-        }
+        },
+        onChooseGoogleSheetsFolder: (draftPrefs) => this.chooseGoogleSheetsExportFolder(draftPrefs)
       });
       this.deps.dayView.mount({
         onRefresh: (date) => {
@@ -7193,7 +7274,8 @@ ${clone.outerHTML}`;
         onOpenDayView: (date) => {
           void this.openDayTab(date);
         },
-        onCloseTab: (tabId) => this.closeMainTab(tabId)
+        onCloseTab: (tabId) => this.closeMainTab(tabId),
+        onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req)
       });
       this.deps.workbenchShell.mount({
         onToggleView: () => this.toggleViewMode(),
@@ -7370,6 +7452,15 @@ ${clone.outerHTML}`;
             );
             this.invalidateAndRecomputeNutrients();
           }
+          if (changes.sc_google_sheets_folder_path !== void 0) {
+            this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
+              String(changes.sc_google_sheets_folder_path.newValue ?? "")
+            );
+          }
+          if (changes.sc_google_sheets_folder_id !== void 0) {
+            const rawId = String(changes.sc_google_sheets_folder_id.newValue ?? "").trim();
+            this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(rawId) ? rawId : "";
+          }
           if (changes.sc_use_cloud_drive !== void 0) {
             this.useCloudDriveExplicit = typeof changes.sc_use_cloud_drive.newValue === "boolean" ? changes.sc_use_cloud_drive.newValue : null;
           }
@@ -7485,6 +7576,8 @@ ${clone.outerHTML}`;
         "sc_day_view_icons",
         "sc_day_view_nutrients",
         "sc_day_view_nutrient_group_order",
+        "sc_google_sheets_folder_path",
+        "sc_google_sheets_folder_id",
         "sc_use_cloud_drive",
         "sc_cloud_drive_provider",
         "sc_cloud_prefs_path",
@@ -7532,6 +7625,11 @@ ${clone.outerHTML}`;
       this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
         data.sc_day_view_nutrient_group_order
       );
+      this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
+        typeof data.sc_google_sheets_folder_path === "string" ? data.sc_google_sheets_folder_path : ""
+      );
+      const storedFolderId = typeof data.sc_google_sheets_folder_id === "string" ? data.sc_google_sheets_folder_id.trim() : "";
+      this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(storedFolderId) ? storedFolderId : "";
       this.preloadConfiguredLucideIcons();
       this.useCloudDriveExplicit = typeof data.sc_use_cloud_drive === "boolean" ? data.sc_use_cloud_drive : null;
       this.cloudDriveProvider = isCloudDriveProvider(data.sc_cloud_drive_provider) ? data.sc_cloud_drive_provider : "";
@@ -7845,7 +7943,9 @@ ${clone.outerHTML}`;
         dayViewColumnWidths: normalizeDayViewColumnWidths(this.dayViewColumnWidths),
         dayViewIcons: normalizeDayViewIcons(this.dayViewIcons),
         dayViewNutrients: normalizeDayViewNutrients(this.dayViewNutrients),
-        dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(this.dayViewNutrientGroupOrder)
+        dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(this.dayViewNutrientGroupOrder),
+        googleSheetsExportFolderPath: this.googleSheetsExportFolderPath,
+        googleSheetsExportFolderId: this.googleSheetsExportFolderId
       };
     }
     /** Lazily loads bundled Lucide SVGs (and any CDN-only SVGs) referenced by active Day View icon settings. */
@@ -7961,7 +8061,8 @@ ${clone.outerHTML}`;
         theme: this.theme,
         onOpenSpreadsheet: ({ date: targetDate, scope, focusNutrientKey, mode }) => {
           this.openNutrientSpreadsheetTab(targetDate, scope, focusNutrientKey, mode);
-        }
+        },
+        onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req)
       });
     }
     openNutrientSpreadsheetTab(date, scope, focusNutrientKey, mode = "grouped") {
@@ -8278,6 +8379,11 @@ ${clone.outerHTML}`;
       this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
         nextPrefs.dayViewNutrientGroupOrder
       );
+      this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
+        nextPrefs.googleSheetsExportFolderPath
+      );
+      const trimmedFolderId = String(nextPrefs.googleSheetsExportFolderId ?? "").trim();
+      this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(trimmedFolderId) ? trimmedFolderId : "";
       this.preloadConfiguredLucideIcons();
       this.theme = nextPrefs.theme;
       this.cloudPrefsPath = safePath;
@@ -8296,6 +8402,8 @@ ${clone.outerHTML}`;
         sc_day_view_icons: this.dayViewIcons,
         sc_day_view_nutrients: this.dayViewNutrients,
         sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
+        sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
+        sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
         sc_theme: this.theme,
         sc_cloud_prefs_path: this.cloudPrefsPath
       };
@@ -8310,6 +8418,94 @@ ${clone.outerHTML}`;
       this.invalidateAndRecomputeNutrients();
       this.updatePinnedUI();
       return "Preferences saved.";
+    }
+    async chooseGoogleSheetsExportFolder(draftPrefs) {
+      if (!this.h2Status.connected) {
+        await this.refreshH2BridgeStatus(false);
+      }
+      if (!this.h2Status.connected || !this.h2Status.connectedCloudDrives.includes("gdrive")) {
+        throw new H2BridgeError(
+          "Google Drive is not currently connected in Clockie H2 Bridge. Connect Google Drive in Clockie H2 and click Refresh Status."
+        );
+      }
+      const selection = await this.deps.cloudFileModal.open({
+        mode: "pick-folder",
+        title: "Choose Google Sheets Export Folder (Google Drive)",
+        theme: draftPrefs.theme,
+        connectedDrives: ["gdrive"],
+        initialProvider: "gdrive",
+        initialFolderPath: draftPrefs.googleSheetsExportFolderPath,
+        initialFolderId: draftPrefs.googleSheetsExportFolderId || void 0,
+        initialFileName: "",
+        listFolder: (p, base, folderId2) => this.listCloudFolder(p, base, folderId2),
+        createFolder: (p, relPath) => this.createCloudFolder(p, relPath)
+      });
+      if (!selection) return null;
+      const folderPath = normalizeCloudFolderPath(selection.relativePath);
+      const rawId = String(selection.folderId ?? "").trim();
+      const folderId = isValidGoogleDriveFolderId(rawId) ? rawId : "";
+      return { folderPath, folderId };
+    }
+    async createGoogleSheetFromWorkbook(req) {
+      if (!this.h2Status.connected) {
+        await this.refreshH2BridgeStatus(false);
+      }
+      const canDirectConvert = this.h2Status.connected && this.h2Status.connectedCloudDrives.includes("gdrive") && this.h2Status.capabilities.googleDriveConvert === true && this.h2Status.accessMode !== "readonly";
+      if (canDirectConvert) {
+        const relativePath = this.googleSheetsExportFolderPath ? joinCloudPath(this.googleSheetsExportFolderPath, req.title) : req.title;
+        const res = await this.deps.messageBus.sendRuntimeMessage({
+          action: "h2_bridge_save_binary_file",
+          provider: "gdrive",
+          relativePath,
+          contentBase64: uint8ToBase64(req.xlsxBytes),
+          mimeType: XLSX_MIME_TYPE,
+          targetMimeType: GOOGLE_SHEET_MIME_TYPE,
+          parentFolderId: this.googleSheetsExportFolderId || void 0
+        });
+        if (!res?.success) {
+          throw new H2BridgeError(
+            res?.error ?? "Clockie H2 Bridge could not create the Google Sheet in Drive.",
+            { reasonCode: res?.reasonCode }
+          );
+        }
+        const sheetUrl = res.result?.webViewLink || (res.result?.fileId ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(res.result.fileId)}/edit` : "");
+        if (sheetUrl) {
+          await this.deps.messageBus.sendRuntimeMessage({
+            action: "open_tab_url",
+            url: sheetUrl
+          });
+        }
+        const targetLabel = this.googleSheetsExportFolderPath ? `Google Drive / ${this.googleSheetsExportFolderPath}` : "Google Drive";
+        this.showToast(`Created Google Sheet in ${targetLabel}.`, "success", 3200);
+        return {
+          mode: "created",
+          url: sheetUrl,
+          message: `Created populated Google Sheet \u201C${req.title}\u201D in ${targetLabel}.`
+        };
+      }
+      let copied = true;
+      try {
+        await navigator.clipboard.writeText(req.tsv);
+      } catch {
+        copied = false;
+      }
+      const fallbackUrl = buildGoogleSheetsCreateUrl(this.googleSheetsExportFolderId);
+      const openRes = await this.deps.messageBus.sendRuntimeMessage({
+        action: "open_tab_url",
+        url: fallbackUrl
+      });
+      if (!openRes?.success && !copied) {
+        throw new H2BridgeError(
+          openRes?.error ?? "Could not open Google Sheets or copy TSV to clipboard."
+        );
+      }
+      const folderNote = this.googleSheetsExportFolderPath ? ` in ${this.googleSheetsExportFolderPath}` : this.googleSheetsExportFolderId ? " in your chosen Drive folder" : "";
+      const message = copied ? `Copied TSV and opened a new Google Sheet${folderNote} \u2014 press Ctrl+V to paste.` : `Opened a new Google Sheet${folderNote} (clipboard was blocked \u2014 use Download .xlsx if needed).`;
+      return {
+        mode: "fallback",
+        url: fallbackUrl,
+        message
+      };
     }
     async listCloudFolder(provider, basePath, baseFolderId) {
       const res = await this.deps.messageBus.sendRuntimeMessage({
@@ -8562,6 +8758,11 @@ ${clone.outerHTML}`;
       this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
         snapshot.preferences.dayViewNutrientGroupOrder
       );
+      this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
+        snapshot.preferences.googleSheetsExportFolderPath
+      );
+      const importedFolderId = String(snapshot.preferences.googleSheetsExportFolderId ?? "").trim();
+      this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(importedFolderId) ? importedFolderId : "";
       this.preloadConfiguredLucideIcons();
       this.theme = snapshot.preferences.theme;
       this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
@@ -8589,6 +8790,8 @@ ${clone.outerHTML}`;
         sc_day_view_icons: this.dayViewIcons,
         sc_day_view_nutrients: this.dayViewNutrients,
         sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
+        sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
+        sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
         sc_theme: this.theme,
         sc_use_cloud_drive: this.useCloudDriveExplicit,
         sc_cloud_drive_provider: this.cloudDriveProvider,
@@ -13464,6 +13667,13 @@ ${clone.outerHTML}`;
     const cleanDate = dateIso.replace(/[^0-9-]/g, "") || "day";
     return sanitizeFileName(`cronometer-nutrients-${slug || "all"}-${cleanDate}.${ext}`);
   }
+  function formatGoogleSheetTitle(scopeLabel, dateIso, now = /* @__PURE__ */ new Date()) {
+    const cleanScope = String(scopeLabel || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim();
+    const cleanDate = String(dateIso || "").replace(/[^0-9-]/g, "") || "day";
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    return `Cronometer ${cleanScope || "Nutrients"} ${cleanDate} ${hh}${mm}`.slice(0, 120);
+  }
   function buildNutrientBreakdownTsv(breakdown, dateLabel) {
     const n = breakdown.nutrient;
     const secondColHeader = breakdown.mode === "grouped" ? "Servings" : "Time";
@@ -14244,6 +14454,7 @@ ${clone.outerHTML}`;
       this.mode = "grouped";
       this.includeZero = false;
       this.statusHtml = "";
+      this.creatingGoogleSheet = false;
       this.keydownHandler = null;
     }
     open(context) {
@@ -14253,6 +14464,7 @@ ${clone.outerHTML}`;
       this.mode = "grouped";
       this.includeZero = false;
       this.statusHtml = "";
+      this.creatingGoogleSheet = false;
       const groupNutrients = this.getEnabledGroupNutrients(context);
       const hasInitial = context.initialNutrientKey && groupNutrients.some((entry) => entry.key === context.initialNutrientKey);
       this.activeNutrientKey = hasInitial ? context.initialNutrientKey : groupNutrients[0]?.key ?? getNutrientsByGroup(context.groupId)[0]?.key ?? "";
@@ -14287,6 +14499,7 @@ ${clone.outerHTML}`;
       this.overlayEl = null;
       this.context = null;
       this.statusHtml = "";
+      this.creatingGoogleSheet = false;
     }
     dispose() {
       this.close();
@@ -14450,8 +14663,8 @@ ${clone.outerHTML}`;
           <div class="sc-nbm-status" data-nbm-status>${this.statusHtml}</div>
           <div class="sc-nbm-footer-actions">
             <button type="button" class="sc-nbm-btn sc-nbm-btn-primary" data-nbm-action="open-sheet">Open Spreadsheet Tab</button>
-            <button type="button" class="sc-nbm-btn sc-nbm-btn-green" data-nbm-action="download-xlsx">Download .xlsx</button>
-            <button type="button" class="sc-nbm-btn" data-nbm-action="copy-sheets">Copy for Google Sheets</button>
+            <button type="button" class="sc-nbm-btn sc-nbm-btn-green" data-nbm-action="create-gsheet"${this.creatingGoogleSheet ? " disabled" : ""}>${this.creatingGoogleSheet ? "Creating\u2026" : "Create in Google Sheets"}</button>
+            <button type="button" class="sc-nbm-btn" data-nbm-action="download-xlsx">Download .xlsx</button>
             <button type="button" class="sc-nbm-btn" data-nbm-action="close">Close</button>
           </div>
         </div>
@@ -14513,8 +14726,8 @@ ${clone.outerHTML}`;
             this.handleDownloadXlsx(ctx);
             return;
           }
-          if (action === "copy-sheets") {
-            void this.handleCopyForSheets(ctx);
+          if (action === "create-gsheet") {
+            void this.handleCreateGoogleSheet(ctx);
           }
         });
       }
@@ -14548,8 +14761,10 @@ ${clone.outerHTML}`;
       downloadXlsxBytes(bytes, fileName);
       this.setStatusHtml(`Downloaded ${escapeHtml(fileName)}`);
     }
-    async handleCopyForSheets(ctx) {
+    async handleCreateGoogleSheet(ctx) {
+      if (this.creatingGoogleSheet) return;
       const dateLabel = formatShortDisplayDate(ctx.date);
+      const isoDate = toIsoDateKey(ctx.date);
       const breakdown = computeNutrientBreakdown({
         nutrientKey: this.activeNutrientKey,
         servings: ctx.servings,
@@ -14559,14 +14774,49 @@ ${clone.outerHTML}`;
         includeZeroContributors: this.includeZero
       });
       if (!breakdown) return;
+      const matrix = computeNutrientGroupMatrix({
+        scope: ctx.groupId,
+        servings: ctx.servings,
+        profilesById: ctx.profilesById,
+        nutrientPrefs: ctx.nutrientPrefs,
+        groupOrder: ctx.groupOrder,
+        mode: this.mode
+      });
+      const xlsxBytes = buildNutrientWorkbookXlsx({
+        dateLabel,
+        matrix,
+        activeBreakdown: breakdown
+      });
       const tsv = buildNutrientBreakdownTsv(breakdown, dateLabel);
+      const title = formatGoogleSheetTitle(breakdown.nutrient.name || matrix.label, isoDate);
+      if (!ctx.onCreateGoogleSheet) {
+        try {
+          await navigator.clipboard.writeText(tsv);
+          this.setStatusHtml(
+            'Copied TSV to clipboard \u2014 paste with Ctrl+V into <a class="sc-nbm-status-link" href="https://sheets.new" target="_blank" rel="noopener noreferrer">sheets.new \u2197</a>'
+          );
+        } catch {
+          this.setStatusHtml("Clipboard access blocked. Use Download .xlsx instead.");
+        }
+        return;
+      }
+      this.creatingGoogleSheet = true;
+      this.statusHtml = "Creating Google Sheet\u2026";
+      this.render();
       try {
-        await navigator.clipboard.writeText(tsv);
-        this.setStatusHtml(
-          'Copied TSV to clipboard \u2014 paste with Ctrl+V into <a class="sc-nbm-status-link" href="https://sheets.new" target="_blank" rel="noopener noreferrer">sheets.new \u2197</a>'
-        );
-      } catch {
-        this.setStatusHtml("Clipboard access blocked. Use Download .xlsx instead.");
+        const result = await ctx.onCreateGoogleSheet({ title, xlsxBytes, tsv });
+        if (!this.overlayEl || this.context !== ctx) return;
+        const linkHtml = result.url ? ` <a class="sc-nbm-status-link" href="${escapeHtml(result.url)}" target="_blank" rel="noopener noreferrer">Open Google Sheet \u2197</a>` : "";
+        this.statusHtml = `${escapeHtml(result.message)}${linkHtml}`;
+      } catch (err) {
+        if (!this.overlayEl || this.context !== ctx) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.statusHtml = `Could not create Google Sheet: ${escapeHtml(msg)}`;
+      } finally {
+        if (this.overlayEl && this.context === ctx) {
+          this.creatingGoogleSheet = false;
+          this.render();
+        }
       }
     }
     setStatusHtml(html) {
@@ -15079,7 +15329,8 @@ ${clone.outerHTML}`;
         excludedRowIds: /* @__PURE__ */ new Set(),
         scrollTop: 0,
         scrollLeft: 0,
-        statusHtml: ""
+        statusHtml: "",
+        creatingGoogleSheet: false
       });
     }
     render(state) {
@@ -15143,7 +15394,8 @@ ${clone.outerHTML}`;
           excludedRowIds: /* @__PURE__ */ new Set(),
           scrollTop: 0,
           scrollLeft: 0,
-          statusHtml: ""
+          statusHtml: "",
+          creatingGoogleSheet: false
         };
         this.tabStates.set(tabId, mem);
       }
@@ -15208,8 +15460,8 @@ ${clone.outerHTML}`;
           <div class="sc-ns-subtitle">${escapeHtml(subtitleParts.join(" \xB7 "))}</div>
         </div>
         <div class="sc-ns-actions">
-          <button type="button" class="sc-ns-btn sc-ns-btn-green" data-ns-action="download-xlsx">Download .xlsx</button>
-          <button type="button" class="sc-ns-btn" data-ns-action="copy-sheets">Copy for Google Sheets</button>
+          <button type="button" class="sc-ns-btn sc-ns-btn-green" data-ns-action="create-gsheet"${mem.creatingGoogleSheet ? " disabled" : ""}>${mem.creatingGoogleSheet ? "Creating\u2026" : "Create in Google Sheets"}</button>
+          <button type="button" class="sc-ns-btn" data-ns-action="download-xlsx">Download .xlsx</button>
           <button type="button" class="sc-ns-btn sc-ns-btn-primary" data-ns-action="open-day">Day View</button>
           <button type="button" class="sc-ns-btn" data-ns-action="close">Close</button>
         </div>
@@ -15456,8 +15708,8 @@ ${clone.outerHTML}`;
             this.renderDom(state, mem);
           } else if (action === "download-xlsx") {
             this.handleDownloadXlsx(state, mem);
-          } else if (action === "copy-sheets") {
-            void this.handleCopyForSheets(state, mem);
+          } else if (action === "create-gsheet") {
+            void this.handleCreateGoogleSheet(state, mem);
           }
         });
       }
@@ -15536,18 +15788,44 @@ ${clone.outerHTML}`;
       mem.statusHtml = `Downloaded ${escapeHtml(fileName)} with live Excel formulas (=SUM and % of RDA).`;
       this.renderDom(state, mem);
     }
-    async handleCopyForSheets(state, mem) {
-      if (!state.date) return;
+    async handleCreateGoogleSheet(state, mem) {
+      if (!state.date || mem.creatingGoogleSheet) return;
       const dateLabel = formatShortDisplayDate(state.date);
+      const isoDate = toIsoDateKey(state.date);
       const { matrix, includedIds } = this.computeMatrix(state, mem);
+      const xlsxBytes = buildNutrientWorkbookXlsx({
+        dateLabel,
+        matrix,
+        includedRowIds: includedIds
+      });
       const tsv = buildNutrientGroupMatrixTsv(matrix, dateLabel, mem.valueMode, includedIds);
-      try {
-        await navigator.clipboard.writeText(tsv);
-        mem.statusHtml = 'Copied spreadsheet TSV to clipboard \u2014 paste with Ctrl+V into <a class="sc-ns-status-link" href="https://sheets.new" target="_blank" rel="noopener noreferrer">sheets.new \u2197</a>';
-      } catch {
-        mem.statusHtml = "Clipboard access blocked. Use Download .xlsx instead.";
+      const title = formatGoogleSheetTitle(matrix.label, isoDate);
+      if (!this.callbacks?.onCreateGoogleSheet) {
+        try {
+          await navigator.clipboard.writeText(tsv);
+          mem.statusHtml = 'Copied spreadsheet TSV to clipboard \u2014 paste with Ctrl+V into <a class="sc-ns-status-link" href="https://sheets.new" target="_blank" rel="noopener noreferrer">sheets.new \u2197</a>';
+        } catch {
+          mem.statusHtml = "Clipboard access blocked. Use Download .xlsx instead.";
+        }
+        this.renderDom(state, mem);
+        return;
       }
+      mem.creatingGoogleSheet = true;
+      mem.statusHtml = "Creating Google Sheet\u2026";
       this.renderDom(state, mem);
+      try {
+        const result = await this.callbacks.onCreateGoogleSheet({ title, xlsxBytes, tsv });
+        const linkHtml = result.url ? ` <a class="sc-ns-status-link" href="${escapeHtml(result.url)}" target="_blank" rel="noopener noreferrer">Open Google Sheet \u2197</a>` : "";
+        mem.statusHtml = `${escapeHtml(result.message)}${linkHtml}`;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        mem.statusHtml = `Could not create Google Sheet: ${escapeHtml(msg)}`;
+      } finally {
+        mem.creatingGoogleSheet = false;
+        if (this.activeTabId === state.tabId && this.lastState) {
+          this.renderDom(this.lastState, mem);
+        }
+      }
     }
     captureCurrentScroll() {
       if (!this.containerEl || this.containerEl.style.display === "none" || !this.activeTabId) {
@@ -16735,6 +17013,14 @@ ${clone.outerHTML}`;
         (group) => this.buildGroupCardHtml(group.id, group.label, nutrients, normalizedQuery, theme, palette)
       ).filter(Boolean).join("");
       const cacheBtnLabel = this.cacheClearing ? "Clearing cache\u2026" : ctx.nutrientCacheCount > 0 ? `Clear nutrient cache (${ctx.nutrientCacheCount})` : "Clear nutrient cache";
+      const gdriveConnected = ctx.h2Status.connected && ctx.h2Status.connectedCloudDrives.includes("gdrive");
+      const directConvertReady = gdriveConnected && ctx.h2Status.capabilities.googleDriveConvert === true && ctx.h2Status.accessMode !== "readonly";
+      const hasCustomFolder = Boolean(
+        ctx.googleSheetsExportFolderPath || ctx.googleSheetsExportFolderId
+      );
+      const folderSummaryText = ctx.googleSheetsExportFolderPath ? `Google Drive / ${ctx.googleSheetsExportFolderPath}` : ctx.googleSheetsExportFolderId ? `Google Drive folder (${ctx.googleSheetsExportFolderId})` : "Google Drive root (default)";
+      const sheetsStatusText = directConvertReady ? `Direct in-memory .xlsx \u2192 Google Sheet conversion ready (Clockie H2 v${ctx.h2Status.negotiatedVersion || "1.8"})` : gdriveConnected && ctx.h2Status.accessMode === "readonly" ? "Clockie H2 is in read-only mode \u2014 Create in Google Sheets will open this folder and copy TSV to paste." : gdriveConnected ? `Clockie H2 v${ctx.h2Status.negotiatedVersion || "1.7"} connected \u2014 Create in Google Sheets opens this folder and copies TSV to paste. Upgrade H2 to v1.8 for one-click populated sheets.` : "Connect Google Drive in Clockie H2 to choose a target folder (otherwise exports open sheets.new with TSV copied).";
+      const sheetsStatusColor = directConvertReady ? palette.accentGreen : gdriveConnected ? palette.accentBlue : palette.textMuted;
       return `
       <div style="max-width: 1040px; width: 100%; display: flex; flex-direction: column; gap: 14px;">
         <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
@@ -16802,6 +17088,40 @@ ${clone.outerHTML}`;
                 <span>Visible only</span>
               </label>
             </div>
+          </div>
+        </div>
+
+        <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;">
+          <div style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px;">
+            <div style="flex: 1 1 300px; min-width: 0;">
+              <div style="font-size: 13.5px; font-weight: 600; color: ${palette.textPrimary};">Google Sheets Export Folder</div>
+              <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">
+                Choose the Google Drive folder used when clicking <strong>Create in Google Sheets</strong> from a nutrient breakdown modal or spreadsheet tab.
+              </div>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;">
+              <button
+                type="button"
+                id="sc-nutrients-choose-gsheets-folder"
+                ${gdriveConnected ? "" : "disabled"}
+                title="${gdriveConnected ? "Browse Google Drive folders via Clockie H2 Bridge" : "Connect Google Drive in Clockie H2 first"}"
+                style="background: ${palette.accentBlue}; color: #ffffff; border: none; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: ${gdriveConnected ? "pointer" : "not-allowed"}; opacity: ${gdriveConnected ? "1" : "0.55"};"
+              >Choose folder</button>
+              <button
+                type="button"
+                id="sc-nutrients-clear-gsheets-folder"
+                ${hasCustomFolder ? "" : "disabled"}
+                style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 11px; font-size: 12px; font-weight: 500; cursor: ${hasCustomFolder ? "pointer" : "not-allowed"}; opacity: ${hasCustomFolder ? "1" : "0.55"};"
+              >Clear</button>
+            </div>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: ${palette.textPrimary};">
+            <span style="color: ${palette.textMuted};">Target folder:</span>
+            <strong style="font-weight: 600;">${escapeHtml(folderSummaryText)}</strong>
+            ${ctx.googleSheetsExportFolderId ? `<code style="background: ${palette.codeBg}; border: 1px solid ${palette.border}; border-radius: 4px; padding: 1px 6px; font-size: 11px; color: ${palette.textMuted};">ID: ${escapeHtml(ctx.googleSheetsExportFolderId)}</code>` : ""}
+          </div>
+          <div style="font-size: 11.5px; color: ${sheetsStatusColor}; line-height: 1.4;">
+            ${escapeHtml(sheetsStatusText)}
           </div>
         </div>
 
@@ -16952,6 +17272,29 @@ ${clone.outerHTML}`;
       root.querySelector("#sc-nutrients-reset-order")?.addEventListener("click", () => {
         callbacks.onUpdateGroupOrder(createDefaultNutrientGroupOrder());
         callbacks.onStatusBanner("Nutrient card order reset to default. Click Save to apply.", "info");
+      });
+      root.querySelector("#sc-nutrients-choose-gsheets-folder")?.addEventListener("click", () => {
+        if (!callbacks.onChooseGoogleSheetsFolder) return;
+        void callbacks.onChooseGoogleSheetsFolder().then((picked) => {
+          if (!picked) return;
+          const label = picked.folderPath ? `Google Drive / ${picked.folderPath}` : "Google Drive root";
+          callbacks.onStatusBanner(
+            `Selected ${label} for Google Sheets exports. Click Save to apply.`,
+            "success"
+          );
+        }).catch((err) => {
+          callbacks.onStatusBanner(
+            err instanceof Error ? err.message : "Could not choose Google Drive folder.",
+            "error"
+          );
+        });
+      });
+      root.querySelector("#sc-nutrients-clear-gsheets-folder")?.addEventListener("click", () => {
+        callbacks.onClearGoogleSheetsFolder();
+        callbacks.onStatusBanner(
+          "Cleared Google Sheets export folder (reverted to Drive root). Click Save to apply.",
+          "info"
+        );
       });
       for (const btn of Array.from(
         root.querySelectorAll("[data-nutrient-group-filter]")
@@ -17178,7 +17521,7 @@ ${clone.outerHTML}`;
     return `Updated ${date.toLocaleString()}`;
   }
   function arePreferencesEqual(a, b) {
-    return a.directMode === b.directMode && a.directAutoRefresh === b.directAutoRefresh && a.onlyShowErrorMessages === b.onlyShowErrorMessages && a.theme === b.theme && a.useCloudDrive === b.useCloudDrive && a.cloudDriveProvider === b.cloudDriveProvider && a.cloudPrefsPath === b.cloudPrefsPath && a.hideCookiePreferencesButton === b.hideCookiePreferencesButton && a.hideSupportButton === b.hideSupportButton && a.calendarPinnedMode === b.calendarPinnedMode && a.calendarPinnedYearOffset === b.calendarPinnedYearOffset && a.calendarPinnedFixedMonth === b.calendarPinnedFixedMonth && a.calendarPinnedFixedYear === b.calendarPinnedFixedYear && a.dayViewColors.light.groupHeaderBg === b.dayViewColors.light.groupHeaderBg && a.dayViewColors.light.noteRowBg === b.dayViewColors.light.noteRowBg && a.dayViewColors.light.exerciseRowBg === b.dayViewColors.light.exerciseRowBg && a.dayViewColors.dark.groupHeaderBg === b.dayViewColors.dark.groupHeaderBg && a.dayViewColors.dark.noteRowBg === b.dayViewColors.dark.noteRowBg && a.dayViewColors.dark.exerciseRowBg === b.dayViewColors.dark.exerciseRowBg && DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) && areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) && areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) && areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder);
+    return a.directMode === b.directMode && a.directAutoRefresh === b.directAutoRefresh && a.onlyShowErrorMessages === b.onlyShowErrorMessages && a.theme === b.theme && a.useCloudDrive === b.useCloudDrive && a.cloudDriveProvider === b.cloudDriveProvider && a.cloudPrefsPath === b.cloudPrefsPath && a.hideCookiePreferencesButton === b.hideCookiePreferencesButton && a.hideSupportButton === b.hideSupportButton && a.calendarPinnedMode === b.calendarPinnedMode && a.calendarPinnedYearOffset === b.calendarPinnedYearOffset && a.calendarPinnedFixedMonth === b.calendarPinnedFixedMonth && a.calendarPinnedFixedYear === b.calendarPinnedFixedYear && a.dayViewColors.light.groupHeaderBg === b.dayViewColors.light.groupHeaderBg && a.dayViewColors.light.noteRowBg === b.dayViewColors.light.noteRowBg && a.dayViewColors.light.exerciseRowBg === b.dayViewColors.light.exerciseRowBg && a.dayViewColors.dark.groupHeaderBg === b.dayViewColors.dark.groupHeaderBg && a.dayViewColors.dark.noteRowBg === b.dayViewColors.dark.noteRowBg && a.dayViewColors.dark.exerciseRowBg === b.dayViewColors.dark.exerciseRowBg && DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) && areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) && areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) && areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder) && a.googleSheetsExportFolderPath === b.googleSheetsExportFolderPath && a.googleSheetsExportFolderId === b.googleSheetsExportFolderId;
   }
   var CronometerPreferencesView = class {
     constructor(iconCatalog) {
@@ -17353,6 +17696,9 @@ ${clone.outerHTML}`;
           theme: effectiveTheme,
           nutrients: draft.dayViewNutrients,
           groupOrder: draft.dayViewNutrientGroupOrder,
+          googleSheetsExportFolderPath: draft.googleSheetsExportFolderPath,
+          googleSheetsExportFolderId: draft.googleSheetsExportFolderId,
+          h2Status: state.h2Status,
           palette,
           nutrientCacheCount: state.nutrientCacheCount ?? 0
         });
@@ -18346,6 +18692,9 @@ ${clone.outerHTML}`;
             theme: effectiveTheme,
             nutrients: this.draftPrefs.dayViewNutrients,
             groupOrder: this.draftPrefs.dayViewNutrientGroupOrder,
+            googleSheetsExportFolderPath: this.draftPrefs.googleSheetsExportFolderPath,
+            googleSheetsExportFolderId: this.draftPrefs.googleSheetsExportFolderId,
+            h2Status: state.h2Status,
             palette,
             nutrientCacheCount: state.nutrientCacheCount ?? 0
           },
@@ -18365,6 +18714,29 @@ ${clone.outerHTML}`;
               this.draftPrefs = {
                 ...this.draftPrefs,
                 dayViewNutrientGroupOrder: nextOrder
+              };
+              this.renderContent();
+            },
+            onChooseGoogleSheetsFolder: async () => {
+              if (!this.draftPrefs || !this.callbacks?.onChooseGoogleSheetsFolder) return null;
+              const picked = await this.callbacks.onChooseGoogleSheetsFolder(
+                cloneUserPreferences(this.draftPrefs)
+              );
+              if (!picked || !this.draftPrefs) return null;
+              this.draftPrefs = {
+                ...this.draftPrefs,
+                googleSheetsExportFolderPath: picked.folderPath,
+                googleSheetsExportFolderId: picked.folderId
+              };
+              this.renderContent();
+              return picked;
+            },
+            onClearGoogleSheetsFolder: () => {
+              if (!this.draftPrefs) return;
+              this.draftPrefs = {
+                ...this.draftPrefs,
+                googleSheetsExportFolderPath: "",
+                googleSheetsExportFolderId: ""
               };
               this.renderContent();
             },

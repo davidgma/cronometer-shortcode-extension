@@ -45,6 +45,8 @@ import {
   CloudDriveProvider,
   H2BridgeClientPort,
   H2ExtensionBridgeClient,
+  H2SaveBinaryFileOptions,
+  validateGoogleSheetsUrl,
 } from '../infrastructure/h2BridgeClient.ts';
 import {
   isValidLucideIconName,
@@ -62,6 +64,7 @@ import {
   H2BridgeStatResponse,
   H2BridgeStatusResponse,
   MessageBusPort,
+  OpenTabUrlResponse,
   TogglePanelAction,
 } from '../infrastructure/messageBus.ts';
 import {
@@ -148,8 +151,25 @@ export class BackgroundServiceWorker {
           message.fileId
         );
       }
+      if (message.action === 'h2_bridge_save_binary_file') {
+        return this.handleH2SaveBinaryFile(
+          message.provider,
+          message.relativePath,
+          message.contentBase64,
+          {
+            mimeType: message.mimeType,
+            targetMimeType: message.targetMimeType,
+            parentFolderId: message.parentFolderId,
+            expectedRevision: message.expectedRevision,
+            fileId: message.fileId,
+          }
+        );
+      }
       if (message.action === 'h2_bridge_disconnect') {
         return this.h2Bridge.disconnect().then(() => ({ success: true }));
+      }
+      if (message.action === 'open_tab_url') {
+        return this.handleOpenTabUrl(message.url);
       }
       if (message.action === 'fetch_lucide_tags') {
         return this.handleFetchLucideTags();
@@ -364,6 +384,43 @@ export class BackgroundServiceWorker {
         success: false,
         reasonCode: err instanceof H2BridgeError ? err.reasonCode : null,
         currentRevision: err instanceof H2BridgeError ? err.currentRevision : null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private async handleH2SaveBinaryFile(
+    provider: CloudDriveProvider,
+    relativePath: string,
+    contentBase64: string,
+    options: H2SaveBinaryFileOptions
+  ): Promise<H2BridgeSaveResponse> {
+    try {
+      const result = await this.h2Bridge.saveBinaryFile(
+        provider,
+        relativePath,
+        contentBase64,
+        options
+      );
+      return { success: true, result };
+    } catch (err) {
+      return {
+        success: false,
+        reasonCode: err instanceof H2BridgeError ? err.reasonCode : null,
+        currentRevision: err instanceof H2BridgeError ? err.currentRevision : null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private handleOpenTabUrl(rawUrl: string): OpenTabUrlResponse {
+    try {
+      const safeUrl = validateGoogleSheetsUrl(rawUrl);
+      this.messageBus.openTab(safeUrl);
+      return { success: true };
+    } catch (err) {
+      return {
+        success: false,
         error: err instanceof Error ? err.message : String(err),
       };
     }

@@ -19,6 +19,28 @@ import {
 
 export type NutrientSheetValueMode = 'amount' | 'percentTotal' | 'percentRda';
 
+export interface CreateGoogleSheetRequest {
+  /** Display title for the newly created Google Sheet (no `.xlsx` extension). */
+  title: string;
+  /** In-memory OOXML `.xlsx` workbook bytes ready for H2 v1.8 Drive conversion. */
+  xlsxBytes: Uint8Array;
+  /** Tab-separated fallback text copied to the clipboard when H2 v1.8 convert is unavailable. */
+  tsv: string;
+}
+
+export interface CreateGoogleSheetResult {
+  /** `created` when H2 v1.8 uploaded and converted directly in Drive; `fallback` when copied + opened. */
+  mode: 'created' | 'fallback';
+  /** Opened Google Sheets URL (clickable fallback link in the status bar). */
+  url: string;
+  /** Human-readable status summary shown in the modal or spreadsheet banner. */
+  message: string;
+}
+
+export type CreateGoogleSheetHandler = (
+  request: CreateGoogleSheetRequest
+) => Promise<CreateGoogleSheetResult>;
+
 interface XlsxCell {
   kind: 'text' | 'number' | 'formula';
   value: string | number;
@@ -81,6 +103,26 @@ export function formatNutrientExportFileName(
     .replace(/^-+|-+$/g, '');
   const cleanDate = dateIso.replace(/[^0-9-]/g, '') || 'day';
   return sanitizeFileName(`cronometer-nutrients-${slug || 'all'}-${cleanDate}.${ext}`);
+}
+
+/**
+ * Formats a clean, Drive-safe Google Sheets title with date and local HHMM timestamp
+ * so repeated exports for the same day never collide, e.g.:
+ * `Cronometer Vitamins 2026-12-27 1530`.
+ */
+export function formatGoogleSheetTitle(
+  scopeLabel: string,
+  dateIso: string,
+  now: Date = new Date()
+): string {
+  const cleanScope = String(scopeLabel || '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleanDate = String(dateIso || '').replace(/[^0-9-]/g, '') || 'day';
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  return `Cronometer ${cleanScope || 'Nutrients'} ${cleanDate} ${hh}${mm}`.slice(0, 120);
 }
 
 /** Builds tab-separated text (TSV) for a single nutrient's contributing foods (ideal for pasting into Google Sheets). */

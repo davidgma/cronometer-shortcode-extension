@@ -27,7 +27,9 @@ import {
 import {
   buildNutrientGroupMatrixTsv,
   buildNutrientWorkbookXlsx,
+  CreateGoogleSheetHandler,
   downloadXlsxBytes,
+  formatGoogleSheetTitle,
   formatNutrientExportFileName,
   NutrientSheetValueMode,
 } from './nutrientSpreadsheetExporter.ts';
@@ -66,6 +68,7 @@ export interface NutrientSpreadsheetState {
 export interface NutrientSpreadsheetCallbacks {
   onOpenDayView(date: CalendarDate): void;
   onCloseTab(tabId: NutrientSheetMainTabId): void;
+  onCreateGoogleSheet?: CreateGoogleSheetHandler;
 }
 
 export interface NutrientSpreadsheetTabConfig {
@@ -95,6 +98,7 @@ interface SheetTabMemory {
   scrollTop: number;
   scrollLeft: number;
   statusHtml: string;
+  creatingGoogleSheet: boolean;
 }
 
 /** Filters matrix food rows case-insensitively by food name or time. */
@@ -626,6 +630,7 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
       scrollTop: 0,
       scrollLeft: 0,
       statusHtml: '',
+      creatingGoogleSheet: false,
     });
   }
 
@@ -702,6 +707,7 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
         scrollTop: 0,
         scrollLeft: 0,
         statusHtml: '',
+        creatingGoogleSheet: false,
       };
       this.tabStates.set(tabId, mem);
     }
@@ -778,8 +784,8 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
           <div class="sc-ns-subtitle">${escapeHtml(subtitleParts.join(' · '))}</div>
         </div>
         <div class="sc-ns-actions">
-          <button type="button" class="sc-ns-btn sc-ns-btn-green" data-ns-action="download-xlsx">Download .xlsx</button>
-          <button type="button" class="sc-ns-btn" data-ns-action="copy-sheets">Copy for Google Sheets</button>
+          <button type="button" class="sc-ns-btn sc-ns-btn-green" data-ns-action="create-gsheet"${mem.creatingGoogleSheet ? ' disabled' : ''}>${mem.creatingGoogleSheet ? 'Creating…' : 'Create in Google Sheets'}</button>
+          <button type="button" class="sc-ns-btn" data-ns-action="download-xlsx">Download .xlsx</button>
           <button type="button" class="sc-ns-btn sc-ns-btn-primary" data-ns-action="open-day">Day View</button>
           <button type="button" class="sc-ns-btn" data-ns-action="close">Close</button>
         </div>
@@ -1090,8 +1096,8 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
           this.renderDom(state, mem);
         } else if (action === 'download-xlsx') {
           this.handleDownloadXlsx(state, mem);
-        } else if (action === 'copy-sheets') {
-          void this.handleCopyForSheets(state, mem);
+        } else if (action === 'create-gsheet') {
+          void this.handleCreateGoogleSheet(state, mem);
         }
       });
     }
@@ -1178,22 +1184,53 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
     this.renderDom(state, mem);
   }
 
-  private async handleCopyForSheets(
+  private async handleCreateGoogleSheet(
     state: NutrientSpreadsheetState,
     mem: SheetTabMemory
   ): Promise<void> {
-    if (!state.date) return;
+    if (!state.date || mem.creatingGoogleSheet) return;
     const dateLabel = formatShortDisplayDate(state.date);
+    const isoDate = toIsoDateKey(state.date);
     const { matrix, includedIds } = this.computeMatrix(state, mem);
+    const xlsxBytes = buildNutrientWorkbookXlsx({
+      dateLabel,
+      matrix,
+      includedRowIds: includedIds,
+    });
     const tsv = buildNutrientGroupMatrixTsv(matrix, dateLabel, mem.valueMode, includedIds);
-    try {
-      await navigator.clipboard.writeText(tsv);
-      mem.statusHtml =
-        'Copied spreadsheet TSV to clipboard — paste with Ctrl+V into <a class="sc-ns-status-link" href="https://sheets.new" target="_blank" rel="noopener noreferrer">sheets.new ↗</a>';
-    } catch {
-      mem.statusHtml = 'Clipboard access blocked. Use Download .xlsx instead.';
+    const title = formatGoogleSheetTitle(matrix.label, isoDate);
+
+    if (!this.callbacks?.onCreateGoogleSheet) {
+      try {
+        await navigator.clipboard.writeText(tsv);
+        mem.statusHtml =
+          'Copied spreadsheet TSV to clipboard — paste with Ctrl+V into <a class="sc-ns-status-link" href="https://sheets.new" target="_blank" rel="noopener noreferrer">sheets.new ↗</a>';
+      } catch {
+        mem.statusHtml = 'Clipboard access blocked. Use Download .xlsx instead.';
+      }
+      this.renderDom(state, mem);
+      return;
     }
+
+    mem.creatingGoogleSheet = true;
+    mem.statusHtml = 'Creating Google Sheet…';
     this.renderDom(state, mem);
+
+    try {
+      const result = await this.callbacks.onCreateGoogleSheet({ title, xlsxBytes, tsv });
+      const linkHtml = result.url
+        ? ` <a class="sc-ns-status-link" href="${escapeHtml(result.url)}" target="_blank" rel="noopener noreferrer">Open Google Sheet ↗</a>`
+        : '';
+      mem.statusHtml = `${escapeHtml(result.message)}${linkHtml}`;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      mem.statusHtml = `Could not create Google Sheet: ${escapeHtml(msg)}`;
+    } finally {
+      mem.creatingGoogleSheet = false;
+      if (this.activeTabId === state.tabId && this.lastState) {
+        this.renderDom(this.lastState, mem);
+      }
+    }
   }
 
   private captureCurrentScroll(): void {

@@ -26,16 +26,19 @@ import {
 import { H2BridgeError, ValidationError } from '../extension-src/shared/errors.ts';
 import type { ChromeApiLike } from '../extension-src/shared/chromeEnv.ts';
 import {
+  buildGoogleSheetsCreateUrl,
   buildH2RequestEnvelope,
   CLOCKIE_H2_EXTENSION_ID,
   DEFAULT_CLOUD_PREFS_PATH,
   ensureJsonFileName,
   extractParentFolderPath,
   getConnectedCloudDrives,
+  GOOGLE_SHEET_MIME_TYPE,
   H2_PROTOCOL,
   H2_PROTOCOL_VERSION,
   H2_SUPPORTED_VERSIONS,
   H2ExtensionBridgeClient,
+  isValidGoogleDriveFolderId,
   joinCloudPath,
   normalizeCloudFolderPath,
   normalizeCloudRelativePath,
@@ -43,6 +46,9 @@ import {
   parseH2ListFolderResponse,
   resolveCloudDriveEnabledState,
   splitCloudFilePath,
+  uint8ToBase64,
+  validateGoogleSheetsUrl,
+  XLSX_MIME_TYPE,
 } from '../extension-src/infrastructure/h2BridgeClient.ts';
 import {
   sanitizeFileName,
@@ -100,6 +106,7 @@ import {
   buildNutrientBreakdownTsv,
   buildNutrientGroupMatrixTsv,
   buildNutrientWorkbookXlsx,
+  formatGoogleSheetTitle,
   formatNutrientExportFileName,
 } from '../extension-src/cronometer/nutrientSpreadsheetExporter.ts';
 import {
@@ -1262,9 +1269,9 @@ async function runAll(): Promise<void> {
     assert.equal(daySummary.macros.saturatedFat, '11.4g');
   });
 
-  await test('Clockie H2 Bridge v1.7 negotiates versions, validates paths, parses capabilities, and handles SESSION_EXPIRED / CONFLICT / UNSUPPORTED_VERSION / ORIGIN_NOT_AUTHORIZED', async () => {
-    assert.equal(H2_PROTOCOL_VERSION, '1.7');
-    assert.deepEqual([...H2_SUPPORTED_VERSIONS], ['1.7']);
+  await test('Clockie H2 Bridge v1.8/v1.7 negotiates versions, validates paths, parses capabilities, and handles SESSION_EXPIRED / CONFLICT / UNSUPPORTED_VERSION / ORIGIN_NOT_AUTHORIZED', async () => {
+    assert.equal(H2_PROTOCOL_VERSION, '1.8');
+    assert.deepEqual([...H2_SUPPORTED_VERSIONS], ['1.8', '1.7']);
     assert.deepEqual(
       normalizeH2Capabilities({ listFolder: true, save: true, maxPayloadBytes: 33554432, ignored: 'x' }),
       { listFolder: true, save: true, maxPayloadBytes: 33554432 }
@@ -1369,16 +1376,16 @@ async function runAll(): Promise<void> {
 
     const env = buildH2RequestEnvelope('H2_READ_FILE_REQ', 'req-1', { provider: 'pcloud' }, 'sess-1');
     assert.equal(env.protocol, H2_PROTOCOL);
-    assert.equal(env.protocolVersion, '1.7');
+    assert.equal(env.protocolVersion, '1.8');
     assert.equal(env.sessionId, 'sess-1');
     const customVerEnv = buildH2RequestEnvelope(
       'H2_READ_FILE_REQ',
       'req-2',
       { provider: 'pcloud' },
       'sess-1',
-      '1.8'
+      '1.7'
     );
-    assert.equal(customVerEnv.protocolVersion, '1.8');
+    assert.equal(customVerEnv.protocolVersion, '1.7');
 
     // 3. Mock Chrome runtime verifying H2_CONNECT_REQ v1.7, negotiatedVersion stamping, SESSION_EXPIRED single reconnect, and CONFLICT
     const sessionStore: Record<string, unknown> = {};
@@ -1532,8 +1539,8 @@ async function runAll(): Promise<void> {
     assert.equal(status.extensionOrigin, 'chrome-extension://abcdefghijklmnopabcdefghijklmnop');
     assert.deepEqual(status.connectedCloudDrives, ['pcloud']);
     assert.equal(sentMessages[0].extId, CLOCKIE_H2_EXTENSION_ID);
-    assert.equal(sentMessages[0].msg.protocolVersion, '1.7');
-    assert.deepEqual(sentMessages[0].msg.supportedVersions, ['1.7']);
+    assert.equal(sentMessages[0].msg.protocolVersion, '1.8');
+    assert.deepEqual(sentMessages[0].msg.supportedVersions, ['1.8', '1.7']);
     assert.equal(sessionStore.h2_bridge_session_id, 'sess_1');
     assert.equal(sessionStore.h2_bridge_negotiated_version, '1.7');
 
@@ -2542,6 +2549,155 @@ async function runAll(): Promise<void> {
       icon: '📊',
       label: 'All Nutrients · Sat 26/12/2026',
     });
+
+    // 6. H2 v1.8 binary Drive convert, Google Sheets URL/folder guards, and title formatting
+    assert.equal(H2_PROTOCOL_VERSION, '1.8');
+    assert.deepEqual(H2_SUPPORTED_VERSIONS, ['1.8', '1.7']);
+    assert.equal(uint8ToBase64(new Uint8Array([72, 101, 108, 108, 111])), 'SGVsbG8=');
+    assert.equal(isValidGoogleDriveFolderId('1aBcDeFgHiJkLmNoPqRsTuVwXyZ_-0123'), true);
+    assert.equal(isValidGoogleDriveFolderId('bad/id?x=1'), false);
+    assert.equal(isValidGoogleDriveFolderId(''), false);
+
+    assert.equal(
+      buildGoogleSheetsCreateUrl('1AbCdEfGhIjKlMnOpQr'),
+      'https://docs.google.com/spreadsheets/create?usp=drive_web&folder=1AbCdEfGhIjKlMnOpQr'
+    );
+    assert.equal(buildGoogleSheetsCreateUrl(''), 'https://sheets.new');
+    assert.equal(buildGoogleSheetsCreateUrl('root'), 'https://sheets.new');
+    assert.equal(
+      validateGoogleSheetsUrl('https://docs.google.com/spreadsheets/d/1abcXYZ/edit'),
+      'https://docs.google.com/spreadsheets/d/1abcXYZ/edit'
+    );
+    assert.equal(validateGoogleSheetsUrl('https://sheets.new'), 'https://sheets.new/');
+    assert.throws(() => validateGoogleSheetsUrl('javascript:alert(1)'), ValidationError);
+    assert.throws(() => validateGoogleSheetsUrl('https://evil.example.com/sheet'), ValidationError);
+    assert.throws(() => validateGoogleSheetsUrl('http://docs.google.com/spreadsheets/d/1/edit'), ValidationError);
+
+    assert.equal(
+      formatGoogleSheetTitle('Vitamins / Minerals: Test*', '2026-12-27', new Date(2026, 11, 27, 9, 5)),
+      'Cronometer Vitamins Minerals Test 2026-12-27 0905'
+    );
+
+    // Preferences unified JSON round-trip preserves Google Sheets export folder & sanitizes bad IDs
+    const folderPrefs = createDefaultPreferences();
+    folderPrefs.googleSheetsExportFolderPath = '/Cronometer/Sheets/';
+    folderPrefs.googleSheetsExportFolderId = '1FolderId_Valid-12345';
+    const exportedFolderBundle = buildUnifiedPreferencesExport({
+      preferences: folderPrefs,
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    });
+    const reimportedFolder = parseUnifiedPreferencesImport(JSON.stringify(exportedFolderBundle), {
+      preferences: createDefaultPreferences(),
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    });
+    assert.equal(reimportedFolder.snapshot.preferences.googleSheetsExportFolderPath, 'Cronometer/Sheets');
+    assert.equal(reimportedFolder.snapshot.preferences.googleSheetsExportFolderId, '1FolderId_Valid-12345');
+
+    // H2 v1.8 client saveBinaryFile sends targetMimeType + parentFolderId and validates webViewLink
+    const v18Sent: Array<Record<string, unknown>> = [];
+    const v18Session: Record<string, unknown> = {};
+    const v18Chrome: ChromeApiLike = {
+      runtime: {
+        id: 'abcdefghijklmnopabcdefghijklmnop',
+        getURL: (p: string) => p,
+        onMessage: { addListener: () => undefined, removeListener: () => undefined },
+        onInstalled: { addListener: () => undefined },
+        sendMessage(_extId: unknown, msg: unknown, cb?: (res: unknown) => void): void {
+          const payload = msg as Record<string, unknown>;
+          v18Sent.push(payload);
+          if (payload.type === 'H2_CONNECT_REQ') {
+            cb?.({
+              success: true,
+              sessionId: 'sess_v18',
+              negotiatedVersion: '1.8',
+              supportedVersions: ['1.8', '1.7'],
+              accessMode: 'readwrite',
+              drives: { gdrive: { connected: true, visible: true } },
+              capabilities: {
+                listFolder: true,
+                save: true,
+                googleDriveConvert: true,
+              },
+            });
+            return;
+          }
+          if (payload.type === 'H2_SAVE_FILE_REQ') {
+            cb?.({
+              success: true,
+              fileId: '1sheetId_ABC',
+              revision: 'rev-1',
+              webViewLink:
+                payload.relativePath === 'UnsafeLinkTest'
+                  ? 'javascript:alert(1)'
+                  : 'https://docs.google.com/spreadsheets/d/1sheetId_ABC/edit',
+            });
+            return;
+          }
+          cb?.({ success: true });
+        },
+      },
+      storage: {
+        local: {
+          get: (_k, cb) => cb({}),
+          set: (_i, cb) => cb?.(),
+          remove: (_k, cb) => cb?.(),
+        },
+        session: {
+          get: (_k, cb) => cb({ ...v18Session }),
+          set: (items, cb) => {
+            Object.assign(v18Session, items);
+            cb?.();
+          },
+          remove: (keys, cb) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) delete v18Session[k];
+            cb?.();
+          },
+        },
+        onChanged: { addListener: () => undefined, removeListener: () => undefined },
+      },
+    };
+    const v18Client = new H2ExtensionBridgeClient(v18Chrome);
+    const v18Status = await v18Client.getStatus();
+    assert.equal(v18Status.negotiatedVersion, '1.8');
+    assert.equal(v18Status.capabilities.googleDriveConvert, true);
+
+    const binRes = await v18Client.saveBinaryFile(
+      'gdrive',
+      'Cronometer/Vitamins 2026-12-27 0905',
+      uint8ToBase64(xlsxBytes),
+      {
+        mimeType: XLSX_MIME_TYPE,
+        targetMimeType: GOOGLE_SHEET_MIME_TYPE,
+        parentFolderId: '1FolderId_Valid-12345',
+      }
+    );
+    assert.equal(binRes.fileId, '1sheetId_ABC');
+    assert.equal(binRes.webViewLink, 'https://docs.google.com/spreadsheets/d/1sheetId_ABC/edit');
+    const saveReq = v18Sent.find((m) => m.type === 'H2_SAVE_FILE_REQ')!;
+    assert.equal(saveReq.protocolVersion, '1.8');
+    assert.equal(saveReq.contentType, 'binary');
+    assert.equal(saveReq.encoding, 'base64');
+    assert.equal(saveReq.mimeType, XLSX_MIME_TYPE);
+    assert.equal(saveReq.targetMimeType, GOOGLE_SHEET_MIME_TYPE);
+    assert.equal(saveReq.parentFolderId, '1FolderId_Valid-12345');
+
+    // Unsafe webViewLink returned by bridge must be discarded
+    const unsafeRes = await v18Client.saveBinaryFile('gdrive', 'UnsafeLinkTest', 'SGVsbG8=', {
+      mimeType: XLSX_MIME_TYPE,
+      targetMimeType: GOOGLE_SHEET_MIME_TYPE,
+    });
+    assert.equal(unsafeRes.webViewLink, undefined);
+    v18Client.dispose();
   });
 
   await test('deploy script passes domain validation, Unix LF check, bash -n, and sandboxed E2E execution', async () => {

@@ -112,7 +112,7 @@ function validateSafeUrl(rawUrl, options = {}) {
 }
 
 // extension-src/shared/version.ts
-var APP_VERSION = "1.339";
+var APP_VERSION = "1.340";
 var APP_AUTHOR = "David Ma";
 var APP_COPYRIGHT_YEAR = "2026";
 var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -139,14 +139,47 @@ var DEPLOY_SCRIPT_FILE_NAME = getDeployScriptFileName();
 // extension-src/infrastructure/h2BridgeClient.ts
 var CLOCKIE_H2_EXTENSION_ID = "kcbcgpniicljdpdopknnncgcnbkbcmnd";
 var H2_PROTOCOL = "H2_CLOUD_BRIDGE";
-var H2_PROTOCOL_VERSION = "1.7";
-var H2_SUPPORTED_VERSIONS = [H2_PROTOCOL_VERSION];
+var H2_PROTOCOL_VERSION = "1.8";
+var H2_SUPPORTED_VERSIONS = ["1.8", "1.7"];
 var H2_CLIENT_NAME = "Cronometer Shortcode Companion";
+var GOOGLE_SHEETS_ALLOWED_HOSTS = /* @__PURE__ */ new Set([
+  "docs.google.com",
+  "sheets.google.com",
+  "sheets.new",
+  "drive.google.com"
+]);
 var H2_SESSION_STORAGE_KEY = "h2_bridge_session_id";
 var H2_NEGOTIATED_VERSION_STORAGE_KEY = "h2_bridge_negotiated_version";
 var CLOUD_DRIVE_PROVIDERS = ["pcloud", "gdrive", "dropbox"];
 function isCloudDriveProvider(value) {
   return value === "pcloud" || value === "gdrive" || value === "dropbox";
+}
+function isValidGoogleDriveFolderId(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed === "root") return true;
+  return /^[A-Za-z0-9_-]{4,128}$/.test(trimmed);
+}
+function validateGoogleSheetsUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? "").trim();
+  if (!trimmed) {
+    throw new ValidationError("Google Sheets URL must not be empty.", "url");
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ValidationError(`Invalid URL "${trimmed}".`, "url");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new ValidationError("Google Sheets URL must use HTTPS.", "url");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!GOOGLE_SHEETS_ALLOWED_HOSTS.has(host)) {
+    throw new ValidationError(`Host "${host}" is not an allowlisted Google Sheets host.`, "url");
+  }
+  return parsed.toString();
 }
 function getConnectedCloudDrives(drives) {
   if (!drives || typeof drives !== "object") return [];
@@ -418,11 +451,75 @@ var H2ExtensionBridgeClient = class {
       payload.fileId = options.fileId;
     }
     const res = await this.sendSessionRequest("H2_SAVE_FILE_REQ", payload);
+    const safeWebViewLink = typeof res.webViewLink === "string" && res.webViewLink.trim() ? (() => {
+      try {
+        return validateGoogleSheetsUrl(res.webViewLink);
+      } catch {
+        return void 0;
+      }
+    })() : void 0;
     return {
       revision: typeof res.revision === "string" ? res.revision : null,
       modifiedMs: typeof res.modifiedMs === "number" ? res.modifiedMs : void 0,
       sizeBytes: typeof res.sizeBytes === "number" ? res.sizeBytes : void 0,
-      fileId: typeof res.fileId === "string" ? res.fileId : void 0
+      fileId: typeof res.fileId === "string" ? res.fileId : void 0,
+      webViewLink: safeWebViewLink
+    };
+  }
+  async saveBinaryFile(provider, relativePath, contentBase64, options) {
+    if (!isCloudDriveProvider(provider)) {
+      throw new ValidationError(`Unsupported cloud provider "${String(provider)}".`, "provider");
+    }
+    const safePath = normalizeCloudRelativePath(relativePath);
+    if (typeof contentBase64 !== "string" || contentBase64.length === 0) {
+      throw new ValidationError("Binary file base64 content must not be empty.", "contentBase64");
+    }
+    const cleanMime = String(options?.mimeType ?? "").trim();
+    if (!cleanMime) {
+      throw new ValidationError("mimeType must not be empty for binary uploads.", "mimeType");
+    }
+    const parentFolderId = typeof options.parentFolderId === "string" && options.parentFolderId.trim() ? options.parentFolderId.trim() : void 0;
+    if (parentFolderId && !isValidGoogleDriveFolderId(parentFolderId)) {
+      throw new ValidationError(`Invalid Google Drive folder ID "${parentFolderId}".`, "parentFolderId");
+    }
+    if (!parentFolderId) {
+      await this.ensureParentFoldersExist(provider, safePath);
+    }
+    const payload = {
+      provider,
+      driveRoot: true,
+      relativePath: safePath,
+      mimeType: cleanMime,
+      contentType: "binary",
+      encoding: "base64",
+      content: contentBase64
+    };
+    if (options.targetMimeType && options.targetMimeType.trim()) {
+      payload.targetMimeType = options.targetMimeType.trim();
+    }
+    if (parentFolderId) {
+      payload.parentFolderId = parentFolderId;
+    }
+    if (options.expectedRevision) {
+      payload.expectedRevision = options.expectedRevision;
+    }
+    if (options.fileId) {
+      payload.fileId = options.fileId;
+    }
+    const res = await this.sendSessionRequest("H2_SAVE_FILE_REQ", payload);
+    const safeWebViewLink = typeof res.webViewLink === "string" && res.webViewLink.trim() ? (() => {
+      try {
+        return validateGoogleSheetsUrl(res.webViewLink);
+      } catch {
+        return void 0;
+      }
+    })() : void 0;
+    return {
+      revision: typeof res.revision === "string" ? res.revision : null,
+      modifiedMs: typeof res.modifiedMs === "number" ? res.modifiedMs : void 0,
+      sizeBytes: typeof res.sizeBytes === "number" ? res.sizeBytes : void 0,
+      fileId: typeof res.fileId === "string" ? res.fileId : void 0,
+      webViewLink: safeWebViewLink
     };
   }
   async disconnect() {
@@ -795,6 +892,12 @@ function isExtensionMessage(raw) {
   if (action === "h2_bridge_save_file") {
     return isCloudDriveProvider(obj.provider) && typeof obj.relativePath === "string" && typeof obj.content === "string" && (obj.expectedRevision === void 0 || typeof obj.expectedRevision === "string") && (obj.mimeType === void 0 || typeof obj.mimeType === "string") && (obj.fileId === void 0 || typeof obj.fileId === "string");
   }
+  if (action === "h2_bridge_save_binary_file") {
+    return isCloudDriveProvider(obj.provider) && typeof obj.relativePath === "string" && typeof obj.contentBase64 === "string" && typeof obj.mimeType === "string" && (obj.targetMimeType === void 0 || typeof obj.targetMimeType === "string") && (obj.parentFolderId === void 0 || typeof obj.parentFolderId === "string") && (obj.expectedRevision === void 0 || typeof obj.expectedRevision === "string") && (obj.fileId === void 0 || typeof obj.fileId === "string");
+  }
+  if (action === "open_tab_url") {
+    return typeof obj.url === "string" && obj.url.trim().length > 0;
+  }
   return false;
 }
 var ChromeMessageBus = class {
@@ -1099,8 +1202,25 @@ var BackgroundServiceWorker = class {
           message.fileId
         );
       }
+      if (message.action === "h2_bridge_save_binary_file") {
+        return this.handleH2SaveBinaryFile(
+          message.provider,
+          message.relativePath,
+          message.contentBase64,
+          {
+            mimeType: message.mimeType,
+            targetMimeType: message.targetMimeType,
+            parentFolderId: message.parentFolderId,
+            expectedRevision: message.expectedRevision,
+            fileId: message.fileId
+          }
+        );
+      }
       if (message.action === "h2_bridge_disconnect") {
         return this.h2Bridge.disconnect().then(() => ({ success: true }));
+      }
+      if (message.action === "open_tab_url") {
+        return this.handleOpenTabUrl(message.url);
       }
       if (message.action === "fetch_lucide_tags") {
         return this.handleFetchLucideTags();
@@ -1280,6 +1400,36 @@ var BackgroundServiceWorker = class {
         success: false,
         reasonCode: err instanceof H2BridgeError ? err.reasonCode : null,
         currentRevision: err instanceof H2BridgeError ? err.currentRevision : null,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+  async handleH2SaveBinaryFile(provider, relativePath, contentBase64, options) {
+    try {
+      const result = await this.h2Bridge.saveBinaryFile(
+        provider,
+        relativePath,
+        contentBase64,
+        options
+      );
+      return { success: true, result };
+    } catch (err) {
+      return {
+        success: false,
+        reasonCode: err instanceof H2BridgeError ? err.reasonCode : null,
+        currentRevision: err instanceof H2BridgeError ? err.currentRevision : null,
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+  handleOpenTabUrl(rawUrl) {
+    try {
+      const safeUrl = validateGoogleSheetsUrl(rawUrl);
+      this.messageBus.openTab(safeUrl);
+      return { success: true };
+    } catch (err) {
+      return {
+        success: false,
         error: err instanceof Error ? err.message : String(err)
       };
     }
