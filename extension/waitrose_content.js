@@ -273,6 +273,31 @@
     }
   };
 
+  // extension-src/shared/version.ts
+  var APP_VERSION = "1.342";
+  var APP_AUTHOR = "David Ma";
+  var APP_COPYRIGHT_YEAR = "2026";
+  var APP_LICENSE_SPDX = "GPL-3.0-or-later";
+  var APP_LICENSE_SUMMARY = `${APP_LICENSE_SPDX} \xB7 \xA9 ${APP_COPYRIGHT_YEAR} ${APP_AUTHOR}`;
+  var TARGET_DIRECTORY = "cronometer-helper";
+  var DEPLOY_SCRIPT_VERSION = "1.001";
+  function toManifestVersion(displayVersion) {
+    const match = String(displayVersion).trim().match(/^(\d+)\.(\d)(\d)(\d)$/);
+    if (!match) {
+      throw new ValidationError(
+        `Version "${displayVersion}" must follow major.XYZ format (e.g. "1.301").`
+      );
+    }
+    const [, major, d1, d2, d3] = match;
+    return `${Number(major)}.${Number(d1)}.${Number(d2)}.${Number(d3)}`;
+  }
+  function getDeployScriptFileName(targetDirectory = TARGET_DIRECTORY, scriptVersion = DEPLOY_SCRIPT_VERSION) {
+    toManifestVersion(scriptVersion);
+    return `deploy-${targetDirectory}_v${scriptVersion}.sh`;
+  }
+  var MANIFEST_VERSION = toManifestVersion(APP_VERSION);
+  var DEPLOY_SCRIPT_FILE_NAME = getDeployScriptFileName();
+
   // extension-src/infrastructure/h2BridgeClient.ts
   var GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES = [
     "application/vnd.google-apps.spreadsheet",
@@ -1803,7 +1828,7 @@
       </div>
     </div>
     <footer>
-      <p>Copyright &copy; 2026 Waitrose &amp; Partners. Saved via Cronometer Shortcode Companion.</p>
+      <p>Copyright &copy; 2026 Waitrose &amp; Partners. Saved via Cronometer Shortcode Extension.</p>
     </footer>
   </div>
 </body>

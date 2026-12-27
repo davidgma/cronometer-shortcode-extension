@@ -11,6 +11,7 @@
  * - Intl.NumberFormat: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/NumberFormat
  */
 
+import { CachedFoodNutrientProfile } from '../infrastructure/foodNutrientCache.ts';
 import { escapeHtml } from '../shared/validation.ts';
 import {
   CalendarDate,
@@ -20,6 +21,22 @@ import {
   MONTH_NAMES,
   toIsoDateKey,
 } from './calendarPanel.ts';
+import {
+  applyArrowKeySelection,
+  applyGroupHeadingClickSelection,
+  applyRowClickSelection,
+  computeMacrosFromServings,
+  createEmptyRowSelection,
+  DayRowSelectionState,
+  DaySelectableItemRef,
+  DaySelectMenuCommand,
+  invertRowSelection,
+  itemMatchesSelectionPattern,
+  matchSelectedFoodRowsToServings,
+  pruneRowSelection,
+  selectAllRows,
+  selectRowsByPattern,
+} from './daySelection.ts';
 import { DayDiaryEntryKind, DayDiarySnapshot, DayFoodItem } from './daySyncController.ts';
 import {
   buildDayViewNutrientsCss,
@@ -29,6 +46,7 @@ import {
 } from './dayViewNutrients.ts';
 import { buildDiarySummary, normalizeFoodName } from './diaryExporter.ts';
 import { renderIconSpecHtml, resolveEntryIcon } from './iconEngine.ts';
+import { computeDayNutrientSummary, DayServingRef } from './nutrientEngine.ts';
 import {
   areDayViewColumnWidthsDefault,
   clampDayViewColumnWidth,
@@ -41,6 +59,7 @@ import {
   DayViewColumnKey,
   DayViewColumnWidths,
   DayViewIconPreferences,
+  DayViewNutrientPreferences,
   DiaryRow,
   MacroTargetsSnapshot,
   MappingsMap,
@@ -67,6 +86,11 @@ const FULL_WEEKDAYS_SUN_FIRST = [
 export type DaySortKey = 'time' | 'name' | 'weight' | 'calories';
 export type DaySortDir = 'asc' | 'desc';
 
+export interface DayViewNutrientSelectionContext {
+  servings: DayServingRef[];
+  label: string;
+}
+
 export interface DayViewState {
   visible: boolean;
   leftOffset: number;
@@ -74,6 +98,10 @@ export interface DayViewState {
   date: CalendarDate | null;
   snapshot: DayDiarySnapshot | null;
   nutrientsState: DayViewNutrientsState | null;
+  servings?: readonly DayServingRef[];
+  profilesById?: ReadonlyMap<number, CachedFoodNutrientProfile>;
+  nutrientPrefs?: DayViewNutrientPreferences;
+  groupOrder?: readonly NutrientGroupId[];
   loading: boolean;
   colors: DayViewColorPreferences;
   columnWidths: DayViewColumnWidths;
@@ -115,7 +143,8 @@ export interface DayViewCallbacks {
   onOpenNutrientBreakdown?(
     isoDate: string,
     groupId: NutrientGroupId,
-    nutrientKey?: string
+    nutrientKey?: string,
+    selectionContext?: DayViewNutrientSelectionContext
   ): void;
 }
 
@@ -127,9 +156,25 @@ export interface DayViewScrollPosition {
 export interface DayViewPort {
   mount(callbacks: DayViewCallbacks): void;
   render(state: DayViewState): void;
+  runSelectCommand?(cmd: DaySelectMenuCommand): void;
   clearTabState?(isoDate: string): void;
   clearAllTabStates?(): void;
   dispose(): void;
+}
+
+interface DayIndexedFoodItem extends DaySelectableItemRef {
+  originalIndex: number;
+}
+
+interface ResolvedSelectionScope {
+  active: boolean;
+  selectedCount: number;
+  selectedFoodCount: number;
+  selectedItems: DayFoodItem[];
+  matchedServings: DayServingRef[];
+  selectionLabel: string | null;
+  macros: MacroTargetsSnapshot;
+  nutrientsState: DayViewNutrientsState | null;
 }
 
 /** Sums all six Day View data column pixel widths. */
@@ -330,6 +375,8 @@ export function buildDayViewCss(): string {
       --dv-surface: #ffffff;
       --dv-panel: #f8fafc;
       --dv-row-hover: #f1f5f9;
+      --dv-row-selected-bg: #dbeafe;
+      --dv-row-selected-hover-bg: #bfdbfe;
       --dv-group-bg: #dbeafe;
       --dv-note-bg: #fef9c3;
       --dv-exercise-bg: #dcfce7;
@@ -363,6 +410,8 @@ export function buildDayViewCss(): string {
       --dv-surface: #0f172a;
       --dv-panel: #0b1120;
       --dv-row-hover: #1e293b;
+      --dv-row-selected-bg: #1e3a5f;
+      --dv-row-selected-hover-bg: #1d4ed8;
       --dv-group-bg: #172554;
       --dv-note-bg: #2e2611;
       --dv-exercise-bg: #052e16;
@@ -678,6 +727,7 @@ export function buildDayViewCss(): string {
 
     .sc-dv-table tbody tr.sc-dv-food-row {
       border-bottom: 1px solid var(--dv-border);
+      cursor: pointer;
       transition: background-color 0.1s ease;
     }
 
@@ -699,6 +749,25 @@ export function buildDayViewCss(): string {
 
     .sc-dv-table tbody tr.sc-dv-exercise-row:hover {
       filter: brightness(0.97);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-selected {
+      background-color: var(--dv-row-selected-bg);
+      filter: none;
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-selected:hover {
+      background-color: var(--dv-row-selected-hover-bg);
+      filter: none;
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-selected td:first-child {
+      box-shadow: inset 3px 0 0 var(--dv-blue);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-cursor {
+      outline: 1px dashed var(--dv-blue);
+      outline-offset: -1px;
     }
 
     .sc-dv-table tbody td {
@@ -795,6 +864,10 @@ export function buildDayViewCss(): string {
       color: var(--dv-muted);
     }
 
+    .sc-dv-group-row {
+      cursor: pointer;
+    }
+
     .sc-dv-group-row td {
       background-color: var(--dv-group-bg);
       border-top: 1px solid var(--dv-border-strong);
@@ -803,6 +876,15 @@ export function buildDayViewCss(): string {
       font-size: 11.5px;
       font-weight: 600;
       color: var(--dv-text-strong);
+      transition: filter 0.1s ease;
+    }
+
+    .sc-dv-group-row:hover td {
+      filter: brightness(0.96);
+    }
+
+    .sc-dv-group-row.is-group-selected td:first-child {
+      box-shadow: inset 3px 0 0 var(--dv-blue);
     }
 
     .sc-dv-group-inner {
@@ -815,6 +897,143 @@ export function buildDayViewCss(): string {
     .sc-dv-group-meta {
       font-weight: 500;
       color: var(--dv-muted);
+    }
+
+    .sc-dv-selection-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .sc-dv-selection-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      background-color: var(--dv-blue-tint);
+      border: 1px solid var(--dv-blue-border);
+      color: var(--dv-blue);
+      white-space: nowrap;
+    }
+
+    #cronometer-dv-pattern-modal {
+      --dvp-surface: #ffffff;
+      --dvp-panel: #f8fafc;
+      --dvp-border: #cbd5e1;
+      --dvp-text: #0f172a;
+      --dvp-muted: #475569;
+      --dvp-blue: #2563eb;
+      --dvp-blue-hover: #1d4ed8;
+      position: fixed;
+      inset: 0;
+      z-index: 1000011;
+      background-color: rgba(15, 23, 42, 0.56);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+    }
+
+    #cronometer-dv-pattern-modal[data-theme="dark"] {
+      --dvp-surface: #0f172a;
+      --dvp-panel: #0b1120;
+      --dvp-border: #334155;
+      --dvp-text: #f1f5f9;
+      --dvp-muted: #94a3b8;
+      --dvp-blue: #3b82f6;
+      --dvp-blue-hover: #2563eb;
+      background-color: rgba(2, 6, 23, 0.74);
+    }
+
+    .sc-dvp-dialog {
+      width: min(440px, 94vw);
+      background-color: var(--dvp-surface);
+      color: var(--dvp-text);
+      border: 1px solid var(--dvp-border);
+      border-radius: 10px;
+      box-shadow: 0 20px 44px rgba(0, 0, 0, 0.34);
+      padding: 18px 20px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sc-dvp-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--dvp-text);
+    }
+
+    .sc-dvp-hint {
+      font-size: 11.5px;
+      color: var(--dvp-muted);
+      line-height: 1.45;
+    }
+
+    .sc-dvp-input {
+      width: 100%;
+      box-sizing: border-box;
+      background-color: var(--dvp-panel);
+      color: var(--dvp-text);
+      border: 1px solid var(--dvp-border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 13px;
+      outline: none;
+    }
+
+    .sc-dvp-input:focus {
+      border-color: var(--dvp-blue);
+    }
+
+    .sc-dvp-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--dvp-text);
+      cursor: pointer;
+    }
+
+    .sc-dvp-preview {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--dvp-blue);
+    }
+
+    .sc-dvp-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .sc-dvp-btn {
+      background-color: var(--dvp-panel);
+      color: var(--dvp-text);
+      border: 1px solid var(--dvp-border);
+      border-radius: 6px;
+      padding: 6px 13px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .sc-dvp-btn-primary {
+      background-color: var(--dvp-blue);
+      border-color: var(--dvp-blue);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-dvp-btn-primary:hover {
+      background-color: var(--dvp-blue-hover);
     }
 
     .sc-dv-table tfoot td {
@@ -953,14 +1172,18 @@ export class CronometerDayView implements DayViewPort {
   private containerEl: HTMLDivElement | null = null;
   private styleEl: HTMLStyleElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
+  private patternModalEl: HTMLDivElement | null = null;
 
   private lastState: DayViewState | null = null;
   private activeIsoDate: string | null = null;
   private filterQuery = '';
   private sortKey: DaySortKey | null = null;
   private sortDir: DaySortDir = 'asc';
+  private lastPatternQuery = '';
   private activeResizeCleanup: (() => void) | null = null;
   private readonly scrollPositions = new Map<string, DayViewScrollPosition>();
+  private readonly selectionByIso = new Map<string, DayRowSelectionState>();
   private lastNutrientColumnCount = 3;
 
   public mount(callbacks: DayViewCallbacks): void {
@@ -993,6 +1216,11 @@ export class CronometerDayView implements DayViewPort {
       });
       this.resizeObserver.observe(container);
     }
+
+    this.keydownHandler = (ev: KeyboardEvent): void => {
+      this.handleWindowKeyDown(ev);
+    };
+    window.addEventListener('keydown', this.keydownHandler);
   }
 
   public render(state: DayViewState): void {
@@ -1013,6 +1241,7 @@ export class CronometerDayView implements DayViewPort {
 
     if (!state.visible || !state.date) {
       this.clearActiveResize();
+      this.closePatternModal();
       return;
     }
 
@@ -1022,28 +1251,65 @@ export class CronometerDayView implements DayViewPort {
       this.filterQuery = '';
       this.sortKey = null;
       this.sortDir = 'asc';
+      this.closePatternModal();
+    }
+
+    if (this.patternModalEl) {
+      this.patternModalEl.dataset.theme = state.theme;
     }
 
     this.renderDom(state);
   }
 
+  public runSelectCommand(cmd: DaySelectMenuCommand): void {
+    const state = this.lastState;
+    if (!state?.visible || !state.date || !state.snapshot || !this.activeIsoDate) return;
+    const isoDate = this.activeIsoDate;
+    const visibleItems = this.getVisibleIndexedItems(state.snapshot);
+    const visibleIds = visibleItems.map((entry) => entry.id);
+    const current = this.getSelectionState(isoDate, state.snapshot);
+
+    if (cmd === 'all') {
+      this.selectionByIso.set(isoDate, selectAllRows(visibleIds));
+      this.rerenderSelectionDependentSections();
+    } else if (cmd === 'none') {
+      this.selectionByIso.set(isoDate, createEmptyRowSelection());
+      this.rerenderSelectionDependentSections();
+    } else if (cmd === 'invert') {
+      this.selectionByIso.set(isoDate, invertRowSelection(current, visibleIds));
+      this.rerenderSelectionDependentSections();
+    } else if (cmd === 'byPattern') {
+      this.openPatternModal();
+    }
+  }
+
   public clearTabState(isoDate: string): void {
     this.scrollPositions.delete(isoDate);
+    this.selectionByIso.delete(isoDate);
     if (this.activeIsoDate === isoDate) {
       this.activeIsoDate = null;
+      this.closePatternModal();
     }
   }
 
   public clearAllTabStates(): void {
     this.scrollPositions.clear();
+    this.selectionByIso.clear();
     this.activeIsoDate = null;
+    this.closePatternModal();
   }
 
   public dispose(): void {
     this.clearActiveResize();
+    this.closePatternModal();
+    if (this.keydownHandler) {
+      window.removeEventListener('keydown', this.keydownHandler);
+      this.keydownHandler = null;
+    }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.scrollPositions.clear();
+    this.selectionByIso.clear();
     this.containerEl?.remove();
     this.styleEl?.remove();
     this.containerEl = null;
@@ -1074,6 +1340,202 @@ export class CronometerDayView implements DayViewPort {
     this.styleEl = style;
   }
 
+  private getSelectionState(
+    isoDate: string,
+    snapshot: DayDiarySnapshot | null
+  ): DayRowSelectionState {
+    const existing = this.selectionByIso.get(isoDate) ?? createEmptyRowSelection();
+    if (!snapshot) return createEmptyRowSelection();
+    const validIds = new Set<string>(snapshot.foods.map((_, idx) => String(idx)));
+    const pruned = pruneRowSelection(existing, validIds);
+    this.selectionByIso.set(isoDate, pruned);
+    return pruned;
+  }
+
+  private getVisibleIndexedItems(snapshot: DayDiarySnapshot): DayIndexedFoodItem[] {
+    const needle = String(this.filterQuery || '').trim().toLowerCase();
+    const indexed: DayIndexedFoodItem[] = [];
+    for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
+      const item = snapshot.foods[idx];
+      if (
+        needle &&
+        !item.name.toLowerCase().includes(needle) &&
+        !item.meal.toLowerCase().includes(needle) &&
+        !item.weightType.toLowerCase().includes(needle) &&
+        !item.time.toLowerCase().includes(needle) &&
+        !getEntryKind(item).includes(needle)
+      ) {
+        continue;
+      }
+      indexed.push({ id: String(idx), originalIndex: idx, item });
+    }
+
+    if (!this.sortKey) return indexed;
+    const sortKey = this.sortKey;
+    const factor = this.sortDir === 'asc' ? 1 : -1;
+    return [...indexed].sort((aWrap, bWrap) => {
+      const a = aWrap.item;
+      const b = bWrap.item;
+      let cmp = 0;
+      if (sortKey === 'time') {
+        if (!a.time && !b.time) {
+          cmp = 0;
+        } else if (!a.time) {
+          return 1;
+        } else if (!b.time) {
+          return -1;
+        } else {
+          cmp = a.time.localeCompare(b.time);
+        }
+      } else if (sortKey === 'name') {
+        cmp = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      } else if (sortKey === 'weight') {
+        if (a.weight === null && b.weight === null) {
+          cmp = 0;
+        } else if (a.weight === null) {
+          return 1;
+        } else if (b.weight === null) {
+          return -1;
+        } else {
+          cmp = a.weight - b.weight;
+        }
+      } else if (sortKey === 'calories') {
+        if (a.calories === null && b.calories === null) {
+          cmp = 0;
+        } else if (a.calories === null) {
+          return 1;
+        } else if (b.calories === null) {
+          return -1;
+        } else {
+          cmp = a.calories - b.calories;
+        }
+      }
+      if (cmp === 0) {
+        return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      }
+      return cmp * factor;
+    });
+  }
+
+  private resolveSelectionScope(state: DayViewState): ResolvedSelectionScope {
+    const snapshot = state.snapshot;
+    const isoDate = state.date ? toIsoDateKey(state.date) : this.activeIsoDate;
+    if (!snapshot || !isoDate) {
+      return {
+        active: false,
+        selectedCount: 0,
+        selectedFoodCount: 0,
+        selectedItems: [],
+        matchedServings: [],
+        selectionLabel: null,
+        macros: snapshot?.macros ?? DEFAULT_MACROS,
+        nutrientsState: state.nutrientsState,
+      };
+    }
+
+    const selection = this.getSelectionState(isoDate, snapshot);
+    if (selection.selectedIds.size === 0) {
+      return {
+        active: false,
+        selectedCount: 0,
+        selectedFoodCount: 0,
+        selectedItems: [],
+        matchedServings: [],
+        selectionLabel: null,
+        macros: snapshot.macros ?? DEFAULT_MACROS,
+        nutrientsState: state.nutrientsState,
+      };
+    }
+
+    const selectedIndices = new Set<number>();
+    const selectedItems: DayFoodItem[] = [];
+    let selectedFoodCount = 0;
+    for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
+      if (selection.selectedIds.has(String(idx))) {
+        selectedIndices.add(idx);
+        const item = snapshot.foods[idx];
+        selectedItems.push(item);
+        if (getEntryKind(item) === 'food') {
+          selectedFoodCount += 1;
+        }
+      }
+    }
+
+    const allFoods = selectedFoodCount === selectedItems.length;
+    const unitNoun = allFoods
+      ? selectedItems.length === 1
+        ? 'food'
+        : 'foods'
+      : selectedItems.length === 1
+        ? 'item'
+        : 'items';
+    const selectionLabel = `Selection · ${selectedItems.length} ${unitNoun}`;
+
+    const servings = state.servings ?? [];
+    const profilesById = state.profilesById ?? new Map<number, CachedFoodNutrientProfile>();
+    const matchedServings = matchSelectedFoodRowsToServings(
+      snapshot.foods,
+      selectedIndices,
+      servings,
+      profilesById
+    );
+
+    const macros =
+      selectedFoodCount === 0
+        ? DEFAULT_MACROS
+        : matchedServings.length > 0 && profilesById.size > 0
+          ? (computeMacrosFromServings(matchedServings, profilesById) ?? DEFAULT_MACROS)
+          : DEFAULT_MACROS;
+
+    let nutrientsState = state.nutrientsState;
+    if (state.nutrientPrefs && (state.nutrientsState?.computation || servings.length > 0 || selectedFoodCount === 0)) {
+      const scopedComputation = computeDayNutrientSummary(
+        matchedServings,
+        profilesById,
+        state.nutrientPrefs,
+        state.groupOrder
+      );
+      nutrientsState = {
+        loading: Boolean(state.nutrientsState?.loading),
+        fetchingCount: state.nutrientsState?.fetchingCount,
+        computation: scopedComputation,
+        error: state.nutrientsState?.error,
+        servingsUnavailable:
+          selectedFoodCount > 0 ? state.nutrientsState?.servingsUnavailable : false,
+      };
+    }
+
+    return {
+      active: true,
+      selectedCount: selectedItems.length,
+      selectedFoodCount,
+      selectedItems,
+      matchedServings,
+      selectionLabel,
+      macros,
+      nutrientsState,
+    };
+  }
+
+  private buildSelectionToolbarHtml(state: DayViewState): string {
+    const snapshot = state.snapshot;
+    if (!snapshot || !this.activeIsoDate) return '';
+    const selection = this.getSelectionState(this.activeIsoDate, snapshot);
+    const count = selection.selectedIds.size;
+    if (count === 0) return '';
+    return `
+      <span class="sc-dv-selection-bar">
+        <span class="sc-dv-selection-badge">${count} of ${snapshot.foods.length} selected</span>
+        <button
+          type="button"
+          class="sc-dv-btn sc-dv-btn-sm"
+          data-dv-action="clear-selection"
+          title="Clear row selection (Esc)"
+        >Clear</button>
+      </span>
+    `;
+  }
+
   private renderDom(state: DayViewState): void {
     if (!this.containerEl || !state.date) return;
 
@@ -1081,6 +1543,7 @@ export class CronometerDayView implements DayViewPort {
     const isoDate = toIsoDateKey(date);
     const snapshot = state.snapshot;
     const isToday = isSameCalendarDate(date, fromLocalJsDate());
+    const scope = this.resolveSelectionScope(state);
 
     const totalEntryCount = snapshot?.foods.length ?? 0;
 
@@ -1101,7 +1564,7 @@ export class CronometerDayView implements DayViewPort {
       : '';
 
     const isDefaultWidths = areDayViewColumnWidthsDefault(state.columnWidths);
-    const nutrientGroupsCount = state.nutrientsState?.computation?.groups.length ?? 0;
+    const nutrientGroupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
     const nutrientColumnCount = computeNutrientMasonryColumnCount(
       this.getAvailableNutrientsWidth(state),
       nutrientGroupsCount
@@ -1134,6 +1597,7 @@ export class CronometerDayView implements DayViewPort {
             <div class="sc-dv-section-heading">
               <span>Diary</span>
               <span class="sc-dv-count-hint" data-dv-count-hint>${escapeHtml(this.formatCountHint(snapshot))}</span>
+              <span data-dv-selection-toolbar>${this.buildSelectionToolbarHtml(state)}</span>
             </div>
             <div class="sc-dv-toolbar-controls">
               <button
@@ -1154,25 +1618,27 @@ export class CronometerDayView implements DayViewPort {
             </div>
           </div>
           <div class="sc-dv-table-wrap" data-dv-table-wrap>
-            ${this.buildFoodsTableHtml(state)}
+            ${this.buildFoodsTableHtml(state, scope)}
           </div>
         </section>
 
         <div data-dv-summary-wrap>
-          ${this.buildSummarySectionHtml(state)}
+          ${this.buildSummarySectionHtml(state, scope)}
         </div>
 
         <div data-dv-nutrients-wrap>
           ${buildDayViewNutrientsSectionHtml(
-            state.nutrientsState,
+            scope.nutrientsState,
             Boolean(snapshot && snapshot.foodCount > 0),
-            nutrientColumnCount
+            nutrientColumnCount,
+            scope.selectionLabel
           )}
         </div>
       </div>
     `;
 
     this.bindHeaderEvents(date, isoDate);
+    this.bindSelectionToolbarEvents();
     this.bindNutrientEvents(isoDate);
     this.bindTableEvents();
     this.bindScrollTracking(isoDate);
@@ -1246,7 +1712,10 @@ export class CronometerDayView implements DayViewPort {
     return `<th><span>${escapeHtml(label)}</span>${this.buildColResizerHandle(colKey)}</th>`;
   }
 
-  private buildFoodsTableHtml(state: DayViewState): string {
+  private buildFoodsTableHtml(
+    state: DayViewState,
+    scope: ResolvedSelectionScope = this.resolveSelectionScope(state)
+  ): string {
     const snapshot = state.snapshot;
     if (!snapshot) {
       return state.loading
@@ -1259,14 +1728,15 @@ export class CronometerDayView implements DayViewPort {
       return `<div class="sc-dv-empty">No diary entries logged for ${escapeHtml(label)}.</div>`;
     }
 
-    const filtered = filterDayFoodItems(snapshot.foods, this.filterQuery);
-    if (filtered.length === 0) {
+    const indexedRows = this.getVisibleIndexedItems(snapshot);
+    if (indexedRows.length === 0) {
       return `<div class="sc-dv-empty">No diary entries match “${escapeHtml(this.filterQuery)}”.</div>`;
     }
 
-    const rowsToRender = sortDayFoodItems(filtered, this.sortKey, this.sortDir);
+    const isoDate = state.date ? toIsoDateKey(state.date) : this.activeIsoDate;
+    const selection = isoDate ? this.getSelectionState(isoDate, snapshot) : createEmptyRowSelection();
     const showGroupDividers =
-      this.sortKey === null && rowsToRender.some((item) => Boolean(item.meal));
+      this.sortKey === null && indexedRows.some((entry) => Boolean(entry.item.meal));
 
     const bodyChunks: string[] = [];
     if (showGroupDividers) {
@@ -1279,9 +1749,11 @@ export class CronometerDayView implements DayViewPort {
           foodCalories: number;
           exerciseCalories: number;
           unit: string;
+          rowIds: string[];
         }
       >();
-      for (const item of rowsToRender) {
+      for (const entry of indexedRows) {
+        const { item, id } = entry;
         const key = item.meal || 'Uncategorized';
         const kind = getEntryKind(item);
         const prev = groupTotals.get(key) ?? {
@@ -1291,8 +1763,10 @@ export class CronometerDayView implements DayViewPort {
           foodCalories: 0,
           exerciseCalories: 0,
           unit: item.calorieType || snapshot.calorieType,
+          rowIds: [],
         };
         prev.count += 1;
+        prev.rowIds.push(id);
         if (item.calorieType && !prev.unit) prev.unit = item.calorieType;
         if (kind === 'food' && item.calories !== null) {
           prev.foodCount += 1;
@@ -1307,11 +1781,14 @@ export class CronometerDayView implements DayViewPort {
       }
 
       let lastMeal: string | null = null;
-      for (const item of rowsToRender) {
-        const mealKey = item.meal || 'Uncategorized';
+      for (const entry of indexedRows) {
+        const mealKey = entry.item.meal || 'Uncategorized';
         if (mealKey !== lastMeal) {
           lastMeal = mealKey;
           const meta = groupTotals.get(mealKey);
+          const groupRowIds = meta?.rowIds ?? [];
+          const allGroupSelected =
+            groupRowIds.length > 0 && groupRowIds.every((rowId) => selection.selectedIds.has(rowId));
           const metaParts: string[] = [];
           if (meta) {
             metaParts.push(`${meta.count} ${meta.count === 1 ? 'item' : 'items'}`);
@@ -1323,7 +1800,12 @@ export class CronometerDayView implements DayViewPort {
             }
           }
           bodyChunks.push(`
-            <tr class="sc-dv-group-row">
+            <tr
+              class="sc-dv-group-row${allGroupSelected ? ' is-group-selected' : ''}"
+              data-dv-group-row="${escapeHtml(mealKey)}"
+              data-dv-group-ids="${escapeHtml(groupRowIds.join(','))}"
+              title="Click to select/unselect group · Shift+click to add group to selection"
+            >
               <td colspan="6">
                 <div class="sc-dv-group-inner">
                   <span>${escapeHtml(mealKey)}</span>
@@ -1334,36 +1816,42 @@ export class CronometerDayView implements DayViewPort {
             </tr>
           `);
         }
-        bodyChunks.push(this.buildFoodRowHtml(item, state));
+        bodyChunks.push(this.buildFoodRowHtml(entry, state, selection));
       }
     } else {
-      for (const item of rowsToRender) {
-        bodyChunks.push(this.buildFoodRowHtml(item, state));
+      for (const entry of indexedRows) {
+        bodyChunks.push(this.buildFoodRowHtml(entry, state, selection));
       }
     }
 
+    const footerItems = scope.active
+      ? scope.selectedItems
+      : indexedRows.map((entry) => entry.item);
     const visibleSummary = computeDayViewSummary({
-      items: rowsToRender,
+      items: footerItems,
       drinks: state.drinks,
       mappings: state.mappings,
       endings: state.endings,
-      macros: snapshot.macros,
+      macros: scope.active ? scope.macros : snapshot.macros,
       calorieType: snapshot.calorieType,
     });
 
     const isFiltered = this.filterQuery.trim().length > 0;
-    const foodRowLabel =
-      visibleSummary.exerciseCount > 0
+    const foodRowLabel = scope.active
+      ? visibleSummary.exerciseCount > 0
+        ? `Selected food total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? 'food' : 'foods'})`
+        : `Selected (${scope.selectedCount} ${scope.selectedCount === 1 ? 'item' : 'items'})`
+      : visibleSummary.exerciseCount > 0
         ? `Food total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? 'food' : 'foods'})`
         : isFiltered
-          ? `Showing ${rowsToRender.length} of ${snapshot.foods.length}`
+          ? `Showing ${indexedRows.length} of ${snapshot.foods.length}`
           : `Total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? 'food' : 'foods'})`;
 
     const exerciseFooterHtml =
       visibleSummary.exerciseCount > 0
         ? `
           <tr class="sc-dv-foot-sub">
-            <td colspan="2">Exercise (${visibleSummary.exerciseCount} ${visibleSummary.exerciseCount === 1 ? 'entry' : 'entries'})</td>
+            <td colspan="2">${scope.active ? 'Selected exercise' : 'Exercise'} (${visibleSummary.exerciseCount} ${visibleSummary.exerciseCount === 1 ? 'entry' : 'entries'})</td>
             <td class="sc-dv-col-num">—</td>
             <td class="sc-dv-col-unit"></td>
             <td class="sc-dv-col-num sc-dv-cal-exercise">${escapeHtml(formatCompactMetric(visibleSummary.totalExercise === 0 ? 0 : -visibleSummary.totalExercise))}</td>
@@ -1371,7 +1859,7 @@ export class CronometerDayView implements DayViewPort {
             <td class="sc-dv-filler-cell"></td>
           </tr>
           <tr>
-            <td colspan="2">Net calories</td>
+            <td colspan="2">${scope.active ? 'Selected net calories' : 'Net calories'}</td>
             <td class="sc-dv-col-num"></td>
             <td class="sc-dv-col-unit"></td>
             <td class="sc-dv-col-num">${escapeHtml(formatCompactMetric(visibleSummary.netCalories))}</td>
@@ -1421,20 +1909,25 @@ export class CronometerDayView implements DayViewPort {
     `;
   }
 
-  private buildSummarySectionHtml(state: DayViewState): string {
+  private buildSummarySectionHtml(
+    state: DayViewState,
+    scope: ResolvedSelectionScope = this.resolveSelectionScope(state)
+  ): string {
     const snapshot = state.snapshot;
     if (!snapshot || snapshot.foods.length === 0) {
       return '';
     }
 
-    const isFiltered = this.filterQuery.trim().length > 0;
-    const filtered = filterDayFoodItems(snapshot.foods, this.filterQuery);
+    const isFiltered = !scope.active && this.filterQuery.trim().length > 0;
+    const summaryItems = scope.active
+      ? scope.selectedItems
+      : filterDayFoodItems(snapshot.foods, this.filterQuery);
     const summary = computeDayViewSummary({
-      items: filtered,
+      items: summaryItems,
       drinks: state.drinks,
       mappings: state.mappings,
       endings: state.endings,
-      macros: snapshot.macros,
+      macros: scope.active ? scope.macros : snapshot.macros,
       calorieType: snapshot.calorieType,
     });
 
@@ -1443,6 +1936,9 @@ export class CronometerDayView implements DayViewPort {
         ? `Excludes ${summary.excludedDrinkCount} ${summary.excludedDrinkCount === 1 ? 'drink' : 'drinks'}`
         : 'Drinks excluded per settings';
     const fullDaySubHtml = isFiltered ? '<div class="sc-dv-summary-sub">Full day</div>' : '';
+    const selectionBadgeHtml = scope.selectionLabel
+      ? `<span class="sc-dv-selection-badge">${escapeHtml(scope.selectionLabel)}</span>`
+      : '';
     const summaryHintHtml = isFiltered
       ? '<span class="sc-dv-count-hint">Filtered entries · macros &amp; saturated fat reflect full day</span>'
       : '';
@@ -1452,6 +1948,7 @@ export class CronometerDayView implements DayViewPort {
         <div class="sc-dv-toolbar">
           <div class="sc-dv-section-heading">
             <span>Summary</span>
+            ${selectionBadgeHtml}
             ${summaryHintHtml}
           </div>
         </div>
@@ -1500,7 +1997,17 @@ export class CronometerDayView implements DayViewPort {
     `;
   }
 
-  private buildFoodRowHtml(item: DayFoodItem, state: DayViewState): string {
+  private buildFoodRowHtml(
+    entry: DayIndexedFoodItem,
+    state: DayViewState,
+    selection: DayRowSelectionState
+  ): string {
+    const { id, item } = entry;
+    const isSelected = selection.selectedIds.has(id);
+    const isCursor = selection.cursorId === id && selection.selectedIds.size > 0;
+    const stateClasses = `${isSelected ? ' is-selected' : ''}${isCursor ? ' is-cursor' : ''}`;
+    const rowAttrs = `data-dv-row-id="${escapeHtml(id)}" aria-selected="${isSelected ? 'true' : 'false'}"`;
+
     const kind = getEntryKind(item);
     const resolvedIcon = resolveEntryIcon({ kind, name: item.name }, state.icons);
     const fallbackIcon = state.icons.defaults[kind];
@@ -1513,7 +2020,7 @@ export class CronometerDayView implements DayViewPort {
 
     if (kind === 'note') {
       return `
-        <tr class="sc-dv-food-row sc-dv-note-row">
+        <tr class="sc-dv-food-row sc-dv-note-row${stateClasses}" ${rowAttrs}>
           <td class="sc-dv-col-time">${escapeHtml(item.time || '—')}</td>
           <td class="sc-dv-col-name">
             <span class="sc-dv-name-wrap">
@@ -1535,7 +2042,7 @@ export class CronometerDayView implements DayViewPort {
 
     if (kind === 'exercise') {
       return `
-        <tr class="sc-dv-food-row sc-dv-exercise-row">
+        <tr class="sc-dv-food-row sc-dv-exercise-row${stateClasses}" ${rowAttrs}>
           <td class="sc-dv-col-time">${escapeHtml(item.time || '—')}</td>
           <td class="sc-dv-col-name">
             <span class="sc-dv-name-wrap">
@@ -1556,7 +2063,7 @@ export class CronometerDayView implements DayViewPort {
     }
 
     return `
-      <tr class="sc-dv-food-row">
+      <tr class="sc-dv-food-row${stateClasses}" ${rowAttrs}>
         <td class="sc-dv-col-time">${escapeHtml(item.time || '—')}</td>
         <td class="sc-dv-col-name">
           <span class="sc-dv-name-wrap">
@@ -1602,6 +2109,19 @@ export class CronometerDayView implements DayViewPort {
     }
   }
 
+  private bindSelectionToolbarEvents(): void {
+    if (!this.containerEl) return;
+    const clearBtn = this.containerEl.querySelector<HTMLButtonElement>(
+      '[data-dv-action="clear-selection"]'
+    );
+    if (clearBtn && !clearBtn.dataset.dvBound) {
+      clearBtn.dataset.dvBound = '1';
+      clearBtn.addEventListener('click', () => {
+        this.runSelectCommand('none');
+      });
+    }
+  }
+
   private bindNutrientEvents(isoDate: string): void {
     if (!this.containerEl) return;
     const nutrientsWrap = this.containerEl.querySelector<HTMLElement>('[data-dv-nutrients-wrap]');
@@ -1617,6 +2137,16 @@ export class CronometerDayView implements DayViewPort {
       });
     }
 
+    const getSelectionContext = (): DayViewNutrientSelectionContext | undefined => {
+      if (!this.lastState) return undefined;
+      const scope = this.resolveSelectionScope(this.lastState);
+      if (!scope.active || !scope.selectionLabel) return undefined;
+      return {
+        servings: scope.matchedServings,
+        label: scope.selectionLabel,
+      };
+    };
+
     for (const btn of Array.from(
       nutrientsWrap.querySelectorAll<HTMLButtonElement>('[data-dv-nutrient-breakdown-group]')
     )) {
@@ -1624,7 +2154,12 @@ export class CronometerDayView implements DayViewPort {
         ev.stopPropagation();
         const groupId = btn.dataset.dvNutrientBreakdownGroup as NutrientGroupId | undefined;
         if (!groupId) return;
-        this.callbacks?.onOpenNutrientBreakdown?.(isoDate, groupId);
+        this.callbacks?.onOpenNutrientBreakdown?.(
+          isoDate,
+          groupId,
+          undefined,
+          getSelectionContext()
+        );
       });
     }
 
@@ -1635,7 +2170,12 @@ export class CronometerDayView implements DayViewPort {
         const nutrientKey = rowEl.dataset.dvNutrientRow;
         const groupId = rowEl.dataset.dvNutrientRowGroup as NutrientGroupId | undefined;
         if (!groupId || !nutrientKey) return;
-        this.callbacks?.onOpenNutrientBreakdown?.(isoDate, groupId, nutrientKey);
+        this.callbacks?.onOpenNutrientBreakdown?.(
+          isoDate,
+          groupId,
+          nutrientKey,
+          getSelectionContext()
+        );
       });
     }
   }
@@ -1658,6 +2198,58 @@ export class CronometerDayView implements DayViewPort {
           this.sortDir = 'asc';
         }
         this.rerenderTableOnly();
+      });
+    }
+
+    // Row click selection (single-click strict toggle, Ctrl/Cmd toggle, Shift additive range)
+    for (const rowEl of Array.from(
+      this.containerEl.querySelectorAll<HTMLTableRowElement>('tr[data-dv-row-id]')
+    )) {
+      rowEl.addEventListener('mousedown', (ev) => {
+        // Prevent browser drag-text highlight during Shift+click without ever disabling user-select
+        if (ev.shiftKey) {
+          ev.preventDefault();
+        }
+      });
+      rowEl.addEventListener('click', (ev) => {
+        if (ev.button !== 0) return;
+        const selObj = typeof window !== 'undefined' ? window.getSelection() : null;
+        if (!ev.shiftKey && !ev.ctrlKey && !ev.metaKey && selObj && selObj.toString().length > 0) {
+          return;
+        }
+        const rowId = rowEl.dataset.dvRowId;
+        if (!rowId || !this.lastState?.snapshot || !this.activeIsoDate) return;
+        const visibleIds = this.getVisibleIndexedItems(this.lastState.snapshot).map((e) => e.id);
+        const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+        const next = applyRowClickSelection(current, visibleIds, rowId, {
+          shiftKey: ev.shiftKey,
+          ctrlOrMetaKey: ev.ctrlKey || ev.metaKey,
+        });
+        this.selectionByIso.set(this.activeIsoDate, next);
+        this.rerenderSelectionDependentSections();
+      });
+    }
+
+    // Meal group heading click selection (toggle group; Shift adds group without unselecting)
+    for (const groupEl of Array.from(
+      this.containerEl.querySelectorAll<HTMLTableRowElement>('tr[data-dv-group-row]')
+    )) {
+      groupEl.addEventListener('mousedown', (ev) => {
+        if (ev.shiftKey) {
+          ev.preventDefault();
+        }
+      });
+      groupEl.addEventListener('click', (ev) => {
+        if (ev.button !== 0 || !this.lastState?.snapshot || !this.activeIsoDate) return;
+        const rawIds = groupEl.dataset.dvGroupIds || '';
+        const groupRowIds = rawIds ? rawIds.split(',').filter(Boolean) : [];
+        if (groupRowIds.length === 0) return;
+        const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+        const next = applyGroupHeadingClickSelection(current, groupRowIds, {
+          shiftKey: ev.shiftKey,
+        });
+        this.selectionByIso.set(this.activeIsoDate, next);
+        this.rerenderSelectionDependentSections();
       });
     }
 
@@ -1746,13 +2338,196 @@ export class CronometerDayView implements DayViewPort {
     }
   }
 
-  private rerenderTableOnly(): void {
+  private handleWindowKeyDown(ev: KeyboardEvent): void {
+    if (this.patternModalEl) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closePatternModal();
+      }
+      return;
+    }
+
+    if (!this.lastState?.visible || !this.lastState.date || !this.lastState.snapshot || !this.activeIsoDate) {
+      return;
+    }
+
+    // Do not hijack keys while another modal dialog is open
+    if (
+      document.getElementById('cronometer-wb-about-modal') ||
+      document.getElementById('cronometer-sc-nutrient-breakdown-modal')
+    ) {
+      return;
+    }
+
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      activeEl &&
+      (activeEl.tagName === 'INPUT' ||
+        activeEl.tagName === 'TEXTAREA' ||
+        activeEl.tagName === 'SELECT' ||
+        activeEl.isContentEditable)
+    ) {
+      return;
+    }
+
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'a') {
+      ev.preventDefault();
+      this.runSelectCommand('all');
+      return;
+    }
+
+    if (ev.key === 'Escape') {
+      const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+      if (current.selectedIds.size > 0) {
+        ev.preventDefault();
+        this.runSelectCommand('none');
+      }
+      return;
+    }
+
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      const visibleIds = this.getVisibleIndexedItems(this.lastState.snapshot).map((e) => e.id);
+      if (visibleIds.length === 0) return;
+      ev.preventDefault();
+      const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+      const next = applyArrowKeySelection(
+        current,
+        visibleIds,
+        ev.key === 'ArrowDown' ? 'down' : 'up',
+        { shiftKey: ev.shiftKey }
+      );
+      this.selectionByIso.set(this.activeIsoDate, next);
+      this.rerenderSelectionDependentSections();
+      if (next.cursorId && this.containerEl) {
+        const cursorRow = this.containerEl.querySelector<HTMLTableRowElement>(
+          `tr[data-dv-row-id="${CSS.escape(next.cursorId)}"]`
+        );
+        cursorRow?.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
+
+  private openPatternModal(): void {
+    const state = this.lastState;
+    if (!state?.visible || !state.snapshot || !this.activeIsoDate) return;
+    this.closePatternModal();
+
+    const isoDate = this.activeIsoDate;
+    const snapshot = state.snapshot;
+    const visibleItems = this.getVisibleIndexedItems(snapshot);
+
+    const overlay = document.createElement('div');
+    overlay.id = 'cronometer-dv-pattern-modal';
+    overlay.dataset.theme = state.theme;
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'cronometer-dv-pattern-title');
+
+    overlay.innerHTML = `
+      <div class="sc-dvp-dialog">
+        <h3 id="cronometer-dv-pattern-title" class="sc-dvp-title">Select rows by pattern</h3>
+        <div class="sc-dvp-hint">
+          Case-insensitive match against food name, meal group, or time. Use <code>*</code> (any characters) or <code>?</code> (single character), or enter plain text to match anywhere.
+        </div>
+        <input
+          type="text"
+          class="sc-dvp-input"
+          data-dvp-input
+          placeholder="e.g. *oat*, breakfast, or protein"
+          value="${escapeHtml(this.lastPatternQuery)}"
+        />
+        <label class="sc-dvp-check">
+          <input type="checkbox" data-dvp-additive />
+          <span>Add to current selection</span>
+        </label>
+        <div class="sc-dvp-preview" data-dvp-preview></div>
+        <div class="sc-dvp-footer">
+          <button type="button" class="sc-dvp-btn" data-dvp-action="cancel">Cancel</button>
+          <button type="button" class="sc-dvp-btn sc-dvp-btn-primary" data-dvp-action="apply">Select</button>
+        </div>
+      </div>
+    `;
+
+    const inputEl = overlay.querySelector<HTMLInputElement>('[data-dvp-input]');
+    const additiveEl = overlay.querySelector<HTMLInputElement>('[data-dvp-additive]');
+    const previewEl = overlay.querySelector<HTMLElement>('[data-dvp-preview]');
+
+    const updatePreview = (): void => {
+      const pattern = inputEl?.value ?? '';
+      if (!previewEl) return;
+      if (!pattern.trim()) {
+        previewEl.textContent = `Enter a pattern to match from ${visibleItems.length} visible ${visibleItems.length === 1 ? 'item' : 'items'}.`;
+        return;
+      }
+      const matchCount = visibleItems.filter((entry) =>
+        itemMatchesSelectionPattern(entry.item, pattern)
+      ).length;
+      previewEl.textContent = `Matches ${matchCount} of ${visibleItems.length} visible ${visibleItems.length === 1 ? 'item' : 'items'}`;
+    };
+
+    const applyPattern = (): void => {
+      const pattern = inputEl?.value ?? '';
+      this.lastPatternQuery = pattern;
+      const additive = Boolean(additiveEl?.checked);
+      const current = this.getSelectionState(isoDate, snapshot);
+      const { nextState } = selectRowsByPattern(current, visibleItems, pattern, { additive });
+      this.selectionByIso.set(isoDate, nextState);
+      this.closePatternModal();
+      this.rerenderSelectionDependentSections();
+    };
+
+    inputEl?.addEventListener('input', updatePreview);
+    inputEl?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        applyPattern();
+      }
+    });
+    overlay
+      .querySelector('[data-dvp-action="cancel"]')
+      ?.addEventListener('click', () => this.closePatternModal());
+    overlay
+      .querySelector('[data-dvp-action="apply"]')
+      ?.addEventListener('click', applyPattern);
+    overlay.addEventListener('mousedown', (ev) => {
+      if (ev.target === overlay) {
+        this.closePatternModal();
+      }
+    });
+
+    document.body.appendChild(overlay);
+    this.patternModalEl = overlay;
+    updatePreview();
+    inputEl?.focus();
+    inputEl?.select();
+  }
+
+  private closePatternModal(): void {
+    if (!this.patternModalEl) return;
+    this.patternModalEl.remove();
+    this.patternModalEl = null;
+  }
+
+  private rerenderSelectionDependentSections(): void {
     if (!this.containerEl || !this.lastState) return;
     this.captureCurrentScroll();
     this.clearActiveResize();
+
+    const state = this.lastState;
+    const scope = this.resolveSelectionScope(state);
+
+    const selectionToolbar = this.containerEl.querySelector<HTMLElement>(
+      '[data-dv-selection-toolbar]'
+    );
+    if (selectionToolbar) {
+      selectionToolbar.innerHTML = this.buildSelectionToolbarHtml(state);
+      this.bindSelectionToolbarEvents();
+    }
+
     const tableWrap = this.containerEl.querySelector<HTMLElement>('[data-dv-table-wrap]');
     if (tableWrap) {
-      tableWrap.innerHTML = this.buildFoodsTableHtml(this.lastState);
+      tableWrap.innerHTML = this.buildFoodsTableHtml(state, scope);
       this.bindTableEvents();
       if (this.activeIsoDate) {
         const saved = this.scrollPositions.get(this.activeIsoDate);
@@ -1761,14 +2536,41 @@ export class CronometerDayView implements DayViewPort {
         }
       }
     }
+
     const countHint = this.containerEl.querySelector<HTMLElement>('[data-dv-count-hint]');
     if (countHint) {
-      countHint.textContent = this.formatCountHint(this.lastState.snapshot);
+      countHint.textContent = this.formatCountHint(state.snapshot);
     }
+
     const summaryWrap = this.containerEl.querySelector<HTMLElement>('[data-dv-summary-wrap]');
     if (summaryWrap) {
-      summaryWrap.innerHTML = this.buildSummarySectionHtml(this.lastState);
+      summaryWrap.innerHTML = this.buildSummarySectionHtml(state, scope);
     }
+
+    const nutrientsWrap = this.containerEl.querySelector<HTMLElement>('[data-dv-nutrients-wrap]');
+    if (nutrientsWrap && this.activeIsoDate) {
+      const groupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
+      const cols = computeNutrientMasonryColumnCount(
+        this.getAvailableNutrientsWidth(state),
+        groupsCount
+      );
+      this.lastNutrientColumnCount = cols;
+      nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
+        scope.nutrientsState,
+        Boolean(state.snapshot && state.snapshot.foodCount > 0),
+        cols,
+        scope.selectionLabel
+      );
+      this.bindNutrientEvents(this.activeIsoDate);
+    }
+
+    if (this.activeIsoDate) {
+      this.restoreScroll(this.activeIsoDate);
+    }
+  }
+
+  private rerenderTableOnly(): void {
+    this.rerenderSelectionDependentSections();
   }
 
   private getAvailableNutrientsWidth(state: DayViewState): number {
@@ -1784,7 +2586,8 @@ export class CronometerDayView implements DayViewPort {
     if (!this.containerEl || this.containerEl.style.display === 'none' || !this.lastState?.visible) {
       return;
     }
-    const groupsCount = this.lastState.nutrientsState?.computation?.groups.length ?? 0;
+    const scope = this.resolveSelectionScope(this.lastState);
+    const groupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
     if (groupsCount <= 1) return;
     const nextCols = computeNutrientMasonryColumnCount(
       this.getAvailableNutrientsWidth(this.lastState),
@@ -1797,9 +2600,10 @@ export class CronometerDayView implements DayViewPort {
     if (!nutrientsWrap) return;
     this.captureCurrentScroll();
     nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
-      this.lastState.nutrientsState,
+      scope.nutrientsState,
       Boolean(this.lastState.snapshot && this.lastState.snapshot.foodCount > 0),
-      nextCols
+      nextCols,
+      scope.selectionLabel
     );
     if (this.activeIsoDate) {
       this.bindNutrientEvents(this.activeIsoDate);

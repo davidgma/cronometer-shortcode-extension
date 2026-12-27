@@ -1,7 +1,7 @@
-Third-Party Notices for Cronometer Shortcode Companion
+Third-Party Notices for Cronometer Shortcode Extension
 ======================================================
 
-Cronometer Shortcode Companion is licensed under the GNU General Public License
+Cronometer Shortcode Extension is licensed under the GNU General Public License
 version 3 or any later version (GPL-3.0-or-later). See the accompanying LICENSE
 file for the full license text.
 

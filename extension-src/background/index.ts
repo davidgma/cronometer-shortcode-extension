@@ -3,7 +3,7 @@
 
 /**
  * ============================================================================
- * Cronometer Shortcode Companion — Chrome MV3 Extension Entry Point
+ * Cronometer Shortcode Extension — Chrome MV3 Extension Entry Point
  * ============================================================================
  *
  * Main Use Cases:

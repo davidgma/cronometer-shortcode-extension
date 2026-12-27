@@ -440,6 +440,42 @@
     }
   };
 
+  // extension-src/shared/version.ts
+  var APP_NAME = "Cronometer Shortcode Extension";
+  var APP_VERSION = "1.342";
+  var APP_AUTHOR = "David Ma";
+  var APP_COPYRIGHT_YEAR = "2026";
+  var APP_LICENSE_SPDX = "GPL-3.0-or-later";
+  var APP_LICENSE_SUMMARY = `${APP_LICENSE_SPDX} \xB7 \xA9 ${APP_COPYRIGHT_YEAR} ${APP_AUTHOR}`;
+  var CONFIG_EXPORT_BASE_NAME = "cronometer-shortcodes-config";
+  var TARGET_DIRECTORY = "cronometer-helper";
+  var DEPLOY_SCRIPT_VERSION = "1.001";
+  function toManifestVersion(displayVersion) {
+    const match = String(displayVersion).trim().match(/^(\d+)\.(\d)(\d)(\d)$/);
+    if (!match) {
+      throw new ValidationError(
+        `Version "${displayVersion}" must follow major.XYZ format (e.g. "1.301").`
+      );
+    }
+    const [, major, d1, d2, d3] = match;
+    return `${Number(major)}.${Number(d1)}.${Number(d2)}.${Number(d3)}`;
+  }
+  function formatConfigExportFileName(date = /* @__PURE__ */ new Date()) {
+    const pad22 = (n) => String(n).padStart(2, "0");
+    const yyyy = String(date.getFullYear());
+    const mm = pad22(date.getMonth() + 1);
+    const dd = pad22(date.getDate());
+    const hh = pad22(date.getHours());
+    const min = pad22(date.getMinutes());
+    return `${CONFIG_EXPORT_BASE_NAME} ${yyyy}${mm}${dd} ${hh}${min}.json`;
+  }
+  function getDeployScriptFileName(targetDirectory = TARGET_DIRECTORY, scriptVersion = DEPLOY_SCRIPT_VERSION) {
+    toManifestVersion(scriptVersion);
+    return `deploy-${targetDirectory}_v${scriptVersion}.sh`;
+  }
+  var MANIFEST_VERSION = toManifestVersion(APP_VERSION);
+  var DEPLOY_SCRIPT_FILE_NAME = getDeployScriptFileName();
+
   // extension-src/infrastructure/h2BridgeClient.ts
   var DEFAULT_CLOUD_PREFS_PATH = "CronometerHelper/preferences.json";
   var GOOGLE_SHEET_MIME_TYPE = "application/vnd.google-apps.spreadsheet";
@@ -1652,41 +1688,6 @@
       }
     }
   };
-
-  // extension-src/shared/version.ts
-  var APP_VERSION = "1.341";
-  var APP_AUTHOR = "David Ma";
-  var APP_COPYRIGHT_YEAR = "2026";
-  var APP_LICENSE_SPDX = "GPL-3.0-or-later";
-  var APP_LICENSE_SUMMARY = `${APP_LICENSE_SPDX} \xB7 \xA9 ${APP_COPYRIGHT_YEAR} ${APP_AUTHOR}`;
-  var CONFIG_EXPORT_BASE_NAME = "cronometer-shortcodes-config";
-  var TARGET_DIRECTORY = "cronometer-helper";
-  var DEPLOY_SCRIPT_VERSION = "1.001";
-  function toManifestVersion(displayVersion) {
-    const match = String(displayVersion).trim().match(/^(\d+)\.(\d)(\d)(\d)$/);
-    if (!match) {
-      throw new ValidationError(
-        `Version "${displayVersion}" must follow major.XYZ format (e.g. "1.301").`
-      );
-    }
-    const [, major, d1, d2, d3] = match;
-    return `${Number(major)}.${Number(d1)}.${Number(d2)}.${Number(d3)}`;
-  }
-  function formatConfigExportFileName(date = /* @__PURE__ */ new Date()) {
-    const pad22 = (n) => String(n).padStart(2, "0");
-    const yyyy = String(date.getFullYear());
-    const mm = pad22(date.getMonth() + 1);
-    const dd = pad22(date.getDate());
-    const hh = pad22(date.getHours());
-    const min = pad22(date.getMinutes());
-    return `${CONFIG_EXPORT_BASE_NAME} ${yyyy}${mm}${dd} ${hh}${min}.json`;
-  }
-  function getDeployScriptFileName(targetDirectory = TARGET_DIRECTORY, scriptVersion = DEPLOY_SCRIPT_VERSION) {
-    toManifestVersion(scriptVersion);
-    return `deploy-${targetDirectory}_v${scriptVersion}.sh`;
-  }
-  var MANIFEST_VERSION = toManifestVersion(APP_VERSION);
-  var DEPLOY_SCRIPT_FILE_NAME = getDeployScriptFileName();
 
   // extension-src/cronometer/cloudFileModal.ts
   var LIGHT_MODAL = {
@@ -6173,6 +6174,8 @@ ${clone.outerHTML}`;
       this.menuBarEl = null;
       this.editMenuBtn = null;
       this.editDropdownEl = null;
+      this.selectTriggerEl = null;
+      this.selectSubmenuEl = null;
       this.tabsSubmenuEl = null;
       this.closeActiveTabItemEl = null;
       this.closeAllTabsItemEl = null;
@@ -6181,6 +6184,9 @@ ${clone.outerHTML}`;
       this.cronometerPageCheckEl = null;
       this.toolsMenuBtn = null;
       this.toolsDropdownEl = null;
+      this.helpMenuBtn = null;
+      this.helpDropdownEl = null;
+      this.aboutModalEl = null;
       this.watchSubmenuEl = null;
       this.watchParentCheckEl = null;
       this.themeHintEl = null;
@@ -6192,6 +6198,8 @@ ${clone.outerHTML}`;
       this.openMenu = null;
       this.isWatchSubmenuOpen = false;
       this.isTabsSubmenuOpen = false;
+      this.isSelectSubmenuOpen = false;
+      this.isSelectMenuEnabled = false;
       this.currentPalette = LIGHT_CHROME;
       this.cleanups = [];
     }
@@ -6211,8 +6219,16 @@ ${clone.outerHTML}`;
           this.callbacks?.onToggleView();
           return;
         }
-        if (ev.key === "Escape" && this.openMenu) {
-          this.closeMenus();
+        if (ev.key === "Escape") {
+          if (this.aboutModalEl) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.closeAboutModal();
+            return;
+          }
+          if (this.openMenu) {
+            this.closeMenus();
+          }
         }
       };
       const onDocumentClick = (ev) => {
@@ -6280,6 +6296,25 @@ ${clone.outerHTML}`;
         this.statusBarEl.style.display = showStatusBar ? "flex" : "none";
         this.renderStatusBarContent(state, palette);
       }
+      const isDayTabActive = isWorkbench && parseDayMainTabId(state.activeMainTab) !== null;
+      this.isSelectMenuEnabled = isDayTabActive;
+      if (!isDayTabActive && this.isSelectSubmenuOpen) {
+        this.setSelectSubmenuOpen(false);
+      }
+      if (this.selectTriggerEl) {
+        this.selectTriggerEl.disabled = !isDayTabActive;
+        this.selectTriggerEl.style.opacity = isDayTabActive ? "1" : "0.45";
+        this.selectTriggerEl.style.cursor = isDayTabActive ? "pointer" : "default";
+      }
+      if (this.selectSubmenuEl) {
+        for (const item of Array.from(
+          this.selectSubmenuEl.querySelectorAll('[role="menuitem"]')
+        )) {
+          item.disabled = !isDayTabActive;
+          item.style.opacity = isDayTabActive ? "1" : "0.45";
+          item.style.cursor = isDayTabActive ? "pointer" : "default";
+        }
+      }
       if (this.closeActiveTabItemEl) {
         const disabled = !isWorkbench || state.activeMainTab === null;
         this.closeActiveTabItemEl.disabled = disabled;
@@ -6336,6 +6371,7 @@ ${clone.outerHTML}`;
     dispose() {
       for (const fn of this.cleanups) fn();
       this.cleanups.length = 0;
+      this.closeAboutModal();
       this.menuBarEl?.remove();
       this.activityBarEl?.remove();
       this.tabBarEl?.remove();
@@ -6344,6 +6380,8 @@ ${clone.outerHTML}`;
       this.menuBarEl = null;
       this.editMenuBtn = null;
       this.editDropdownEl = null;
+      this.selectTriggerEl = null;
+      this.selectSubmenuEl = null;
       this.tabsSubmenuEl = null;
       this.closeActiveTabItemEl = null;
       this.closeAllTabsItemEl = null;
@@ -6352,6 +6390,8 @@ ${clone.outerHTML}`;
       this.cronometerPageCheckEl = null;
       this.toolsMenuBtn = null;
       this.toolsDropdownEl = null;
+      this.helpMenuBtn = null;
+      this.helpDropdownEl = null;
       this.watchSubmenuEl = null;
       this.watchParentCheckEl = null;
       this.themeHintEl = null;
@@ -6450,7 +6490,8 @@ ${clone.outerHTML}`;
       const menuButtons = [
         [this.editMenuBtn, "edit"],
         [this.viewMenuBtn, "view"],
-        [this.toolsMenuBtn, "tools"]
+        [this.toolsMenuBtn, "tools"],
+        [this.helpMenuBtn, "help"]
       ];
       for (const [btn, id] of menuButtons) {
         if (!btn) continue;
@@ -6459,10 +6500,12 @@ ${clone.outerHTML}`;
       }
       for (const dropdown of [
         this.editDropdownEl,
+        this.selectSubmenuEl,
         this.tabsSubmenuEl,
         this.viewDropdownEl,
         this.toolsDropdownEl,
-        this.watchSubmenuEl
+        this.watchSubmenuEl,
+        this.helpDropdownEl
       ]) {
         if (!dropdown) continue;
         dropdown.style.backgroundColor = palette.dropdownBg;
@@ -6479,6 +6522,9 @@ ${clone.outerHTML}`;
         for (const hint of Array.from(dropdown.querySelectorAll("[data-wb-hint]"))) {
           hint.style.color = palette.barTextMuted;
         }
+      }
+      if (this.aboutModalEl) {
+        this.applyAboutModalTheme(palette);
       }
       if (this.activityBarEl) {
         this.activityBarEl.style.backgroundColor = palette.barBg;
@@ -6608,6 +6654,50 @@ ${clone.outerHTML}`;
         })
       );
       editGroup.dropdown.appendChild(this.createDivider());
+      const selectWrapper = document.createElement("div");
+      selectWrapper.style.position = "relative";
+      const selectTrigger = this.createMenuItem({
+        id: "cronometer-wb-menu-select-trigger",
+        label: "Select",
+        hint: "\u25B8",
+        onClick: () => {
+          if (!this.isSelectMenuEnabled) return;
+          this.setTabsSubmenuOpen(false);
+          this.setSelectSubmenuOpen(!this.isSelectSubmenuOpen);
+        }
+      });
+      selectTrigger.setAttribute("aria-haspopup", "menu");
+      selectTrigger.setAttribute("aria-expanded", "false");
+      const selectSubmenu = this.createSubmenuContainer("cronometer-wb-select-submenu", "185px");
+      const selectItems = [
+        { id: "cronometer-wb-menu-select-all", label: "All", hint: "Ctrl+A", cmd: "all" },
+        { id: "cronometer-wb-menu-select-none", label: "None", hint: "Esc", cmd: "none" },
+        { id: "cronometer-wb-menu-select-invert", label: "Invert", cmd: "invert" },
+        { id: "cronometer-wb-menu-select-pattern", label: "By Pattern\u2026", cmd: "byPattern" }
+      ];
+      for (const def of selectItems) {
+        const item = this.createMenuItem({
+          id: def.id,
+          label: def.label,
+          hint: def.hint,
+          onClick: () => {
+            if (item.disabled || !this.isSelectMenuEnabled) return;
+            this.closeMenus();
+            this.callbacks?.onSelectCommand?.(def.cmd);
+          }
+        });
+        selectSubmenu.appendChild(item);
+      }
+      selectWrapper.addEventListener("mouseenter", () => {
+        if (!this.isSelectMenuEnabled) return;
+        this.setTabsSubmenuOpen(false);
+        this.setSelectSubmenuOpen(true);
+      });
+      selectWrapper.addEventListener("mouseleave", () => this.setSelectSubmenuOpen(false));
+      selectWrapper.appendChild(selectTrigger);
+      selectWrapper.appendChild(selectSubmenu);
+      editGroup.dropdown.appendChild(selectWrapper);
+      editGroup.dropdown.appendChild(this.createDivider());
       const tabsWrapper = document.createElement("div");
       tabsWrapper.style.position = "relative";
       const tabsTrigger = this.createMenuItem({
@@ -6615,6 +6705,7 @@ ${clone.outerHTML}`;
         label: "Tabs",
         hint: "\u25B8",
         onClick: () => {
+          this.setSelectSubmenuOpen(false);
           this.setTabsSubmenuOpen(!this.isTabsSubmenuOpen);
         }
       });
@@ -6641,7 +6732,10 @@ ${clone.outerHTML}`;
       });
       tabsSubmenu.appendChild(closeActiveItem);
       tabsSubmenu.appendChild(closeAllItem);
-      tabsWrapper.addEventListener("mouseenter", () => this.setTabsSubmenuOpen(true));
+      tabsWrapper.addEventListener("mouseenter", () => {
+        this.setSelectSubmenuOpen(false);
+        this.setTabsSubmenuOpen(true);
+      });
       tabsWrapper.addEventListener("mouseleave", () => this.setTabsSubmenuOpen(false));
       tabsWrapper.appendChild(tabsTrigger);
       tabsWrapper.appendChild(tabsSubmenu);
@@ -6768,13 +6862,32 @@ ${clone.outerHTML}`;
           }
         })
       );
+      const helpGroup = this.createTopMenu(
+        "help",
+        "Help",
+        "cronometer-wb-menu-help",
+        "cronometer-wb-help-dropdown"
+      );
+      helpGroup.dropdown.appendChild(
+        this.createMenuItem({
+          id: "cronometer-wb-menu-about",
+          label: "About",
+          onClick: () => {
+            this.closeMenus();
+            this.openAboutModal();
+          }
+        })
+      );
       bar.appendChild(editGroup.wrapper);
       bar.appendChild(viewGroup.wrapper);
       bar.appendChild(toolsGroup.wrapper);
+      bar.appendChild(helpGroup.wrapper);
       document.body.appendChild(bar);
       this.menuBarEl = bar;
       this.editMenuBtn = editGroup.button;
       this.editDropdownEl = editGroup.dropdown;
+      this.selectTriggerEl = selectTrigger;
+      this.selectSubmenuEl = selectSubmenu;
       this.tabsSubmenuEl = tabsSubmenu;
       this.closeActiveTabItemEl = closeActiveItem;
       this.closeAllTabsItemEl = closeAllItem;
@@ -6782,6 +6895,8 @@ ${clone.outerHTML}`;
       this.viewDropdownEl = viewGroup.dropdown;
       this.toolsMenuBtn = toolsGroup.button;
       this.toolsDropdownEl = toolsGroup.dropdown;
+      this.helpMenuBtn = helpGroup.button;
+      this.helpDropdownEl = helpGroup.dropdown;
       this.watchSubmenuEl = watchSubmenu;
     }
     createSubmenuContainer(id, minWidth) {
@@ -6938,6 +7053,16 @@ ${clone.outerHTML}`;
       });
       return item;
     }
+    setSelectSubmenuOpen(open) {
+      const nextOpen = open && this.isSelectMenuEnabled;
+      this.isSelectSubmenuOpen = nextOpen;
+      if (this.selectSubmenuEl) {
+        this.selectSubmenuEl.style.display = nextOpen ? "block" : "none";
+      }
+      if (this.selectTriggerEl) {
+        this.selectTriggerEl.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+      }
+    }
     setTabsSubmenuOpen(open) {
       this.isTabsSubmenuOpen = open;
       if (this.tabsSubmenuEl) {
@@ -6964,7 +7089,10 @@ ${clone.outerHTML}`;
     }
     setOpenMenu(next) {
       this.openMenu = next;
-      if (next !== "edit") this.setTabsSubmenuOpen(false);
+      if (next !== "edit") {
+        this.setSelectSubmenuOpen(false);
+        this.setTabsSubmenuOpen(false);
+      }
       if (next !== "tools") this.setWatchSubmenuOpen(false);
       const toggle = (id, btn, dropdown) => {
         const isOpen = this.openMenu === id;
@@ -6977,9 +7105,167 @@ ${clone.outerHTML}`;
       toggle("edit", this.editMenuBtn, this.editDropdownEl);
       toggle("view", this.viewMenuBtn, this.viewDropdownEl);
       toggle("tools", this.toolsMenuBtn, this.toolsDropdownEl);
+      toggle("help", this.helpMenuBtn, this.helpDropdownEl);
     }
     closeMenus() {
       this.setOpenMenu(null);
+    }
+    openAboutModal() {
+      if (this.aboutModalEl) {
+        this.applyAboutModalTheme(this.currentPalette);
+        return;
+      }
+      const overlay = document.createElement("div");
+      overlay.id = "cronometer-wb-about-modal";
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-labelledby", "cronometer-wb-about-title");
+      Object.assign(overlay.style, {
+        position: "fixed",
+        inset: "0",
+        zIndex: "1000012",
+        backgroundColor: "rgba(15, 23, 42, 0.56)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "20px",
+        boxSizing: "border-box",
+        fontFamily: "'Inter', system-ui, -apple-system, sans-serif"
+      });
+      const card = document.createElement("div");
+      card.dataset.wbAboutCard = "true";
+      Object.assign(card.style, {
+        width: "min(420px, 94vw)",
+        borderRadius: "10px",
+        padding: "20px 22px",
+        boxSizing: "border-box",
+        display: "flex",
+        flexDirection: "column",
+        gap: "12px"
+      });
+      const header = document.createElement("div");
+      Object.assign(header.style, {
+        display: "flex",
+        alignItems: "flex-start",
+        justifyContent: "space-between",
+        gap: "12px"
+      });
+      const titleWrap = document.createElement("div");
+      const title = document.createElement("h2");
+      title.id = "cronometer-wb-about-title";
+      title.dataset.wbAboutTitle = "true";
+      title.textContent = APP_NAME;
+      Object.assign(title.style, {
+        margin: "0",
+        fontSize: "16px",
+        fontWeight: "700",
+        lineHeight: "1.3"
+      });
+      const versionLine = document.createElement("div");
+      versionLine.dataset.wbAboutVersion = "true";
+      versionLine.textContent = `Version ${APP_VERSION} (Manifest ${MANIFEST_VERSION})`;
+      Object.assign(versionLine.style, {
+        marginTop: "4px",
+        fontSize: "13px",
+        fontWeight: "600",
+        fontFamily: "'JetBrains Mono', ui-monospace, monospace"
+      });
+      titleWrap.appendChild(title);
+      titleWrap.appendChild(versionLine);
+      const closeIconBtn = document.createElement("button");
+      closeIconBtn.type = "button";
+      closeIconBtn.dataset.wbAboutClose = "true";
+      closeIconBtn.setAttribute("aria-label", "Close About dialog");
+      closeIconBtn.textContent = "\xD7";
+      Object.assign(closeIconBtn.style, {
+        width: "28px",
+        height: "28px",
+        borderRadius: "6px",
+        fontSize: "17px",
+        lineHeight: "1",
+        cursor: "pointer",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        flexShrink: "0"
+      });
+      closeIconBtn.addEventListener("click", () => this.closeAboutModal());
+      header.appendChild(titleWrap);
+      header.appendChild(closeIconBtn);
+      const divider = document.createElement("div");
+      divider.dataset.wbAboutDivider = "true";
+      divider.style.height = "1px";
+      const meta = document.createElement("div");
+      meta.dataset.wbAboutMeta = "true";
+      meta.textContent = APP_LICENSE_SUMMARY;
+      Object.assign(meta.style, {
+        fontSize: "12px",
+        lineHeight: "1.5"
+      });
+      const footer = document.createElement("div");
+      Object.assign(footer.style, {
+        display: "flex",
+        justifyContent: "flex-end",
+        marginTop: "4px"
+      });
+      const okBtn = document.createElement("button");
+      okBtn.type = "button";
+      okBtn.textContent = "Close";
+      Object.assign(okBtn.style, {
+        backgroundColor: "#2563eb",
+        color: "#ffffff",
+        border: "none",
+        borderRadius: "6px",
+        padding: "6px 14px",
+        fontSize: "12px",
+        fontWeight: "600",
+        cursor: "pointer"
+      });
+      okBtn.addEventListener("click", () => this.closeAboutModal());
+      footer.appendChild(okBtn);
+      card.appendChild(header);
+      card.appendChild(divider);
+      card.appendChild(meta);
+      card.appendChild(footer);
+      overlay.appendChild(card);
+      overlay.addEventListener("mousedown", (ev) => {
+        if (ev.target === overlay) {
+          this.closeAboutModal();
+        }
+      });
+      document.body.appendChild(overlay);
+      this.aboutModalEl = overlay;
+      this.applyAboutModalTheme(this.currentPalette);
+      okBtn.focus();
+    }
+    applyAboutModalTheme(palette) {
+      if (!this.aboutModalEl) return;
+      const card = this.aboutModalEl.querySelector("[data-wb-about-card]");
+      if (card) {
+        card.style.backgroundColor = palette.dropdownBg;
+        card.style.color = palette.barText;
+        card.style.border = `1px solid ${palette.dropdownBorder}`;
+        card.style.boxShadow = palette.dropdownShadow;
+      }
+      const title = this.aboutModalEl.querySelector("[data-wb-about-title]");
+      if (title) title.style.color = palette.barText;
+      const version = this.aboutModalEl.querySelector("[data-wb-about-version]");
+      if (version) version.style.color = palette.accentBlue;
+      const divider = this.aboutModalEl.querySelector("[data-wb-about-divider]");
+      if (divider) divider.style.backgroundColor = palette.dropdownBorder;
+      const meta = this.aboutModalEl.querySelector("[data-wb-about-meta]");
+      if (meta) meta.style.color = palette.barTextMuted;
+      const closeBtn = this.aboutModalEl.querySelector("[data-wb-about-close]");
+      if (closeBtn) {
+        closeBtn.style.backgroundColor = palette.barBg;
+        closeBtn.style.color = palette.barText;
+        closeBtn.style.border = `1px solid ${palette.dropdownBorder}`;
+      }
+    }
+    closeAboutModal() {
+      if (!this.aboutModalEl) return;
+      this.aboutModalEl.remove();
+      this.aboutModalEl = null;
     }
     createActivityBar() {
       const bar = document.createElement("div");
@@ -7197,6 +7483,7 @@ ${clone.outerHTML}`;
       this.dayNutrientsMap = /* @__PURE__ */ new Map();
       this.dayNutrientProfiles = /* @__PURE__ */ new Map();
       this.dayNutrientsSeq = /* @__PURE__ */ new Map();
+      this.sheetScopedSelections = /* @__PURE__ */ new Map();
       this.nutrientCacheCount = 0;
       this.dayLoadingIso = null;
       this.daySyncSeq = 0;
@@ -7273,8 +7560,8 @@ ${clone.outerHTML}`;
           this.renderPreferencesView();
         },
         onOpenNutrientPreferences: () => this.openPreferencesTab("nutrients"),
-        onOpenNutrientBreakdown: (isoDate, groupId, nutrientKey) => {
-          this.openNutrientBreakdownModal(isoDate, groupId, nutrientKey);
+        onOpenNutrientBreakdown: (isoDate, groupId, nutrientKey, selectionContext) => {
+          this.openNutrientBreakdownModal(isoDate, groupId, nutrientKey, selectionContext);
         }
       });
       this.deps.nutrientSpreadsheetView.mount({
@@ -7295,6 +7582,7 @@ ${clone.outerHTML}`;
         onCloseMainTab: (tabId) => this.closeMainTab(tabId),
         onCloseActiveMainTab: () => this.closeActiveMainTab(),
         onCloseAllMainTabs: () => this.closeAllMainTabs(),
+        onSelectCommand: (cmd) => this.deps.dayView.runSelectCommand?.(cmd),
         onStartWatch: (target) => this.startApiWatch(target),
         onStopWatch: () => this.stopApiWatch(true),
         onOpenApiProfiles: () => this.openPreferencesTab("apiProfiles")
@@ -8052,10 +8340,10 @@ ${clone.outerHTML}`;
       }
       this.renderNutrientSpreadsheetView();
     }
-    openNutrientBreakdownModal(isoDate, groupId, nutrientKey) {
+    openNutrientBreakdownModal(isoDate, groupId, nutrientKey, selectionContext) {
       const date = parseIsoDateKey(isoDate);
       if (!date) return;
-      const servings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
+      const servings = selectionContext ? selectionContext.servings : this.deps.daySync.getCapturedServings(isoDate) ?? [];
       const profiles = this.dayNutrientProfiles.get(isoDate) ?? /* @__PURE__ */ new Map();
       this.deps.nutrientBreakdownModal.open({
         date,
@@ -8065,16 +8353,28 @@ ${clone.outerHTML}`;
         profilesById: profiles,
         nutrientPrefs: this.dayViewNutrients,
         groupOrder: this.dayViewNutrientGroupOrder,
+        selectionLabel: selectionContext?.label,
         theme: this.theme,
         onOpenSpreadsheet: ({ date: targetDate, scope, focusNutrientKey, mode }) => {
-          this.openNutrientSpreadsheetTab(targetDate, scope, focusNutrientKey, mode);
+          this.openNutrientSpreadsheetTab(
+            targetDate,
+            scope,
+            focusNutrientKey,
+            mode,
+            selectionContext
+          );
         },
         onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req)
       });
     }
-    openNutrientSpreadsheetTab(date, scope, focusNutrientKey, mode = "grouped") {
+    openNutrientSpreadsheetTab(date, scope, focusNutrientKey, mode = "grouped", selectionContext) {
       this.ensureWorkbenchView();
       const tabId = toNutrientSheetMainTabId(date, scope);
+      if (selectionContext) {
+        this.sheetScopedSelections.set(tabId, selectionContext);
+      } else {
+        this.sheetScopedSelections.delete(tabId);
+      }
       this.deps.nutrientSpreadsheetView.configureTab(tabId, {
         scope,
         mode,
@@ -8214,6 +8514,7 @@ ${clone.outerHTML}`;
         if (closedDay) {
           this.deps.dayView.clearTabState?.(toIsoDateKey(closedDay));
         } else if (parseNutrientSheetMainTabId(tabId)) {
+          this.sheetScopedSelections.delete(tabId);
           this.deps.nutrientSpreadsheetView.clearTabState(tabId);
         }
       }
@@ -8238,6 +8539,7 @@ ${clone.outerHTML}`;
     }
     closeAllMainTabs() {
       this.deps.dayView.clearAllTabStates?.();
+      this.sheetScopedSelections.clear();
       this.deps.nutrientSpreadsheetView.clearAllTabStates();
       this.deps.preferencesView.clearScrollPositions?.();
       this.openMainTabs = [];
@@ -8258,6 +8560,10 @@ ${clone.outerHTML}`;
         date: activeDayDate,
         snapshot: iso ? this.daySnapshots.get(iso) ?? null : null,
         nutrientsState: iso ? this.dayNutrientsMap.get(iso) ?? null : null,
+        servings: iso ? this.deps.daySync.getCapturedServings(iso) ?? [] : [],
+        profilesById: iso ? this.dayNutrientProfiles.get(iso) ?? /* @__PURE__ */ new Map() : /* @__PURE__ */ new Map(),
+        nutrientPrefs: this.dayViewNutrients,
+        groupOrder: this.dayViewNutrientGroupOrder,
         loading: Boolean(iso && this.dayLoadingIso === iso),
         colors: this.dayViewColors,
         columnWidths: this.dayViewColumnWidths,
@@ -8274,17 +8580,20 @@ ${clone.outerHTML}`;
       const iso = activeSheet?.isoDate ?? null;
       const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, this.workbenchSideWidth);
       const nutrientsState = iso ? this.dayNutrientsMap.get(iso) : void 0;
+      const tabId = visible ? this.activeMainTab : null;
+      const scopedSelection = tabId ? this.sheetScopedSelections.get(tabId) : void 0;
       this.deps.nutrientSpreadsheetView.render({
         visible,
-        tabId: visible ? this.activeMainTab : null,
+        tabId,
         leftOffset,
         theme: this.theme,
         date: activeSheet?.date ?? null,
         initialScope: activeSheet?.scope ?? "all",
-        servings: iso ? this.deps.daySync.getCapturedServings(iso) ?? [] : [],
+        servings: scopedSelection ? scopedSelection.servings : iso ? this.deps.daySync.getCapturedServings(iso) ?? [] : [],
         profilesById: iso ? this.dayNutrientProfiles.get(iso) ?? /* @__PURE__ */ new Map() : /* @__PURE__ */ new Map(),
         nutrientPrefs: this.dayViewNutrients,
         groupOrder: this.dayViewNutrientGroupOrder,
+        selectionLabel: scopedSelection?.label,
         loading: Boolean(nutrientsState?.loading)
       });
     }
@@ -11264,6 +11573,337 @@ ${clone.outerHTML}`;
     }
   };
 
+  // extension-src/cronometer/daySelection.ts
+  var MACRO_ENTRIES = {
+    fat: NUTRIENT_CATALOG.find((e) => e.key === "fat"),
+    saturated: NUTRIENT_CATALOG.find((e) => e.key === "saturated"),
+    netCarbs: NUTRIENT_CATALOG.find((e) => e.key === "net_carbs"),
+    protein: NUTRIENT_CATALOG.find((e) => e.key === "protein")
+  };
+  function createEmptyRowSelection() {
+    return {
+      selectedIds: /* @__PURE__ */ new Set(),
+      anchorId: null,
+      cursorId: null
+    };
+  }
+  function cloneRowSelection(state) {
+    return {
+      selectedIds: new Set(state.selectedIds),
+      anchorId: state.anchorId,
+      cursorId: state.cursorId
+    };
+  }
+  function pruneRowSelection(state, validRowIds) {
+    const nextIds = /* @__PURE__ */ new Set();
+    for (const id of state.selectedIds) {
+      if (validRowIds.has(id)) nextIds.add(id);
+    }
+    return {
+      selectedIds: nextIds,
+      anchorId: state.anchorId && validRowIds.has(state.anchorId) ? state.anchorId : null,
+      cursorId: state.cursorId && validRowIds.has(state.cursorId) ? state.cursorId : null
+    };
+  }
+  function applyRowClickSelection(state, visibleRowIds, rowId, modifiers = {}) {
+    if (!rowId) return cloneRowSelection(state);
+    if (modifiers.ctrlOrMetaKey) {
+      const nextIds = new Set(state.selectedIds);
+      if (nextIds.has(rowId)) {
+        nextIds.delete(rowId);
+      } else {
+        nextIds.add(rowId);
+      }
+      return {
+        selectedIds: nextIds,
+        anchorId: rowId,
+        cursorId: rowId
+      };
+    }
+    if (modifiers.shiftKey) {
+      const nextIds = new Set(state.selectedIds);
+      const targetIdx = visibleRowIds.indexOf(rowId);
+      const anchorIdx = state.anchorId ? visibleRowIds.indexOf(state.anchorId) : -1;
+      if (anchorIdx !== -1 && targetIdx !== -1) {
+        const start = Math.min(anchorIdx, targetIdx);
+        const end = Math.max(anchorIdx, targetIdx);
+        for (let i = start; i <= end; i += 1) {
+          nextIds.add(visibleRowIds[i]);
+        }
+        return {
+          selectedIds: nextIds,
+          anchorId: state.anchorId,
+          cursorId: rowId
+        };
+      }
+      nextIds.add(rowId);
+      return {
+        selectedIds: nextIds,
+        anchorId: state.anchorId && anchorIdx !== -1 ? state.anchorId : rowId,
+        cursorId: rowId
+      };
+    }
+    if (state.selectedIds.has(rowId)) {
+      return {
+        selectedIds: /* @__PURE__ */ new Set(),
+        anchorId: null,
+        cursorId: rowId
+      };
+    }
+    return {
+      selectedIds: /* @__PURE__ */ new Set([rowId]),
+      anchorId: rowId,
+      cursorId: rowId
+    };
+  }
+  function applyGroupHeadingClickSelection(state, visibleGroupRowIds, modifiers = {}) {
+    if (visibleGroupRowIds.length === 0) {
+      return cloneRowSelection(state);
+    }
+    if (modifiers.shiftKey) {
+      const nextIds = new Set(state.selectedIds);
+      for (const id of visibleGroupRowIds) {
+        nextIds.add(id);
+      }
+      return {
+        selectedIds: nextIds,
+        anchorId: state.anchorId ?? visibleGroupRowIds[0],
+        cursorId: visibleGroupRowIds[visibleGroupRowIds.length - 1]
+      };
+    }
+    const allGroupSelected = visibleGroupRowIds.every((id) => state.selectedIds.has(id));
+    if (allGroupSelected) {
+      return {
+        selectedIds: /* @__PURE__ */ new Set(),
+        anchorId: null,
+        cursorId: visibleGroupRowIds[0]
+      };
+    }
+    return {
+      selectedIds: new Set(visibleGroupRowIds),
+      anchorId: visibleGroupRowIds[0],
+      cursorId: visibleGroupRowIds[visibleGroupRowIds.length - 1]
+    };
+  }
+  function applyArrowKeySelection(state, visibleRowIds, direction, modifiers = {}) {
+    if (visibleRowIds.length === 0) {
+      return cloneRowSelection(state);
+    }
+    const curIdx = state.cursorId ? visibleRowIds.indexOf(state.cursorId) : -1;
+    let nextIdx;
+    if (curIdx === -1) {
+      nextIdx = direction === "down" ? 0 : visibleRowIds.length - 1;
+    } else {
+      nextIdx = Math.max(
+        0,
+        Math.min(visibleRowIds.length - 1, curIdx + (direction === "down" ? 1 : -1))
+      );
+    }
+    const nextId = visibleRowIds[nextIdx];
+    if (modifiers.shiftKey) {
+      const nextIds = new Set(state.selectedIds);
+      if (curIdx !== -1) {
+        nextIds.add(visibleRowIds[curIdx]);
+      }
+      nextIds.add(nextId);
+      return {
+        selectedIds: nextIds,
+        anchorId: state.anchorId ?? (curIdx !== -1 ? visibleRowIds[curIdx] : nextId),
+        cursorId: nextId
+      };
+    }
+    return {
+      selectedIds: /* @__PURE__ */ new Set([nextId]),
+      anchorId: nextId,
+      cursorId: nextId
+    };
+  }
+  function selectAllRows(visibleRowIds) {
+    if (visibleRowIds.length === 0) return createEmptyRowSelection();
+    return {
+      selectedIds: new Set(visibleRowIds),
+      anchorId: visibleRowIds[0],
+      cursorId: visibleRowIds[visibleRowIds.length - 1]
+    };
+  }
+  function invertRowSelection(state, visibleRowIds) {
+    const nextIds = /* @__PURE__ */ new Set();
+    for (const id of visibleRowIds) {
+      if (!state.selectedIds.has(id)) {
+        nextIds.add(id);
+      }
+    }
+    const firstSelected = visibleRowIds.find((id) => nextIds.has(id)) ?? null;
+    return {
+      selectedIds: nextIds,
+      anchorId: firstSelected,
+      cursorId: state.cursorId && visibleRowIds.includes(state.cursorId) ? state.cursorId : firstSelected
+    };
+  }
+  function matchesSelectionPattern(candidateText, rawPattern) {
+    const trimmed = String(rawPattern ?? "").trim();
+    if (!trimmed) return false;
+    const text = String(candidateText ?? "");
+    if (!trimmed.includes("*") && !trimmed.includes("?")) {
+      return text.toLowerCase().includes(trimmed.toLowerCase());
+    }
+    const escaped = trimmed.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+    return new RegExp(`^${escaped}$`, "i").test(text);
+  }
+  function itemMatchesSelectionPattern(item, rawPattern) {
+    return matchesSelectionPattern(item.name, rawPattern) || matchesSelectionPattern(item.meal, rawPattern) || matchesSelectionPattern(item.time, rawPattern);
+  }
+  function selectRowsByPattern(state, visibleEntries, rawPattern, options = {}) {
+    const matchedIds = visibleEntries.filter((entry) => itemMatchesSelectionPattern(entry.item, rawPattern)).map((entry) => entry.id);
+    const nextIds = options.additive ? new Set(state.selectedIds) : /* @__PURE__ */ new Set();
+    for (const id of matchedIds) {
+      nextIds.add(id);
+    }
+    return {
+      nextState: {
+        selectedIds: nextIds,
+        anchorId: matchedIds[0] ?? (options.additive ? state.anchorId : null),
+        cursorId: matchedIds[matchedIds.length - 1] ?? (options.additive ? state.cursorId : null)
+      },
+      matchedCount: matchedIds.length
+    };
+  }
+  function normalizeMatchText(raw) {
+    return String(raw ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  }
+  function normalizeMatchTime(raw) {
+    const trimmed = String(raw ?? "").trim().toLowerCase();
+    const match = trimmed.match(/^0?(\d{1,2}):(\d{2})(?:\s*(am|pm))?$/);
+    if (!match) return trimmed;
+    let hh = Number.parseInt(match[1], 10);
+    const mm = match[2];
+    const meridiem = match[3];
+    if (meridiem === "pm" && hh < 12) hh += 12;
+    if (meridiem === "am" && hh === 12) hh = 0;
+    return `${hh}:${mm}`;
+  }
+  function matchSelectedFoodRowsToServings(allItems, selectedIndices, servings, profilesById) {
+    if (selectedIndices.size === 0 || servings.length === 0) return [];
+    const foodEntries = [];
+    for (let i = 0; i < allItems.length; i += 1) {
+      const item = allItems[i];
+      if ((item.kind ?? "food") !== "food") continue;
+      foodEntries.push({
+        idx: i,
+        item,
+        normName: normalizeMatchText(item.name),
+        normTime: normalizeMatchTime(item.time)
+      });
+    }
+    if (foodEntries.length === 0) return [];
+    const orderedServings = [...servings].sort((a, b) => a.group - b.group || a.order - b.order);
+    const usedServingIndices = /* @__PURE__ */ new Set();
+    const matchedByFoodRowIdx = /* @__PURE__ */ new Map();
+    const getServingNormName = (s) => normalizeMatchText(profilesById.get(s.foodId)?.name ?? "");
+    for (const entry of foodEntries) {
+      let bestIdx = -1;
+      let bestWeightDiff = Number.POSITIVE_INFINITY;
+      for (let si = 0; si < orderedServings.length; si += 1) {
+        if (usedServingIndices.has(si)) continue;
+        const s = orderedServings[si];
+        const sName = getServingNormName(s);
+        if (!sName || sName !== entry.normName) continue;
+        if (entry.normTime && normalizeMatchTime(s.time) !== entry.normTime) continue;
+        const weightDiff = entry.item.weight !== null && entry.item.weightType.trim().toLowerCase() === "g" ? Math.abs(s.quantity - entry.item.weight) : 0;
+        if (weightDiff < bestWeightDiff) {
+          bestWeightDiff = weightDiff;
+          bestIdx = si;
+        }
+      }
+      if (bestIdx !== -1) {
+        usedServingIndices.add(bestIdx);
+        matchedByFoodRowIdx.set(entry.idx, orderedServings[bestIdx]);
+      }
+    }
+    for (const entry of foodEntries) {
+      if (matchedByFoodRowIdx.has(entry.idx)) continue;
+      let bestIdx = -1;
+      let bestWeightDiff = Number.POSITIVE_INFINITY;
+      for (let si = 0; si < orderedServings.length; si += 1) {
+        if (usedServingIndices.has(si)) continue;
+        const s = orderedServings[si];
+        const sName = getServingNormName(s);
+        if (!sName || sName !== entry.normName) continue;
+        const weightDiff = entry.item.weight !== null && entry.item.weightType.trim().toLowerCase() === "g" ? Math.abs(s.quantity - entry.item.weight) : 0;
+        if (weightDiff < bestWeightDiff) {
+          bestWeightDiff = weightDiff;
+          bestIdx = si;
+        }
+      }
+      if (bestIdx !== -1) {
+        usedServingIndices.add(bestIdx);
+        matchedByFoodRowIdx.set(entry.idx, orderedServings[bestIdx]);
+      }
+    }
+    const remainingEntries = foodEntries.filter((e) => !matchedByFoodRowIdx.has(e.idx));
+    const remainingServings = orderedServings.filter((_, si) => !usedServingIndices.has(si));
+    if (remainingEntries.length > 0 && remainingEntries.length === remainingServings.length) {
+      for (let i = 0; i < remainingEntries.length; i += 1) {
+        matchedByFoodRowIdx.set(remainingEntries[i].idx, remainingServings[i]);
+      }
+    }
+    const result = [];
+    for (const entry of foodEntries) {
+      if (!selectedIndices.has(entry.idx)) continue;
+      const matched = matchedByFoodRowIdx.get(entry.idx);
+      if (matched) result.push(matched);
+    }
+    return result;
+  }
+  function computeMacrosFromServings(servings, profilesById) {
+    if (servings.length === 0) {
+      return {
+        fatPercent: "0%",
+        carbsPercent: "0%",
+        proteinPercent: "0%",
+        saturatedFat: "0g"
+      };
+    }
+    let matchedAnyProfile = false;
+    let fatG = 0;
+    let satFatG = 0;
+    let carbsG = 0;
+    let proteinG = 0;
+    for (const serving of servings) {
+      const profile = profilesById.get(serving.foodId);
+      if (!profile) continue;
+      matchedAnyProfile = true;
+      const scale = serving.quantity / 100;
+      fatG += resolveFoodNutrientPer100(MACRO_ENTRIES.fat, "g", profile.nutrients) * scale;
+      satFatG += resolveFoodNutrientPer100(MACRO_ENTRIES.saturated, "g", profile.nutrients) * scale;
+      carbsG += resolveFoodNutrientPer100(MACRO_ENTRIES.netCarbs, "g", profile.nutrients) * scale;
+      proteinG += resolveFoodNutrientPer100(MACRO_ENTRIES.protein, "g", profile.nutrients) * scale;
+    }
+    if (!matchedAnyProfile) {
+      return null;
+    }
+    const fatKcal = Math.max(0, fatG) * 9;
+    const carbsKcal = Math.max(0, carbsG) * 4;
+    const proteinKcal = Math.max(0, proteinG) * 4;
+    const totalKcal = fatKcal + carbsKcal + proteinKcal;
+    let fatPct = 0;
+    let carbsPct = 0;
+    let proteinPct = 0;
+    if (totalKcal > 1e-6) {
+      fatPct = Math.round(fatKcal / totalKcal * 100);
+      carbsPct = Math.round(carbsKcal / totalKcal * 100);
+      proteinPct = Math.max(0, 100 - fatPct - carbsPct);
+    }
+    const roundedSat = Math.round(satFatG * 10) / 10;
+    const satStr = `${Number.isInteger(roundedSat) ? roundedSat.toFixed(0) : roundedSat.toFixed(1)}g`;
+    return {
+      fatPercent: `${fatPct}%`,
+      carbsPercent: `${carbsPct}%`,
+      proteinPercent: `${proteinPct}%`,
+      saturatedFat: satStr
+    };
+  }
+
   // extension-src/cronometer/dayViewNutrients.ts
   var NUTRIENT_MASONRY_MIN_TWO_COL_WIDTH = 640;
   var NUTRIENT_MASONRY_MIN_THREE_COL_WIDTH = 960;
@@ -11570,8 +12210,8 @@ ${clone.outerHTML}`;
     </div>
   `;
   }
-  function buildDayViewNutrientsSectionHtml(state, hasFoods, columnCount = NUTRIENT_MASONRY_MAX_COLUMNS) {
-    if (!hasFoods && !state?.loading && !state?.computation?.servingCount) {
+  function buildDayViewNutrientsSectionHtml(state, hasFoods, columnCount = NUTRIENT_MASONRY_MAX_COLUMNS, selectionLabel = null) {
+    if (!hasFoods && !state?.loading && !state?.computation?.servingCount && !selectionLabel) {
       return "";
     }
     let hintText = "";
@@ -11601,11 +12241,13 @@ ${clone.outerHTML}`;
       ).join("");
       bodyHtml = `<div class="sc-dv-nutrients-wrap" data-dv-nutrient-cols="${columns.length}">${colsHtml}</div>`;
     }
+    const selectionBadgeHtml = selectionLabel ? `<span class="sc-dv-selection-badge">${escapeHtml(selectionLabel)}</span>` : "";
     return `
     <section class="sc-dv-section" aria-label="Nutrients">
       <div class="sc-dv-toolbar">
         <div class="sc-dv-section-heading">
           <span>Nutrients</span>
+          ${selectionBadgeHtml}
           ${hintText ? `<span class="sc-dv-count-hint">${escapeHtml(hintText)}</span>` : ""}
         </div>
         <div class="sc-dv-toolbar-controls">
@@ -11740,56 +12382,14 @@ ${clone.outerHTML}`;
       (item) => item.name.toLowerCase().includes(needle) || item.meal.toLowerCase().includes(needle) || item.weightType.toLowerCase().includes(needle) || item.time.toLowerCase().includes(needle) || getEntryKind(item).includes(needle)
     );
   }
-  function sortDayFoodItems(items, sortKey, sortDir) {
-    if (!sortKey) return [...items];
-    const factor = sortDir === "asc" ? 1 : -1;
-    return [...items].sort((a, b) => {
-      let cmp = 0;
-      if (sortKey === "time") {
-        if (!a.time && !b.time) {
-          cmp = 0;
-        } else if (!a.time) {
-          return 1;
-        } else if (!b.time) {
-          return -1;
-        } else {
-          cmp = a.time.localeCompare(b.time);
-        }
-      } else if (sortKey === "name") {
-        cmp = a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
-      } else if (sortKey === "weight") {
-        if (a.weight === null && b.weight === null) {
-          cmp = 0;
-        } else if (a.weight === null) {
-          return 1;
-        } else if (b.weight === null) {
-          return -1;
-        } else {
-          cmp = a.weight - b.weight;
-        }
-      } else if (sortKey === "calories") {
-        if (a.calories === null && b.calories === null) {
-          cmp = 0;
-        } else if (a.calories === null) {
-          return 1;
-        } else if (b.calories === null) {
-          return -1;
-        } else {
-          cmp = a.calories - b.calories;
-        }
-      }
-      if (cmp === 0) {
-        return a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
-      }
-      return cmp * factor;
-    });
-  }
   function buildDayViewCss() {
     return `
     #cronometer-wb-day-view {
       --dv-surface: #ffffff;
       --dv-panel: #f8fafc;
       --dv-row-hover: #f1f5f9;
+      --dv-row-selected-bg: #dbeafe;
+      --dv-row-selected-hover-bg: #bfdbfe;
       --dv-group-bg: #dbeafe;
       --dv-note-bg: #fef9c3;
       --dv-exercise-bg: #dcfce7;
@@ -11823,6 +12423,8 @@ ${clone.outerHTML}`;
       --dv-surface: #0f172a;
       --dv-panel: #0b1120;
       --dv-row-hover: #1e293b;
+      --dv-row-selected-bg: #1e3a5f;
+      --dv-row-selected-hover-bg: #1d4ed8;
       --dv-group-bg: #172554;
       --dv-note-bg: #2e2611;
       --dv-exercise-bg: #052e16;
@@ -12138,6 +12740,7 @@ ${clone.outerHTML}`;
 
     .sc-dv-table tbody tr.sc-dv-food-row {
       border-bottom: 1px solid var(--dv-border);
+      cursor: pointer;
       transition: background-color 0.1s ease;
     }
 
@@ -12159,6 +12762,25 @@ ${clone.outerHTML}`;
 
     .sc-dv-table tbody tr.sc-dv-exercise-row:hover {
       filter: brightness(0.97);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-selected {
+      background-color: var(--dv-row-selected-bg);
+      filter: none;
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-selected:hover {
+      background-color: var(--dv-row-selected-hover-bg);
+      filter: none;
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-selected td:first-child {
+      box-shadow: inset 3px 0 0 var(--dv-blue);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-cursor {
+      outline: 1px dashed var(--dv-blue);
+      outline-offset: -1px;
     }
 
     .sc-dv-table tbody td {
@@ -12255,6 +12877,10 @@ ${clone.outerHTML}`;
       color: var(--dv-muted);
     }
 
+    .sc-dv-group-row {
+      cursor: pointer;
+    }
+
     .sc-dv-group-row td {
       background-color: var(--dv-group-bg);
       border-top: 1px solid var(--dv-border-strong);
@@ -12263,6 +12889,15 @@ ${clone.outerHTML}`;
       font-size: 11.5px;
       font-weight: 600;
       color: var(--dv-text-strong);
+      transition: filter 0.1s ease;
+    }
+
+    .sc-dv-group-row:hover td {
+      filter: brightness(0.96);
+    }
+
+    .sc-dv-group-row.is-group-selected td:first-child {
+      box-shadow: inset 3px 0 0 var(--dv-blue);
     }
 
     .sc-dv-group-inner {
@@ -12275,6 +12910,143 @@ ${clone.outerHTML}`;
     .sc-dv-group-meta {
       font-weight: 500;
       color: var(--dv-muted);
+    }
+
+    .sc-dv-selection-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .sc-dv-selection-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      background-color: var(--dv-blue-tint);
+      border: 1px solid var(--dv-blue-border);
+      color: var(--dv-blue);
+      white-space: nowrap;
+    }
+
+    #cronometer-dv-pattern-modal {
+      --dvp-surface: #ffffff;
+      --dvp-panel: #f8fafc;
+      --dvp-border: #cbd5e1;
+      --dvp-text: #0f172a;
+      --dvp-muted: #475569;
+      --dvp-blue: #2563eb;
+      --dvp-blue-hover: #1d4ed8;
+      position: fixed;
+      inset: 0;
+      z-index: 1000011;
+      background-color: rgba(15, 23, 42, 0.56);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+    }
+
+    #cronometer-dv-pattern-modal[data-theme="dark"] {
+      --dvp-surface: #0f172a;
+      --dvp-panel: #0b1120;
+      --dvp-border: #334155;
+      --dvp-text: #f1f5f9;
+      --dvp-muted: #94a3b8;
+      --dvp-blue: #3b82f6;
+      --dvp-blue-hover: #2563eb;
+      background-color: rgba(2, 6, 23, 0.74);
+    }
+
+    .sc-dvp-dialog {
+      width: min(440px, 94vw);
+      background-color: var(--dvp-surface);
+      color: var(--dvp-text);
+      border: 1px solid var(--dvp-border);
+      border-radius: 10px;
+      box-shadow: 0 20px 44px rgba(0, 0, 0, 0.34);
+      padding: 18px 20px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sc-dvp-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--dvp-text);
+    }
+
+    .sc-dvp-hint {
+      font-size: 11.5px;
+      color: var(--dvp-muted);
+      line-height: 1.45;
+    }
+
+    .sc-dvp-input {
+      width: 100%;
+      box-sizing: border-box;
+      background-color: var(--dvp-panel);
+      color: var(--dvp-text);
+      border: 1px solid var(--dvp-border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 13px;
+      outline: none;
+    }
+
+    .sc-dvp-input:focus {
+      border-color: var(--dvp-blue);
+    }
+
+    .sc-dvp-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--dvp-text);
+      cursor: pointer;
+    }
+
+    .sc-dvp-preview {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--dvp-blue);
+    }
+
+    .sc-dvp-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .sc-dvp-btn {
+      background-color: var(--dvp-panel);
+      color: var(--dvp-text);
+      border: 1px solid var(--dvp-border);
+      border-radius: 6px;
+      padding: 6px 13px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .sc-dvp-btn-primary {
+      background-color: var(--dvp-blue);
+      border-color: var(--dvp-blue);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-dvp-btn-primary:hover {
+      background-color: var(--dvp-blue-hover);
     }
 
     .sc-dv-table tfoot td {
@@ -12409,13 +13181,17 @@ ${clone.outerHTML}`;
       this.containerEl = null;
       this.styleEl = null;
       this.resizeObserver = null;
+      this.keydownHandler = null;
+      this.patternModalEl = null;
       this.lastState = null;
       this.activeIsoDate = null;
       this.filterQuery = "";
       this.sortKey = null;
       this.sortDir = "asc";
+      this.lastPatternQuery = "";
       this.activeResizeCleanup = null;
       this.scrollPositions = /* @__PURE__ */ new Map();
+      this.selectionByIso = /* @__PURE__ */ new Map();
       this.lastNutrientColumnCount = 3;
     }
     mount(callbacks) {
@@ -12445,6 +13221,10 @@ ${clone.outerHTML}`;
         });
         this.resizeObserver.observe(container);
       }
+      this.keydownHandler = (ev) => {
+        this.handleWindowKeyDown(ev);
+      };
+      window.addEventListener("keydown", this.keydownHandler);
     }
     render(state) {
       this.captureCurrentScroll();
@@ -12460,6 +13240,7 @@ ${clone.outerHTML}`;
       this.containerEl.style.display = state.visible && state.date ? "flex" : "none";
       if (!state.visible || !state.date) {
         this.clearActiveResize();
+        this.closePatternModal();
         return;
       }
       const nextIso = toIsoDateKey(state.date);
@@ -12468,24 +13249,58 @@ ${clone.outerHTML}`;
         this.filterQuery = "";
         this.sortKey = null;
         this.sortDir = "asc";
+        this.closePatternModal();
+      }
+      if (this.patternModalEl) {
+        this.patternModalEl.dataset.theme = state.theme;
       }
       this.renderDom(state);
     }
+    runSelectCommand(cmd) {
+      const state = this.lastState;
+      if (!state?.visible || !state.date || !state.snapshot || !this.activeIsoDate) return;
+      const isoDate = this.activeIsoDate;
+      const visibleItems = this.getVisibleIndexedItems(state.snapshot);
+      const visibleIds = visibleItems.map((entry) => entry.id);
+      const current = this.getSelectionState(isoDate, state.snapshot);
+      if (cmd === "all") {
+        this.selectionByIso.set(isoDate, selectAllRows(visibleIds));
+        this.rerenderSelectionDependentSections();
+      } else if (cmd === "none") {
+        this.selectionByIso.set(isoDate, createEmptyRowSelection());
+        this.rerenderSelectionDependentSections();
+      } else if (cmd === "invert") {
+        this.selectionByIso.set(isoDate, invertRowSelection(current, visibleIds));
+        this.rerenderSelectionDependentSections();
+      } else if (cmd === "byPattern") {
+        this.openPatternModal();
+      }
+    }
     clearTabState(isoDate) {
       this.scrollPositions.delete(isoDate);
+      this.selectionByIso.delete(isoDate);
       if (this.activeIsoDate === isoDate) {
         this.activeIsoDate = null;
+        this.closePatternModal();
       }
     }
     clearAllTabStates() {
       this.scrollPositions.clear();
+      this.selectionByIso.clear();
       this.activeIsoDate = null;
+      this.closePatternModal();
     }
     dispose() {
       this.clearActiveResize();
+      this.closePatternModal();
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler);
+        this.keydownHandler = null;
+      }
       this.resizeObserver?.disconnect();
       this.resizeObserver = null;
       this.scrollPositions.clear();
+      this.selectionByIso.clear();
       this.containerEl?.remove();
       this.styleEl?.remove();
       this.containerEl = null;
@@ -12513,18 +13328,181 @@ ${clone.outerHTML}`;
       document.head.appendChild(style);
       this.styleEl = style;
     }
+    getSelectionState(isoDate, snapshot) {
+      const existing = this.selectionByIso.get(isoDate) ?? createEmptyRowSelection();
+      if (!snapshot) return createEmptyRowSelection();
+      const validIds = new Set(snapshot.foods.map((_, idx) => String(idx)));
+      const pruned = pruneRowSelection(existing, validIds);
+      this.selectionByIso.set(isoDate, pruned);
+      return pruned;
+    }
+    getVisibleIndexedItems(snapshot) {
+      const needle = String(this.filterQuery || "").trim().toLowerCase();
+      const indexed = [];
+      for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
+        const item = snapshot.foods[idx];
+        if (needle && !item.name.toLowerCase().includes(needle) && !item.meal.toLowerCase().includes(needle) && !item.weightType.toLowerCase().includes(needle) && !item.time.toLowerCase().includes(needle) && !getEntryKind(item).includes(needle)) {
+          continue;
+        }
+        indexed.push({ id: String(idx), originalIndex: idx, item });
+      }
+      if (!this.sortKey) return indexed;
+      const sortKey = this.sortKey;
+      const factor = this.sortDir === "asc" ? 1 : -1;
+      return [...indexed].sort((aWrap, bWrap) => {
+        const a = aWrap.item;
+        const b = bWrap.item;
+        let cmp = 0;
+        if (sortKey === "time") {
+          if (!a.time && !b.time) {
+            cmp = 0;
+          } else if (!a.time) {
+            return 1;
+          } else if (!b.time) {
+            return -1;
+          } else {
+            cmp = a.time.localeCompare(b.time);
+          }
+        } else if (sortKey === "name") {
+          cmp = a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
+        } else if (sortKey === "weight") {
+          if (a.weight === null && b.weight === null) {
+            cmp = 0;
+          } else if (a.weight === null) {
+            return 1;
+          } else if (b.weight === null) {
+            return -1;
+          } else {
+            cmp = a.weight - b.weight;
+          }
+        } else if (sortKey === "calories") {
+          if (a.calories === null && b.calories === null) {
+            cmp = 0;
+          } else if (a.calories === null) {
+            return 1;
+          } else if (b.calories === null) {
+            return -1;
+          } else {
+            cmp = a.calories - b.calories;
+          }
+        }
+        if (cmp === 0) {
+          return a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
+        }
+        return cmp * factor;
+      });
+    }
+    resolveSelectionScope(state) {
+      const snapshot = state.snapshot;
+      const isoDate = state.date ? toIsoDateKey(state.date) : this.activeIsoDate;
+      if (!snapshot || !isoDate) {
+        return {
+          active: false,
+          selectedCount: 0,
+          selectedFoodCount: 0,
+          selectedItems: [],
+          matchedServings: [],
+          selectionLabel: null,
+          macros: snapshot?.macros ?? DEFAULT_MACROS,
+          nutrientsState: state.nutrientsState
+        };
+      }
+      const selection = this.getSelectionState(isoDate, snapshot);
+      if (selection.selectedIds.size === 0) {
+        return {
+          active: false,
+          selectedCount: 0,
+          selectedFoodCount: 0,
+          selectedItems: [],
+          matchedServings: [],
+          selectionLabel: null,
+          macros: snapshot.macros ?? DEFAULT_MACROS,
+          nutrientsState: state.nutrientsState
+        };
+      }
+      const selectedIndices = /* @__PURE__ */ new Set();
+      const selectedItems = [];
+      let selectedFoodCount = 0;
+      for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
+        if (selection.selectedIds.has(String(idx))) {
+          selectedIndices.add(idx);
+          const item = snapshot.foods[idx];
+          selectedItems.push(item);
+          if (getEntryKind(item) === "food") {
+            selectedFoodCount += 1;
+          }
+        }
+      }
+      const allFoods = selectedFoodCount === selectedItems.length;
+      const unitNoun = allFoods ? selectedItems.length === 1 ? "food" : "foods" : selectedItems.length === 1 ? "item" : "items";
+      const selectionLabel = `Selection \xB7 ${selectedItems.length} ${unitNoun}`;
+      const servings = state.servings ?? [];
+      const profilesById = state.profilesById ?? /* @__PURE__ */ new Map();
+      const matchedServings = matchSelectedFoodRowsToServings(
+        snapshot.foods,
+        selectedIndices,
+        servings,
+        profilesById
+      );
+      const macros = selectedFoodCount === 0 ? DEFAULT_MACROS : matchedServings.length > 0 && profilesById.size > 0 ? computeMacrosFromServings(matchedServings, profilesById) ?? DEFAULT_MACROS : DEFAULT_MACROS;
+      let nutrientsState = state.nutrientsState;
+      if (state.nutrientPrefs && (state.nutrientsState?.computation || servings.length > 0 || selectedFoodCount === 0)) {
+        const scopedComputation = computeDayNutrientSummary(
+          matchedServings,
+          profilesById,
+          state.nutrientPrefs,
+          state.groupOrder
+        );
+        nutrientsState = {
+          loading: Boolean(state.nutrientsState?.loading),
+          fetchingCount: state.nutrientsState?.fetchingCount,
+          computation: scopedComputation,
+          error: state.nutrientsState?.error,
+          servingsUnavailable: selectedFoodCount > 0 ? state.nutrientsState?.servingsUnavailable : false
+        };
+      }
+      return {
+        active: true,
+        selectedCount: selectedItems.length,
+        selectedFoodCount,
+        selectedItems,
+        matchedServings,
+        selectionLabel,
+        macros,
+        nutrientsState
+      };
+    }
+    buildSelectionToolbarHtml(state) {
+      const snapshot = state.snapshot;
+      if (!snapshot || !this.activeIsoDate) return "";
+      const selection = this.getSelectionState(this.activeIsoDate, snapshot);
+      const count = selection.selectedIds.size;
+      if (count === 0) return "";
+      return `
+      <span class="sc-dv-selection-bar">
+        <span class="sc-dv-selection-badge">${count} of ${snapshot.foods.length} selected</span>
+        <button
+          type="button"
+          class="sc-dv-btn sc-dv-btn-sm"
+          data-dv-action="clear-selection"
+          title="Clear row selection (Esc)"
+        >Clear</button>
+      </span>
+    `;
+    }
     renderDom(state) {
       if (!this.containerEl || !state.date) return;
       const date = state.date;
       const isoDate = toIsoDateKey(date);
       const snapshot = state.snapshot;
       const isToday = isSameCalendarDate(date, fromLocalJsDate());
+      const scope = this.resolveSelectionScope(state);
       const totalEntryCount = snapshot?.foods.length ?? 0;
       const subtitleText = state.loading ? snapshot ? `Syncing ${formatShortDisplayDate(date)} with Cronometer\u2026 (showing cached ${totalEntryCount} ${totalEntryCount === 1 ? "entry" : "entries"})` : `Syncing ${formatShortDisplayDate(date)} with Cronometer\u2026` : snapshot ? this.formatSnapshotSummary(state, snapshot) : `Ready to load ${formatShortDisplayDate(date)}.`;
       const loadingBannerHtml = state.loading ? `<div class="sc-dv-banner sc-dv-banner-info"><span>Syncing underlying Cronometer Diary to ${escapeHtml(formatShortDisplayDate(date))}\u2026</span></div>` : "";
       const warningBannerHtml = snapshot?.syncWarning ? `<div class="sc-dv-banner sc-dv-banner-warn"><span>${escapeHtml(snapshot.syncWarning)}</span><button type="button" class="sc-dv-btn" data-dv-action="open-cronometer">Open Cronometer Page</button></div>` : "";
       const isDefaultWidths = areDayViewColumnWidthsDefault(state.columnWidths);
-      const nutrientGroupsCount = state.nutrientsState?.computation?.groups.length ?? 0;
+      const nutrientGroupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
       const nutrientColumnCount = computeNutrientMasonryColumnCount(
         this.getAvailableNutrientsWidth(state),
         nutrientGroupsCount
@@ -12556,6 +13534,7 @@ ${clone.outerHTML}`;
             <div class="sc-dv-section-heading">
               <span>Diary</span>
               <span class="sc-dv-count-hint" data-dv-count-hint>${escapeHtml(this.formatCountHint(snapshot))}</span>
+              <span data-dv-selection-toolbar>${this.buildSelectionToolbarHtml(state)}</span>
             </div>
             <div class="sc-dv-toolbar-controls">
               <button
@@ -12576,24 +13555,26 @@ ${clone.outerHTML}`;
             </div>
           </div>
           <div class="sc-dv-table-wrap" data-dv-table-wrap>
-            ${this.buildFoodsTableHtml(state)}
+            ${this.buildFoodsTableHtml(state, scope)}
           </div>
         </section>
 
         <div data-dv-summary-wrap>
-          ${this.buildSummarySectionHtml(state)}
+          ${this.buildSummarySectionHtml(state, scope)}
         </div>
 
         <div data-dv-nutrients-wrap>
           ${buildDayViewNutrientsSectionHtml(
-        state.nutrientsState,
+        scope.nutrientsState,
         Boolean(snapshot && snapshot.foodCount > 0),
-        nutrientColumnCount
+        nutrientColumnCount,
+        scope.selectionLabel
       )}
         </div>
       </div>
     `;
       this.bindHeaderEvents(date, isoDate);
+      this.bindSelectionToolbarEvents();
       this.bindNutrientEvents(isoDate);
       this.bindTableEvents();
       this.bindScrollTracking(isoDate);
@@ -12660,7 +13641,7 @@ ${clone.outerHTML}`;
     buildPlainHeader(colKey, label) {
       return `<th><span>${escapeHtml(label)}</span>${this.buildColResizerHandle(colKey)}</th>`;
     }
-    buildFoodsTableHtml(state) {
+    buildFoodsTableHtml(state, scope = this.resolveSelectionScope(state)) {
       const snapshot = state.snapshot;
       if (!snapshot) {
         return state.loading ? '<div class="sc-dv-empty">Loading diary from Cronometer\u2026</div>' : '<div class="sc-dv-empty">No diary data loaded yet. Click Refresh to read from Cronometer.</div>';
@@ -12669,16 +13650,18 @@ ${clone.outerHTML}`;
         const label = state.date ? formatShortDisplayDate(state.date) : snapshot.isoDate;
         return `<div class="sc-dv-empty">No diary entries logged for ${escapeHtml(label)}.</div>`;
       }
-      const filtered = filterDayFoodItems(snapshot.foods, this.filterQuery);
-      if (filtered.length === 0) {
+      const indexedRows = this.getVisibleIndexedItems(snapshot);
+      if (indexedRows.length === 0) {
         return `<div class="sc-dv-empty">No diary entries match \u201C${escapeHtml(this.filterQuery)}\u201D.</div>`;
       }
-      const rowsToRender = sortDayFoodItems(filtered, this.sortKey, this.sortDir);
-      const showGroupDividers = this.sortKey === null && rowsToRender.some((item) => Boolean(item.meal));
+      const isoDate = state.date ? toIsoDateKey(state.date) : this.activeIsoDate;
+      const selection = isoDate ? this.getSelectionState(isoDate, snapshot) : createEmptyRowSelection();
+      const showGroupDividers = this.sortKey === null && indexedRows.some((entry) => Boolean(entry.item.meal));
       const bodyChunks = [];
       if (showGroupDividers) {
         const groupTotals = /* @__PURE__ */ new Map();
-        for (const item of rowsToRender) {
+        for (const entry of indexedRows) {
+          const { item, id } = entry;
           const key = item.meal || "Uncategorized";
           const kind = getEntryKind(item);
           const prev = groupTotals.get(key) ?? {
@@ -12687,9 +13670,11 @@ ${clone.outerHTML}`;
             exerciseCount: 0,
             foodCalories: 0,
             exerciseCalories: 0,
-            unit: item.calorieType || snapshot.calorieType
+            unit: item.calorieType || snapshot.calorieType,
+            rowIds: []
           };
           prev.count += 1;
+          prev.rowIds.push(id);
           if (item.calorieType && !prev.unit) prev.unit = item.calorieType;
           if (kind === "food" && item.calories !== null) {
             prev.foodCount += 1;
@@ -12701,11 +13686,13 @@ ${clone.outerHTML}`;
           groupTotals.set(key, prev);
         }
         let lastMeal = null;
-        for (const item of rowsToRender) {
-          const mealKey = item.meal || "Uncategorized";
+        for (const entry of indexedRows) {
+          const mealKey = entry.item.meal || "Uncategorized";
           if (mealKey !== lastMeal) {
             lastMeal = mealKey;
             const meta = groupTotals.get(mealKey);
+            const groupRowIds = meta?.rowIds ?? [];
+            const allGroupSelected = groupRowIds.length > 0 && groupRowIds.every((rowId) => selection.selectedIds.has(rowId));
             const metaParts = [];
             if (meta) {
               metaParts.push(`${meta.count} ${meta.count === 1 ? "item" : "items"}`);
@@ -12717,7 +13704,12 @@ ${clone.outerHTML}`;
               }
             }
             bodyChunks.push(`
-            <tr class="sc-dv-group-row">
+            <tr
+              class="sc-dv-group-row${allGroupSelected ? " is-group-selected" : ""}"
+              data-dv-group-row="${escapeHtml(mealKey)}"
+              data-dv-group-ids="${escapeHtml(groupRowIds.join(","))}"
+              title="Click to select/unselect group \xB7 Shift+click to add group to selection"
+            >
               <td colspan="6">
                 <div class="sc-dv-group-inner">
                   <span>${escapeHtml(mealKey)}</span>
@@ -12728,26 +13720,27 @@ ${clone.outerHTML}`;
             </tr>
           `);
           }
-          bodyChunks.push(this.buildFoodRowHtml(item, state));
+          bodyChunks.push(this.buildFoodRowHtml(entry, state, selection));
         }
       } else {
-        for (const item of rowsToRender) {
-          bodyChunks.push(this.buildFoodRowHtml(item, state));
+        for (const entry of indexedRows) {
+          bodyChunks.push(this.buildFoodRowHtml(entry, state, selection));
         }
       }
+      const footerItems = scope.active ? scope.selectedItems : indexedRows.map((entry) => entry.item);
       const visibleSummary = computeDayViewSummary({
-        items: rowsToRender,
+        items: footerItems,
         drinks: state.drinks,
         mappings: state.mappings,
         endings: state.endings,
-        macros: snapshot.macros,
+        macros: scope.active ? scope.macros : snapshot.macros,
         calorieType: snapshot.calorieType
       });
       const isFiltered = this.filterQuery.trim().length > 0;
-      const foodRowLabel = visibleSummary.exerciseCount > 0 ? `Food total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})` : isFiltered ? `Showing ${rowsToRender.length} of ${snapshot.foods.length}` : `Total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})`;
+      const foodRowLabel = scope.active ? visibleSummary.exerciseCount > 0 ? `Selected food total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})` : `Selected (${scope.selectedCount} ${scope.selectedCount === 1 ? "item" : "items"})` : visibleSummary.exerciseCount > 0 ? `Food total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})` : isFiltered ? `Showing ${indexedRows.length} of ${snapshot.foods.length}` : `Total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})`;
       const exerciseFooterHtml = visibleSummary.exerciseCount > 0 ? `
           <tr class="sc-dv-foot-sub">
-            <td colspan="2">Exercise (${visibleSummary.exerciseCount} ${visibleSummary.exerciseCount === 1 ? "entry" : "entries"})</td>
+            <td colspan="2">${scope.active ? "Selected exercise" : "Exercise"} (${visibleSummary.exerciseCount} ${visibleSummary.exerciseCount === 1 ? "entry" : "entries"})</td>
             <td class="sc-dv-col-num">\u2014</td>
             <td class="sc-dv-col-unit"></td>
             <td class="sc-dv-col-num sc-dv-cal-exercise">${escapeHtml(formatCompactMetric(visibleSummary.totalExercise === 0 ? 0 : -visibleSummary.totalExercise))}</td>
@@ -12755,7 +13748,7 @@ ${clone.outerHTML}`;
             <td class="sc-dv-filler-cell"></td>
           </tr>
           <tr>
-            <td colspan="2">Net calories</td>
+            <td colspan="2">${scope.active ? "Selected net calories" : "Net calories"}</td>
             <td class="sc-dv-col-num"></td>
             <td class="sc-dv-col-unit"></td>
             <td class="sc-dv-col-num">${escapeHtml(formatCompactMetric(visibleSummary.netCalories))}</td>
@@ -12801,29 +13794,31 @@ ${clone.outerHTML}`;
       </table>
     `;
     }
-    buildSummarySectionHtml(state) {
+    buildSummarySectionHtml(state, scope = this.resolveSelectionScope(state)) {
       const snapshot = state.snapshot;
       if (!snapshot || snapshot.foods.length === 0) {
         return "";
       }
-      const isFiltered = this.filterQuery.trim().length > 0;
-      const filtered = filterDayFoodItems(snapshot.foods, this.filterQuery);
+      const isFiltered = !scope.active && this.filterQuery.trim().length > 0;
+      const summaryItems = scope.active ? scope.selectedItems : filterDayFoodItems(snapshot.foods, this.filterQuery);
       const summary = computeDayViewSummary({
-        items: filtered,
+        items: summaryItems,
         drinks: state.drinks,
         mappings: state.mappings,
         endings: state.endings,
-        macros: snapshot.macros,
+        macros: scope.active ? scope.macros : snapshot.macros,
         calorieType: snapshot.calorieType
       });
       const drinkNote = summary.excludedDrinkCount > 0 ? `Excludes ${summary.excludedDrinkCount} ${summary.excludedDrinkCount === 1 ? "drink" : "drinks"}` : "Drinks excluded per settings";
       const fullDaySubHtml = isFiltered ? '<div class="sc-dv-summary-sub">Full day</div>' : "";
+      const selectionBadgeHtml = scope.selectionLabel ? `<span class="sc-dv-selection-badge">${escapeHtml(scope.selectionLabel)}</span>` : "";
       const summaryHintHtml = isFiltered ? '<span class="sc-dv-count-hint">Filtered entries \xB7 macros &amp; saturated fat reflect full day</span>' : "";
       return `
       <section class="sc-dv-section" aria-label="Day Summary">
         <div class="sc-dv-toolbar">
           <div class="sc-dv-section-heading">
             <span>Summary</span>
+            ${selectionBadgeHtml}
             ${summaryHintHtml}
           </div>
         </div>
@@ -12871,7 +13866,12 @@ ${clone.outerHTML}`;
       </section>
     `;
     }
-    buildFoodRowHtml(item, state) {
+    buildFoodRowHtml(entry, state, selection) {
+      const { id, item } = entry;
+      const isSelected = selection.selectedIds.has(id);
+      const isCursor = selection.cursorId === id && selection.selectedIds.size > 0;
+      const stateClasses = `${isSelected ? " is-selected" : ""}${isCursor ? " is-cursor" : ""}`;
+      const rowAttrs = `data-dv-row-id="${escapeHtml(id)}" aria-selected="${isSelected ? "true" : "false"}"`;
       const kind = getEntryKind(item);
       const resolvedIcon = resolveEntryIcon({ kind, name: item.name }, state.icons);
       const fallbackIcon = state.icons.defaults[kind];
@@ -12883,7 +13883,7 @@ ${clone.outerHTML}`;
       });
       if (kind === "note") {
         return `
-        <tr class="sc-dv-food-row sc-dv-note-row">
+        <tr class="sc-dv-food-row sc-dv-note-row${stateClasses}" ${rowAttrs}>
           <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
           <td class="sc-dv-col-name">
             <span class="sc-dv-name-wrap">
@@ -12904,7 +13904,7 @@ ${clone.outerHTML}`;
       }
       if (kind === "exercise") {
         return `
-        <tr class="sc-dv-food-row sc-dv-exercise-row">
+        <tr class="sc-dv-food-row sc-dv-exercise-row${stateClasses}" ${rowAttrs}>
           <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
           <td class="sc-dv-col-name">
             <span class="sc-dv-name-wrap">
@@ -12924,7 +13924,7 @@ ${clone.outerHTML}`;
       `;
       }
       return `
-      <tr class="sc-dv-food-row">
+      <tr class="sc-dv-food-row${stateClasses}" ${rowAttrs}>
         <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
         <td class="sc-dv-col-name">
           <span class="sc-dv-name-wrap">
@@ -12966,6 +13966,18 @@ ${clone.outerHTML}`;
         });
       }
     }
+    bindSelectionToolbarEvents() {
+      if (!this.containerEl) return;
+      const clearBtn = this.containerEl.querySelector(
+        '[data-dv-action="clear-selection"]'
+      );
+      if (clearBtn && !clearBtn.dataset.dvBound) {
+        clearBtn.dataset.dvBound = "1";
+        clearBtn.addEventListener("click", () => {
+          this.runSelectCommand("none");
+        });
+      }
+    }
     bindNutrientEvents(isoDate) {
       if (!this.containerEl) return;
       const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
@@ -12979,6 +13991,15 @@ ${clone.outerHTML}`;
           this.callbacks?.onOpenNutrientPreferences?.();
         });
       }
+      const getSelectionContext = () => {
+        if (!this.lastState) return void 0;
+        const scope = this.resolveSelectionScope(this.lastState);
+        if (!scope.active || !scope.selectionLabel) return void 0;
+        return {
+          servings: scope.matchedServings,
+          label: scope.selectionLabel
+        };
+      };
       for (const btn of Array.from(
         nutrientsWrap.querySelectorAll("[data-dv-nutrient-breakdown-group]")
       )) {
@@ -12986,7 +14007,12 @@ ${clone.outerHTML}`;
           ev.stopPropagation();
           const groupId = btn.dataset.dvNutrientBreakdownGroup;
           if (!groupId) return;
-          this.callbacks?.onOpenNutrientBreakdown?.(isoDate, groupId);
+          this.callbacks?.onOpenNutrientBreakdown?.(
+            isoDate,
+            groupId,
+            void 0,
+            getSelectionContext()
+          );
         });
       }
       for (const rowEl of Array.from(
@@ -12996,7 +14022,12 @@ ${clone.outerHTML}`;
           const nutrientKey = rowEl.dataset.dvNutrientRow;
           const groupId = rowEl.dataset.dvNutrientRowGroup;
           if (!groupId || !nutrientKey) return;
-          this.callbacks?.onOpenNutrientBreakdown?.(isoDate, groupId, nutrientKey);
+          this.callbacks?.onOpenNutrientBreakdown?.(
+            isoDate,
+            groupId,
+            nutrientKey,
+            getSelectionContext()
+          );
         });
       }
     }
@@ -13018,6 +14049,53 @@ ${clone.outerHTML}`;
             this.sortDir = "asc";
           }
           this.rerenderTableOnly();
+        });
+      }
+      for (const rowEl of Array.from(
+        this.containerEl.querySelectorAll("tr[data-dv-row-id]")
+      )) {
+        rowEl.addEventListener("mousedown", (ev) => {
+          if (ev.shiftKey) {
+            ev.preventDefault();
+          }
+        });
+        rowEl.addEventListener("click", (ev) => {
+          if (ev.button !== 0) return;
+          const selObj = typeof window !== "undefined" ? window.getSelection() : null;
+          if (!ev.shiftKey && !ev.ctrlKey && !ev.metaKey && selObj && selObj.toString().length > 0) {
+            return;
+          }
+          const rowId = rowEl.dataset.dvRowId;
+          if (!rowId || !this.lastState?.snapshot || !this.activeIsoDate) return;
+          const visibleIds = this.getVisibleIndexedItems(this.lastState.snapshot).map((e) => e.id);
+          const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+          const next = applyRowClickSelection(current, visibleIds, rowId, {
+            shiftKey: ev.shiftKey,
+            ctrlOrMetaKey: ev.ctrlKey || ev.metaKey
+          });
+          this.selectionByIso.set(this.activeIsoDate, next);
+          this.rerenderSelectionDependentSections();
+        });
+      }
+      for (const groupEl of Array.from(
+        this.containerEl.querySelectorAll("tr[data-dv-group-row]")
+      )) {
+        groupEl.addEventListener("mousedown", (ev) => {
+          if (ev.shiftKey) {
+            ev.preventDefault();
+          }
+        });
+        groupEl.addEventListener("click", (ev) => {
+          if (ev.button !== 0 || !this.lastState?.snapshot || !this.activeIsoDate) return;
+          const rawIds = groupEl.dataset.dvGroupIds || "";
+          const groupRowIds = rawIds ? rawIds.split(",").filter(Boolean) : [];
+          if (groupRowIds.length === 0) return;
+          const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+          const next = applyGroupHeadingClickSelection(current, groupRowIds, {
+            shiftKey: ev.shiftKey
+          });
+          this.selectionByIso.set(this.activeIsoDate, next);
+          this.rerenderSelectionDependentSections();
         });
       }
       for (const img of Array.from(
@@ -13095,13 +14173,162 @@ ${clone.outerHTML}`;
         });
       }
     }
-    rerenderTableOnly() {
+    handleWindowKeyDown(ev) {
+      if (this.patternModalEl) {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closePatternModal();
+        }
+        return;
+      }
+      if (!this.lastState?.visible || !this.lastState.date || !this.lastState.snapshot || !this.activeIsoDate) {
+        return;
+      }
+      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal")) {
+        return;
+      }
+      const activeEl = document.activeElement;
+      if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.tagName === "SELECT" || activeEl.isContentEditable)) {
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "a") {
+        ev.preventDefault();
+        this.runSelectCommand("all");
+        return;
+      }
+      if (ev.key === "Escape") {
+        const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+        if (current.selectedIds.size > 0) {
+          ev.preventDefault();
+          this.runSelectCommand("none");
+        }
+        return;
+      }
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        const visibleIds = this.getVisibleIndexedItems(this.lastState.snapshot).map((e) => e.id);
+        if (visibleIds.length === 0) return;
+        ev.preventDefault();
+        const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+        const next = applyArrowKeySelection(
+          current,
+          visibleIds,
+          ev.key === "ArrowDown" ? "down" : "up",
+          { shiftKey: ev.shiftKey }
+        );
+        this.selectionByIso.set(this.activeIsoDate, next);
+        this.rerenderSelectionDependentSections();
+        if (next.cursorId && this.containerEl) {
+          const cursorRow = this.containerEl.querySelector(
+            `tr[data-dv-row-id="${CSS.escape(next.cursorId)}"]`
+          );
+          cursorRow?.scrollIntoView({ block: "nearest" });
+        }
+      }
+    }
+    openPatternModal() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return;
+      this.closePatternModal();
+      const isoDate = this.activeIsoDate;
+      const snapshot = state.snapshot;
+      const visibleItems = this.getVisibleIndexedItems(snapshot);
+      const overlay = document.createElement("div");
+      overlay.id = "cronometer-dv-pattern-modal";
+      overlay.dataset.theme = state.theme;
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-labelledby", "cronometer-dv-pattern-title");
+      overlay.innerHTML = `
+      <div class="sc-dvp-dialog">
+        <h3 id="cronometer-dv-pattern-title" class="sc-dvp-title">Select rows by pattern</h3>
+        <div class="sc-dvp-hint">
+          Case-insensitive match against food name, meal group, or time. Use <code>*</code> (any characters) or <code>?</code> (single character), or enter plain text to match anywhere.
+        </div>
+        <input
+          type="text"
+          class="sc-dvp-input"
+          data-dvp-input
+          placeholder="e.g. *oat*, breakfast, or protein"
+          value="${escapeHtml(this.lastPatternQuery)}"
+        />
+        <label class="sc-dvp-check">
+          <input type="checkbox" data-dvp-additive />
+          <span>Add to current selection</span>
+        </label>
+        <div class="sc-dvp-preview" data-dvp-preview></div>
+        <div class="sc-dvp-footer">
+          <button type="button" class="sc-dvp-btn" data-dvp-action="cancel">Cancel</button>
+          <button type="button" class="sc-dvp-btn sc-dvp-btn-primary" data-dvp-action="apply">Select</button>
+        </div>
+      </div>
+    `;
+      const inputEl = overlay.querySelector("[data-dvp-input]");
+      const additiveEl = overlay.querySelector("[data-dvp-additive]");
+      const previewEl = overlay.querySelector("[data-dvp-preview]");
+      const updatePreview = () => {
+        const pattern = inputEl?.value ?? "";
+        if (!previewEl) return;
+        if (!pattern.trim()) {
+          previewEl.textContent = `Enter a pattern to match from ${visibleItems.length} visible ${visibleItems.length === 1 ? "item" : "items"}.`;
+          return;
+        }
+        const matchCount = visibleItems.filter(
+          (entry) => itemMatchesSelectionPattern(entry.item, pattern)
+        ).length;
+        previewEl.textContent = `Matches ${matchCount} of ${visibleItems.length} visible ${visibleItems.length === 1 ? "item" : "items"}`;
+      };
+      const applyPattern = () => {
+        const pattern = inputEl?.value ?? "";
+        this.lastPatternQuery = pattern;
+        const additive = Boolean(additiveEl?.checked);
+        const current = this.getSelectionState(isoDate, snapshot);
+        const { nextState } = selectRowsByPattern(current, visibleItems, pattern, { additive });
+        this.selectionByIso.set(isoDate, nextState);
+        this.closePatternModal();
+        this.rerenderSelectionDependentSections();
+      };
+      inputEl?.addEventListener("input", updatePreview);
+      inputEl?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          applyPattern();
+        }
+      });
+      overlay.querySelector('[data-dvp-action="cancel"]')?.addEventListener("click", () => this.closePatternModal());
+      overlay.querySelector('[data-dvp-action="apply"]')?.addEventListener("click", applyPattern);
+      overlay.addEventListener("mousedown", (ev) => {
+        if (ev.target === overlay) {
+          this.closePatternModal();
+        }
+      });
+      document.body.appendChild(overlay);
+      this.patternModalEl = overlay;
+      updatePreview();
+      inputEl?.focus();
+      inputEl?.select();
+    }
+    closePatternModal() {
+      if (!this.patternModalEl) return;
+      this.patternModalEl.remove();
+      this.patternModalEl = null;
+    }
+    rerenderSelectionDependentSections() {
       if (!this.containerEl || !this.lastState) return;
       this.captureCurrentScroll();
       this.clearActiveResize();
+      const state = this.lastState;
+      const scope = this.resolveSelectionScope(state);
+      const selectionToolbar = this.containerEl.querySelector(
+        "[data-dv-selection-toolbar]"
+      );
+      if (selectionToolbar) {
+        selectionToolbar.innerHTML = this.buildSelectionToolbarHtml(state);
+        this.bindSelectionToolbarEvents();
+      }
       const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
       if (tableWrap) {
-        tableWrap.innerHTML = this.buildFoodsTableHtml(this.lastState);
+        tableWrap.innerHTML = this.buildFoodsTableHtml(state, scope);
         this.bindTableEvents();
         if (this.activeIsoDate) {
           const saved = this.scrollPositions.get(this.activeIsoDate);
@@ -13112,12 +14339,34 @@ ${clone.outerHTML}`;
       }
       const countHint = this.containerEl.querySelector("[data-dv-count-hint]");
       if (countHint) {
-        countHint.textContent = this.formatCountHint(this.lastState.snapshot);
+        countHint.textContent = this.formatCountHint(state.snapshot);
       }
       const summaryWrap = this.containerEl.querySelector("[data-dv-summary-wrap]");
       if (summaryWrap) {
-        summaryWrap.innerHTML = this.buildSummarySectionHtml(this.lastState);
+        summaryWrap.innerHTML = this.buildSummarySectionHtml(state, scope);
       }
+      const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
+      if (nutrientsWrap && this.activeIsoDate) {
+        const groupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
+        const cols = computeNutrientMasonryColumnCount(
+          this.getAvailableNutrientsWidth(state),
+          groupsCount
+        );
+        this.lastNutrientColumnCount = cols;
+        nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
+          scope.nutrientsState,
+          Boolean(state.snapshot && state.snapshot.foodCount > 0),
+          cols,
+          scope.selectionLabel
+        );
+        this.bindNutrientEvents(this.activeIsoDate);
+      }
+      if (this.activeIsoDate) {
+        this.restoreScroll(this.activeIsoDate);
+      }
+    }
+    rerenderTableOnly() {
+      this.rerenderSelectionDependentSections();
     }
     getAvailableNutrientsWidth(state) {
       const measured = this.containerEl?.clientWidth ?? 0;
@@ -13129,7 +14378,8 @@ ${clone.outerHTML}`;
       if (!this.containerEl || this.containerEl.style.display === "none" || !this.lastState?.visible) {
         return;
       }
-      const groupsCount = this.lastState.nutrientsState?.computation?.groups.length ?? 0;
+      const scope = this.resolveSelectionScope(this.lastState);
+      const groupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
       if (groupsCount <= 1) return;
       const nextCols = computeNutrientMasonryColumnCount(
         this.getAvailableNutrientsWidth(this.lastState),
@@ -13141,9 +14391,10 @@ ${clone.outerHTML}`;
       if (!nutrientsWrap) return;
       this.captureCurrentScroll();
       nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
-        this.lastState.nutrientsState,
+        scope.nutrientsState,
         Boolean(this.lastState.snapshot && this.lastState.snapshot.foodCount > 0),
-        nextCols
+        nextCols,
+        scope.selectionLabel
       );
       if (this.activeIsoDate) {
         this.bindNutrientEvents(this.activeIsoDate);
@@ -14609,10 +15860,11 @@ ${clone.outerHTML}`;
         `;
         }
       }
+      const totalLabel = ctx.selectionLabel ? "Selection total" : "Day total";
       const summaryBarHtml = n ? `
         <div class="sc-nbm-summary-bar">
           <div class="sc-nbm-stat">
-            <span class="sc-nbm-stat-label">Day total</span>
+            <span class="sc-nbm-stat-label">${escapeHtml(totalLabel)}</span>
             <span class="sc-nbm-stat-value">${escapeHtml(formatNutrientQuantity(n.amount))} ${escapeHtml(n.unit)}</span>
           </div>
           <div class="sc-nbm-stat">
@@ -14635,12 +15887,13 @@ ${clone.outerHTML}`;
           </div>
         </div>
       ` : "";
+      const subtitleText = ctx.selectionLabel ? `Showing selected entries (${ctx.selectionLabel}) \u2014 calculated from first principles using per-100g Cronometer food profiles and logged serving weights.` : "Calculated from first principles using per-100g Cronometer food profiles and logged serving weights.";
       this.overlayEl.innerHTML = `
       <div class="sc-nbm-dialog">
         <div class="sc-nbm-header">
           <div>
             <h3 class="sc-nbm-title">${escapeHtml(groupLabel)} breakdown \u2014 ${escapeHtml(dateLabel)}</h3>
-            <div class="sc-nbm-subtitle">Calculated from first principles using per-100g Cronometer food profiles and logged serving weights.</div>
+            <div class="sc-nbm-subtitle">${escapeHtml(subtitleText)}</div>
           </div>
           <button type="button" class="sc-nbm-close" data-nbm-action="close" aria-label="Close breakdown">\xD7</button>
         </div>
@@ -15451,6 +16704,7 @@ ${clone.outerHTML}`;
         `<option value="all"${mem.scope === "all" ? " selected" : ""}>All Nutrients</option>`
       ].join("");
       const subtitleParts = [
+        ...state.selectionLabel ? [state.selectionLabel] : [],
         `${totalCount} ${mem.mode === "grouped" ? totalCount === 1 ? "food" : "foods" : totalCount === 1 ? "serving" : "servings"}`,
         `${matrix.nutrients.length} ${matrix.nutrients.length === 1 ? "nutrient" : "nutrients"}`
       ];

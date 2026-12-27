@@ -49,6 +49,7 @@ export interface NutrientBreakdownModalContext {
   profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>;
   nutrientPrefs: DayViewNutrientPreferences;
   groupOrder?: readonly NutrientGroupId[];
+  selectionLabel?: string;
   theme: ThemeMode;
   onOpenSpreadsheet(params: {
     date: CalendarDate;
@@ -687,11 +688,12 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
       }
     }
 
+    const totalLabel = ctx.selectionLabel ? 'Selection total' : 'Day total';
     const summaryBarHtml = n
       ? `
         <div class="sc-nbm-summary-bar">
           <div class="sc-nbm-stat">
-            <span class="sc-nbm-stat-label">Day total</span>
+            <span class="sc-nbm-stat-label">${escapeHtml(totalLabel)}</span>
             <span class="sc-nbm-stat-value">${escapeHtml(formatNutrientQuantity(n.amount))} ${escapeHtml(n.unit)}</span>
           </div>
           <div class="sc-nbm-stat">
@@ -720,12 +722,16 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
       `
       : '';
 
+    const subtitleText = ctx.selectionLabel
+      ? `Showing selected entries (${ctx.selectionLabel}) — calculated from first principles using per-100g Cronometer food profiles and logged serving weights.`
+      : 'Calculated from first principles using per-100g Cronometer food profiles and logged serving weights.';
+
     this.overlayEl.innerHTML = `
       <div class="sc-nbm-dialog">
         <div class="sc-nbm-header">
           <div>
             <h3 class="sc-nbm-title">${escapeHtml(groupLabel)} breakdown — ${escapeHtml(dateLabel)}</h3>
-            <div class="sc-nbm-subtitle">Calculated from first principles using per-100g Cronometer food profiles and logged serving weights.</div>
+            <div class="sc-nbm-subtitle">${escapeHtml(subtitleText)}</div>
           </div>
           <button type="button" class="sc-nbm-close" data-nbm-action="close" aria-label="Close breakdown">×</button>
         </div>

@@ -90,7 +90,7 @@ export function generateWaitroseReceiptHtml(order: GroceryOrderData): string {
       </div>
     </div>
     <footer>
-      <p>Copyright &copy; 2026 Waitrose &amp; Partners. Saved via Cronometer Shortcode Companion.</p>
+      <p>Copyright &copy; 2026 Waitrose &amp; Partners. Saved via Cronometer Shortcode Extension.</p>
     </footer>
   </div>
 </body>
@@ -187,7 +187,7 @@ export function generateOcadoReceiptHtml(order: GroceryOrderData): string {
       </div>
     </div>
     <footer>
-      <p>Copyright &copy; 2026 Ocado Retail Ltd. Saved via Cronometer Shortcode Companion.</p>
+      <p>Copyright &copy; 2026 Ocado Retail Ltd. Saved via Cronometer Shortcode Extension.</p>
     </footer>
   </div>
 </body>

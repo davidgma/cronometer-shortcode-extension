@@ -12,6 +12,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 
 import {
+  APP_NAME,
   APP_VERSION,
   CONFIG_EXPORT_BASE_NAME,
   DEPLOY_SCRIPT_FILE_NAME,
@@ -86,6 +87,18 @@ import {
   selectBestMeasureId,
   unpackGroupOrder,
 } from '../extension-src/cronometer/directRpcProtocol.ts';
+import {
+  applyArrowKeySelection,
+  applyGroupHeadingClickSelection,
+  applyRowClickSelection,
+  computeMacrosFromServings,
+  createEmptyRowSelection,
+  invertRowSelection,
+  matchesSelectionPattern,
+  matchSelectedFoodRowsToServings,
+  selectAllRows,
+  selectRowsByPattern,
+} from '../extension-src/cronometer/daySelection.ts';
 import {
   buildDayViewNutrientsCss,
   buildDayViewNutrientsSectionHtml,
@@ -255,7 +268,7 @@ async function test(name: string, fn: () => void | Promise<void>): Promise<void>
 }
 
 async function runAll(): Promise<void> {
-  console.log('Running Cronometer Shortcode Companion unit tests...');
+  console.log(`Running ${APP_NAME} unit tests...`);
 
   await test('toManifestVersion converts major.XYZ to 4-part MV3 version', () => {
     assert.equal(toManifestVersion('1.305'), '1.3.0.5');
@@ -2947,7 +2960,9 @@ async function runAll(): Promise<void> {
 
     const manifest = JSON.parse(
       fs.readFileSync(path.resolve(process.cwd(), 'extension/manifest.json'), 'utf8')
-    ) as { author?: string };
+    ) as { name?: string; author?: string };
+    assert.equal(manifest.name, APP_NAME);
+    assert.equal(manifest.name, 'Cronometer Shortcode Extension');
     assert.equal(manifest.author, 'David Ma');
 
     const zipBytes = fs.readFileSync(
@@ -2981,6 +2996,136 @@ async function runAll(): Promise<void> {
     };
     checkSpdx(path.resolve(process.cwd(), 'extension-src'));
     checkSpdx(path.resolve(process.cwd(), 'src'));
+  });
+
+  await test('Day View file-manager row selection, group toggle, keyboard Shift+Arrow, pattern match, and selection-scoped recalculation', () => {
+    const visibleIds = ['0', '1', '2', '3', '4'];
+
+    // 1. Plain click selects one row; clicking an already-selected row clears the entire selection (Option A)
+    let sel = createEmptyRowSelection();
+    sel = applyRowClickSelection(sel, visibleIds, '1', {});
+    assert.deepEqual([...sel.selectedIds], ['1']);
+    assert.equal(sel.anchorId, '1');
+    assert.equal(sel.cursorId, '1');
+
+    // Clicking another unselected row switches selection to only that row
+    sel = applyRowClickSelection(sel, visibleIds, '3', {});
+    assert.deepEqual([...sel.selectedIds], ['3']);
+
+    // Clicking the already-selected row clears it
+    sel = applyRowClickSelection(sel, visibleIds, '3', {});
+    assert.equal(sel.selectedIds.size, 0);
+
+    // 2. Ctrl+Click toggles individual items independently; plain click on any selected item clears all
+    sel = applyRowClickSelection(sel, visibleIds, '0', {});
+    sel = applyRowClickSelection(sel, visibleIds, '2', { ctrlOrMetaKey: true });
+    sel = applyRowClickSelection(sel, visibleIds, '4', { ctrlOrMetaKey: true });
+    assert.deepEqual([...sel.selectedIds].sort(), ['0', '2', '4']);
+    // Ctrl+Click removes only '2'
+    sel = applyRowClickSelection(sel, visibleIds, '2', { ctrlOrMetaKey: true });
+    assert.deepEqual([...sel.selectedIds].sort(), ['0', '4']);
+    // Plain click on selected '4' clears everything in one click
+    sel = applyRowClickSelection(sel, visibleIds, '4', {});
+    assert.equal(sel.selectedIds.size, 0);
+
+    // 3. Shift+Click is strictly additive (unions range into existing selection, never unselects)
+    sel = applyRowClickSelection(sel, visibleIds, '0', {});
+    sel = applyRowClickSelection(sel, visibleIds, '2', { shiftKey: true });
+    assert.deepEqual([...sel.selectedIds].sort(), ['0', '1', '2']);
+    // Move anchor via Ctrl+Click on '4', then Shift+Click on '3' -> adds 3..4 while keeping 0..2!
+    sel = applyRowClickSelection(sel, visibleIds, '4', { ctrlOrMetaKey: true });
+    sel = applyRowClickSelection(sel, visibleIds, '3', { shiftKey: true });
+    assert.deepEqual([...sel.selectedIds].sort(), ['0', '1', '2', '3', '4']);
+    // Shift+Click on already-selected row never unselects
+    sel = applyRowClickSelection(sel, visibleIds, '1', { shiftKey: true });
+    assert.equal(sel.selectedIds.size, 5);
+
+    // 4. Arrow keys: plain arrow moves single selection; Shift+Arrow adds without ever unselecting
+    sel = createEmptyRowSelection();
+    sel = applyArrowKeySelection(sel, visibleIds, 'down', { shiftKey: false });
+    assert.deepEqual([...sel.selectedIds], ['0']);
+    sel = applyArrowKeySelection(sel, visibleIds, 'down', { shiftKey: true });
+    sel = applyArrowKeySelection(sel, visibleIds, 'down', { shiftKey: true });
+    assert.deepEqual([...sel.selectedIds].sort(), ['0', '1', '2']);
+    // Shift+ArrowUp moves cursor back to '1' but NEVER unselects '2'
+    sel = applyArrowKeySelection(sel, visibleIds, 'up', { shiftKey: true });
+    assert.equal(sel.cursorId, '1');
+    assert.deepEqual([...sel.selectedIds].sort(), ['0', '1', '2']);
+
+    // 5. Group heading click: toggles group (unselecting other groups); Shift+click adds group without unselecting
+    sel = createEmptyRowSelection();
+    sel = applyGroupHeadingClickSelection(sel, ['0', '1'], { shiftKey: false });
+    assert.deepEqual([...sel.selectedIds].sort(), ['0', '1']);
+    // Clicking another group without Shift selects only the second group
+    sel = applyGroupHeadingClickSelection(sel, ['2', '3'], { shiftKey: false });
+    assert.deepEqual([...sel.selectedIds].sort(), ['2', '3']);
+    // Shift+clicking first group adds it without clearing the second group
+    sel = applyGroupHeadingClickSelection(sel, ['0', '1'], { shiftKey: true });
+    assert.deepEqual([...sel.selectedIds].sort(), ['0', '1', '2', '3']);
+    // Clicking first group again without Shift: all of ['0','1'] are selected -> clears selection
+    sel = applyGroupHeadingClickSelection(sel, ['0', '1'], { shiftKey: false });
+    assert.equal(sel.selectedIds.size, 0);
+
+    // 6. All / Invert / By Pattern (case-insensitive glob * / ? + plain substring)
+    sel = selectAllRows(visibleIds);
+    assert.equal(sel.selectedIds.size, 5);
+    sel = applyRowClickSelection(sel, visibleIds, '1', { ctrlOrMetaKey: true });
+    sel = invertRowSelection(sel, visibleIds);
+    assert.deepEqual([...sel.selectedIds], ['1']);
+
+    assert.equal(matchesSelectionPattern('Rolled Oats, Dry', '*oats*'), true);
+    assert.equal(matchesSelectionPattern('Rolled Oats, Dry', 'oat'), true);
+    assert.equal(matchesSelectionPattern('Egg', 'e?g'), true);
+    assert.equal(matchesSelectionPattern('Eggs', 'e?g'), false);
+
+    const sampleItems = [
+      { id: '0', item: { time: '08:00', meal: 'Breakfast', name: 'Rolled Oats', weight: 60, weightType: 'g', calories: 228, calorieType: 'kcal', kind: 'food' as const } },
+      { id: '1', item: { time: '08:00', meal: 'Breakfast', name: 'Whole Milk', weight: 200, weightType: 'g', calories: 122, calorieType: 'kcal', kind: 'food' as const } },
+      { id: '2', item: { time: '12:30', meal: 'Lunch', name: 'Rolled Oats', weight: 40, weightType: 'g', calories: 152, calorieType: 'kcal', kind: 'food' as const } },
+      { id: '3', item: { time: '17:00', meal: 'Exercise', name: 'Running', weight: 30, weightType: 'min', calories: 300, calorieType: 'kcal', kind: 'exercise' as const } },
+    ];
+    const patReplace = selectRowsByPattern(createEmptyRowSelection(), sampleItems, '*oats*', { additive: false });
+    assert.equal(patReplace.matchedCount, 2);
+    assert.deepEqual([...patReplace.nextState.selectedIds].sort(), ['0', '2']);
+    const patAdditive = selectRowsByPattern(patReplace.nextState, sampleItems, 'milk', { additive: true });
+    assert.equal(patAdditive.matchedCount, 1);
+    assert.deepEqual([...patAdditive.nextState.selectedIds].sort(), ['0', '1', '2']);
+
+    // 7. 1-to-1 food row -> serving matching (disambiguates duplicate names by time & ignores exercise)
+    const profiles = new Map<number, { foodId: number; name: string; nutrients: Record<number, number>; cachedAt: number }>([
+      [101, { foodId: 101, name: 'Rolled Oats', nutrients: { 203: 15, 204: 7, '-1205': 60, 606: 1.5 }, cachedAt: 1 }],
+      [102, { foodId: 102, name: 'Whole Milk', nutrients: { 203: 3.3, 204: 3.5, '-1205': 4.8, 606: 2.0 }, cachedAt: 1 }],
+    ]);
+    const servings = [
+      { servingId: 's1', foodId: 101, measureId: 1, quantity: 60, group: 1, order: 1, time: '08:00' },
+      { servingId: 's2', foodId: 102, measureId: 1, quantity: 200, group: 1, order: 2, time: '08:00' },
+      { servingId: 's3', foodId: 101, measureId: 1, quantity: 40, group: 2, order: 3, time: '12:30' },
+    ];
+    const allItems = sampleItems.map((e) => e.item);
+    const matchedLunchOats = matchSelectedFoodRowsToServings(allItems, new Set([2, 3]), servings, profiles);
+    assert.equal(matchedLunchOats.length, 1);
+    assert.equal(matchedLunchOats[0].servingId, 's3');
+
+    // 8. Selection-scoped macro & saturated fat recalculation
+    // For 100g of Rolled Oats (15g protein = 60 kcal, 7g fat = 63 kcal, 60g net carbs = 240 kcal; total = 363 kcal; sat fat = 1.5g)
+    // For 40g lunch oats: sat fat = 0.6g -> rounds to "0.6g", fat=17%, carbs=66%, protein=17%
+    const macros = computeMacrosFromServings(matchedLunchOats, profiles);
+    assert.ok(macros);
+    assert.equal(macros.saturatedFat, '0.6g');
+    assert.equal(macros.fatPercent, '17%');
+    assert.equal(macros.carbsPercent, '66%');
+    assert.equal(macros.proteinPercent, '17%');
+
+    // Nutrients section HTML renders selection badge when selectionLabel is provided
+    const scopedSummary = computeDayNutrientSummary(matchedLunchOats, profiles, createDefaultDayViewNutrients());
+    const scopedHtml = buildDayViewNutrientsSectionHtml(
+      { loading: false, computation: scopedSummary },
+      true,
+      3,
+      'Selection · 1 food'
+    );
+    assert.ok(scopedHtml.includes('sc-dv-selection-badge'));
+    assert.ok(scopedHtml.includes('Selection · 1 food'));
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Purpose: OOP controller managing the Cronometer Shortcode Companion sidebar,
+ * Purpose: OOP controller managing the Cronometer Shortcode Extension sidebar,
  * restoring v1.3.0 slide transitions, pin/position behaviour, auto-focus rules,
  * CRUD auto-edit lookaheads, water adjustment workflow, Config folder sync,
  * and legacy CronometerSummaryFolderDB compatibility.
@@ -71,7 +71,7 @@ import {
 import { CloudFileModalPort } from './cloudFileModal.ts';
 import { validateShortcodesMap } from './configTransfer.ts';
 import { CronometerDaySyncPort, DayDiarySnapshot } from './daySyncController.ts';
-import { DayViewPort } from './dayView.ts';
+import { DayViewNutrientSelectionContext, DayViewPort } from './dayView.ts';
 import { DayViewNutrientsState } from './dayViewNutrients.ts';
 import {
   buildDiarySummary,
@@ -259,6 +259,7 @@ export class CronometerSidebarController {
   private readonly dayNutrientsMap = new Map<string, DayViewNutrientsState>();
   private readonly dayNutrientProfiles = new Map<string, Map<number, CachedFoodNutrientProfile>>();
   private readonly dayNutrientsSeq = new Map<string, number>();
+  private readonly sheetScopedSelections = new Map<string, DayViewNutrientSelectionContext>();
   private nutrientCacheCount = 0;
   private dayLoadingIso: string | null = null;
   private daySyncSeq = 0;
@@ -343,8 +344,8 @@ export class CronometerSidebarController {
         this.renderPreferencesView();
       },
       onOpenNutrientPreferences: () => this.openPreferencesTab('nutrients'),
-      onOpenNutrientBreakdown: (isoDate, groupId, nutrientKey) => {
-        this.openNutrientBreakdownModal(isoDate, groupId, nutrientKey);
+      onOpenNutrientBreakdown: (isoDate, groupId, nutrientKey, selectionContext) => {
+        this.openNutrientBreakdownModal(isoDate, groupId, nutrientKey, selectionContext);
       },
     });
     this.deps.nutrientSpreadsheetView.mount({
@@ -365,6 +366,7 @@ export class CronometerSidebarController {
       onCloseMainTab: (tabId) => this.closeMainTab(tabId),
       onCloseActiveMainTab: () => this.closeActiveMainTab(),
       onCloseAllMainTabs: () => this.closeAllMainTabs(),
+      onSelectCommand: (cmd) => this.deps.dayView.runSelectCommand?.(cmd),
       onStartWatch: (target) => this.startApiWatch(target),
       onStopWatch: () => this.stopApiWatch(true),
       onOpenApiProfiles: () => this.openPreferencesTab('apiProfiles'),
@@ -1326,11 +1328,14 @@ export class CronometerSidebarController {
   private openNutrientBreakdownModal(
     isoDate: string,
     groupId: NutrientGroupId,
-    nutrientKey?: string
+    nutrientKey?: string,
+    selectionContext?: DayViewNutrientSelectionContext
   ): void {
     const date = parseIsoDateKey(isoDate);
     if (!date) return;
-    const servings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
+    const servings = selectionContext
+      ? selectionContext.servings
+      : (this.deps.daySync.getCapturedServings(isoDate) ?? []);
     const profiles = this.dayNutrientProfiles.get(isoDate) ?? new Map<number, CachedFoodNutrientProfile>();
     this.deps.nutrientBreakdownModal.open({
       date,
@@ -1340,9 +1345,16 @@ export class CronometerSidebarController {
       profilesById: profiles,
       nutrientPrefs: this.dayViewNutrients,
       groupOrder: this.dayViewNutrientGroupOrder,
+      selectionLabel: selectionContext?.label,
       theme: this.theme,
       onOpenSpreadsheet: ({ date: targetDate, scope, focusNutrientKey, mode }) => {
-        this.openNutrientSpreadsheetTab(targetDate, scope, focusNutrientKey, mode);
+        this.openNutrientSpreadsheetTab(
+          targetDate,
+          scope,
+          focusNutrientKey,
+          mode,
+          selectionContext
+        );
       },
       onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req),
     });
@@ -1352,10 +1364,16 @@ export class CronometerSidebarController {
     date: CalendarDate,
     scope: NutrientGroupId | 'all',
     focusNutrientKey?: string,
-    mode: NutrientBreakdownMode = 'grouped'
+    mode: NutrientBreakdownMode = 'grouped',
+    selectionContext?: DayViewNutrientSelectionContext
   ): void {
     this.ensureWorkbenchView();
     const tabId = toNutrientSheetMainTabId(date, scope);
+    if (selectionContext) {
+      this.sheetScopedSelections.set(tabId, selectionContext);
+    } else {
+      this.sheetScopedSelections.delete(tabId);
+    }
     this.deps.nutrientSpreadsheetView.configureTab(tabId, {
       scope,
       mode,
@@ -1516,6 +1534,7 @@ export class CronometerSidebarController {
       if (closedDay) {
         this.deps.dayView.clearTabState?.(toIsoDateKey(closedDay));
       } else if (parseNutrientSheetMainTabId(tabId)) {
+        this.sheetScopedSelections.delete(tabId);
         this.deps.nutrientSpreadsheetView.clearTabState(tabId);
       }
     }
@@ -1542,6 +1561,7 @@ export class CronometerSidebarController {
 
   private closeAllMainTabs(): void {
     this.deps.dayView.clearAllTabStates?.();
+    this.sheetScopedSelections.clear();
     this.deps.nutrientSpreadsheetView.clearAllTabStates();
     this.deps.preferencesView.clearScrollPositions?.();
     this.openMainTabs = [];
@@ -1565,6 +1585,12 @@ export class CronometerSidebarController {
       date: activeDayDate,
       snapshot: iso ? (this.daySnapshots.get(iso) ?? null) : null,
       nutrientsState: iso ? (this.dayNutrientsMap.get(iso) ?? null) : null,
+      servings: iso ? (this.deps.daySync.getCapturedServings(iso) ?? []) : [],
+      profilesById: iso
+        ? (this.dayNutrientProfiles.get(iso) ?? new Map<number, CachedFoodNutrientProfile>())
+        : new Map<number, CachedFoodNutrientProfile>(),
+      nutrientPrefs: this.dayViewNutrients,
+      groupOrder: this.dayViewNutrientGroupOrder,
       loading: Boolean(iso && this.dayLoadingIso === iso),
       colors: this.dayViewColors,
       columnWidths: this.dayViewColumnWidths,
@@ -1583,20 +1609,27 @@ export class CronometerSidebarController {
     const iso = activeSheet?.isoDate ?? null;
     const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, this.workbenchSideWidth);
     const nutrientsState = iso ? this.dayNutrientsMap.get(iso) : undefined;
+    const tabId = visible ? (this.activeMainTab as `sheet:${string}`) : null;
+    const scopedSelection = tabId ? this.sheetScopedSelections.get(tabId) : undefined;
 
     this.deps.nutrientSpreadsheetView.render({
       visible,
-      tabId: visible ? (this.activeMainTab as `sheet:${string}`) : null,
+      tabId,
       leftOffset,
       theme: this.theme,
       date: activeSheet?.date ?? null,
       initialScope: activeSheet?.scope ?? 'all',
-      servings: iso ? (this.deps.daySync.getCapturedServings(iso) ?? []) : [],
+      servings: scopedSelection
+        ? scopedSelection.servings
+        : iso
+          ? (this.deps.daySync.getCapturedServings(iso) ?? [])
+          : [],
       profilesById: iso
         ? (this.dayNutrientProfiles.get(iso) ?? new Map<number, CachedFoodNutrientProfile>())
         : new Map<number, CachedFoodNutrientProfile>(),
       nutrientPrefs: this.dayViewNutrients,
       groupOrder: this.dayViewNutrientGroupOrder,
+      selectionLabel: scopedSelection?.label,
       loading: Boolean(nutrientsState?.loading),
     });
   }

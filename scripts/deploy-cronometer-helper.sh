@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Purpose: Standalone local deployment script for Cronometer Shortcode Companion.
+# Purpose: Standalone local deployment script for Cronometer Shortcode Extension.
 # Finds the highest-versioned ZIP in downloads (leaving the original ZIP untouched),
 # verifies archive integrity, extracts into a temporary staging folder, and syncs
 # cleanly to both the local Chrome unpacked folder and pCloud mirror.

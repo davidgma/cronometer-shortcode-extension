@@ -62,6 +62,7 @@ export interface NutrientSpreadsheetState {
   profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>;
   nutrientPrefs: DayViewNutrientPreferences;
   groupOrder: readonly NutrientGroupId[];
+  selectionLabel?: string;
   loading: boolean;
 }
 
@@ -763,6 +764,7 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
     ].join('');
 
     const subtitleParts = [
+      ...(state.selectionLabel ? [state.selectionLabel] : []),
       `${totalCount} ${mem.mode === 'grouped' ? (totalCount === 1 ? 'food' : 'foods') : totalCount === 1 ? 'serving' : 'servings'}`,
       `${matrix.nutrients.length} ${matrix.nutrients.length === 1 ? 'nutrient' : 'nutrients'}`,
     ];

@@ -8,6 +8,7 @@
 
 import {
   APP_LICENSE_SUMMARY,
+  APP_NAME,
   APP_VERSION,
   getExtensionZipFileName,
   MANIFEST_VERSION,
@@ -26,7 +27,7 @@ export interface ExtensionManifestMetadata {
  * `version_name` (major.XYZ) while falling back to the single source of truth.
  */
 export function parseManifestMetadata(rawManifestJson?: string): ExtensionManifestMetadata {
-  const fallbackName = 'Cronometer Shortcode Companion';
+  const fallbackName = APP_NAME;
   let name = fallbackName;
   let version = APP_VERSION;
   let manifestVersion = MANIFEST_VERSION;

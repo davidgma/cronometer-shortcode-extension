@@ -14,12 +14,13 @@
 
 import { ChromeApiLike, getChromeApi } from '../shared/chromeEnv.ts';
 import { H2BridgeError, ValidationError } from '../shared/errors.ts';
+import { APP_NAME } from '../shared/version.ts';
 
 export const CLOCKIE_H2_EXTENSION_ID = 'kcbcgpniicljdpdopknnncgcnbkbcmnd';
 export const H2_PROTOCOL = 'H2_CLOUD_BRIDGE';
 export const H2_PROTOCOL_VERSION = '1.8';
 export const H2_SUPPORTED_VERSIONS: readonly string[] = ['1.8', '1.7'];
-export const H2_CLIENT_NAME = 'Cronometer Shortcode Companion';
+export const H2_CLIENT_NAME = APP_NAME;
 export const DEFAULT_CLOUD_PREFS_PATH = 'CronometerHelper/preferences.json';
 export const GOOGLE_SHEET_MIME_TYPE = 'application/vnd.google-apps.spreadsheet';
 export const GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES: readonly string[] = [

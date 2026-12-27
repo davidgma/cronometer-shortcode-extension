@@ -3,7 +3,7 @@
 
 /**
  * ============================================================================
- * Cronometer Shortcode Companion — Extension Downloader SPA Entry Point
+ * Cronometer Shortcode Extension — Extension Downloader SPA Entry Point
  * ============================================================================
  *
  * Main Use Cases:

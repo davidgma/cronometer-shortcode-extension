@@ -373,9 +373,10 @@ function buildGroupCardHtml(card: ComputedNutrientGroupCard): string {
 export function buildDayViewNutrientsSectionHtml(
   state: DayViewNutrientsState | null,
   hasFoods: boolean,
-  columnCount = NUTRIENT_MASONRY_MAX_COLUMNS
+  columnCount = NUTRIENT_MASONRY_MAX_COLUMNS,
+  selectionLabel: string | null = null
 ): string {
-  if (!hasFoods && !state?.loading && !state?.computation?.servingCount) {
+  if (!hasFoods && !state?.loading && !state?.computation?.servingCount && !selectionLabel) {
     return '';
   }
 
@@ -416,11 +417,16 @@ export function buildDayViewNutrientsSectionHtml(
     bodyHtml = `<div class="sc-dv-nutrients-wrap" data-dv-nutrient-cols="${columns.length}">${colsHtml}</div>`;
   }
 
+  const selectionBadgeHtml = selectionLabel
+    ? `<span class="sc-dv-selection-badge">${escapeHtml(selectionLabel)}</span>`
+    : '';
+
   return `
     <section class="sc-dv-section" aria-label="Nutrients">
       <div class="sc-dv-toolbar">
         <div class="sc-dv-section-heading">
           <span>Nutrients</span>
+          ${selectionBadgeHtml}
           ${hintText ? `<span class="sc-dv-count-hint">${escapeHtml(hintText)}</span>` : ''}
         </div>
         <div class="sc-dv-toolbar-controls">

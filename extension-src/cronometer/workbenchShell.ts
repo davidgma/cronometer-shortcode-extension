@@ -3,13 +3,19 @@
 
 /**
  * Purpose: Pure layout/tab/theme helpers and OOP VS Code-style Workbench shell
- * controller providing the top Menu Bar (Edit, View, Tools), far-left Activity Bar,
- * multi-tab closeable Main Tab Strip, empty-tab canvas, and bottom Status Bar.
+ * controller providing the top Menu Bar (Edit, View, Tools, Help), far-left Activity Bar,
+ * multi-tab closeable Main Tab Strip, empty-tab canvas, About dialog, and bottom Status Bar.
  * Docs:
  * - DOM Elements & Events: https://developer.mozilla.org/en-US/docs/Web/API/Document
  * - KeyboardEvent: https://developer.mozilla.org/en-US/docs/Web/API/KeyboardEvent
  */
 
+import {
+  APP_LICENSE_SUMMARY,
+  APP_NAME,
+  APP_VERSION,
+  MANIFEST_VERSION,
+} from '../shared/version.ts';
 import { WATCH_TARGET_HINTS, WATCH_TARGET_LABELS } from './apiProfiles.ts';
 import {
   CalendarDate,
@@ -17,6 +23,7 @@ import {
   parseIsoDateKey,
   toIsoDateKey,
 } from './calendarPanel.ts';
+import { DaySelectMenuCommand } from './daySelection.ts';
 import { NUTRIENT_GROUPS } from './nutrientCatalog.ts';
 import {
   ApiWatchTarget,
@@ -211,6 +218,7 @@ export interface WorkbenchShellCallbacks {
   onCloseMainTab(tabId: MainTabId): void;
   onCloseActiveMainTab(): void;
   onCloseAllMainTabs(): void;
+  onSelectCommand?(cmd: DaySelectMenuCommand): void;
   onStartWatch(target: ApiWatchTarget): void;
   onStopWatch(): void;
   onOpenApiProfiles(): void;
@@ -772,18 +780,20 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
   );
 }
 
-type OpenMenuId = 'edit' | 'view' | 'tools' | null;
+type OpenMenuId = 'edit' | 'view' | 'tools' | 'help' | null;
 
 /**
- * Manages the fixed VS Code-style chrome elements (top Menu Bar with Edit, View & Tools,
+ * Manages the fixed VS Code-style chrome elements (top Menu Bar with Edit, View, Tools & Help,
  * far-left Activity Bar, multi-tab closeable Main Tab Strip, empty-tabs backdrop,
- * and bottom Status Bar) plus Ctrl+Shift+K.
+ * About dialog, and bottom Status Bar) plus Ctrl+Shift+K.
  */
 export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private callbacks: WorkbenchShellCallbacks | null = null;
   private menuBarEl: HTMLDivElement | null = null;
   private editMenuBtn: HTMLButtonElement | null = null;
   private editDropdownEl: HTMLDivElement | null = null;
+  private selectTriggerEl: HTMLButtonElement | null = null;
+  private selectSubmenuEl: HTMLDivElement | null = null;
   private tabsSubmenuEl: HTMLDivElement | null = null;
   private closeActiveTabItemEl: HTMLButtonElement | null = null;
   private closeAllTabsItemEl: HTMLButtonElement | null = null;
@@ -792,6 +802,9 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private cronometerPageCheckEl: HTMLSpanElement | null = null;
   private toolsMenuBtn: HTMLButtonElement | null = null;
   private toolsDropdownEl: HTMLDivElement | null = null;
+  private helpMenuBtn: HTMLButtonElement | null = null;
+  private helpDropdownEl: HTMLDivElement | null = null;
+  private aboutModalEl: HTMLDivElement | null = null;
   private watchSubmenuEl: HTMLDivElement | null = null;
   private watchParentCheckEl: HTMLSpanElement | null = null;
   private themeHintEl: HTMLSpanElement | null = null;
@@ -803,6 +816,8 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private openMenu: OpenMenuId = null;
   private isWatchSubmenuOpen = false;
   private isTabsSubmenuOpen = false;
+  private isSelectSubmenuOpen = false;
+  private isSelectMenuEnabled = false;
   private currentPalette: ChromePalette = LIGHT_CHROME;
   private readonly cleanups: Array<() => void> = [];
 
@@ -824,8 +839,16 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
         this.callbacks?.onToggleView();
         return;
       }
-      if (ev.key === 'Escape' && this.openMenu) {
-        this.closeMenus();
+      if (ev.key === 'Escape') {
+        if (this.aboutModalEl) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeAboutModal();
+          return;
+        }
+        if (this.openMenu) {
+          this.closeMenus();
+        }
       }
     };
 
@@ -905,6 +928,26 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       this.renderStatusBarContent(state, palette);
     }
 
+    const isDayTabActive = isWorkbench && parseDayMainTabId(state.activeMainTab) !== null;
+    this.isSelectMenuEnabled = isDayTabActive;
+    if (!isDayTabActive && this.isSelectSubmenuOpen) {
+      this.setSelectSubmenuOpen(false);
+    }
+    if (this.selectTriggerEl) {
+      this.selectTriggerEl.disabled = !isDayTabActive;
+      this.selectTriggerEl.style.opacity = isDayTabActive ? '1' : '0.45';
+      this.selectTriggerEl.style.cursor = isDayTabActive ? 'pointer' : 'default';
+    }
+    if (this.selectSubmenuEl) {
+      for (const item of Array.from(
+        this.selectSubmenuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+      )) {
+        item.disabled = !isDayTabActive;
+        item.style.opacity = isDayTabActive ? '1' : '0.45';
+        item.style.cursor = isDayTabActive ? 'pointer' : 'default';
+      }
+    }
+
     if (this.closeActiveTabItemEl) {
       const disabled = !isWorkbench || state.activeMainTab === null;
       this.closeActiveTabItemEl.disabled = disabled;
@@ -972,6 +1015,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   public dispose(): void {
     for (const fn of this.cleanups) fn();
     this.cleanups.length = 0;
+    this.closeAboutModal();
     this.menuBarEl?.remove();
     this.activityBarEl?.remove();
     this.tabBarEl?.remove();
@@ -980,6 +1024,8 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.menuBarEl = null;
     this.editMenuBtn = null;
     this.editDropdownEl = null;
+    this.selectTriggerEl = null;
+    this.selectSubmenuEl = null;
     this.tabsSubmenuEl = null;
     this.closeActiveTabItemEl = null;
     this.closeAllTabsItemEl = null;
@@ -988,6 +1034,8 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.cronometerPageCheckEl = null;
     this.toolsMenuBtn = null;
     this.toolsDropdownEl = null;
+    this.helpMenuBtn = null;
+    this.helpDropdownEl = null;
     this.watchSubmenuEl = null;
     this.watchParentCheckEl = null;
     this.themeHintEl = null;
@@ -1097,6 +1145,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       [this.editMenuBtn, 'edit'],
       [this.viewMenuBtn, 'view'],
       [this.toolsMenuBtn, 'tools'],
+      [this.helpMenuBtn, 'help'],
     ];
     for (const [btn, id] of menuButtons) {
       if (!btn) continue;
@@ -1106,10 +1155,12 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
     for (const dropdown of [
       this.editDropdownEl,
+      this.selectSubmenuEl,
       this.tabsSubmenuEl,
       this.viewDropdownEl,
       this.toolsDropdownEl,
       this.watchSubmenuEl,
+      this.helpDropdownEl,
     ]) {
       if (!dropdown) continue;
       dropdown.style.backgroundColor = palette.dropdownBg;
@@ -1127,6 +1178,10 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       for (const hint of Array.from(dropdown.querySelectorAll<HTMLElement>('[data-wb-hint]'))) {
         hint.style.color = palette.barTextMuted;
       }
+    }
+
+    if (this.aboutModalEl) {
+      this.applyAboutModalTheme(palette);
     }
 
     if (this.activityBarEl) {
@@ -1279,6 +1334,55 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     );
     editGroup.dropdown.appendChild(this.createDivider());
 
+    const selectWrapper = document.createElement('div');
+    selectWrapper.style.position = 'relative';
+
+    const selectTrigger = this.createMenuItem({
+      id: 'cronometer-wb-menu-select-trigger',
+      label: 'Select',
+      hint: '▸',
+      onClick: () => {
+        if (!this.isSelectMenuEnabled) return;
+        this.setTabsSubmenuOpen(false);
+        this.setSelectSubmenuOpen(!this.isSelectSubmenuOpen);
+      },
+    });
+    selectTrigger.setAttribute('aria-haspopup', 'menu');
+    selectTrigger.setAttribute('aria-expanded', 'false');
+
+    const selectSubmenu = this.createSubmenuContainer('cronometer-wb-select-submenu', '185px');
+    const selectItems: Array<{ id: string; label: string; hint?: string; cmd: DaySelectMenuCommand }> = [
+      { id: 'cronometer-wb-menu-select-all', label: 'All', hint: 'Ctrl+A', cmd: 'all' },
+      { id: 'cronometer-wb-menu-select-none', label: 'None', hint: 'Esc', cmd: 'none' },
+      { id: 'cronometer-wb-menu-select-invert', label: 'Invert', cmd: 'invert' },
+      { id: 'cronometer-wb-menu-select-pattern', label: 'By Pattern…', cmd: 'byPattern' },
+    ];
+    for (const def of selectItems) {
+      const item = this.createMenuItem({
+        id: def.id,
+        label: def.label,
+        hint: def.hint,
+        onClick: () => {
+          if (item.disabled || !this.isSelectMenuEnabled) return;
+          this.closeMenus();
+          this.callbacks?.onSelectCommand?.(def.cmd);
+        },
+      });
+      selectSubmenu.appendChild(item);
+    }
+
+    selectWrapper.addEventListener('mouseenter', () => {
+      if (!this.isSelectMenuEnabled) return;
+      this.setTabsSubmenuOpen(false);
+      this.setSelectSubmenuOpen(true);
+    });
+    selectWrapper.addEventListener('mouseleave', () => this.setSelectSubmenuOpen(false));
+    selectWrapper.appendChild(selectTrigger);
+    selectWrapper.appendChild(selectSubmenu);
+    editGroup.dropdown.appendChild(selectWrapper);
+
+    editGroup.dropdown.appendChild(this.createDivider());
+
     const tabsWrapper = document.createElement('div');
     tabsWrapper.style.position = 'relative';
 
@@ -1287,6 +1391,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       label: 'Tabs',
       hint: '▸',
       onClick: () => {
+        this.setSelectSubmenuOpen(false);
         this.setTabsSubmenuOpen(!this.isTabsSubmenuOpen);
       },
     });
@@ -1315,7 +1420,10 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     tabsSubmenu.appendChild(closeActiveItem);
     tabsSubmenu.appendChild(closeAllItem);
 
-    tabsWrapper.addEventListener('mouseenter', () => this.setTabsSubmenuOpen(true));
+    tabsWrapper.addEventListener('mouseenter', () => {
+      this.setSelectSubmenuOpen(false);
+      this.setTabsSubmenuOpen(true);
+    });
     tabsWrapper.addEventListener('mouseleave', () => this.setTabsSubmenuOpen(false));
     tabsWrapper.appendChild(tabsTrigger);
     tabsWrapper.appendChild(tabsSubmenu);
@@ -1458,14 +1566,35 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       })
     );
 
+    // Help menu
+    const helpGroup = this.createTopMenu(
+      'help',
+      'Help',
+      'cronometer-wb-menu-help',
+      'cronometer-wb-help-dropdown'
+    );
+    helpGroup.dropdown.appendChild(
+      this.createMenuItem({
+        id: 'cronometer-wb-menu-about',
+        label: 'About',
+        onClick: () => {
+          this.closeMenus();
+          this.openAboutModal();
+        },
+      })
+    );
+
     bar.appendChild(editGroup.wrapper);
     bar.appendChild(viewGroup.wrapper);
     bar.appendChild(toolsGroup.wrapper);
+    bar.appendChild(helpGroup.wrapper);
     document.body.appendChild(bar);
 
     this.menuBarEl = bar;
     this.editMenuBtn = editGroup.button;
     this.editDropdownEl = editGroup.dropdown;
+    this.selectTriggerEl = selectTrigger;
+    this.selectSubmenuEl = selectSubmenu;
     this.tabsSubmenuEl = tabsSubmenu;
     this.closeActiveTabItemEl = closeActiveItem;
     this.closeAllTabsItemEl = closeAllItem;
@@ -1473,6 +1602,8 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.viewDropdownEl = viewGroup.dropdown;
     this.toolsMenuBtn = toolsGroup.button;
     this.toolsDropdownEl = toolsGroup.dropdown;
+    this.helpMenuBtn = helpGroup.button;
+    this.helpDropdownEl = helpGroup.dropdown;
     this.watchSubmenuEl = watchSubmenu;
   }
 
@@ -1657,6 +1788,17 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     return item;
   }
 
+  private setSelectSubmenuOpen(open: boolean): void {
+    const nextOpen = open && this.isSelectMenuEnabled;
+    this.isSelectSubmenuOpen = nextOpen;
+    if (this.selectSubmenuEl) {
+      this.selectSubmenuEl.style.display = nextOpen ? 'block' : 'none';
+    }
+    if (this.selectTriggerEl) {
+      this.selectTriggerEl.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    }
+  }
+
   private setTabsSubmenuOpen(open: boolean): void {
     this.isTabsSubmenuOpen = open;
     if (this.tabsSubmenuEl) {
@@ -1685,7 +1827,10 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
   private setOpenMenu(next: OpenMenuId): void {
     this.openMenu = next;
-    if (next !== 'edit') this.setTabsSubmenuOpen(false);
+    if (next !== 'edit') {
+      this.setSelectSubmenuOpen(false);
+      this.setTabsSubmenuOpen(false);
+    }
     if (next !== 'tools') this.setWatchSubmenuOpen(false);
 
     const toggle = (
@@ -1703,10 +1848,186 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     toggle('edit', this.editMenuBtn, this.editDropdownEl);
     toggle('view', this.viewMenuBtn, this.viewDropdownEl);
     toggle('tools', this.toolsMenuBtn, this.toolsDropdownEl);
+    toggle('help', this.helpMenuBtn, this.helpDropdownEl);
   }
 
   private closeMenus(): void {
     this.setOpenMenu(null);
+  }
+
+  private openAboutModal(): void {
+    if (this.aboutModalEl) {
+      this.applyAboutModalTheme(this.currentPalette);
+      return;
+    }
+
+    const overlay = document.createElement('div');
+    overlay.id = 'cronometer-wb-about-modal';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'cronometer-wb-about-title');
+    Object.assign(overlay.style, {
+      position: 'fixed',
+      inset: '0',
+      zIndex: '1000012',
+      backgroundColor: 'rgba(15, 23, 42, 0.56)',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: '20px',
+      boxSizing: 'border-box',
+      fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+    });
+
+    const card = document.createElement('div');
+    card.dataset.wbAboutCard = 'true';
+    Object.assign(card.style, {
+      width: 'min(420px, 94vw)',
+      borderRadius: '10px',
+      padding: '20px 22px',
+      boxSizing: 'border-box',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '12px',
+    });
+
+    const header = document.createElement('div');
+    Object.assign(header.style, {
+      display: 'flex',
+      alignItems: 'flex-start',
+      justifyContent: 'space-between',
+      gap: '12px',
+    });
+
+    const titleWrap = document.createElement('div');
+    const title = document.createElement('h2');
+    title.id = 'cronometer-wb-about-title';
+    title.dataset.wbAboutTitle = 'true';
+    title.textContent = APP_NAME;
+    Object.assign(title.style, {
+      margin: '0',
+      fontSize: '16px',
+      fontWeight: '700',
+      lineHeight: '1.3',
+    });
+
+    const versionLine = document.createElement('div');
+    versionLine.dataset.wbAboutVersion = 'true';
+    versionLine.textContent = `Version ${APP_VERSION} (Manifest ${MANIFEST_VERSION})`;
+    Object.assign(versionLine.style, {
+      marginTop: '4px',
+      fontSize: '13px',
+      fontWeight: '600',
+      fontFamily: "'JetBrains Mono', ui-monospace, monospace",
+    });
+
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(versionLine);
+
+    const closeIconBtn = document.createElement('button');
+    closeIconBtn.type = 'button';
+    closeIconBtn.dataset.wbAboutClose = 'true';
+    closeIconBtn.setAttribute('aria-label', 'Close About dialog');
+    closeIconBtn.textContent = '×';
+    Object.assign(closeIconBtn.style, {
+      width: '28px',
+      height: '28px',
+      borderRadius: '6px',
+      fontSize: '17px',
+      lineHeight: '1',
+      cursor: 'pointer',
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: '0',
+    });
+    closeIconBtn.addEventListener('click', () => this.closeAboutModal());
+
+    header.appendChild(titleWrap);
+    header.appendChild(closeIconBtn);
+
+    const divider = document.createElement('div');
+    divider.dataset.wbAboutDivider = 'true';
+    divider.style.height = '1px';
+
+    const meta = document.createElement('div');
+    meta.dataset.wbAboutMeta = 'true';
+    meta.textContent = APP_LICENSE_SUMMARY;
+    Object.assign(meta.style, {
+      fontSize: '12px',
+      lineHeight: '1.5',
+    });
+
+    const footer = document.createElement('div');
+    Object.assign(footer.style, {
+      display: 'flex',
+      justifyContent: 'flex-end',
+      marginTop: '4px',
+    });
+
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.textContent = 'Close';
+    Object.assign(okBtn.style, {
+      backgroundColor: '#2563eb',
+      color: '#ffffff',
+      border: 'none',
+      borderRadius: '6px',
+      padding: '6px 14px',
+      fontSize: '12px',
+      fontWeight: '600',
+      cursor: 'pointer',
+    });
+    okBtn.addEventListener('click', () => this.closeAboutModal());
+    footer.appendChild(okBtn);
+
+    card.appendChild(header);
+    card.appendChild(divider);
+    card.appendChild(meta);
+    card.appendChild(footer);
+    overlay.appendChild(card);
+
+    overlay.addEventListener('mousedown', (ev) => {
+      if (ev.target === overlay) {
+        this.closeAboutModal();
+      }
+    });
+
+    document.body.appendChild(overlay);
+    this.aboutModalEl = overlay;
+    this.applyAboutModalTheme(this.currentPalette);
+    okBtn.focus();
+  }
+
+  private applyAboutModalTheme(palette: ChromePalette): void {
+    if (!this.aboutModalEl) return;
+    const card = this.aboutModalEl.querySelector<HTMLElement>('[data-wb-about-card]');
+    if (card) {
+      card.style.backgroundColor = palette.dropdownBg;
+      card.style.color = palette.barText;
+      card.style.border = `1px solid ${palette.dropdownBorder}`;
+      card.style.boxShadow = palette.dropdownShadow;
+    }
+    const title = this.aboutModalEl.querySelector<HTMLElement>('[data-wb-about-title]');
+    if (title) title.style.color = palette.barText;
+    const version = this.aboutModalEl.querySelector<HTMLElement>('[data-wb-about-version]');
+    if (version) version.style.color = palette.accentBlue;
+    const divider = this.aboutModalEl.querySelector<HTMLElement>('[data-wb-about-divider]');
+    if (divider) divider.style.backgroundColor = palette.dropdownBorder;
+    const meta = this.aboutModalEl.querySelector<HTMLElement>('[data-wb-about-meta]');
+    if (meta) meta.style.color = palette.barTextMuted;
+    const closeBtn = this.aboutModalEl.querySelector<HTMLElement>('[data-wb-about-close]');
+    if (closeBtn) {
+      closeBtn.style.backgroundColor = palette.barBg;
+      closeBtn.style.color = palette.barText;
+      closeBtn.style.border = `1px solid ${palette.dropdownBorder}`;
+    }
+  }
+
+  private closeAboutModal(): void {
+    if (!this.aboutModalEl) return;
+    this.aboutModalEl.remove();
+    this.aboutModalEl = null;
   }
 
   private createActivityBar(): void {

@@ -112,7 +112,8 @@ function validateSafeUrl(rawUrl, options = {}) {
 }
 
 // extension-src/shared/version.ts
-var APP_VERSION = "1.341";
+var APP_NAME = "Cronometer Shortcode Extension";
+var APP_VERSION = "1.342";
 var APP_AUTHOR = "David Ma";
 var APP_COPYRIGHT_YEAR = "2026";
 var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -141,7 +142,7 @@ var CLOCKIE_H2_EXTENSION_ID = "kcbcgpniicljdpdopknnncgcnbkbcmnd";
 var H2_PROTOCOL = "H2_CLOUD_BRIDGE";
 var H2_PROTOCOL_VERSION = "1.8";
 var H2_SUPPORTED_VERSIONS = ["1.8", "1.7"];
-var H2_CLIENT_NAME = "Cronometer Shortcode Companion";
+var H2_CLIENT_NAME = APP_NAME;
 var GOOGLE_DRIVE_CONVERTIBLE_MIME_TYPES = [
   "application/vnd.google-apps.spreadsheet",
   "application/vnd.google-apps.document",
