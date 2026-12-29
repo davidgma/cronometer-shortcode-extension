@@ -442,7 +442,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.343";
+  var APP_VERSION = "1.345";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -2271,6 +2271,16 @@
   var DEFAULT_SERVING_TYPE = "com.cronometer.shared.entries.models.Serving/2895043750";
   var DEFAULT_DAY_TYPE = "com.cronometer.shared.entries.models.Day/782579793";
   var DEFAULT_TIME_TYPE = "com.cronometer.shared.entries.models.Time/1552252503";
+  function extractHitTranslationId(hit) {
+    if (!hit) return 0;
+    const candidates = [hit.translationId, hit.foodTranslationId, hit.synonymId];
+    for (const val of candidates) {
+      if (typeof val === "number" && Number.isInteger(val) && val > 0) {
+        return val;
+      }
+    }
+    return 0;
+  }
   var UNIT_ALIASES = {
     g: ["g", "gram", "grams"],
     gram: ["g", "gram", "grams"],
@@ -2428,6 +2438,7 @@
     const safeHour = Math.max(0, Math.min(23, Math.trunc(params.hour)));
     const safeMinute = Math.max(0, Math.min(59, Math.trunc(params.minute)));
     const safeSecond = Math.max(0, Math.min(59, Math.trunc(params.second)));
+    const safeTranslationId = typeof params.translationId === "number" && Number.isInteger(params.translationId) && params.translationId > 0 ? params.translationId : 0;
     const stringTable = [
       moduleBase,
       gwtStrongName,
@@ -2476,7 +2487,7 @@
       params.foodId,
       "A",
       params.measureId,
-      0
+      safeTranslationId
     ];
     return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
   }
@@ -2874,1032 +2885,6 @@
       result[key.toLowerCase()] = normalized;
     }
     return result;
-  }
-
-  // extension-src/cronometer/svgIcons.ts
-  var CUSTOM_RECIPE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#0d7a5f" style="vertical-align: middle; display: inline-block;"><path d="M11 9H9V2H7v7H5V2H3v7c0 2.12 1.66 3.84 3.75 3.97V22h2.5v-8.03C11.34 13.84 13 12.12 13 10V2h-2v7zm5-3v8h2.5v8H21V2c-2.76 0-5 2.24-5 4z"/></svg>';
-  var EXERCISE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#00acc1" style="vertical-align: middle; display: inline-block;"><path d="M13.49 5.48c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm-3.6 13.9 1-4.4 2.1 2v6h2v-7.5l-2.1-2 .6-3c1.3 1.5 3.3 2.5 5.5 2.5v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1l-5.2 2.2v4.7h2v-3.4l1.8-.7-1.6 8.1-4.9-1-.4 2 6.1 1.2z"/></svg>';
-  var DETAIL_EXPORT_BASE_STYLE = `
-<style>
-  main#cronometerApp, #cronometerApp, main {
-    max-width: 900px !important;
-    margin-left: auto !important;
-    margin-right: auto !important;
-    width: 100% !important;
-  }
-  .icon-custom-recipe, .icon-recipe, [class*='icon-custom-recipe'], [class*='icon-recipe'] {
-    display: inline-block !important;
-    width: 16px !important;
-    height: 16px !important;
-    min-width: 16px !important;
-    min-height: 16px !important;
-    vertical-align: middle !important;
-    background-repeat: no-repeat !important;
-    background-position: center !important;
-    background-size: contain !important;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%230d7a5f'%3E%3Cpath d='M11 9H9V2H7v7H5V2H3v7c0 2.12 1.66 3.84 3.75 3.97V22h2.5v-8.03C11.34 13.84 13 12.12 13 10V2h-2v7zm5-3v8h2.5v8H21V2c-2.76 0-5 2.24-5 4z'/%3E%3C/svg%3E") !important;
-  }
-  .icon-custom-recipe:before, .icon-recipe:before, [class*='icon-custom-recipe']:before, [class*='icon-recipe']:before {
-    content: '' !important;
-  }
-  .icon-exercise, [class*='icon-exercise'], [class*='icon-add-exercise'] {
-    display: inline-block !important;
-    width: 16px !important;
-    height: 16px !important;
-    min-width: 16px !important;
-    min-height: 16px !important;
-    vertical-align: middle !important;
-    background-repeat: no-repeat !important;
-    background-position: center !important;
-    background-size: contain !important;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2300acc1'%3E%3Cpath d='M13.49 5.48c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm-3.6 13.9 1-4.4 2.1 2v6h2v-7.5l-2.1-2 .6-3c1.3 1.5 3.3 2.5 5.5 2.5v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1l-5.2 2.2v4.7h2v-3.4l1.8-.7-1.6 8.1-4.9-1-.4 2 6.1 1.2z'/%3E%3C/svg%3E") !important;
-  }
-  .icon-exercise:before, [class*='icon-exercise']:before {
-    content: '' !important;
-  }
-</style>
-`;
-
-  // extension-src/cronometer/diaryExporter.ts
-  var MONTH_MAP = {
-    january: 0,
-    jan: 0,
-    february: 1,
-    feb: 1,
-    march: 2,
-    mar: 2,
-    april: 3,
-    apr: 3,
-    may: 4,
-    june: 5,
-    jun: 5,
-    july: 6,
-    jul: 6,
-    august: 7,
-    aug: 7,
-    september: 8,
-    sep: 8,
-    sept: 8,
-    october: 9,
-    oct: 9,
-    november: 10,
-    nov: 10,
-    december: 11,
-    dec: 11
-  };
-  function formatYyyymmdd(d) {
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, "0");
-    const dd = String(d.getDate()).padStart(2, "0");
-    return `${yyyy}${mm}${dd}`;
-  }
-  function parseCronometerDateText(rawDateText, now = /* @__PURE__ */ new Date()) {
-    const trimmed = String(rawDateText || "").trim();
-    if (!trimmed) return formatYyyymmdd(now);
-    const lower = trimmed.toLowerCase();
-    if (lower.includes("today")) {
-      return formatYyyymmdd(now);
-    }
-    if (lower.includes("yesterday")) {
-      const yesterday = new Date(now);
-      yesterday.setDate(yesterday.getDate() - 1);
-      return formatYyyymmdd(yesterday);
-    }
-    const match = trimmed.match(/([A-Za-z]+)\s+(\d{1,2})|(\d{1,2})\s+([A-Za-z]+)/);
-    if (match) {
-      const monthStr = (match[1] ?? match[4] ?? "").toLowerCase();
-      const dayNum = Number.parseInt(match[2] ?? match[3] ?? "0", 10);
-      if (MONTH_MAP[monthStr] !== void 0 && dayNum >= 1 && dayNum <= 31) {
-        const yearMatch = trimmed.match(/\b(20\d\d)\b/);
-        const year = yearMatch ? Number.parseInt(yearMatch[1], 10) : now.getFullYear();
-        const mm = String(MONTH_MAP[monthStr] + 1).padStart(2, "0");
-        const dd = String(dayNum).padStart(2, "0");
-        return `${year}${mm}${dd}`;
-      }
-    }
-    return formatYyyymmdd(now);
-  }
-  function getCronometerPageDateStr(doc = document, now = /* @__PURE__ */ new Date()) {
-    const dateEl = doc.querySelector(
-      ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date"
-    );
-    let rawDateText = dateEl?.textContent?.trim() ?? "";
-    if (!rawDateText) {
-      const candidates = Array.from(doc.querySelectorAll("div, button, span, a"));
-      const fallbackEl = candidates.find((el) => {
-        const txt = el.textContent?.trim() ?? "";
-        return typeof el.className === "string" && el.className.includes("date") && txt.length < 20;
-      });
-      if (fallbackEl?.textContent) {
-        rawDateText = fallbackEl.textContent.trim();
-      }
-    }
-    return parseCronometerDateText(rawDateText, now);
-  }
-  function normalizeFoodName(rawName, mappings, endings) {
-    let cleaned = String(rawName || "unknown").trim();
-    for (const ending of endings) {
-      if (ending && cleaned.toLowerCase().endsWith(ending.toLowerCase())) {
-        cleaned = cleaned.slice(0, cleaned.length - ending.length);
-      }
-    }
-    if (mappings[cleaned]) {
-      return mappings[cleaned];
-    }
-    const lowerCleaned = cleaned.toLowerCase();
-    const matchedKey = Object.keys(mappings).find((k) => k.toLowerCase() === lowerCleaned);
-    return matchedKey ? mappings[matchedKey] : cleaned;
-  }
-  function scrapeDiaryRows(selector, mappings, endings, doc = document) {
-    const tableRows = doc.querySelectorAll(selector);
-    const rows = [];
-    let currentMeal = "unknown";
-    for (const row of Array.from(tableRows)) {
-      const mealTitleEl = row.querySelector(".diary-group-title");
-      if (mealTitleEl?.textContent) {
-        currentMeal = mealTitleEl.textContent.trim();
-        continue;
-      }
-      const tds = row.querySelectorAll("td, div.cell");
-      if (!tds || tds.length < 5) continue;
-      const timeEl = row.querySelector(".diary-time") || tds[0];
-      const time = timeEl?.textContent?.trim() || "unknown";
-      const html = row.innerHTML.toLowerCase();
-      let type = "food";
-      if (html.includes("icon-add-biometric") || html.includes("biometric")) {
-        type = "biometric";
-      } else if (html.includes("icon-exercise") || html.includes("exercise") || html.includes("-kcal")) {
-        type = "exercise";
-      } else if (html.includes("icon-notes") || html.includes("note")) {
-        type = "note";
-      }
-      const nameDiv = row.querySelector(".diary-description, .food-name") || tds[2];
-      const rawName = nameDiv?.textContent?.trim() || "unknown";
-      const name = normalizeFoodName(rawName, mappings, endings);
-      const amtDiv = row.querySelector(".amount, .diary-amount") || tds[3];
-      let value = Number.parseFloat(amtDiv?.textContent || "") || 0;
-      if (value === 0 && amtDiv) {
-        const input = amtDiv.querySelector("input");
-        if (input?.value) {
-          value = Number.parseFloat(input.value) || 0;
-        }
-      }
-      const unitDiv = row.querySelector(".unit, .diary-unit") || tds[4];
-      const unit = unitDiv?.textContent?.trim() || "unknown";
-      const calDiv = row.querySelector(".energy, .diary-energy, .calories") || tds[5];
-      const calories = Number.parseFloat(calDiv?.textContent || "") || 0;
-      rows.push({ meal: currentMeal, time, type, name, value, unit, calories });
-    }
-    return rows;
-  }
-  function scrapeMacroTargets(doc = document) {
-    const getPercent = (className) => {
-      const titleDiv = doc.querySelector(`div.${className}.totals-title`);
-      const percentDiv = titleDiv?.parentElement?.querySelector("div.totals-percent");
-      return percentDiv?.textContent?.trim() || "0%";
-    };
-    let saturatedFat = "0g";
-    const nutrientNames = Array.from(doc.querySelectorAll("div.nutrient-name"));
-    const satFatDiv = nutrientNames.find((div) => div.textContent?.includes("Saturated"));
-    const parentTd = satFatDiv?.closest("td");
-    const valueTd = parentTd?.parentElement?.querySelector("td.targets-table-number");
-    if (valueTd?.textContent) {
-      saturatedFat = `${valueTd.textContent.trim()}g`;
-    }
-    return {
-      fatPercent: getPercent("fat"),
-      carbsPercent: getPercent("carbs"),
-      proteinPercent: getPercent("protein"),
-      saturatedFat
-    };
-  }
-  var KJ_PER_KCAL = 4.184;
-  var MIN_SCRAPED_ENERGY_TARGET_KCAL = 100;
-  var MAX_SCRAPED_ENERGY_TARGET_KCAL = 25e3;
-  function normalizeParsedEnergyTargetKcal(rawNumber, rawUnit) {
-    const numeric = Number.parseFloat(String(rawNumber || "").replace(/,/g, ""));
-    if (!Number.isFinite(numeric) || numeric <= 0) return null;
-    const kcal = rawUnit.toLowerCase() === "kj" ? numeric / KJ_PER_KCAL : numeric;
-    const rounded = Math.round(kcal);
-    if (rounded < MIN_SCRAPED_ENERGY_TARGET_KCAL || rounded > MAX_SCRAPED_ENERGY_TARGET_KCAL) {
-      return null;
-    }
-    return rounded;
-  }
-  function parseEnergyTargetBarText(rawText) {
-    const cleaned = String(rawText || "").replace(/\s+/g, " ").trim();
-    if (!cleaned) return null;
-    const match = cleaned.match(/\d[\d.,]*(?:\s*\([^)]*\))?\s*\/\s*(\d[\d.,]*)\s*(kcal|kj)\b/i);
-    if (!match) return null;
-    return normalizeParsedEnergyTargetKcal(match[1], match[2]);
-  }
-  function parseEnergyTargetValueText(rawText) {
-    const cleaned = String(rawText || "").replace(/\s+/g, " ").trim();
-    if (!cleaned) return null;
-    const match = cleaned.match(/(\d[\d.,]*)\s*(kcal|kj)\b/i);
-    if (!match) return null;
-    return normalizeParsedEnergyTargetKcal(match[1], match[2]);
-  }
-  function scrapeDiaryCalorieTarget(doc = document) {
-    const barEls = Array.from(doc.querySelectorAll('[class*="target-bar"]'));
-    for (const el of barEls) {
-      const parsed = parseEnergyTargetBarText(el.textContent ?? "");
-      if (parsed !== null) return parsed;
-    }
-    const labelEls = Array.from(doc.querySelectorAll(".gwt-Label"));
-    for (const el of labelEls) {
-      const txt = (el.textContent ?? "").trim();
-      if (!txt || txt.length > 80 || !txt.includes("/")) continue;
-      const parsed = parseEnergyTargetBarText(txt);
-      if (parsed !== null) return parsed;
-    }
-    return null;
-  }
-  function scrapeProfileCalorieTarget(doc = document) {
-    const candidates = Array.from(doc.querySelectorAll(".gwt-Label, div"));
-    for (const el of candidates) {
-      if (el.children.length > 0) continue;
-      const label = (el.textContent ?? "").replace(/\s+/g, " ").trim();
-      if (!/^(?:custom\s+)?energy\s+target$/i.test(label)) continue;
-      const siblingText = el.nextElementSibling?.textContent ?? "";
-      const fromSibling = parseEnergyTargetValueText(siblingText);
-      if (fromSibling !== null) return fromSibling;
-      const parentText = el.parentElement?.textContent ?? "";
-      const fromParent = parseEnergyTargetValueText(parentText);
-      if (fromParent !== null) return fromParent;
-    }
-    return null;
-  }
-  function scrapeCronometerCalorieTarget(doc = document) {
-    return scrapeDiaryCalorieTarget(doc) ?? scrapeProfileCalorieTarget(doc);
-  }
-  function buildDiarySummary(rows, drinks, macros) {
-    const foodMap = /* @__PURE__ */ new Map();
-    const normalizedDrinks = new Set(drinks.map((d) => d.trim().toLowerCase()));
-    let weightEaten = 0;
-    let caloriesEaten = 0;
-    let totalExercise = 0;
-    for (const row of rows) {
-      if (row.type === "food") {
-        const isNegativeAdj = row.name.toLowerCase().startsWith("negative adj");
-        caloriesEaten += isNegativeAdj ? -row.calories : row.calories;
-        const skipWeight = normalizedDrinks.has(row.name.trim().toLowerCase());
-        if (!skipWeight && (row.unit === "g" || row.unit === "ml" || row.unit === "L")) {
-          const multiplier = row.unit === "L" ? 1e3 : 1;
-          const delta = row.value * multiplier;
-          weightEaten += isNegativeAdj ? -delta : delta;
-        }
-        const key = `${row.name}|${row.time}|${row.unit}`;
-        const existing = foodMap.get(key);
-        if (!existing) {
-          foodMap.set(key, { ...row });
-        } else {
-          existing.value += row.value;
-          existing.calories += row.calories;
-        }
-      } else if (row.type === "exercise") {
-        totalExercise += row.calories * -1;
-      }
-    }
-    const finalFoods = Array.from(foodMap.values()).sort((a, b) => {
-      if (a.time < b.time) return -1;
-      if (a.time > b.time) return 1;
-      const lowerA = a.name.toLowerCase();
-      const lowerB = b.name.toLowerCase();
-      if (lowerA < lowerB) return -1;
-      if (lowerA > lowerB) return 1;
-      return 0;
-    });
-    const lines = finalFoods.map(
-      (f) => `${f.name} (${f.value}${f.unit} ${f.time} )`
-    );
-    const kcalPerG = weightEaten > 0 ? (caloriesEaten / weightEaten).toFixed(1) : "0.0";
-    const netCalories = caloriesEaten - totalExercise;
-    lines.push(`Weight eaten: ${Math.round(weightEaten)} g`);
-    lines.push(`Calories eaten: ${Math.round(caloriesEaten)} kCal`);
-    lines.push(`kcal/g: ${kcalPerG}`);
-    lines.push(`Total exercise: ${Math.round(totalExercise)} kCal`);
-    lines.push(`Net calories: ${Math.round(netCalories)} kCal`);
-    lines.push(
-      `Fat ${macros.fatPercent}, Carbs ${macros.carbsPercent}, Protein ${macros.proteinPercent}`
-    );
-    lines.push(`Saturated fat: ${macros.saturatedFat}`);
-    return {
-      text: lines.join("\n"),
-      weightEaten,
-      caloriesEaten,
-      totalExercise,
-      netCalories,
-      groupedFoodCount: finalFoods.length
-    };
-  }
-  var CronometerDetailExporter = class {
-    constructor(folderStore) {
-      this.folderStore = folderStore;
-    }
-    async writeSummaryFiles(params) {
-      const { summaryText, dateStr, handle, detailFormat, hooks } = params;
-      const summaryFileName = `${dateStr} summary.txt`;
-      await this.folderStore.writeFile(handle, summaryFileName, summaryText);
-      if (detailFormat === "pdf") {
-        await new Promise((resolve) => window.setTimeout(resolve, 300));
-        window.print();
-        return { summaryFileName };
-      }
-      const detailFileName = `${dateStr} detail.html`;
-      const html = await this.captureSanitizedDetailHtml(hooks);
-      await this.folderStore.writeFile(handle, detailFileName, html);
-      return { summaryFileName, detailFileName };
-    }
-    async captureSanitizedDetailHtml(hooks) {
-      hooks.hideOverlayForCapture();
-      await new Promise((resolve) => window.setTimeout(resolve, 150));
-      try {
-        const clone = document.documentElement.cloneNode(true);
-        clone.querySelectorAll("script, iframe").forEach((el) => el.remove());
-        const removeSelectors = [
-          ".calendar-sidebar",
-          "[class*='calendar-sidebar']",
-          "#navigation",
-          "nav#sidebar",
-          "#sidebar",
-          "#cronometer-sc-sidebar",
-          "#cronometer-sc-toggle",
-          "[id^='cronometer-sc-']",
-          "[class*='cronometer-sc-']"
-        ];
-        clone.querySelectorAll(removeSelectors.join(", ")).forEach((el) => el.remove());
-        clone.querySelectorAll("body > div, div").forEach((div) => {
-          const htmlDiv = div;
-          if (htmlDiv.style && (htmlDiv.style.position === "fixed" || htmlDiv.style.zIndex === "1000000")) {
-            htmlDiv.remove();
-          }
-        });
-        clone.querySelectorAll(".energy-summary, [class*='energy-summary']").forEach((el) => {
-          const parent = el.parentElement;
-          const parentTag = parent?.tagName.toLowerCase();
-          if (parent && parent !== clone && parentTag !== "body" && parentTag !== "html") {
-            parent.remove();
-          } else {
-            el.remove();
-          }
-        });
-        const iconClassesToRemove = [
-          "icon-check-circle",
-          "icon-chevron-left",
-          "icon-calendar",
-          "icon-chevron-right",
-          "icon-chevron-down",
-          "icon-question-circle"
-        ];
-        for (const cls of iconClassesToRemove) {
-          clone.querySelectorAll(`[class*='${cls}']`).forEach((el) => el.remove());
-        }
-        clone.querySelectorAll(
-          ".icon-custom-recipe, [class*='icon-custom-recipe'], .icon-recipe, [class*='icon-recipe']"
-        ).forEach((el) => {
-          const htmlEl = el;
-          htmlEl.innerHTML = CUSTOM_RECIPE_SVG;
-          htmlEl.style.display = "inline-block";
-          htmlEl.style.width = "16px";
-          htmlEl.style.height = "16px";
-          htmlEl.style.verticalAlign = "middle";
-        });
-        clone.querySelectorAll(
-          ".icon-exercise, [class*='icon-exercise'], [class*='icon-add-exercise']"
-        ).forEach((el) => {
-          const htmlEl = el;
-          htmlEl.innerHTML = EXERCISE_SVG;
-          htmlEl.style.display = "inline-block";
-          htmlEl.style.width = "16px";
-          htmlEl.style.height = "16px";
-          htmlEl.style.verticalAlign = "middle";
-        });
-        const mainApp = clone.querySelector("main#cronometerApp, #cronometerApp, main");
-        if (mainApp) {
-          mainApp.style.maxWidth = "900px";
-          mainApp.style.marginLeft = "auto";
-          mainApp.style.marginRight = "auto";
-          mainApp.style.width = "100%";
-        }
-        const cloneBody = clone.querySelector("body");
-        if (cloneBody) {
-          cloneBody.style.marginLeft = "0px";
-          cloneBody.style.marginRight = "0px";
-          cloneBody.style.width = "100%";
-        }
-        const stylesChunks = [DETAIL_EXPORT_BASE_STYLE];
-        for (const sheet of Array.from(document.styleSheets)) {
-          try {
-            if (sheet.cssRules) {
-              const rules = Array.from(sheet.cssRules).map((r) => r.cssText).join("\n");
-              stylesChunks.push(`<style>${rules}</style>`);
-            }
-          } catch {
-            if (sheet.href) {
-              stylesChunks.push(`<link rel="stylesheet" href="${sheet.href}">`);
-            }
-          }
-        }
-        let head = clone.querySelector("head");
-        if (!head) {
-          head = document.createElement("head");
-          clone.insertBefore(head, clone.firstChild);
-        }
-        const existingMeta = head.querySelector("meta[charset]");
-        if (existingMeta) existingMeta.remove();
-        head.insertAdjacentHTML("afterbegin", '<meta charset="utf-8">\n');
-        head.insertAdjacentHTML("beforeend", stylesChunks.join("\n"));
-        return `<!DOCTYPE html>
-${clone.outerHTML}`;
-      } finally {
-        hooks.restoreOverlayAfterCapture();
-      }
-    }
-  };
-
-  // extension-src/cronometer/listRenderers.ts
-  function extractLastTokenPrefix(inputVal) {
-    if (!inputVal || inputVal.endsWith(" ")) return "";
-    const tokens = inputVal.split(/\s+/);
-    const lastToken = tokens[tokens.length - 1];
-    if (!lastToken) return "";
-    const codeMatch = lastToken.match(/[a-z]+/i);
-    const invalidChars = lastToken.replace(/[a-z0-9.]/gi, "");
-    return codeMatch && !invalidChars ? codeMatch[0].toLowerCase() : "";
-  }
-  function renderGlossaryList(params) {
-    const { container, headingEl, shortcodes, inputVal, onRunCode } = params;
-    container.innerHTML = "";
-    const lookupPrefix = extractLastTokenPrefix(inputVal);
-    const allCodes = Object.keys(shortcodes).sort();
-    const codes = lookupPrefix ? allCodes.filter((code) => code.startsWith(lookupPrefix)) : allCodes;
-    if (headingEl) {
-      headingEl.textContent = lookupPrefix ? `Matching Shortcodes (${codes.length})` : `My Registered Shortcodes (${allCodes.length})`;
-    }
-    if (codes.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "sc-glossary-empty";
-      empty.style.cssText = "font-size: 11px; font-style: italic; text-align: center; padding: 12px;" + (lookupPrefix ? " color: #94a3b8;" : " color: #64748b;");
-      empty.textContent = lookupPrefix ? `No registered shortcodes match typing search "${lookupPrefix}".` : "No shortcuts saved yet.";
-      container.appendChild(empty);
-      return;
-    }
-    for (const code of codes) {
-      const data = shortcodes[code];
-      const qty = data.defaultQuantity ?? data.baseQuantity ?? 1;
-      const itemEl = document.createElement("div");
-      itemEl.className = "sc-glossary-card";
-      Object.assign(itemEl.style, {
-        backgroundColor: "#334155",
-        padding: "8px 10px",
-        borderRadius: "6px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "3px",
-        fontSize: "12px",
-        borderLeft: "3px solid #4caf50",
-        minWidth: "0"
-      });
-      itemEl.innerHTML = `
-      <div class="sc-glossary-header" style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px; min-width: 0;">
-        <strong class="sc-glossary-code" style="font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #4caf50;">${escapeHtml(code)}</strong>
-        <span class="sc-glossary-qty" style="color: #cbd5e1; font-size: 10px;">${escapeHtml(qty)} ${escapeHtml(data.unit)}</span>
-      </div>
-      <div class="sc-glossary-name" style="color: #f1f5f9; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-size: 11px; min-width: 0;" title="${escapeHtml(data.foodName)}">
-        ${escapeHtml(data.foodName)}
-      </div>
-      <div class="sc-glossary-footer" style="display: flex; gap: 8px; justify-content: space-between; margin-top: 2px; border-top: 1px solid #475569; padding-top: 3px;">
-        <button type="button" class="cronometer-sc-inject-btn" style="background: none; border: none; color: #4caf50; padding: 0; cursor: pointer; font-size: 10px; text-align: left; font-weight: 600;">\u26A1 Autolog</button>
-      </div>
-    `;
-      itemEl.querySelector(".cronometer-sc-inject-btn")?.addEventListener("click", () => {
-        onRunCode(code);
-      });
-      container.appendChild(itemEl);
-    }
-  }
-  function createCompactRowActions(isConfirmingDelete, onEdit, onRequestDelete, onConfirmDelete) {
-    const wrap = document.createElement("div");
-    wrap.style.cssText = "display: flex; gap: 4px; align-items: center; flex-shrink: 0;";
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.title = "Edit";
-    editBtn.textContent = "\u270F\uFE0F";
-    editBtn.style.cssText = "background: none; border: none; color: #38bdf8; cursor: pointer; font-size: 12px; padding: 4px; line-height: 1;";
-    editBtn.addEventListener("click", onEdit);
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    if (isConfirmingDelete) {
-      delBtn.title = "Click again to confirm delete";
-      delBtn.textContent = "Del?";
-      delBtn.style.cssText = "background: #dc2626; border: none; color: #ffffff; cursor: pointer; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 3px; line-height: 1.3;";
-      delBtn.addEventListener("click", onConfirmDelete);
-    } else {
-      delBtn.title = "Delete";
-      delBtn.innerHTML = "&times;";
-      delBtn.style.cssText = "background: none; border: none; color: #ef4444; cursor: pointer; font-size: 15px; padding: 4px; line-height: 1;";
-      delBtn.addEventListener("click", onRequestDelete);
-    }
-    wrap.appendChild(editBtn);
-    wrap.appendChild(delBtn);
-    return wrap;
-  }
-  function renderManageShortcodesList(params) {
-    const {
-      container,
-      shortcodes,
-      codeFilter,
-      nameFilter,
-      editingKey,
-      pendingDeleteKey,
-      onEdit,
-      onRequestDelete,
-      onConfirmDelete
-    } = params;
-    container.innerHTML = "";
-    const cFilter = codeFilter.trim().toLowerCase();
-    const nFilter = nameFilter.trim().toLowerCase();
-    let codes = Object.keys(shortcodes).sort();
-    if (cFilter) {
-      codes = codes.filter((k) => k.toLowerCase().includes(cFilter));
-    }
-    if (nFilter) {
-      codes = codes.filter((k) => shortcodes[k].foodName.toLowerCase().includes(nFilter));
-    }
-    if (codes.length === 0) {
-      container.innerHTML = '<div class="sc-list-empty" style="color: #64748b; font-size: 11px; font-style: italic; text-align: center; padding: 12px;">No shortcuts saved yet.</div>';
-      return;
-    }
-    for (const code of codes) {
-      const data = shortcodes[code];
-      const qty = data.defaultQuantity ?? data.baseQuantity ?? 1;
-      const div = document.createElement("div");
-      div.className = "sc-list-card";
-      Object.assign(div.style, {
-        backgroundColor: "rgba(15, 23, 42, 0.25)",
-        border: editingKey === code ? "1px solid #3b82f6" : "1px solid #334155",
-        padding: "6px 8px",
-        borderRadius: "4px",
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center",
-        gap: "8px",
-        minWidth: "0"
-      });
-      const info = document.createElement("div");
-      info.style.cssText = "min-width: 0; flex: 1;";
-      info.innerHTML = `
-      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 2px;">
-        <strong class="sc-glossary-code" style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #4caf50;">${escapeHtml(code)}</strong>
-        <span class="sc-list-sub" style="color: #94a3b8; font-size: 10px;">(${escapeHtml(qty)} ${escapeHtml(data.unit)})</span>
-      </div>
-      <div class="sc-list-title" style="font-size: 11px; color: #cbd5e1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="${escapeHtml(data.foodName)}">${escapeHtml(data.foodName)}</div>
-    `;
-      div.appendChild(info);
-      div.appendChild(
-        createCompactRowActions(
-          pendingDeleteKey === code,
-          () => onEdit(code),
-          () => onRequestDelete(code),
-          () => onConfirmDelete(code)
-        )
-      );
-      container.appendChild(div);
-    }
-  }
-  function renderMappingsList(params) {
-    const {
-      container,
-      mappings,
-      sourceFilter,
-      editingKey,
-      pendingDeleteKey,
-      onEdit,
-      onRequestDelete,
-      onConfirmDelete
-    } = params;
-    container.innerHTML = "";
-    const filterVal = sourceFilter.trim().toLowerCase();
-    let sourceKeys = Object.keys(mappings).sort();
-    if (filterVal) {
-      sourceKeys = sourceKeys.filter((k) => k.toLowerCase().includes(filterVal));
-    }
-    if (sourceKeys.length === 0) {
-      container.innerHTML = '<div class="sc-list-empty" style="color: #64748b; font-size: 11px; font-style: italic; text-align: center; padding: 12px;">No mappings saved yet.</div>';
-      return;
-    }
-    for (const sourceKey of sourceKeys) {
-      const targetName = mappings[sourceKey];
-      const div = document.createElement("div");
-      div.className = "sc-list-card";
-      Object.assign(div.style, {
-        backgroundColor: "rgba(15, 23, 42, 0.25)",
-        border: editingKey === sourceKey ? "1px solid #3b82f6" : "1px solid #334155",
-        padding: "6px 8px",
-        borderRadius: "4px",
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center",
-        gap: "8px",
-        minWidth: "0"
-      });
-      const info = document.createElement("div");
-      info.style.cssText = "min-width: 0; flex: 1;";
-      info.innerHTML = `
-      <div class="sc-list-title" style="font-size: 11px; color: #cbd5e1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="${escapeHtml(sourceKey)}">${escapeHtml(sourceKey)}</div>
-      <div class="sc-list-sub" style="color: #94a3b8; font-size: 10px; margin-top: 2px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">&rarr; ${escapeHtml(targetName)}</div>
-    `;
-      div.appendChild(info);
-      div.appendChild(
-        createCompactRowActions(
-          pendingDeleteKey === sourceKey,
-          () => onEdit(sourceKey),
-          () => onRequestDelete(sourceKey),
-          () => onConfirmDelete(sourceKey)
-        )
-      );
-      container.appendChild(div);
-    }
-  }
-  function renderSimpleStringList(params) {
-    const {
-      container,
-      items,
-      filterVal,
-      emptyText,
-      monospacePill = false,
-      editingValue,
-      pendingDeleteValue,
-      onEdit,
-      onRequestDelete,
-      onConfirmDelete
-    } = params;
-    container.innerHTML = "";
-    const lowerFilter = filterVal.toLowerCase();
-    const filtered = lowerFilter ? items.filter((item) => item.toLowerCase().includes(lowerFilter)) : [...items];
-    if (filtered.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "sc-list-empty";
-      empty.style.cssText = "color: #64748b; font-size: 11px; font-style: italic; text-align: center; padding: 12px;";
-      empty.textContent = emptyText;
-      container.appendChild(empty);
-      return;
-    }
-    for (const val of filtered) {
-      const div = document.createElement("div");
-      div.className = "sc-list-card";
-      Object.assign(div.style, {
-        backgroundColor: "rgba(15, 23, 42, 0.25)",
-        border: editingValue === val ? "1px solid #3b82f6" : "1px solid #334155",
-        padding: "6px 8px",
-        borderRadius: "4px",
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center",
-        gap: "8px",
-        minWidth: "0"
-      });
-      const wrap = document.createElement("div");
-      wrap.style.cssText = "min-width: 0; flex: 1;";
-      const label = document.createElement("div");
-      label.className = monospacePill ? "sc-list-pill" : "sc-list-title";
-      label.style.cssText = monospacePill ? "font-size: 11px; color: #cbd5e1; font-family: 'JetBrains Mono', monospace; background: #0f172a; padding: 2px 4px; border-radius: 3px; white-space: pre; overflow: hidden; text-overflow: ellipsis;" : "font-size: 11px; color: #cbd5e1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;";
-      label.textContent = val;
-      wrap.appendChild(label);
-      div.appendChild(wrap);
-      div.appendChild(
-        createCompactRowActions(
-          pendingDeleteValue === val,
-          () => onEdit(val),
-          () => onRequestDelete(val),
-          () => onConfirmDelete(val)
-        )
-      );
-      container.appendChild(div);
-    }
-  }
-
-  // extension-src/cronometer/iconEngine.ts
-  var LUCIDE_COLOR_PRESETS = [
-    { label: "Green", light: "#16a34a", dark: "#4ade80" },
-    { label: "Forest Green", light: "#15803d", dark: "#4ade80" },
-    { label: "Blue", light: "#2563eb", dark: "#60a5fa" },
-    { label: "Navy Blue", light: "#1d4ed8", dark: "#93c5fd" },
-    { label: "Red", light: "#dc2626", dark: "#f87171" },
-    { label: "Crimson", light: "#b91c1c", dark: "#fca5a5" },
-    { label: "Amber", light: "#a16207", dark: "#facc15" },
-    { label: "Teal", light: "#0f766e", dark: "#2dd4bf" },
-    { label: "Orange", light: "#c2410c", dark: "#fb923c" },
-    { label: "Slate", light: "#475569", dark: "#cbd5e1" }
-  ];
-  var BUILTIN_LUCIDE_INNER_SVGS = {
-    apple: '<path d="M12 6.528V3a1 1 0 0 1 1-1" /><path d="M18.237 21A15 15 0 0 0 22 11a6 6 0 0 0-10-4.472A6 6 0 0 0 2 11a15.1 15.1 0 0 0 3.763 10 3 3 0 0 0 3.648.648 5.5 5.5 0 0 1 5.178 0A3 3 0 0 0 18.237 21" />',
-    "person-walking": '<path d="m17 21-1.774-4.119a2 2 0 0 0-.694-.85l-2.275-1.584a2 2 0 0 1-.74-2.317L13 8" /><path d="m6 21 2.429-1.62a2 2 0 0 0 .788-1.031l.442-1.325" /><path d="m7 12 1.16-2.32a2 2 0 0 1 1.046-.962l1.436-.575A2 2 0 0 1 11.385 8h2.174a2 2 0 0 1 1.897 1.367l.282.847a2 2 0 0 0 1.003 1.156L18 12" /><circle cx="14" cy="4" r="1" fill="currentColor" />',
-    "square-pen": '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" /><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />'
-  };
-  var DEFAULT_ENTRY_TYPE_ICONS = {
-    food: {
-      kind: "lucide",
-      value: "apple",
-      lightColor: "#16a34a",
-      darkColor: "#4ade80"
-    },
-    exercise: {
-      kind: "lucide",
-      value: "person-walking",
-      lightColor: "#15803d",
-      darkColor: "#4ade80"
-    },
-    note: {
-      kind: "lucide",
-      value: "square-pen",
-      lightColor: "#a16207",
-      darkColor: "#facc15"
-    }
-  };
-  var LUCIDE_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-  var SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i;
-  var SAFE_SVG_TAGS = /* @__PURE__ */ new Set([
-    "path",
-    "circle",
-    "rect",
-    "line",
-    "polyline",
-    "polygon",
-    "ellipse"
-  ]);
-  var SAFE_SVG_ATTRS = /* @__PURE__ */ new Set([
-    "d",
-    "cx",
-    "cy",
-    "r",
-    "rx",
-    "ry",
-    "x",
-    "y",
-    "x1",
-    "y1",
-    "x2",
-    "y2",
-    "width",
-    "height",
-    "points",
-    "fill"
-  ]);
-  function normalizeHex(value, fallback) {
-    if (typeof value !== "string") return fallback;
-    const trimmed = value.trim();
-    if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
-    const short = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
-    if (short) {
-      const [, r, g, b] = short;
-      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
-    }
-    return fallback;
-  }
-  function isValidLucideIconName(name) {
-    return typeof name === "string" && name.length > 0 && name.length <= 80 && LUCIDE_NAME_RE.test(name);
-  }
-  function sanitizeIconUrl(raw) {
-    if (typeof raw !== "string") return null;
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.length > 2e5) return null;
-    if (trimmed.toLowerCase().startsWith("data:")) {
-      return SAFE_DATA_IMAGE_RE.test(trimmed) ? trimmed : null;
-    }
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol !== "https:") return null;
-      return parsed.toString();
-    } catch {
-      return null;
-    }
-  }
-  function sanitizeLucideInnerSvg(rawSvg) {
-    if (typeof rawSvg !== "string") return null;
-    const stripped = rawSvg.replace(/<!--[\s\S]*?-->/g, "").trim();
-    const innerMatch = stripped.match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/i);
-    const body = (innerMatch ? innerMatch[1] : stripped).trim();
-    if (!body || /<script|on[a-z]+\s*=|javascript:|href\s*=/i.test(body)) {
-      return null;
-    }
-    const tagRegex = /<([a-z]+)\b([^>]*?)\s*\/?>/gi;
-    const sanitizedParts = [];
-    let match;
-    while ((match = tagRegex.exec(body)) !== null) {
-      const tag = match[1].toLowerCase();
-      if (!SAFE_SVG_TAGS.has(tag)) return null;
-      const rawAttrs = match[2];
-      const attrRegex = /([a-z][a-z0-9-]*)\s*=\s*"([^"]*)"/gi;
-      const cleanAttrs = [];
-      let attrMatch;
-      while ((attrMatch = attrRegex.exec(rawAttrs)) !== null) {
-        const attrName = attrMatch[1].toLowerCase();
-        const attrVal = attrMatch[2].trim();
-        if (!SAFE_SVG_ATTRS.has(attrName)) continue;
-        if (attrName === "fill") {
-          if (attrVal !== "none" && attrVal !== "currentColor") continue;
-        } else if (!/^[0-9a-zA-Z.,\s+\-]+$/.test(attrVal)) {
-          return null;
-        }
-        cleanAttrs.push(`${attrName}="${attrVal}"`);
-      }
-      if (cleanAttrs.length === 0) return null;
-      sanitizedParts.push(`<${tag} ${cleanAttrs.join(" ")} />`);
-    }
-    if (sanitizedParts.length === 0) return null;
-    return sanitizedParts.join("");
-  }
-  function validateIconRegexPattern(pattern) {
-    const trimmed = String(pattern ?? "").trim();
-    if (!trimmed) {
-      return { valid: false, error: "Regular expression pattern is required." };
-    }
-    if (trimmed.length > 500) {
-      return { valid: false, error: "Regular expression pattern must be 500 characters or fewer." };
-    }
-    try {
-      new RegExp(trimmed, "i");
-      return { valid: true, error: null };
-    } catch (err) {
-      return {
-        valid: false,
-        error: err instanceof Error ? err.message : "Invalid regular expression."
-      };
-    }
-  }
-  function escapeRegexLiteral(text) {
-    return String(text ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-  function testIconRegexMatch(pattern, sampleName) {
-    const check = validateIconRegexPattern(pattern);
-    if (!check.valid) return false;
-    try {
-      return new RegExp(pattern.trim(), "i").test(sampleName);
-    } catch {
-      return false;
-    }
-  }
-  function createDefaultDayViewIcons() {
-    return {
-      defaults: {
-        food: { ...DEFAULT_ENTRY_TYPE_ICONS.food },
-        exercise: { ...DEFAULT_ENTRY_TYPE_ICONS.exercise },
-        note: { ...DEFAULT_ENTRY_TYPE_ICONS.note }
-      },
-      rules: []
-    };
-  }
-  function cloneDayViewIcons(icons) {
-    return {
-      defaults: {
-        food: { ...icons.defaults.food },
-        exercise: { ...icons.defaults.exercise },
-        note: { ...icons.defaults.note }
-      },
-      rules: icons.rules.map((rule) => ({
-        ...rule,
-        icon: { ...rule.icon }
-      }))
-    };
-  }
-  function normalizeIconSpec(raw, fallback) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return { ...fallback };
-    }
-    const obj = raw;
-    const kind = obj.kind === "lucide" || obj.kind === "emoji" || obj.kind === "url" ? obj.kind : fallback.kind;
-    if (kind === "lucide") {
-      const rawName = typeof obj.value === "string" ? obj.value.trim().toLowerCase() : "";
-      const value = isValidLucideIconName(rawName) ? rawName : fallback.kind === "lucide" ? fallback.value : "apple";
-      const fallbackLight = fallback.lightColor ?? "#16a34a";
-      const fallbackDark = fallback.darkColor ?? "#4ade80";
-      return {
-        kind: "lucide",
-        value,
-        lightColor: normalizeHex(obj.lightColor, fallbackLight),
-        darkColor: normalizeHex(obj.darkColor, fallbackDark)
-      };
-    }
-    if (kind === "emoji") {
-      const rawEmoji = typeof obj.value === "string" ? obj.value.trim() : "";
-      if (!rawEmoji || rawEmoji.length > 32) {
-        return { ...fallback };
-      }
-      return { kind: "emoji", value: rawEmoji };
-    }
-    const safeUrl = sanitizeIconUrl(obj.value);
-    if (!safeUrl) {
-      return { ...fallback };
-    }
-    return { kind: "url", value: safeUrl };
-  }
-  function normalizeRuleTarget(raw) {
-    return raw === "food" || raw === "exercise" || raw === "note" || raw === "any" ? raw : "any";
-  }
-  function normalizeDayViewIcons(raw, fallback = createDefaultDayViewIcons()) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return cloneDayViewIcons(fallback);
-    }
-    const obj = raw;
-    const rawDefaults = obj.defaults && typeof obj.defaults === "object" && !Array.isArray(obj.defaults) ? obj.defaults : null;
-    const defaults = {
-      food: normalizeIconSpec(rawDefaults?.food, fallback.defaults.food),
-      exercise: normalizeIconSpec(rawDefaults?.exercise, fallback.defaults.exercise),
-      note: normalizeIconSpec(rawDefaults?.note, fallback.defaults.note)
-    };
-    let rules = fallback.rules.map((r) => ({ ...r, icon: { ...r.icon } }));
-    if (Array.isArray(obj.rules)) {
-      const seenIds = /* @__PURE__ */ new Set();
-      rules = [];
-      for (let i = 0; i < obj.rules.length; i++) {
-        const entry = obj.rules[i];
-        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-        const rObj = entry;
-        const name = typeof rObj.name === "string" ? rObj.name.trim() : "";
-        const pattern = typeof rObj.pattern === "string" ? rObj.pattern.trim() : "";
-        if (!name || !validateIconRegexPattern(pattern).valid) continue;
-        const target = normalizeRuleTarget(rObj.target);
-        const fallbackIcon = target === "any" ? defaults.food : defaults[target];
-        const icon = normalizeIconSpec(rObj.icon, fallbackIcon);
-        let id = typeof rObj.id === "string" && rObj.id.trim() ? rObj.id.trim() : `icon-rule-${i + 1}`;
-        while (seenIds.has(id)) {
-          id = `${id}-${i + 1}`;
-        }
-        seenIds.add(id);
-        rules.push({
-          id,
-          name: name.slice(0, 120),
-          target,
-          pattern,
-          icon
-        });
-      }
-    }
-    return { defaults, rules };
-  }
-  function areIconSpecsEqual(a, b) {
-    return a.kind === b.kind && a.value === b.value && (a.lightColor ?? "") === (b.lightColor ?? "") && (a.darkColor ?? "") === (b.darkColor ?? "");
-  }
-  function areDayViewIconsEqual(a, b) {
-    if (!areIconSpecsEqual(a.defaults.food, b.defaults.food) || !areIconSpecsEqual(a.defaults.exercise, b.defaults.exercise) || !areIconSpecsEqual(a.defaults.note, b.defaults.note) || a.rules.length !== b.rules.length) {
-      return false;
-    }
-    for (let i = 0; i < a.rules.length; i++) {
-      const ra = a.rules[i];
-      const rb = b.rules[i];
-      if (ra.id !== rb.id || ra.name !== rb.name || ra.target !== rb.target || ra.pattern !== rb.pattern || !areIconSpecsEqual(ra.icon, rb.icon)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  function createIconRuleId() {
-    const rand = Math.random().toString(36).slice(2, 8);
-    return `rule-${Date.now().toString(36)}-${rand}`;
-  }
-  function resolveEntryIcon(entry, config) {
-    for (const rule of config.rules) {
-      if (rule.target !== "any" && rule.target !== entry.kind) {
-        continue;
-      }
-      try {
-        if (new RegExp(rule.pattern, "i").test(entry.name)) {
-          return rule.icon;
-        }
-      } catch {
-      }
-    }
-    return config.defaults[entry.kind];
-  }
-  function getLucideSpecColor(spec, theme) {
-    if (theme === "dark") {
-      return normalizeHex(spec.darkColor, normalizeHex(spec.lightColor, "#4ade80"));
-    }
-    return normalizeHex(spec.lightColor, "#16a34a");
-  }
-  function renderIconSpecHtml(spec, options) {
-    const size = options.size ?? 16;
-    const extraClass = options.className ? ` ${escapeHtml(options.className)}` : "";
-    if (spec.kind === "emoji") {
-      return `<span class="sc-entry-icon sc-entry-icon-emoji${extraClass}" style="width: ${size}px; height: ${size}px; font-size: ${Math.max(12, size - 1)}px; line-height: 1;" aria-hidden="true">${escapeHtml(spec.value)}</span>`;
-    }
-    if (spec.kind === "url") {
-      const safeUrl = sanitizeIconUrl(spec.value);
-      if (safeUrl) {
-        const fallbackHtml = options.fallbackSpec && options.fallbackSpec.kind !== "url" ? renderIconSpecHtml(options.fallbackSpec, {
-          ...options,
-          fallbackSpec: void 0
-        }) : "";
-        const encodedFallback = fallbackHtml ? escapeHtml(fallbackHtml) : "";
-        return `<span class="sc-entry-icon sc-entry-icon-url-wrap${extraClass}" style="width: ${size}px; height: ${size}px;" data-sc-icon-fallback-html="${encodedFallback}" aria-hidden="true"><img class="sc-entry-icon-img" src="${escapeHtml(safeUrl)}" width="${size}" height="${size}" alt="" referrerpolicy="no-referrer" loading="lazy" /></span>`;
-      }
-    }
-    const lucideName = spec.kind === "lucide" ? spec.value : "apple";
-    const color = getLucideSpecColor(spec, options.theme);
-    const resolvedInner = options.resolveLucideSvg(lucideName) ?? BUILTIN_LUCIDE_INNER_SVGS[lucideName] ?? BUILTIN_LUCIDE_INNER_SVGS.apple;
-    return `<span class="sc-entry-icon sc-entry-icon-lucide${extraClass}" style="width: ${size}px; height: ${size}px; color: ${escapeHtml(color)};" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${resolvedInner}</svg></span>`;
   }
 
   // extension-src/cronometer/nutrientCatalog.ts
@@ -4815,6 +3800,2032 @@ ${clone.outerHTML}`;
     return `${Math.round(percentRda)}%`;
   }
 
+  // extension-src/cronometer/daySelection.ts
+  var MACRO_ENTRIES = {
+    fat: NUTRIENT_CATALOG.find((e) => e.key === "fat"),
+    saturated: NUTRIENT_CATALOG.find((e) => e.key === "saturated"),
+    netCarbs: NUTRIENT_CATALOG.find((e) => e.key === "net_carbs"),
+    protein: NUTRIENT_CATALOG.find((e) => e.key === "protein")
+  };
+  function createEmptyRowSelection() {
+    return {
+      selectedIds: /* @__PURE__ */ new Set(),
+      anchorId: null,
+      cursorId: null
+    };
+  }
+  function cloneRowSelection(state) {
+    return {
+      selectedIds: new Set(state.selectedIds),
+      anchorId: state.anchorId,
+      cursorId: state.cursorId
+    };
+  }
+  function pruneRowSelection(state, validRowIds) {
+    const nextIds = /* @__PURE__ */ new Set();
+    for (const id of state.selectedIds) {
+      if (validRowIds.has(id)) nextIds.add(id);
+    }
+    return {
+      selectedIds: nextIds,
+      anchorId: state.anchorId && validRowIds.has(state.anchorId) ? state.anchorId : null,
+      cursorId: state.cursorId && validRowIds.has(state.cursorId) ? state.cursorId : null
+    };
+  }
+  function applyRowClickSelection(state, visibleRowIds, rowId, modifiers = {}) {
+    if (!rowId) return cloneRowSelection(state);
+    if (modifiers.ctrlOrMetaKey) {
+      const nextIds = new Set(state.selectedIds);
+      if (nextIds.has(rowId)) {
+        nextIds.delete(rowId);
+      } else {
+        nextIds.add(rowId);
+      }
+      return {
+        selectedIds: nextIds,
+        anchorId: rowId,
+        cursorId: rowId
+      };
+    }
+    if (modifiers.shiftKey) {
+      const nextIds = new Set(state.selectedIds);
+      const targetIdx = visibleRowIds.indexOf(rowId);
+      const anchorIdx = state.anchorId ? visibleRowIds.indexOf(state.anchorId) : -1;
+      if (anchorIdx !== -1 && targetIdx !== -1) {
+        const start = Math.min(anchorIdx, targetIdx);
+        const end = Math.max(anchorIdx, targetIdx);
+        for (let i = start; i <= end; i += 1) {
+          nextIds.add(visibleRowIds[i]);
+        }
+        return {
+          selectedIds: nextIds,
+          anchorId: state.anchorId,
+          cursorId: rowId
+        };
+      }
+      nextIds.add(rowId);
+      return {
+        selectedIds: nextIds,
+        anchorId: state.anchorId && anchorIdx !== -1 ? state.anchorId : rowId,
+        cursorId: rowId
+      };
+    }
+    if (state.selectedIds.has(rowId)) {
+      return {
+        selectedIds: /* @__PURE__ */ new Set(),
+        anchorId: null,
+        cursorId: rowId
+      };
+    }
+    return {
+      selectedIds: /* @__PURE__ */ new Set([rowId]),
+      anchorId: rowId,
+      cursorId: rowId
+    };
+  }
+  function applyGroupHeadingClickSelection(state, visibleGroupRowIds, modifiers = {}) {
+    if (visibleGroupRowIds.length === 0) {
+      return cloneRowSelection(state);
+    }
+    if (modifiers.shiftKey) {
+      const nextIds = new Set(state.selectedIds);
+      for (const id of visibleGroupRowIds) {
+        nextIds.add(id);
+      }
+      return {
+        selectedIds: nextIds,
+        anchorId: state.anchorId ?? visibleGroupRowIds[0],
+        cursorId: visibleGroupRowIds[visibleGroupRowIds.length - 1]
+      };
+    }
+    const allGroupSelected = visibleGroupRowIds.every((id) => state.selectedIds.has(id));
+    if (allGroupSelected) {
+      return {
+        selectedIds: /* @__PURE__ */ new Set(),
+        anchorId: null,
+        cursorId: visibleGroupRowIds[0]
+      };
+    }
+    return {
+      selectedIds: new Set(visibleGroupRowIds),
+      anchorId: visibleGroupRowIds[0],
+      cursorId: visibleGroupRowIds[visibleGroupRowIds.length - 1]
+    };
+  }
+  function applyArrowKeySelection(state, visibleRowIds, direction, modifiers = {}) {
+    if (visibleRowIds.length === 0) {
+      return cloneRowSelection(state);
+    }
+    const curIdx = state.cursorId ? visibleRowIds.indexOf(state.cursorId) : -1;
+    let nextIdx;
+    if (curIdx === -1) {
+      nextIdx = direction === "down" ? 0 : visibleRowIds.length - 1;
+    } else {
+      nextIdx = Math.max(
+        0,
+        Math.min(visibleRowIds.length - 1, curIdx + (direction === "down" ? 1 : -1))
+      );
+    }
+    const nextId = visibleRowIds[nextIdx];
+    if (modifiers.shiftKey) {
+      const nextIds = new Set(state.selectedIds);
+      if (curIdx !== -1) {
+        nextIds.add(visibleRowIds[curIdx]);
+      }
+      nextIds.add(nextId);
+      return {
+        selectedIds: nextIds,
+        anchorId: state.anchorId ?? (curIdx !== -1 ? visibleRowIds[curIdx] : nextId),
+        cursorId: nextId
+      };
+    }
+    return {
+      selectedIds: /* @__PURE__ */ new Set([nextId]),
+      anchorId: nextId,
+      cursorId: nextId
+    };
+  }
+  function selectAllRows(visibleRowIds) {
+    if (visibleRowIds.length === 0) return createEmptyRowSelection();
+    return {
+      selectedIds: new Set(visibleRowIds),
+      anchorId: visibleRowIds[0],
+      cursorId: visibleRowIds[visibleRowIds.length - 1]
+    };
+  }
+  function invertRowSelection(state, visibleRowIds) {
+    const nextIds = /* @__PURE__ */ new Set();
+    for (const id of visibleRowIds) {
+      if (!state.selectedIds.has(id)) {
+        nextIds.add(id);
+      }
+    }
+    const firstSelected = visibleRowIds.find((id) => nextIds.has(id)) ?? null;
+    return {
+      selectedIds: nextIds,
+      anchorId: firstSelected,
+      cursorId: state.cursorId && visibleRowIds.includes(state.cursorId) ? state.cursorId : firstSelected
+    };
+  }
+  function matchesSelectionPattern(candidateText, rawPattern) {
+    const trimmed = String(rawPattern ?? "").trim();
+    if (!trimmed) return false;
+    const text = String(candidateText ?? "");
+    if (!trimmed.includes("*") && !trimmed.includes("?")) {
+      return text.toLowerCase().includes(trimmed.toLowerCase());
+    }
+    const escaped = trimmed.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+    return new RegExp(`^${escaped}$`, "i").test(text);
+  }
+  function itemMatchesSelectionPattern(item, rawPattern) {
+    return matchesSelectionPattern(item.name, rawPattern) || matchesSelectionPattern(item.meal, rawPattern) || matchesSelectionPattern(item.time, rawPattern);
+  }
+  function selectRowsByPattern(state, visibleEntries, rawPattern, options = {}) {
+    const matchedIds = visibleEntries.filter((entry) => itemMatchesSelectionPattern(entry.item, rawPattern)).map((entry) => entry.id);
+    const nextIds = options.additive ? new Set(state.selectedIds) : /* @__PURE__ */ new Set();
+    for (const id of matchedIds) {
+      nextIds.add(id);
+    }
+    return {
+      nextState: {
+        selectedIds: nextIds,
+        anchorId: matchedIds[0] ?? (options.additive ? state.anchorId : null),
+        cursorId: matchedIds[matchedIds.length - 1] ?? (options.additive ? state.cursorId : null)
+      },
+      matchedCount: matchedIds.length
+    };
+  }
+  function normalizeMatchText(raw) {
+    return String(raw ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  }
+  function normalizeMatchTime(raw) {
+    const trimmed = String(raw ?? "").trim().toLowerCase();
+    const match = trimmed.match(/^0?(\d{1,2}):(\d{2})(?:\s*(am|pm))?$/);
+    if (!match) return trimmed;
+    let hh = Number.parseInt(match[1], 10);
+    const mm = match[2];
+    const meridiem = match[3];
+    if (meridiem === "pm" && hh < 12) hh += 12;
+    if (meridiem === "am" && hh === 12) hh = 0;
+    return `${hh}:${mm}`;
+  }
+  function matchSelectedFoodRowsToServings(allItems, selectedIndices, servings, profilesById) {
+    if (selectedIndices.size === 0 || servings.length === 0) return [];
+    const foodEntries = [];
+    for (let i = 0; i < allItems.length; i += 1) {
+      const item = allItems[i];
+      if ((item.kind ?? "food") !== "food") continue;
+      foodEntries.push({
+        idx: i,
+        item,
+        normName: normalizeMatchText(item.name),
+        normTime: normalizeMatchTime(item.time)
+      });
+    }
+    if (foodEntries.length === 0) return [];
+    const orderedServings = [...servings].sort((a, b) => a.group - b.group || a.order - b.order);
+    const usedServingIndices = /* @__PURE__ */ new Set();
+    const matchedByFoodRowIdx = /* @__PURE__ */ new Map();
+    const getServingNormName = (s) => normalizeMatchText(profilesById.get(s.foodId)?.name ?? "");
+    for (const entry of foodEntries) {
+      let bestIdx = -1;
+      let bestWeightDiff = Number.POSITIVE_INFINITY;
+      for (let si = 0; si < orderedServings.length; si += 1) {
+        if (usedServingIndices.has(si)) continue;
+        const s = orderedServings[si];
+        const sName = getServingNormName(s);
+        if (!sName || sName !== entry.normName) continue;
+        if (entry.normTime && normalizeMatchTime(s.time) !== entry.normTime) continue;
+        const weightDiff = entry.item.weight !== null && entry.item.weightType.trim().toLowerCase() === "g" ? Math.abs(s.quantity - entry.item.weight) : 0;
+        if (weightDiff < bestWeightDiff) {
+          bestWeightDiff = weightDiff;
+          bestIdx = si;
+        }
+      }
+      if (bestIdx !== -1) {
+        usedServingIndices.add(bestIdx);
+        matchedByFoodRowIdx.set(entry.idx, orderedServings[bestIdx]);
+      }
+    }
+    for (const entry of foodEntries) {
+      if (matchedByFoodRowIdx.has(entry.idx)) continue;
+      let bestIdx = -1;
+      let bestWeightDiff = Number.POSITIVE_INFINITY;
+      for (let si = 0; si < orderedServings.length; si += 1) {
+        if (usedServingIndices.has(si)) continue;
+        const s = orderedServings[si];
+        const sName = getServingNormName(s);
+        if (!sName || sName !== entry.normName) continue;
+        const weightDiff = entry.item.weight !== null && entry.item.weightType.trim().toLowerCase() === "g" ? Math.abs(s.quantity - entry.item.weight) : 0;
+        if (weightDiff < bestWeightDiff) {
+          bestWeightDiff = weightDiff;
+          bestIdx = si;
+        }
+      }
+      if (bestIdx !== -1) {
+        usedServingIndices.add(bestIdx);
+        matchedByFoodRowIdx.set(entry.idx, orderedServings[bestIdx]);
+      }
+    }
+    const remainingEntries = foodEntries.filter((e) => !matchedByFoodRowIdx.has(e.idx));
+    const remainingServings = orderedServings.filter((_, si) => !usedServingIndices.has(si));
+    if (remainingEntries.length > 0 && remainingEntries.length === remainingServings.length) {
+      for (let i = 0; i < remainingEntries.length; i += 1) {
+        matchedByFoodRowIdx.set(remainingEntries[i].idx, remainingServings[i]);
+      }
+    }
+    const result = [];
+    for (const entry of foodEntries) {
+      if (!selectedIndices.has(entry.idx)) continue;
+      const matched = matchedByFoodRowIdx.get(entry.idx);
+      if (matched) result.push(matched);
+    }
+    return result;
+  }
+  function computeMacrosFromServings(servings, profilesById) {
+    if (servings.length === 0) {
+      return {
+        fatPercent: "0%",
+        carbsPercent: "0%",
+        proteinPercent: "0%",
+        saturatedFat: "0g"
+      };
+    }
+    let matchedAnyProfile = false;
+    let fatG = 0;
+    let satFatG = 0;
+    let carbsG = 0;
+    let proteinG = 0;
+    for (const serving of servings) {
+      const profile = profilesById.get(serving.foodId);
+      if (!profile) continue;
+      matchedAnyProfile = true;
+      const scale = serving.quantity / 100;
+      fatG += resolveFoodNutrientPer100(MACRO_ENTRIES.fat, "g", profile.nutrients) * scale;
+      satFatG += resolveFoodNutrientPer100(MACRO_ENTRIES.saturated, "g", profile.nutrients) * scale;
+      carbsG += resolveFoodNutrientPer100(MACRO_ENTRIES.netCarbs, "g", profile.nutrients) * scale;
+      proteinG += resolveFoodNutrientPer100(MACRO_ENTRIES.protein, "g", profile.nutrients) * scale;
+    }
+    if (!matchedAnyProfile) {
+      return null;
+    }
+    const fatKcal = Math.max(0, fatG) * 9;
+    const carbsKcal = Math.max(0, carbsG) * 4;
+    const proteinKcal = Math.max(0, proteinG) * 4;
+    const totalKcal = fatKcal + carbsKcal + proteinKcal;
+    let fatPct = 0;
+    let carbsPct = 0;
+    let proteinPct = 0;
+    if (totalKcal > 1e-6) {
+      fatPct = Math.round(fatKcal / totalKcal * 100);
+      carbsPct = Math.round(carbsKcal / totalKcal * 100);
+      proteinPct = Math.max(0, 100 - fatPct - carbsPct);
+    }
+    const roundedSat = Math.round(satFatG * 10) / 10;
+    const satStr = `${Number.isInteger(roundedSat) ? roundedSat.toFixed(0) : roundedSat.toFixed(1)}g`;
+    return {
+      fatPercent: `${fatPct}%`,
+      carbsPercent: `${carbsPct}%`,
+      proteinPercent: `${proteinPct}%`,
+      saturatedFat: satStr
+    };
+  }
+
+  // extension-src/cronometer/svgIcons.ts
+  var CUSTOM_RECIPE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#0d7a5f" style="vertical-align: middle; display: inline-block;"><path d="M11 9H9V2H7v7H5V2H3v7c0 2.12 1.66 3.84 3.75 3.97V22h2.5v-8.03C11.34 13.84 13 12.12 13 10V2h-2v7zm5-3v8h2.5v8H21V2c-2.76 0-5 2.24-5 4z"/></svg>';
+  var EXERCISE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#00acc1" style="vertical-align: middle; display: inline-block;"><path d="M13.49 5.48c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm-3.6 13.9 1-4.4 2.1 2v6h2v-7.5l-2.1-2 .6-3c1.3 1.5 3.3 2.5 5.5 2.5v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1l-5.2 2.2v4.7h2v-3.4l1.8-.7-1.6 8.1-4.9-1-.4 2 6.1 1.2z"/></svg>';
+  var DETAIL_EXPORT_BASE_STYLE = `
+<style>
+  main#cronometerApp, #cronometerApp, main {
+    max-width: 900px !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+    width: 100% !important;
+  }
+  .icon-custom-recipe, .icon-recipe, [class*='icon-custom-recipe'], [class*='icon-recipe'] {
+    display: inline-block !important;
+    width: 16px !important;
+    height: 16px !important;
+    min-width: 16px !important;
+    min-height: 16px !important;
+    vertical-align: middle !important;
+    background-repeat: no-repeat !important;
+    background-position: center !important;
+    background-size: contain !important;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%230d7a5f'%3E%3Cpath d='M11 9H9V2H7v7H5V2H3v7c0 2.12 1.66 3.84 3.75 3.97V22h2.5v-8.03C11.34 13.84 13 12.12 13 10V2h-2v7zm5-3v8h2.5v8H21V2c-2.76 0-5 2.24-5 4z'/%3E%3C/svg%3E") !important;
+  }
+  .icon-custom-recipe:before, .icon-recipe:before, [class*='icon-custom-recipe']:before, [class*='icon-recipe']:before {
+    content: '' !important;
+  }
+  .icon-exercise, [class*='icon-exercise'], [class*='icon-add-exercise'] {
+    display: inline-block !important;
+    width: 16px !important;
+    height: 16px !important;
+    min-width: 16px !important;
+    min-height: 16px !important;
+    vertical-align: middle !important;
+    background-repeat: no-repeat !important;
+    background-position: center !important;
+    background-size: contain !important;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2300acc1'%3E%3Cpath d='M13.49 5.48c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm-3.6 13.9 1-4.4 2.1 2v6h2v-7.5l-2.1-2 .6-3c1.3 1.5 3.3 2.5 5.5 2.5v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1l-5.2 2.2v4.7h2v-3.4l1.8-.7-1.6 8.1-4.9-1-.4 2 6.1 1.2z'/%3E%3C/svg%3E") !important;
+  }
+  .icon-exercise:before, [class*='icon-exercise']:before {
+    content: '' !important;
+  }
+</style>
+`;
+
+  // extension-src/cronometer/diaryExporter.ts
+  var MONTH_MAP = {
+    january: 0,
+    jan: 0,
+    february: 1,
+    feb: 1,
+    march: 2,
+    mar: 2,
+    april: 3,
+    apr: 3,
+    may: 4,
+    june: 5,
+    jun: 5,
+    july: 6,
+    jul: 6,
+    august: 7,
+    aug: 7,
+    september: 8,
+    sep: 8,
+    sept: 8,
+    october: 9,
+    oct: 9,
+    november: 10,
+    nov: 10,
+    december: 11,
+    dec: 11
+  };
+  function formatYyyymmdd(d) {
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${yyyy}${mm}${dd}`;
+  }
+  function parseCronometerDateText(rawDateText, now = /* @__PURE__ */ new Date()) {
+    const trimmed = String(rawDateText || "").trim();
+    if (!trimmed) return formatYyyymmdd(now);
+    const lower = trimmed.toLowerCase();
+    if (lower.includes("today")) {
+      return formatYyyymmdd(now);
+    }
+    if (lower.includes("yesterday")) {
+      const yesterday = new Date(now);
+      yesterday.setDate(yesterday.getDate() - 1);
+      return formatYyyymmdd(yesterday);
+    }
+    const match = trimmed.match(/([A-Za-z]+)\s+(\d{1,2})|(\d{1,2})\s+([A-Za-z]+)/);
+    if (match) {
+      const monthStr = (match[1] ?? match[4] ?? "").toLowerCase();
+      const dayNum = Number.parseInt(match[2] ?? match[3] ?? "0", 10);
+      if (MONTH_MAP[monthStr] !== void 0 && dayNum >= 1 && dayNum <= 31) {
+        const yearMatch = trimmed.match(/\b(20\d\d)\b/);
+        const year = yearMatch ? Number.parseInt(yearMatch[1], 10) : now.getFullYear();
+        const mm = String(MONTH_MAP[monthStr] + 1).padStart(2, "0");
+        const dd = String(dayNum).padStart(2, "0");
+        return `${year}${mm}${dd}`;
+      }
+    }
+    return formatYyyymmdd(now);
+  }
+  function getCronometerPageDateStr(doc = document, now = /* @__PURE__ */ new Date()) {
+    const dateEl = doc.querySelector(
+      ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date"
+    );
+    let rawDateText = dateEl?.textContent?.trim() ?? "";
+    if (!rawDateText) {
+      const candidates = Array.from(doc.querySelectorAll("div, button, span, a"));
+      const fallbackEl = candidates.find((el) => {
+        const txt = el.textContent?.trim() ?? "";
+        return typeof el.className === "string" && el.className.includes("date") && txt.length < 20;
+      });
+      if (fallbackEl?.textContent) {
+        rawDateText = fallbackEl.textContent.trim();
+      }
+    }
+    return parseCronometerDateText(rawDateText, now);
+  }
+  function normalizeFoodName(rawName, mappings, endings) {
+    let cleaned = String(rawName || "unknown").trim();
+    for (const ending of endings) {
+      if (ending && cleaned.toLowerCase().endsWith(ending.toLowerCase())) {
+        cleaned = cleaned.slice(0, cleaned.length - ending.length);
+      }
+    }
+    if (mappings[cleaned]) {
+      return mappings[cleaned];
+    }
+    const lowerCleaned = cleaned.toLowerCase();
+    const matchedKey = Object.keys(mappings).find((k) => k.toLowerCase() === lowerCleaned);
+    return matchedKey ? mappings[matchedKey] : cleaned;
+  }
+  function scrapeDiaryRows(selector, mappings, endings, doc = document) {
+    const tableRows = doc.querySelectorAll(selector);
+    const rows = [];
+    let currentMeal = "unknown";
+    for (const row of Array.from(tableRows)) {
+      const mealTitleEl = row.querySelector(".diary-group-title");
+      if (mealTitleEl?.textContent) {
+        currentMeal = mealTitleEl.textContent.trim();
+        continue;
+      }
+      const tds = row.querySelectorAll("td, div.cell");
+      if (!tds || tds.length < 5) continue;
+      const timeEl = row.querySelector(".diary-time") || tds[0];
+      const time = timeEl?.textContent?.trim() || "unknown";
+      const html = row.innerHTML.toLowerCase();
+      let type = "food";
+      if (html.includes("icon-add-biometric") || html.includes("biometric")) {
+        type = "biometric";
+      } else if (html.includes("icon-exercise") || html.includes("exercise") || html.includes("-kcal")) {
+        type = "exercise";
+      } else if (html.includes("icon-notes") || html.includes("note")) {
+        type = "note";
+      }
+      const nameDiv = row.querySelector(".diary-description, .food-name") || tds[2];
+      const rawName = nameDiv?.textContent?.trim() || "unknown";
+      const name = normalizeFoodName(rawName, mappings, endings);
+      const amtDiv = row.querySelector(".amount, .diary-amount") || tds[3];
+      let value = Number.parseFloat(amtDiv?.textContent || "") || 0;
+      if (value === 0 && amtDiv) {
+        const input = amtDiv.querySelector("input");
+        if (input?.value) {
+          value = Number.parseFloat(input.value) || 0;
+        }
+      }
+      const unitDiv = row.querySelector(".unit, .diary-unit") || tds[4];
+      const unit = unitDiv?.textContent?.trim() || "unknown";
+      const calDiv = row.querySelector(".energy, .diary-energy, .calories") || tds[5];
+      const calories = Number.parseFloat(calDiv?.textContent || "") || 0;
+      rows.push({ meal: currentMeal, time, type, name, value, unit, calories });
+    }
+    return rows;
+  }
+  function scrapeMacroTargets(doc = document) {
+    const getPercent = (className) => {
+      const titleDiv = doc.querySelector(`div.${className}.totals-title`);
+      const percentDiv = titleDiv?.parentElement?.querySelector("div.totals-percent");
+      return percentDiv?.textContent?.trim() || "0%";
+    };
+    let saturatedFat = "0g";
+    const nutrientNames = Array.from(doc.querySelectorAll("div.nutrient-name"));
+    const satFatDiv = nutrientNames.find((div) => div.textContent?.includes("Saturated"));
+    const parentTd = satFatDiv?.closest("td");
+    const valueTd = parentTd?.parentElement?.querySelector("td.targets-table-number");
+    if (valueTd?.textContent) {
+      saturatedFat = `${valueTd.textContent.trim()}g`;
+    }
+    return {
+      fatPercent: getPercent("fat"),
+      carbsPercent: getPercent("carbs"),
+      proteinPercent: getPercent("protein"),
+      saturatedFat
+    };
+  }
+  var KJ_PER_KCAL = 4.184;
+  var MIN_SCRAPED_ENERGY_TARGET_KCAL = 100;
+  var MAX_SCRAPED_ENERGY_TARGET_KCAL = 25e3;
+  function normalizeParsedEnergyTargetKcal(rawNumber, rawUnit) {
+    const numeric = Number.parseFloat(String(rawNumber || "").replace(/,/g, ""));
+    if (!Number.isFinite(numeric) || numeric <= 0) return null;
+    const kcal = rawUnit.toLowerCase() === "kj" ? numeric / KJ_PER_KCAL : numeric;
+    const rounded = Math.round(kcal);
+    if (rounded < MIN_SCRAPED_ENERGY_TARGET_KCAL || rounded > MAX_SCRAPED_ENERGY_TARGET_KCAL) {
+      return null;
+    }
+    return rounded;
+  }
+  function parseEnergyTargetBarText(rawText) {
+    const cleaned = String(rawText || "").replace(/\s+/g, " ").trim();
+    if (!cleaned) return null;
+    const match = cleaned.match(/\d[\d.,]*(?:\s*\([^)]*\))?\s*\/\s*(\d[\d.,]*)\s*(kcal|kj)\b/i);
+    if (!match) return null;
+    return normalizeParsedEnergyTargetKcal(match[1], match[2]);
+  }
+  function parseEnergyTargetValueText(rawText) {
+    const cleaned = String(rawText || "").replace(/\s+/g, " ").trim();
+    if (!cleaned) return null;
+    const match = cleaned.match(/(\d[\d.,]*)\s*(kcal|kj)\b/i);
+    if (!match) return null;
+    return normalizeParsedEnergyTargetKcal(match[1], match[2]);
+  }
+  function scrapeDiaryCalorieTarget(doc = document) {
+    const barEls = Array.from(doc.querySelectorAll('[class*="target-bar"]'));
+    for (const el of barEls) {
+      const parsed = parseEnergyTargetBarText(el.textContent ?? "");
+      if (parsed !== null) return parsed;
+    }
+    const labelEls = Array.from(doc.querySelectorAll(".gwt-Label"));
+    for (const el of labelEls) {
+      const txt = (el.textContent ?? "").trim();
+      if (!txt || txt.length > 80 || !txt.includes("/")) continue;
+      const parsed = parseEnergyTargetBarText(txt);
+      if (parsed !== null) return parsed;
+    }
+    return null;
+  }
+  function scrapeProfileCalorieTarget(doc = document) {
+    const candidates = Array.from(doc.querySelectorAll(".gwt-Label, div"));
+    for (const el of candidates) {
+      if (el.children.length > 0) continue;
+      const label = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (!/^(?:custom\s+)?energy\s+target$/i.test(label)) continue;
+      const siblingText = el.nextElementSibling?.textContent ?? "";
+      const fromSibling = parseEnergyTargetValueText(siblingText);
+      if (fromSibling !== null) return fromSibling;
+      const parentText = el.parentElement?.textContent ?? "";
+      const fromParent = parseEnergyTargetValueText(parentText);
+      if (fromParent !== null) return fromParent;
+    }
+    return null;
+  }
+  function scrapeCronometerCalorieTarget(doc = document) {
+    return scrapeDiaryCalorieTarget(doc) ?? scrapeProfileCalorieTarget(doc);
+  }
+  function buildDiarySummary(rows, drinks, macros) {
+    const foodMap = /* @__PURE__ */ new Map();
+    const normalizedDrinks = new Set(drinks.map((d) => d.trim().toLowerCase()));
+    let weightEaten = 0;
+    let caloriesEaten = 0;
+    let totalExercise = 0;
+    for (const row of rows) {
+      if (row.type === "food") {
+        const isNegativeAdj = row.name.toLowerCase().startsWith("negative adj");
+        caloriesEaten += isNegativeAdj ? -row.calories : row.calories;
+        const skipWeight = normalizedDrinks.has(row.name.trim().toLowerCase());
+        if (!skipWeight && (row.unit === "g" || row.unit === "ml" || row.unit === "L")) {
+          const multiplier = row.unit === "L" ? 1e3 : 1;
+          const delta = row.value * multiplier;
+          weightEaten += isNegativeAdj ? -delta : delta;
+        }
+        const key = `${row.name}|${row.time}|${row.unit}`;
+        const existing = foodMap.get(key);
+        if (!existing) {
+          foodMap.set(key, { ...row });
+        } else {
+          existing.value += row.value;
+          existing.calories += row.calories;
+        }
+      } else if (row.type === "exercise") {
+        totalExercise += row.calories * -1;
+      }
+    }
+    const finalFoods = Array.from(foodMap.values()).sort((a, b) => {
+      if (a.time < b.time) return -1;
+      if (a.time > b.time) return 1;
+      const lowerA = a.name.toLowerCase();
+      const lowerB = b.name.toLowerCase();
+      if (lowerA < lowerB) return -1;
+      if (lowerA > lowerB) return 1;
+      return 0;
+    });
+    const lines = finalFoods.map(
+      (f) => `${f.name} (${f.value}${f.unit} ${f.time} )`
+    );
+    const kcalPerG = weightEaten > 0 ? (caloriesEaten / weightEaten).toFixed(1) : "0.0";
+    const netCalories = caloriesEaten - totalExercise;
+    lines.push(`Weight eaten: ${Math.round(weightEaten)} g`);
+    lines.push(`Calories eaten: ${Math.round(caloriesEaten)} kCal`);
+    lines.push(`kcal/g: ${kcalPerG}`);
+    lines.push(`Total exercise: ${Math.round(totalExercise)} kCal`);
+    lines.push(`Net calories: ${Math.round(netCalories)} kCal`);
+    lines.push(
+      `Fat ${macros.fatPercent}, Carbs ${macros.carbsPercent}, Protein ${macros.proteinPercent}`
+    );
+    lines.push(`Saturated fat: ${macros.saturatedFat}`);
+    return {
+      text: lines.join("\n"),
+      weightEaten,
+      caloriesEaten,
+      totalExercise,
+      netCalories,
+      groupedFoodCount: finalFoods.length
+    };
+  }
+  var CronometerDetailExporter = class {
+    constructor(folderStore) {
+      this.folderStore = folderStore;
+    }
+    async writeSummaryFiles(params) {
+      const { summaryText, dateStr, handle, detailFormat, hooks } = params;
+      const summaryFileName = `${dateStr} summary.txt`;
+      await this.folderStore.writeFile(handle, summaryFileName, summaryText);
+      if (detailFormat === "pdf") {
+        await new Promise((resolve) => window.setTimeout(resolve, 300));
+        window.print();
+        return { summaryFileName };
+      }
+      const detailFileName = `${dateStr} detail.html`;
+      const html = await this.captureSanitizedDetailHtml(hooks);
+      await this.folderStore.writeFile(handle, detailFileName, html);
+      return { summaryFileName, detailFileName };
+    }
+    async captureSanitizedDetailHtml(hooks) {
+      hooks.hideOverlayForCapture();
+      await new Promise((resolve) => window.setTimeout(resolve, 150));
+      try {
+        const clone = document.documentElement.cloneNode(true);
+        clone.querySelectorAll("script, iframe").forEach((el) => el.remove());
+        const removeSelectors = [
+          ".calendar-sidebar",
+          "[class*='calendar-sidebar']",
+          "#navigation",
+          "nav#sidebar",
+          "#sidebar",
+          "#cronometer-sc-sidebar",
+          "#cronometer-sc-toggle",
+          "[id^='cronometer-sc-']",
+          "[class*='cronometer-sc-']"
+        ];
+        clone.querySelectorAll(removeSelectors.join(", ")).forEach((el) => el.remove());
+        clone.querySelectorAll("body > div, div").forEach((div) => {
+          const htmlDiv = div;
+          if (htmlDiv.style && (htmlDiv.style.position === "fixed" || htmlDiv.style.zIndex === "1000000")) {
+            htmlDiv.remove();
+          }
+        });
+        clone.querySelectorAll(".energy-summary, [class*='energy-summary']").forEach((el) => {
+          const parent = el.parentElement;
+          const parentTag = parent?.tagName.toLowerCase();
+          if (parent && parent !== clone && parentTag !== "body" && parentTag !== "html") {
+            parent.remove();
+          } else {
+            el.remove();
+          }
+        });
+        const iconClassesToRemove = [
+          "icon-check-circle",
+          "icon-chevron-left",
+          "icon-calendar",
+          "icon-chevron-right",
+          "icon-chevron-down",
+          "icon-question-circle"
+        ];
+        for (const cls of iconClassesToRemove) {
+          clone.querySelectorAll(`[class*='${cls}']`).forEach((el) => el.remove());
+        }
+        clone.querySelectorAll(
+          ".icon-custom-recipe, [class*='icon-custom-recipe'], .icon-recipe, [class*='icon-recipe']"
+        ).forEach((el) => {
+          const htmlEl = el;
+          htmlEl.innerHTML = CUSTOM_RECIPE_SVG;
+          htmlEl.style.display = "inline-block";
+          htmlEl.style.width = "16px";
+          htmlEl.style.height = "16px";
+          htmlEl.style.verticalAlign = "middle";
+        });
+        clone.querySelectorAll(
+          ".icon-exercise, [class*='icon-exercise'], [class*='icon-add-exercise']"
+        ).forEach((el) => {
+          const htmlEl = el;
+          htmlEl.innerHTML = EXERCISE_SVG;
+          htmlEl.style.display = "inline-block";
+          htmlEl.style.width = "16px";
+          htmlEl.style.height = "16px";
+          htmlEl.style.verticalAlign = "middle";
+        });
+        const mainApp = clone.querySelector("main#cronometerApp, #cronometerApp, main");
+        if (mainApp) {
+          mainApp.style.maxWidth = "900px";
+          mainApp.style.marginLeft = "auto";
+          mainApp.style.marginRight = "auto";
+          mainApp.style.width = "100%";
+        }
+        const cloneBody = clone.querySelector("body");
+        if (cloneBody) {
+          cloneBody.style.marginLeft = "0px";
+          cloneBody.style.marginRight = "0px";
+          cloneBody.style.width = "100%";
+        }
+        const stylesChunks = [DETAIL_EXPORT_BASE_STYLE];
+        for (const sheet of Array.from(document.styleSheets)) {
+          try {
+            if (sheet.cssRules) {
+              const rules = Array.from(sheet.cssRules).map((r) => r.cssText).join("\n");
+              stylesChunks.push(`<style>${rules}</style>`);
+            }
+          } catch {
+            if (sheet.href) {
+              stylesChunks.push(`<link rel="stylesheet" href="${sheet.href}">`);
+            }
+          }
+        }
+        let head = clone.querySelector("head");
+        if (!head) {
+          head = document.createElement("head");
+          clone.insertBefore(head, clone.firstChild);
+        }
+        const existingMeta = head.querySelector("meta[charset]");
+        if (existingMeta) existingMeta.remove();
+        head.insertAdjacentHTML("afterbegin", '<meta charset="utf-8">\n');
+        head.insertAdjacentHTML("beforeend", stylesChunks.join("\n"));
+        return `<!DOCTYPE html>
+${clone.outerHTML}`;
+      } finally {
+        hooks.restoreOverlayAfterCapture();
+      }
+    }
+  };
+
+  // extension-src/cronometer/listRenderers.ts
+  function extractLastTokenPrefix(inputVal) {
+    if (!inputVal || inputVal.endsWith(" ")) return "";
+    const tokens = inputVal.split(/\s+/);
+    const lastToken = tokens[tokens.length - 1];
+    if (!lastToken) return "";
+    const codeMatch = lastToken.match(/[a-z]+/i);
+    const invalidChars = lastToken.replace(/[a-z0-9.]/gi, "");
+    return codeMatch && !invalidChars ? codeMatch[0].toLowerCase() : "";
+  }
+  function renderGlossaryList(params) {
+    const { container, headingEl, shortcodes, inputVal, onRunCode } = params;
+    container.innerHTML = "";
+    const lookupPrefix = extractLastTokenPrefix(inputVal);
+    const allCodes = Object.keys(shortcodes).sort();
+    const codes = lookupPrefix ? allCodes.filter((code) => code.startsWith(lookupPrefix)) : allCodes;
+    if (headingEl) {
+      headingEl.textContent = lookupPrefix ? `Matching Shortcodes (${codes.length})` : `My Registered Shortcodes (${allCodes.length})`;
+    }
+    if (codes.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "sc-glossary-empty";
+      empty.style.cssText = "font-size: 11px; font-style: italic; text-align: center; padding: 12px;" + (lookupPrefix ? " color: #94a3b8;" : " color: #64748b;");
+      empty.textContent = lookupPrefix ? `No registered shortcodes match typing search "${lookupPrefix}".` : "No shortcuts saved yet.";
+      container.appendChild(empty);
+      return;
+    }
+    for (const code of codes) {
+      const data = shortcodes[code];
+      const qty = data.defaultQuantity ?? data.baseQuantity ?? 1;
+      const itemEl = document.createElement("div");
+      itemEl.className = "sc-glossary-card";
+      Object.assign(itemEl.style, {
+        backgroundColor: "#334155",
+        padding: "8px 10px",
+        borderRadius: "6px",
+        display: "flex",
+        flexDirection: "column",
+        gap: "3px",
+        fontSize: "12px",
+        borderLeft: "3px solid #4caf50",
+        minWidth: "0"
+      });
+      itemEl.innerHTML = `
+      <div class="sc-glossary-header" style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px; min-width: 0;">
+        <strong class="sc-glossary-code" style="font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #4caf50;">${escapeHtml(code)}</strong>
+        <span class="sc-glossary-qty" style="color: #cbd5e1; font-size: 10px;">${escapeHtml(qty)} ${escapeHtml(data.unit)}</span>
+      </div>
+      <div class="sc-glossary-name" style="color: #f1f5f9; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-size: 11px; min-width: 0;" title="${escapeHtml(data.foodName)}">
+        ${escapeHtml(data.foodName)}
+      </div>
+      <div class="sc-glossary-footer" style="display: flex; gap: 8px; justify-content: space-between; margin-top: 2px; border-top: 1px solid #475569; padding-top: 3px;">
+        <button type="button" class="cronometer-sc-inject-btn" style="background: none; border: none; color: #4caf50; padding: 0; cursor: pointer; font-size: 10px; text-align: left; font-weight: 600;">\u26A1 Autolog</button>
+      </div>
+    `;
+      itemEl.querySelector(".cronometer-sc-inject-btn")?.addEventListener("click", () => {
+        onRunCode(code);
+      });
+      container.appendChild(itemEl);
+    }
+  }
+  function createCompactRowActions(isConfirmingDelete, onEdit, onRequestDelete, onConfirmDelete) {
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "display: flex; gap: 4px; align-items: center; flex-shrink: 0;";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.title = "Edit";
+    editBtn.textContent = "\u270F\uFE0F";
+    editBtn.style.cssText = "background: none; border: none; color: #38bdf8; cursor: pointer; font-size: 12px; padding: 4px; line-height: 1;";
+    editBtn.addEventListener("click", onEdit);
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    if (isConfirmingDelete) {
+      delBtn.title = "Click again to confirm delete";
+      delBtn.textContent = "Del?";
+      delBtn.style.cssText = "background: #dc2626; border: none; color: #ffffff; cursor: pointer; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 3px; line-height: 1.3;";
+      delBtn.addEventListener("click", onConfirmDelete);
+    } else {
+      delBtn.title = "Delete";
+      delBtn.innerHTML = "&times;";
+      delBtn.style.cssText = "background: none; border: none; color: #ef4444; cursor: pointer; font-size: 15px; padding: 4px; line-height: 1;";
+      delBtn.addEventListener("click", onRequestDelete);
+    }
+    wrap.appendChild(editBtn);
+    wrap.appendChild(delBtn);
+    return wrap;
+  }
+  function renderManageShortcodesList(params) {
+    const {
+      container,
+      shortcodes,
+      codeFilter,
+      nameFilter,
+      editingKey,
+      pendingDeleteKey,
+      onEdit,
+      onRequestDelete,
+      onConfirmDelete
+    } = params;
+    container.innerHTML = "";
+    const cFilter = codeFilter.trim().toLowerCase();
+    const nFilter = nameFilter.trim().toLowerCase();
+    let codes = Object.keys(shortcodes).sort();
+    if (cFilter) {
+      codes = codes.filter((k) => k.toLowerCase().includes(cFilter));
+    }
+    if (nFilter) {
+      codes = codes.filter((k) => shortcodes[k].foodName.toLowerCase().includes(nFilter));
+    }
+    if (codes.length === 0) {
+      container.innerHTML = '<div class="sc-list-empty" style="color: #64748b; font-size: 11px; font-style: italic; text-align: center; padding: 12px;">No shortcuts saved yet.</div>';
+      return;
+    }
+    for (const code of codes) {
+      const data = shortcodes[code];
+      const qty = data.defaultQuantity ?? data.baseQuantity ?? 1;
+      const div = document.createElement("div");
+      div.className = "sc-list-card";
+      Object.assign(div.style, {
+        backgroundColor: "rgba(15, 23, 42, 0.25)",
+        border: editingKey === code ? "1px solid #3b82f6" : "1px solid #334155",
+        padding: "6px 8px",
+        borderRadius: "4px",
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: "8px",
+        minWidth: "0"
+      });
+      const info = document.createElement("div");
+      info.style.cssText = "min-width: 0; flex: 1;";
+      info.innerHTML = `
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 2px;">
+        <strong class="sc-glossary-code" style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #4caf50;">${escapeHtml(code)}</strong>
+        <span class="sc-list-sub" style="color: #94a3b8; font-size: 10px;">(${escapeHtml(qty)} ${escapeHtml(data.unit)})</span>
+      </div>
+      <div class="sc-list-title" style="font-size: 11px; color: #cbd5e1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="${escapeHtml(data.foodName)}">${escapeHtml(data.foodName)}</div>
+    `;
+      div.appendChild(info);
+      div.appendChild(
+        createCompactRowActions(
+          pendingDeleteKey === code,
+          () => onEdit(code),
+          () => onRequestDelete(code),
+          () => onConfirmDelete(code)
+        )
+      );
+      container.appendChild(div);
+    }
+  }
+  function renderMappingsList(params) {
+    const {
+      container,
+      mappings,
+      sourceFilter,
+      editingKey,
+      pendingDeleteKey,
+      onEdit,
+      onRequestDelete,
+      onConfirmDelete
+    } = params;
+    container.innerHTML = "";
+    const filterVal = sourceFilter.trim().toLowerCase();
+    let sourceKeys = Object.keys(mappings).sort();
+    if (filterVal) {
+      sourceKeys = sourceKeys.filter((k) => k.toLowerCase().includes(filterVal));
+    }
+    if (sourceKeys.length === 0) {
+      container.innerHTML = '<div class="sc-list-empty" style="color: #64748b; font-size: 11px; font-style: italic; text-align: center; padding: 12px;">No mappings saved yet.</div>';
+      return;
+    }
+    for (const sourceKey of sourceKeys) {
+      const targetName = mappings[sourceKey];
+      const div = document.createElement("div");
+      div.className = "sc-list-card";
+      Object.assign(div.style, {
+        backgroundColor: "rgba(15, 23, 42, 0.25)",
+        border: editingKey === sourceKey ? "1px solid #3b82f6" : "1px solid #334155",
+        padding: "6px 8px",
+        borderRadius: "4px",
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: "8px",
+        minWidth: "0"
+      });
+      const info = document.createElement("div");
+      info.style.cssText = "min-width: 0; flex: 1;";
+      info.innerHTML = `
+      <div class="sc-list-title" style="font-size: 11px; color: #cbd5e1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="${escapeHtml(sourceKey)}">${escapeHtml(sourceKey)}</div>
+      <div class="sc-list-sub" style="color: #94a3b8; font-size: 10px; margin-top: 2px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">&rarr; ${escapeHtml(targetName)}</div>
+    `;
+      div.appendChild(info);
+      div.appendChild(
+        createCompactRowActions(
+          pendingDeleteKey === sourceKey,
+          () => onEdit(sourceKey),
+          () => onRequestDelete(sourceKey),
+          () => onConfirmDelete(sourceKey)
+        )
+      );
+      container.appendChild(div);
+    }
+  }
+  function renderSimpleStringList(params) {
+    const {
+      container,
+      items,
+      filterVal,
+      emptyText,
+      monospacePill = false,
+      editingValue,
+      pendingDeleteValue,
+      onEdit,
+      onRequestDelete,
+      onConfirmDelete
+    } = params;
+    container.innerHTML = "";
+    const lowerFilter = filterVal.toLowerCase();
+    const filtered = lowerFilter ? items.filter((item) => item.toLowerCase().includes(lowerFilter)) : [...items];
+    if (filtered.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "sc-list-empty";
+      empty.style.cssText = "color: #64748b; font-size: 11px; font-style: italic; text-align: center; padding: 12px;";
+      empty.textContent = emptyText;
+      container.appendChild(empty);
+      return;
+    }
+    for (const val of filtered) {
+      const div = document.createElement("div");
+      div.className = "sc-list-card";
+      Object.assign(div.style, {
+        backgroundColor: "rgba(15, 23, 42, 0.25)",
+        border: editingValue === val ? "1px solid #3b82f6" : "1px solid #334155",
+        padding: "6px 8px",
+        borderRadius: "4px",
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: "8px",
+        minWidth: "0"
+      });
+      const wrap = document.createElement("div");
+      wrap.style.cssText = "min-width: 0; flex: 1;";
+      const label = document.createElement("div");
+      label.className = monospacePill ? "sc-list-pill" : "sc-list-title";
+      label.style.cssText = monospacePill ? "font-size: 11px; color: #cbd5e1; font-family: 'JetBrains Mono', monospace; background: #0f172a; padding: 2px 4px; border-radius: 3px; white-space: pre; overflow: hidden; text-overflow: ellipsis;" : "font-size: 11px; color: #cbd5e1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;";
+      label.textContent = val;
+      wrap.appendChild(label);
+      div.appendChild(wrap);
+      div.appendChild(
+        createCompactRowActions(
+          pendingDeleteValue === val,
+          () => onEdit(val),
+          () => onRequestDelete(val),
+          () => onConfirmDelete(val)
+        )
+      );
+      container.appendChild(div);
+    }
+  }
+
+  // extension-src/cronometer/directApiClient.ts
+  var SNIFFER_SOURCE = "cronometer-sc-sniffer";
+  var EXT_SOURCE = "cronometer-sc-ext";
+  function resolveTargetGroupAndOrder(rows, context = {}) {
+    let detectedGroup = null;
+    const countsByGroup = /* @__PURE__ */ new Map();
+    let currentGroupIndex = -1;
+    for (const row of rows) {
+      if (row.isGroupHeader) {
+        currentGroupIndex += 1;
+        if (row.isSelected) {
+          detectedGroup = currentGroupIndex;
+        }
+      } else {
+        if (currentGroupIndex < 0) {
+          currentGroupIndex = 0;
+        }
+        countsByGroup.set(currentGroupIndex, (countsByGroup.get(currentGroupIndex) ?? 0) + 1);
+        if (row.isSelected) {
+          detectedGroup = currentGroupIndex;
+        }
+      }
+    }
+    const group = detectedGroup ?? context.lastGroup ?? 0;
+    const domCount = countsByGroup.get(group) ?? 0;
+    const priorCount = context.lastGroup === group ? context.lastOrder ?? 0 : 0;
+    const order = Math.max(domCount, priorCount) + 1;
+    return { group, order };
+  }
+  function findCronometerDateNavButtons(doc = document) {
+    const explicitPrev = doc.querySelector(
+      '.diary-date-nav button.diary-date-previous, button.diary-date-previous, .diary-date-previous, button[title*="Previous" i], button[aria-label*="Previous" i], .diary-date-prev, .date-prev, .prev-day'
+    );
+    const explicitNext = doc.querySelector(
+      '.diary-date-nav button.diary-date-next, button.diary-date-next, .diary-date-next, button[title*="Next" i], button[aria-label*="Next" i], .diary-date-next, .date-next, .next-day'
+    );
+    if (explicitPrev && explicitNext) {
+      return { prevBtn: explicitPrev, nextBtn: explicitNext };
+    }
+    const dateEl = doc.querySelector(
+      ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date"
+    );
+    if (!dateEl) return null;
+    let container = dateEl.parentElement;
+    for (let depth = 0; depth < 3 && container; depth++) {
+      const clickables = Array.from(
+        container.querySelectorAll('button, a, [role="button"], .gwt-Button')
+      ).filter(
+        (el) => el !== dateEl && !dateEl.contains(el) && !el.contains(dateEl) && !el.closest(".diary-date-btn-container")
+      );
+      if (clickables.length >= 2) {
+        let prevBtn = null;
+        let nextBtn = null;
+        for (const el of clickables) {
+          const rel = dateEl.compareDocumentPosition(el);
+          if (rel & Node.DOCUMENT_POSITION_PRECEDING) {
+            prevBtn = el;
+          } else if (rel & Node.DOCUMENT_POSITION_FOLLOWING && !nextBtn) {
+            nextBtn = el;
+          }
+        }
+        if (prevBtn && nextBtn) {
+          return { prevBtn, nextBtn };
+        }
+      }
+      container = container.parentElement;
+    }
+    return null;
+  }
+  function getMeasureGramsPerUnit(measure) {
+    if (!measure) return 1;
+    const weight = typeof measure.value === "number" && Number.isFinite(measure.value) && measure.value > 0 ? measure.value : 0;
+    if (weight <= 0) return 1;
+    const divisor = typeof measure.amount === "number" && Number.isFinite(measure.amount) && measure.amount > 0 ? measure.amount : 1;
+    return weight / divisor;
+  }
+  function computeFoodServingGrams(measure, quantity) {
+    if (!Number.isFinite(quantity) || quantity <= 0) return 0;
+    return Math.round(quantity * getMeasureGramsPerUnit(measure) * 1e4) / 1e4;
+  }
+  function computeFoodServingPreview(profile, measure, quantity, calorieTargetKcal) {
+    const grams = computeFoodServingGrams(measure, quantity);
+    if (!profile || grams <= 0) {
+      return {
+        grams,
+        calories: 0,
+        proteinG: 0,
+        netCarbsG: 0,
+        totalCarbsG: 0,
+        fatG: 0,
+        satFatG: 0,
+        targetPercent: null
+      };
+    }
+    const n = profile.nutrients;
+    const scale = grams / 100;
+    const proteinG = Math.max(0, (n[203] ?? 0) * scale);
+    const totalCarbsG = Math.max(0, (n[205] ?? 0) * scale);
+    const fatG = Math.max(0, (n[204] ?? 0) * scale);
+    const satFatG = Math.max(0, (n[606] ?? 0) * scale);
+    const netCarbsPer100 = Object.prototype.hasOwnProperty.call(n, -1205) && Number.isFinite(n[-1205]) ? n[-1205] : Math.max(0, (n[205] ?? 0) - (n[291] ?? 0) - (n[10009] ?? 0) - (n[10010] ?? 0));
+    const netCarbsG = Math.max(0, netCarbsPer100 * scale);
+    const rawKcal = Object.prototype.hasOwnProperty.call(n, 208) && Number.isFinite(n[208]) ? Math.max(0, n[208] * scale) : Math.max(0, proteinG * 4 + netCarbsG * 4 + fatG * 9);
+    const targetPercent = typeof calorieTargetKcal === "number" && Number.isFinite(calorieTargetKcal) && calorieTargetKcal > 0 ? Math.round(rawKcal / calorieTargetKcal * 100) : null;
+    return {
+      grams,
+      calories: rawKcal,
+      proteinG,
+      netCarbsG,
+      totalCarbsG,
+      fatG,
+      satFatG,
+      targetPercent
+    };
+  }
+  function scrapeDomMealGroupNames(doc = document) {
+    const names = [];
+    const seen = /* @__PURE__ */ new Set();
+    try {
+      const headerEls = Array.from(
+        doc.querySelectorAll(".diary-group-title, .group-header-name")
+      );
+      for (const el of headerEls) {
+        const label = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (!label) continue;
+        const key = label.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        names.push(label);
+      }
+    } catch {
+    }
+    return names;
+  }
+  function deduplicateGroupNames(names) {
+    const result = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const raw of names ?? []) {
+      const label = String(raw || "").replace(/\s+/g, " ").trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(label);
+    }
+    return result;
+  }
+  function buildDayMealGroupOptions(snapshot, servings, domGroupNames = [], fallbackGroupNames = []) {
+    const maxOrderByGroup = /* @__PURE__ */ new Map();
+    for (const serving of servings) {
+      const prev = maxOrderByGroup.get(serving.group) ?? 0;
+      if (serving.order > prev) {
+        maxOrderByGroup.set(serving.group, serving.order);
+      }
+    }
+    const labelByIndex = /* @__PURE__ */ new Map();
+    const cleanDomNames = deduplicateGroupNames(domGroupNames);
+    const cleanSnapshotGroups = deduplicateGroupNames(snapshot?.groups);
+    const cleanFallbackGroups = deduplicateGroupNames(fallbackGroupNames);
+    const orderedGroupNames = cleanDomNames.length > 0 ? cleanDomNames : cleanSnapshotGroups.length > 0 ? cleanSnapshotGroups : cleanFallbackGroups;
+    if (orderedGroupNames.length > 0) {
+      const firstIsUncategorized = orderedGroupNames[0].toLowerCase() === "uncategorized";
+      const hasUnheadedFood = (snapshot?.foods ?? []).some((item) => !item.meal.trim());
+      let baseOffset = 0;
+      if (!firstIsUncategorized) {
+        if (hasUnheadedFood) {
+          baseOffset = 1;
+          labelByIndex.set(0, "Uncategorized");
+        } else if (servings.length > 0) {
+          const servingGroups = Array.from(new Set(servings.map((s) => s.group))).sort(
+            (a, b) => a - b
+          );
+          const minServingGroup = servingGroups[0];
+          const populatedMeals = new Set(
+            (snapshot?.foods ?? []).filter((item) => (item.kind ?? "food") === "food" && item.meal.trim()).map((item) => item.meal.trim().toLowerCase())
+          );
+          const firstPopulatedPos = orderedGroupNames.findIndex(
+            (name) => populatedMeals.has(name.toLowerCase())
+          );
+          if (firstPopulatedPos >= 0 && minServingGroup === firstPopulatedPos + 1) {
+            baseOffset = 1;
+          }
+        }
+      }
+      for (let i = 0; i < orderedGroupNames.length; i += 1) {
+        labelByIndex.set(i + baseOffset, orderedGroupNames[i]);
+      }
+    } else {
+      const snapshotMeals = deduplicateGroupNames((snapshot?.foods ?? []).map((item) => item.meal));
+      const servingGroups = Array.from(new Set(servings.map((s) => s.group))).sort((a, b) => a - b);
+      if (snapshotMeals.length > 0) {
+        if (servingGroups.length === snapshotMeals.length) {
+          for (let i = 0; i < snapshotMeals.length; i += 1) {
+            labelByIndex.set(servingGroups[i], snapshotMeals[i]);
+          }
+        } else {
+          for (let i = 0; i < snapshotMeals.length; i += 1) {
+            labelByIndex.set(i, snapshotMeals[i]);
+          }
+        }
+      }
+    }
+    for (const groupIdx of maxOrderByGroup.keys()) {
+      if (!labelByIndex.has(groupIdx)) {
+        labelByIndex.set(groupIdx, groupIdx === 0 ? "Uncategorized" : `Group ${groupIdx + 1}`);
+      }
+    }
+    if (labelByIndex.size === 0) {
+      labelByIndex.set(0, "Uncategorized");
+    }
+    return Array.from(labelByIndex.entries()).sort((a, b) => a[0] - b[0]).map(([index, label]) => ({
+      index,
+      label,
+      nextOrder: (maxOrderByGroup.get(index) ?? 0) + 1
+    }));
+  }
+  var CronometerDirectApiClient = class {
+    constructor() {
+      this.context = {};
+      this.profiles = createDefaultApiProfiles();
+      this.searchCache = /* @__PURE__ */ new Map();
+      this.foodDetailsCache = /* @__PURE__ */ new Map();
+      this.disposed = false;
+      this.handleWindowMessage = (event) => {
+        if (this.disposed) return;
+        if (event.source !== window || event.origin !== window.location.origin) return;
+        const payload = event.data;
+        if (payload?.source === SNIFFER_SOURCE && payload.type === "rpc-context" && payload.context && typeof payload.context === "object") {
+          this.context = { ...this.context, ...payload.context };
+        }
+      };
+      window.addEventListener("message", this.handleWindowMessage);
+      this.requestContextFromSniffer();
+    }
+    requestContextFromSniffer() {
+      try {
+        window.postMessage(
+          { source: EXT_SOURCE, type: "request-rpc-context" },
+          window.location.origin
+        );
+      } catch {
+      }
+    }
+    getContext() {
+      return { ...this.context };
+    }
+    setApiProfiles(profiles) {
+      this.profiles = profiles;
+      this.searchCache.clear();
+      this.foodDetailsCache.clear();
+    }
+    getApiProfiles() {
+      return this.profiles;
+    }
+    hasSessionContext() {
+      const permutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      return Boolean(this.context.userId && this.context.authToken && permutation);
+    }
+    async logFoodItem(foodData, quantity, callbacks, orderOffset = 0) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const query = foodData.foodName.trim();
+      if (!query) {
+        throw new ValidationError("Food name query cannot be empty.", "foodName");
+      }
+      callbacks.onStep(`Direct search: '${query}'...`);
+      const hit = await this.findFoodHit(userId, query);
+      if (!hit) {
+        throw new ValidationError(`No Cronometer food or recipe matched '${query}'.`, "foodName");
+      }
+      callbacks.onStep(`Resolving unit '${foodData.unit}' for ${hit.name}...`);
+      const measureId = await this.resolveMeasureId(hit, foodData.unit);
+      if (!measureId) {
+        throw new ValidationError(`Could not resolve unit '${foodData.unit}' for '${hit.name}'.`, "unit");
+      }
+      const { day, month, year } = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const now = /* @__PURE__ */ new Date();
+      const { group, order } = this.detectTargetGroupAndOrder();
+      void orderOffset;
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildUpdateDiaryPayload({
+        authToken,
+        userId,
+        foodId: hit.id,
+        measureId,
+        quantity,
+        day,
+        month,
+        year,
+        hour: now.getHours(),
+        minute: now.getMinutes(),
+        second: 0,
+        group,
+        order,
+        translationId: extractHitTranslationId(hit),
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        addEntryChangeType: this.context.addEntryChangeType || addProfile.addEntryChangeType,
+        servingType: this.context.servingType || addProfile.servingType,
+        dayType: this.context.dayType || addProfile.dayType,
+        timeType: this.context.timeType || addProfile.timeType
+      });
+      callbacks.onStep(`Sending Direct updateDiary (${quantity} ${foodData.unit})...`);
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer updateDiary failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+      this.context = {
+        ...this.context,
+        lastGroup: group,
+        lastOrder: order
+      };
+      callbacks.onStep(`Logged ${quantity} ${foodData.unit} ${hit.name} via Direct API.`);
+      return {
+        foodName: hit.name,
+        foodId: hit.id,
+        measureId,
+        quantity,
+        group,
+        order
+      };
+    }
+    /**
+     * Searches Cronometer's `/api/v3/user/{userId}/food-search/string` endpoint and
+     * returns up to `maxResults` matching foods/recipes (non-retired items ranked first).
+     */
+    async searchFoods(query, options) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      const trimmed = query.trim();
+      if (!trimmed) return [];
+      if (!this.context.userId) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const userId = this.context.userId;
+      if (!userId) {
+        throw new ValidationError(
+          "Cronometer session user ID not captured yet. Switch dates or reload Cronometer once to initialize."
+        );
+      }
+      const requestedMax = typeof options?.maxResults === "number" && Number.isFinite(options.maxResults) ? Math.max(1, Math.min(150, Math.trunc(options.maxResults))) : 50;
+      const hits = await this.fetchFoodSearchHits(userId, trimmed, requestedMax);
+      const active = hits.filter((h) => !h.retired);
+      const retired = hits.filter((h) => Boolean(h.retired));
+      return [...active, ...retired].slice(0, requestedMax);
+    }
+    /**
+     * Fetches `/api/v3/food/{foodId}` once and returns measures, defaultMeasureId,
+     * and extracted per-100 nutrient profile (cached in memory for repeat views).
+     */
+    async fetchFoodDetailBundle(foodId) {
+      if (this.disposed || !Number.isInteger(foodId) || foodId <= 0) return null;
+      const cached = this.foodDetailsCache.get(foodId);
+      if (cached) return cached;
+      const url = buildFoodDataUrl(this.profiles.foodData, foodId);
+      try {
+        const response = await fetch(url, {
+          method: this.profiles.foodData.method || "GET",
+          mode: "cors",
+          credentials: "include",
+          headers: { accept: "application/json, */*" }
+        });
+        if (!response.ok) return null;
+        const parsed = await response.json();
+        const measures = Array.isArray(parsed.measures) ? parsed.measures.filter(
+          (m) => Boolean(m && typeof m === "object") && typeof m.id === "number" && typeof m.name === "string"
+        ) : [];
+        const nutrientProfile = extractFoodNutrientProfile(parsed);
+        const bundle = {
+          foodId,
+          name: typeof parsed.name === "string" ? parsed.name.trim() : nutrientProfile?.name ?? "",
+          defaultMeasureId: typeof parsed.defaultMeasureId === "number" ? parsed.defaultMeasureId : void 0,
+          measures,
+          nutrientProfile
+        };
+        this.foodDetailsCache.set(foodId, bundle);
+        return bundle;
+      } catch {
+        return null;
+      }
+    }
+    /**
+     * Logs a specific food serving directly to `params.date` via Cronometer's
+     * GWT-RPC `updateDiary` (`AddEntryChange`), converting measure quantities into
+     * Cronometer's normalized base grams (`Serving.grams`).
+     */
+    async addFoodServing(params) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
+        throw new ValidationError("Quantity must be a positive number.", "quantity");
+      }
+      const baseGrams = computeFoodServingGrams(params.measure, params.quantity);
+      if (!Number.isFinite(baseGrams) || baseGrams <= 0) {
+        throw new ValidationError("Calculated serving amount must be positive.", "quantity");
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildUpdateDiaryPayload({
+        authToken,
+        userId,
+        foodId: params.foodId,
+        measureId: params.measureId,
+        quantity: baseGrams,
+        day: params.date.day,
+        month: params.date.month,
+        year: params.date.year,
+        hour: params.hour,
+        minute: params.minute,
+        second: params.second ?? 0,
+        group: params.group,
+        order: params.order,
+        translationId: params.translationId ?? 0,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        addEntryChangeType: this.context.addEntryChangeType || addProfile.addEntryChangeType,
+        servingType: this.context.servingType || addProfile.servingType,
+        dayType: this.context.dayType || addProfile.dayType,
+        timeType: this.context.timeType || addProfile.timeType
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer updateDiary failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+      this.context = {
+        ...this.context,
+        lastGroup: params.group,
+        lastOrder: params.order
+      };
+      return {
+        foodName: params.foodName,
+        foodId: params.foodId,
+        measureId: params.measureId,
+        quantity: baseGrams,
+        group: params.group,
+        order: params.order
+      };
+    }
+    /**
+     * Fetches `/api/v3/food/{foodId}` and extracts a compact per-100 nutrient profile
+     * for persistent IndexedDB caching. Returns null on non-OK responses so a single
+     * missing/retired food never breaks the rest of the day's nutrient summary.
+     */
+    async fetchFoodNutrientProfile(foodId) {
+      const bundle = await this.fetchFoodDetailBundle(foodId);
+      return bundle?.nutrientProfile ?? null;
+    }
+    /**
+     * Fetches Cronometer's GWT-RPC `getDayInfo` directly for `date` using the passively
+     * captured session token and permutation, returning parsed `DayServingRef[]` or null.
+     */
+    async fetchDayInfoServings(date) {
+      if (this.disposed) return null;
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        return null;
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      try {
+        const rpcBody = buildGetDayInfoPayload({
+          authToken,
+          userId,
+          day: date.day,
+          month: date.month,
+          year: date.year,
+          moduleBase,
+          gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+          dayType: this.context.dayType || addProfile.dayType
+        });
+        const response = await fetch(rpcUrl, {
+          method: "POST",
+          mode: "cors",
+          credentials: "include",
+          headers: {
+            accept: "*/*",
+            "content-type": "text/x-gwt-rpc; charset=UTF-8",
+            "x-gwt-module-base": moduleBase,
+            "x-gwt-permutation": gwtPermutation
+          },
+          body: rpcBody
+        });
+        if (!response.ok) return null;
+        const responseText = await response.text();
+        if (!responseText.startsWith("//OK")) return null;
+        const parsed = parseGetDayInfoResponse(responseText);
+        return parsed.servings;
+      } catch {
+        return null;
+      }
+    }
+    async fetchFoodSearchHits(userId, query, maxResults) {
+      const profile = typeof maxResults === "number" && Number.isFinite(maxResults) && maxResults > 0 ? {
+        ...this.profiles.foodSearch,
+        staticParams: {
+          ...this.profiles.foodSearch.staticParams,
+          maxResults: String(Math.trunc(maxResults))
+        }
+      } : this.profiles.foodSearch;
+      const searchUrl = buildFoodSearchUrl(profile, userId, query);
+      const response = await fetch(searchUrl, {
+        method: this.profiles.foodSearch.method || "GET",
+        mode: "cors",
+        credentials: "include",
+        headers: { accept: "application/json, */*" }
+      });
+      if (!response.ok) {
+        throw new NetworkError(
+          `Food search failed with HTTP ${response.status}.`,
+          searchUrl,
+          response.status
+        );
+      }
+      const parsed = await response.json();
+      if (!Array.isArray(parsed)) {
+        throw new ValidationError("Unexpected food search response format.");
+      }
+      return parsed.filter(
+        (item) => Boolean(item && typeof item === "object") && typeof item.id === "number" && typeof item.name === "string"
+      );
+    }
+    async findFoodHit(userId, query) {
+      const cacheKey = `${userId}:${query.toLowerCase()}`;
+      const cached = this.searchCache.get(cacheKey);
+      if (cached) return cached;
+      const hits = await this.fetchFoodSearchHits(userId, query);
+      const best = selectBestFoodSearchResult(hits, query);
+      if (best) {
+        this.searchCache.set(cacheKey, best);
+      }
+      return best;
+    }
+    async resolveMeasureId(hit, desiredUnit) {
+      const details = await this.fetchFoodDetailBundle(hit.id);
+      if (details && details.measures.length > 0) {
+        return selectBestMeasureId(
+          details.measures,
+          desiredUnit,
+          details.defaultMeasureId ?? hit.measureId
+        );
+      }
+      return hit.measureId && hit.measureId > 0 ? hit.measureId : null;
+    }
+    /**
+     * Detects the currently selected diary group from Cronometer's DOM when available,
+     * using 0-based meal group indexing, and returns the next item order within that group.
+     */
+    detectTargetGroupAndOrder() {
+      const snapshots = [];
+      try {
+        const rows = Array.from(
+          document.querySelectorAll("div.diary-row, tr.diary-row, .crono-table tbody tr")
+        );
+        for (const row of rows) {
+          const isGroupHeader = row.classList.contains("diary-group-header") || row.classList.contains("diary-group-row") || Boolean(row.querySelector(".diary-group-title, .group-header-name"));
+          const isSelected = row.classList.contains("select") || row.classList.contains("selected");
+          snapshots.push({ isGroupHeader, isSelected });
+        }
+      } catch {
+      }
+      return resolveTargetGroupAndOrder(snapshots, this.context);
+    }
+    /**
+     * Triggers a single Previous Day -> Next Day navigation bounce so Cronometer's
+     * GWT client reloads the active diary and recalculates all nutrients without a full page reload.
+     */
+    async triggerDateBounceRefresh(delayMs = 180) {
+      if (this.disposed) return false;
+      const nav = findCronometerDateNavButtons(document);
+      if (!nav) return false;
+      const readDateLabel = () => document.querySelector(".diary-date-btn")?.textContent?.trim() ?? "";
+      try {
+        const initialLabel = readDateLabel();
+        nav.prevBtn.click();
+        const deadline = Date.now() + Math.max(delayMs, 550);
+        while (Date.now() < deadline) {
+          if (this.disposed) return false;
+          await new Promise((resolve) => window.setTimeout(resolve, 30));
+          const currentLabel = readDateLabel();
+          if (initialLabel && currentLabel && currentLabel !== initialLabel) {
+            await new Promise((resolve) => window.setTimeout(resolve, 60));
+            break;
+          }
+        }
+        if (this.disposed) return false;
+        const navAfter = findCronometerDateNavButtons(document);
+        (navAfter?.nextBtn ?? nav.nextBtn).click();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    dispose() {
+      this.disposed = true;
+      window.removeEventListener("message", this.handleWindowMessage);
+      this.searchCache.clear();
+      this.foodDetailsCache.clear();
+    }
+  };
+
+  // extension-src/cronometer/iconEngine.ts
+  var LUCIDE_COLOR_PRESETS = [
+    { label: "Green", light: "#16a34a", dark: "#4ade80" },
+    { label: "Forest Green", light: "#15803d", dark: "#4ade80" },
+    { label: "Blue", light: "#2563eb", dark: "#60a5fa" },
+    { label: "Navy Blue", light: "#1d4ed8", dark: "#93c5fd" },
+    { label: "Red", light: "#dc2626", dark: "#f87171" },
+    { label: "Crimson", light: "#b91c1c", dark: "#fca5a5" },
+    { label: "Amber", light: "#a16207", dark: "#facc15" },
+    { label: "Teal", light: "#0f766e", dark: "#2dd4bf" },
+    { label: "Orange", light: "#c2410c", dark: "#fb923c" },
+    { label: "Slate", light: "#475569", dark: "#cbd5e1" }
+  ];
+  var BUILTIN_LUCIDE_INNER_SVGS = {
+    apple: '<path d="M12 6.528V3a1 1 0 0 1 1-1" /><path d="M18.237 21A15 15 0 0 0 22 11a6 6 0 0 0-10-4.472A6 6 0 0 0 2 11a15.1 15.1 0 0 0 3.763 10 3 3 0 0 0 3.648.648 5.5 5.5 0 0 1 5.178 0A3 3 0 0 0 18.237 21" />',
+    "person-walking": '<path d="m17 21-1.774-4.119a2 2 0 0 0-.694-.85l-2.275-1.584a2 2 0 0 1-.74-2.317L13 8" /><path d="m6 21 2.429-1.62a2 2 0 0 0 .788-1.031l.442-1.325" /><path d="m7 12 1.16-2.32a2 2 0 0 1 1.046-.962l1.436-.575A2 2 0 0 1 11.385 8h2.174a2 2 0 0 1 1.897 1.367l.282.847a2 2 0 0 0 1.003 1.156L18 12" /><circle cx="14" cy="4" r="1" fill="currentColor" />',
+    "square-pen": '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" /><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />'
+  };
+  var DEFAULT_ENTRY_TYPE_ICONS = {
+    food: {
+      kind: "lucide",
+      value: "apple",
+      lightColor: "#16a34a",
+      darkColor: "#4ade80"
+    },
+    exercise: {
+      kind: "lucide",
+      value: "person-walking",
+      lightColor: "#15803d",
+      darkColor: "#4ade80"
+    },
+    note: {
+      kind: "lucide",
+      value: "square-pen",
+      lightColor: "#a16207",
+      darkColor: "#facc15"
+    }
+  };
+  var LUCIDE_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+  var SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i;
+  var SAFE_SVG_TAGS = /* @__PURE__ */ new Set([
+    "path",
+    "circle",
+    "rect",
+    "line",
+    "polyline",
+    "polygon",
+    "ellipse"
+  ]);
+  var SAFE_SVG_ATTRS = /* @__PURE__ */ new Set([
+    "d",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "x",
+    "y",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "width",
+    "height",
+    "points",
+    "fill"
+  ]);
+  function normalizeHex(value, fallback) {
+    if (typeof value !== "string") return fallback;
+    const trimmed = value.trim();
+    if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
+    const short = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
+    if (short) {
+      const [, r, g, b] = short;
+      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+    }
+    return fallback;
+  }
+  function isValidLucideIconName(name) {
+    return typeof name === "string" && name.length > 0 && name.length <= 80 && LUCIDE_NAME_RE.test(name);
+  }
+  function sanitizeIconUrl(raw) {
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 2e5) return null;
+    if (trimmed.toLowerCase().startsWith("data:")) {
+      return SAFE_DATA_IMAGE_RE.test(trimmed) ? trimmed : null;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "https:") return null;
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  }
+  function sanitizeLucideInnerSvg(rawSvg) {
+    if (typeof rawSvg !== "string") return null;
+    const stripped = rawSvg.replace(/<!--[\s\S]*?-->/g, "").trim();
+    const innerMatch = stripped.match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/i);
+    const body = (innerMatch ? innerMatch[1] : stripped).trim();
+    if (!body || /<script|on[a-z]+\s*=|javascript:|href\s*=/i.test(body)) {
+      return null;
+    }
+    const tagRegex = /<([a-z]+)\b([^>]*?)\s*\/?>/gi;
+    const sanitizedParts = [];
+    let match;
+    while ((match = tagRegex.exec(body)) !== null) {
+      const tag = match[1].toLowerCase();
+      if (!SAFE_SVG_TAGS.has(tag)) return null;
+      const rawAttrs = match[2];
+      const attrRegex = /([a-z][a-z0-9-]*)\s*=\s*"([^"]*)"/gi;
+      const cleanAttrs = [];
+      let attrMatch;
+      while ((attrMatch = attrRegex.exec(rawAttrs)) !== null) {
+        const attrName = attrMatch[1].toLowerCase();
+        const attrVal = attrMatch[2].trim();
+        if (!SAFE_SVG_ATTRS.has(attrName)) continue;
+        if (attrName === "fill") {
+          if (attrVal !== "none" && attrVal !== "currentColor") continue;
+        } else if (!/^[0-9a-zA-Z.,\s+\-]+$/.test(attrVal)) {
+          return null;
+        }
+        cleanAttrs.push(`${attrName}="${attrVal}"`);
+      }
+      if (cleanAttrs.length === 0) return null;
+      sanitizedParts.push(`<${tag} ${cleanAttrs.join(" ")} />`);
+    }
+    if (sanitizedParts.length === 0) return null;
+    return sanitizedParts.join("");
+  }
+  function validateIconRegexPattern(pattern) {
+    const trimmed = String(pattern ?? "").trim();
+    if (!trimmed) {
+      return { valid: false, error: "Regular expression pattern is required." };
+    }
+    if (trimmed.length > 500) {
+      return { valid: false, error: "Regular expression pattern must be 500 characters or fewer." };
+    }
+    try {
+      new RegExp(trimmed, "i");
+      return { valid: true, error: null };
+    } catch (err) {
+      return {
+        valid: false,
+        error: err instanceof Error ? err.message : "Invalid regular expression."
+      };
+    }
+  }
+  function escapeRegexLiteral(text) {
+    return String(text ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  function testIconRegexMatch(pattern, sampleName) {
+    const check = validateIconRegexPattern(pattern);
+    if (!check.valid) return false;
+    try {
+      return new RegExp(pattern.trim(), "i").test(sampleName);
+    } catch {
+      return false;
+    }
+  }
+  function createDefaultDayViewIcons() {
+    return {
+      defaults: {
+        food: { ...DEFAULT_ENTRY_TYPE_ICONS.food },
+        exercise: { ...DEFAULT_ENTRY_TYPE_ICONS.exercise },
+        note: { ...DEFAULT_ENTRY_TYPE_ICONS.note }
+      },
+      rules: []
+    };
+  }
+  function cloneDayViewIcons(icons) {
+    return {
+      defaults: {
+        food: { ...icons.defaults.food },
+        exercise: { ...icons.defaults.exercise },
+        note: { ...icons.defaults.note }
+      },
+      rules: icons.rules.map((rule) => ({
+        ...rule,
+        icon: { ...rule.icon }
+      }))
+    };
+  }
+  function normalizeIconSpec(raw, fallback) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { ...fallback };
+    }
+    const obj = raw;
+    const kind = obj.kind === "lucide" || obj.kind === "emoji" || obj.kind === "url" ? obj.kind : fallback.kind;
+    if (kind === "lucide") {
+      const rawName = typeof obj.value === "string" ? obj.value.trim().toLowerCase() : "";
+      const value = isValidLucideIconName(rawName) ? rawName : fallback.kind === "lucide" ? fallback.value : "apple";
+      const fallbackLight = fallback.lightColor ?? "#16a34a";
+      const fallbackDark = fallback.darkColor ?? "#4ade80";
+      return {
+        kind: "lucide",
+        value,
+        lightColor: normalizeHex(obj.lightColor, fallbackLight),
+        darkColor: normalizeHex(obj.darkColor, fallbackDark)
+      };
+    }
+    if (kind === "emoji") {
+      const rawEmoji = typeof obj.value === "string" ? obj.value.trim() : "";
+      if (!rawEmoji || rawEmoji.length > 32) {
+        return { ...fallback };
+      }
+      return { kind: "emoji", value: rawEmoji };
+    }
+    const safeUrl = sanitizeIconUrl(obj.value);
+    if (!safeUrl) {
+      return { ...fallback };
+    }
+    return { kind: "url", value: safeUrl };
+  }
+  function normalizeRuleTarget(raw) {
+    return raw === "food" || raw === "exercise" || raw === "note" || raw === "any" ? raw : "any";
+  }
+  function normalizeDayViewIcons(raw, fallback = createDefaultDayViewIcons()) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return cloneDayViewIcons(fallback);
+    }
+    const obj = raw;
+    const rawDefaults = obj.defaults && typeof obj.defaults === "object" && !Array.isArray(obj.defaults) ? obj.defaults : null;
+    const defaults = {
+      food: normalizeIconSpec(rawDefaults?.food, fallback.defaults.food),
+      exercise: normalizeIconSpec(rawDefaults?.exercise, fallback.defaults.exercise),
+      note: normalizeIconSpec(rawDefaults?.note, fallback.defaults.note)
+    };
+    let rules = fallback.rules.map((r) => ({ ...r, icon: { ...r.icon } }));
+    if (Array.isArray(obj.rules)) {
+      const seenIds = /* @__PURE__ */ new Set();
+      rules = [];
+      for (let i = 0; i < obj.rules.length; i++) {
+        const entry = obj.rules[i];
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        const rObj = entry;
+        const name = typeof rObj.name === "string" ? rObj.name.trim() : "";
+        const pattern = typeof rObj.pattern === "string" ? rObj.pattern.trim() : "";
+        if (!name || !validateIconRegexPattern(pattern).valid) continue;
+        const target = normalizeRuleTarget(rObj.target);
+        const fallbackIcon = target === "any" ? defaults.food : defaults[target];
+        const icon = normalizeIconSpec(rObj.icon, fallbackIcon);
+        let id = typeof rObj.id === "string" && rObj.id.trim() ? rObj.id.trim() : `icon-rule-${i + 1}`;
+        while (seenIds.has(id)) {
+          id = `${id}-${i + 1}`;
+        }
+        seenIds.add(id);
+        rules.push({
+          id,
+          name: name.slice(0, 120),
+          target,
+          pattern,
+          icon
+        });
+      }
+    }
+    return { defaults, rules };
+  }
+  function areIconSpecsEqual(a, b) {
+    return a.kind === b.kind && a.value === b.value && (a.lightColor ?? "") === (b.lightColor ?? "") && (a.darkColor ?? "") === (b.darkColor ?? "");
+  }
+  function areDayViewIconsEqual(a, b) {
+    if (!areIconSpecsEqual(a.defaults.food, b.defaults.food) || !areIconSpecsEqual(a.defaults.exercise, b.defaults.exercise) || !areIconSpecsEqual(a.defaults.note, b.defaults.note) || a.rules.length !== b.rules.length) {
+      return false;
+    }
+    for (let i = 0; i < a.rules.length; i++) {
+      const ra = a.rules[i];
+      const rb = b.rules[i];
+      if (ra.id !== rb.id || ra.name !== rb.name || ra.target !== rb.target || ra.pattern !== rb.pattern || !areIconSpecsEqual(ra.icon, rb.icon)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  function createIconRuleId() {
+    const rand = Math.random().toString(36).slice(2, 8);
+    return `rule-${Date.now().toString(36)}-${rand}`;
+  }
+  function resolveEntryIcon(entry, config) {
+    for (const rule of config.rules) {
+      if (rule.target !== "any" && rule.target !== entry.kind) {
+        continue;
+      }
+      try {
+        if (new RegExp(rule.pattern, "i").test(entry.name)) {
+          return rule.icon;
+        }
+      } catch {
+      }
+    }
+    return config.defaults[entry.kind];
+  }
+  function getLucideSpecColor(spec, theme) {
+    if (theme === "dark") {
+      return normalizeHex(spec.darkColor, normalizeHex(spec.lightColor, "#4ade80"));
+    }
+    return normalizeHex(spec.lightColor, "#16a34a");
+  }
+  function renderIconSpecHtml(spec, options) {
+    const size = options.size ?? 16;
+    const extraClass = options.className ? ` ${escapeHtml(options.className)}` : "";
+    if (spec.kind === "emoji") {
+      return `<span class="sc-entry-icon sc-entry-icon-emoji${extraClass}" style="width: ${size}px; height: ${size}px; font-size: ${Math.max(12, size - 1)}px; line-height: 1;" aria-hidden="true">${escapeHtml(spec.value)}</span>`;
+    }
+    if (spec.kind === "url") {
+      const safeUrl = sanitizeIconUrl(spec.value);
+      if (safeUrl) {
+        const fallbackHtml = options.fallbackSpec && options.fallbackSpec.kind !== "url" ? renderIconSpecHtml(options.fallbackSpec, {
+          ...options,
+          fallbackSpec: void 0
+        }) : "";
+        const encodedFallback = fallbackHtml ? escapeHtml(fallbackHtml) : "";
+        return `<span class="sc-entry-icon sc-entry-icon-url-wrap${extraClass}" style="width: ${size}px; height: ${size}px;" data-sc-icon-fallback-html="${encodedFallback}" aria-hidden="true"><img class="sc-entry-icon-img" src="${escapeHtml(safeUrl)}" width="${size}" height="${size}" alt="" referrerpolicy="no-referrer" loading="lazy" /></span>`;
+      }
+    }
+    const lucideName = spec.kind === "lucide" ? spec.value : "apple";
+    const color = getLucideSpecColor(spec, options.theme);
+    const resolvedInner = options.resolveLucideSvg(lucideName) ?? BUILTIN_LUCIDE_INNER_SVGS[lucideName] ?? BUILTIN_LUCIDE_INNER_SVGS.apple;
+    return `<span class="sc-entry-icon sc-entry-icon-lucide${extraClass}" style="width: ${size}px; height: ${size}px; color: ${escapeHtml(color)};" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${resolvedInner}</svg></span>`;
+  }
+
   // extension-src/cronometer/preferencesSchema.ts
   var UNIFIED_PREFERENCES_SCHEMA_VERSION = 1;
   var DAY_VIEW_COLUMN_KEYS = [
@@ -4847,6 +5858,172 @@ ${clone.outerHTML}`;
   };
   var MIN_DAILY_CALORIE_TARGET_KCAL = 100;
   var MAX_DAILY_CALORIE_TARGET_KCAL = 25e3;
+  var KNOWN_FOOD_SOURCES = [
+    {
+      key: "NCCDB",
+      label: "NCCDB",
+      description: "Nutrition Coordinating Center (full lab micronutrients)",
+      tier: "lab"
+    },
+    {
+      key: "USDA",
+      label: "USDA",
+      description: "USDA SR28 & Foundation Foods (full lab micronutrients)",
+      tier: "lab"
+    },
+    {
+      key: "CUSTOM",
+      label: "Custom Food",
+      description: "Your own custom foods",
+      tier: "lab"
+    },
+    {
+      key: "RECIPE",
+      label: "Recipe / Meal",
+      description: "Your custom recipes and meals",
+      tier: "lab"
+    },
+    {
+      key: "CNF",
+      label: "CNF",
+      description: "Canadian Nutrient File (national lab database)",
+      tier: "national"
+    },
+    {
+      key: "NUTTAB",
+      label: "NUTTAB",
+      description: "Australian Food Composition Database",
+      tier: "national"
+    },
+    {
+      key: "IFCT",
+      label: "IFCT",
+      description: "Indian Food Composition Tables",
+      tier: "national"
+    },
+    {
+      key: "CRDB",
+      label: "CRDB",
+      description: "Cronometer community / packaged entries (often label-only)",
+      tier: "branded"
+    },
+    {
+      key: "USDA_BRANDED",
+      label: "USDA Branded",
+      description: "USDA Branded Food Products (nutrition label only)",
+      tier: "branded"
+    },
+    {
+      key: "ESHA",
+      label: "ESHA",
+      description: "ESHA Research branded database (often macros only)",
+      tier: "branded"
+    },
+    {
+      key: "UPC",
+      label: "UPC / Barcode",
+      description: "Packaged barcode scans (nutrition label only)",
+      tier: "branded"
+    },
+    {
+      key: "OTHER",
+      label: "Other / Unknown",
+      description: "Any other or unlisted food database source",
+      tier: "branded"
+    }
+  ];
+  var LAB_CUSTOM_FOOD_SOURCES = [
+    "NCCDB",
+    "USDA",
+    "CUSTOM",
+    "RECIPE"
+  ];
+  var KNOWN_FOOD_SOURCE_MAP = new Map(
+    KNOWN_FOOD_SOURCES.map((entry) => [entry.key, entry])
+  );
+  var KNOWN_NON_OTHER_SOURCE_KEYS = new Set(
+    KNOWN_FOOD_SOURCES.filter((entry) => entry.key !== "OTHER").map((entry) => entry.key)
+  );
+  function getLabCustomExcludedFoodSources() {
+    const allowed = new Set(LAB_CUSTOM_FOOD_SOURCES);
+    return KNOWN_FOOD_SOURCES.map((s) => s.key).filter((key) => !allowed.has(key));
+  }
+  function normalizeFoodSourceKey(rawSource, flags) {
+    if (flags?.recipe || flags?.meal || flags?.recipeOrMeal) {
+      return "RECIPE";
+    }
+    const raw = typeof rawSource === "string" ? rawSource.trim() : "";
+    if (!raw) return "OTHER";
+    const upper = raw.toUpperCase().replace(/\s+/g, " ");
+    if (upper === "NCCDB" || upper === "NCC") return "NCCDB";
+    if (upper === "USDA" || upper === "USDA SR28" || upper === "SR28" || upper === "USDA FOUNDATION" || upper === "FOUNDATION") {
+      return "USDA";
+    }
+    if (upper === "USDA_BRANDED" || upper === "USDA BRANDED" || upper === "BRANDED" || upper === "BRANDED FOODS" || upper === "BFPD" || upper === "LI") {
+      return "USDA_BRANDED";
+    }
+    if (upper === "CUSTOM" || upper === "CUSTOM FOOD" || upper === "USER" || upper === "MY FOODS") {
+      return "CUSTOM";
+    }
+    if (upper === "RECIPE" || upper === "CUSTOM RECIPE" || upper === "MEAL") {
+      return "RECIPE";
+    }
+    if (upper === "CRDB" || upper === "COMMUNITY") return "CRDB";
+    if (upper === "CNF") return "CNF";
+    if (upper === "NUTTAB" || upper === "AUSNUT" || upper === "AFCD") return "NUTTAB";
+    if (upper === "IFCT") return "IFCT";
+    if (upper === "ESHA") return "ESHA";
+    if (upper === "UPC" || upper === "BARCODE") return "UPC";
+    if (upper === "OTHER" || upper === "UNKNOWN") return "OTHER";
+    return upper;
+  }
+  function getFoodSourceDisplayMeta(sourceKey) {
+    const known = KNOWN_FOOD_SOURCE_MAP.get(sourceKey);
+    if (known) {
+      return { key: known.key, label: known.label, tier: known.tier };
+    }
+    const clean = String(sourceKey || "").trim();
+    return {
+      key: clean || "OTHER",
+      label: clean || "Other",
+      tier: "branded"
+    };
+  }
+  function normalizeExcludedFoodSources(raw, fallback = []) {
+    if (!Array.isArray(raw)) {
+      return [...fallback];
+    }
+    const seen = /* @__PURE__ */ new Set();
+    const result = [];
+    for (const item of raw) {
+      if (typeof item !== "string" || !item.trim()) continue;
+      const key = normalizeFoodSourceKey(item);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(key);
+    }
+    return result;
+  }
+  function areExcludedFoodSourcesEqual(a, b) {
+    const setA = new Set(normalizeExcludedFoodSources(a));
+    const setB = new Set(normalizeExcludedFoodSources(b));
+    if (setA.size !== setB.size) return false;
+    for (const key of setA) {
+      if (!setB.has(key)) return false;
+    }
+    return true;
+  }
+  function isFoodSearchHitExcluded(hit, excludedSources) {
+    if (!excludedSources || excludedSources.length === 0) return false;
+    const excludedSet = new Set(normalizeExcludedFoodSources(excludedSources));
+    if (excludedSet.size === 0) return false;
+    const key = normalizeFoodSourceKey(hit.source, hit);
+    if (excludedSet.has(key)) return true;
+    if (excludedSet.has("OTHER") && !KNOWN_NON_OTHER_SOURCE_KEYS.has(key)) {
+      return true;
+    }
+    return false;
+  }
   function clampInt(value, min, max, fallback) {
     const num = typeof value === "number" ? value : Number(value);
     if (!Number.isFinite(num)) return fallback;
@@ -4961,7 +6138,8 @@ ${clone.outerHTML}`;
       dayViewColumnWidths: { ...prefs.dayViewColumnWidths },
       dayViewIcons: cloneDayViewIcons(prefs.dayViewIcons),
       dayViewNutrients: cloneDayViewNutrients(prefs.dayViewNutrients),
-      dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(prefs.dayViewNutrientGroupOrder)
+      dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(prefs.dayViewNutrientGroupOrder),
+      excludedFoodSources: normalizeExcludedFoodSources(prefs.excludedFoodSources)
     };
   }
   function createDefaultPreferences() {
@@ -4986,7 +6164,8 @@ ${clone.outerHTML}`;
       dayViewNutrientGroupOrder: createDefaultNutrientGroupOrder(),
       googleSheetsExportFolderPath: "",
       googleSheetsExportFolderId: "",
-      dailyCalorieTargetOverride: null
+      dailyCalorieTargetOverride: null,
+      excludedFoodSources: []
     };
   }
   function normalizePreferences(raw, fallback = createDefaultPreferences()) {
@@ -5056,6 +6235,10 @@ ${clone.outerHTML}`;
       dailyCalorieTargetOverride: normalizeOptionalCalorieTarget(
         obj.dailyCalorieTargetOverride,
         fallback.dailyCalorieTargetOverride
+      ),
+      excludedFoodSources: normalizeExcludedFoodSources(
+        obj.excludedFoodSources,
+        fallback.excludedFoodSources
       )
     };
   }
@@ -6264,8 +7447,10 @@ ${clone.outerHTML}`;
       this.menuBarEl = null;
       this.editMenuBtn = null;
       this.editDropdownEl = null;
+      this.addFoodItemEl = null;
       this.selectTriggerEl = null;
       this.selectSubmenuEl = null;
+      this.inspectFoodItemEl = null;
       this.defineIconItemEl = null;
       this.tabsSubmenuEl = null;
       this.closeActiveTabItemEl = null;
@@ -6389,6 +7574,11 @@ ${clone.outerHTML}`;
       }
       const isDayTabActive = isWorkbench && parseDayMainTabId(state.activeMainTab) !== null;
       this.isSelectMenuEnabled = isDayTabActive;
+      if (this.addFoodItemEl) {
+        this.addFoodItemEl.disabled = !isDayTabActive;
+        this.addFoodItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
+        this.addFoodItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
+      }
       if (!isDayTabActive && this.isSelectSubmenuOpen) {
         this.setSelectSubmenuOpen(false);
       }
@@ -6405,6 +7595,12 @@ ${clone.outerHTML}`;
           item.style.opacity = isDayTabActive ? "1" : "0.45";
           item.style.cursor = isDayTabActive ? "pointer" : "default";
         }
+      }
+      if (this.inspectFoodItemEl) {
+        const canInspectFood = isDayTabActive && Boolean(state.daySingleFoodSelected);
+        this.inspectFoodItemEl.disabled = !canInspectFood;
+        this.inspectFoodItemEl.style.opacity = canInspectFood ? "1" : "0.45";
+        this.inspectFoodItemEl.style.cursor = canInspectFood ? "pointer" : "default";
       }
       if (this.defineIconItemEl) {
         const canDefineIcon = isDayTabActive && (state.daySelectedRowCount ?? 0) === 1;
@@ -6477,8 +7673,10 @@ ${clone.outerHTML}`;
       this.menuBarEl = null;
       this.editMenuBtn = null;
       this.editDropdownEl = null;
+      this.addFoodItemEl = null;
       this.selectTriggerEl = null;
       this.selectSubmenuEl = null;
+      this.inspectFoodItemEl = null;
       this.defineIconItemEl = null;
       this.tabsSubmenuEl = null;
       this.closeActiveTabItemEl = null;
@@ -6752,6 +7950,18 @@ ${clone.outerHTML}`;
         })
       );
       editGroup.dropdown.appendChild(this.createDivider());
+      const addFoodItem = this.createMenuItem({
+        id: "cronometer-wb-menu-add-food",
+        label: "Add Food\u2026",
+        hint: "A",
+        onClick: () => {
+          if (addFoodItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onOpenAddFood?.();
+        }
+      });
+      editGroup.dropdown.appendChild(addFoodItem);
+      editGroup.dropdown.appendChild(this.createDivider());
       const selectWrapper = document.createElement("div");
       selectWrapper.style.position = "relative";
       const selectTrigger = this.createMenuItem({
@@ -6795,6 +8005,16 @@ ${clone.outerHTML}`;
       selectWrapper.appendChild(selectTrigger);
       selectWrapper.appendChild(selectSubmenu);
       editGroup.dropdown.appendChild(selectWrapper);
+      const inspectFoodItem = this.createMenuItem({
+        id: "cronometer-wb-menu-inspect-food",
+        label: "Inspect Nutrients",
+        onClick: () => {
+          if (inspectFoodItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onInspectSelectedFood?.();
+        }
+      });
+      editGroup.dropdown.appendChild(inspectFoodItem);
       const defineIconItem = this.createMenuItem({
         id: "cronometer-wb-menu-define-icon",
         label: "Define Icon",
@@ -6994,8 +8214,10 @@ ${clone.outerHTML}`;
       this.menuBarEl = bar;
       this.editMenuBtn = editGroup.button;
       this.editDropdownEl = editGroup.dropdown;
+      this.addFoodItemEl = addFoodItem;
       this.selectTriggerEl = selectTrigger;
       this.selectSubmenuEl = selectSubmenu;
+      this.inspectFoodItemEl = inspectFoodItem;
       this.defineIconItemEl = defineIconItem;
       this.tabsSubmenuEl = tabsSubmenu;
       this.closeActiveTabItemEl = closeActiveItem;
@@ -7522,8 +8744,8 @@ ${clone.outerHTML}`;
 
   // extension-src/cronometer/cronometerSidebar.ts
   var SUMMARY_FOLDER_KEY = "cronometer_summary_folder";
-  var SNIFFER_SOURCE = "cronometer-sc-sniffer";
-  var EXT_SOURCE = "cronometer-sc-ext";
+  var SNIFFER_SOURCE2 = "cronometer-sc-sniffer";
+  var EXT_SOURCE2 = "cronometer-sc-ext";
   var FULL_DIARY_SELECTOR = "div.diary-row, tr.diary-row, .crono-table tbody tr";
   var SELECTED_DIARY_SELECTOR = "div.diary-row.select, tr.diary-row.select, .crono-table tbody tr.select";
   function sanitizeSummaryPath(pathStr) {
@@ -7568,7 +8790,11 @@ ${clone.outerHTML}`;
       this.googleSheetsExportFolderId = "";
       this.dailyCalorieTargetOverride = null;
       this.detectedCalorieTargetKcal = null;
+      this.excludedFoodSources = [];
+      this.knownDiaryGroups = [];
       this.daySelectedRowCount = 0;
+      this.daySingleFoodSelected = false;
+      this.foodInspectorSeq = 0;
       this.useCloudDriveExplicit = null;
       this.cloudDriveProvider = "";
       this.cloudPrefsPath = DEFAULT_CLOUD_PREFS_PATH;
@@ -7666,6 +8892,9 @@ ${clone.outerHTML}`;
         onRefresh: (date) => {
           void this.syncAndLoadDayTab(date, { forceFetchDayInfo: true });
         },
+        onOpenAddFood: (date, preferredGroupName) => {
+          this.openAddFoodModal(date, preferredGroupName);
+        },
         onOpenCronometerPage: () => this.openCronometerPageTab(),
         onCloseTab: (isoDate) => this.closeMainTab(`day:${isoDate}`),
         onColumnWidthsChange: (widths) => {
@@ -7678,12 +8907,16 @@ ${clone.outerHTML}`;
         onOpenNutrientBreakdown: (isoDate, groupId, nutrientKey, selectionContext) => {
           this.openNutrientBreakdownModal(isoDate, groupId, nutrientKey, selectionContext);
         },
+        onInspectFoodRow: (isoDate, rowIndex) => {
+          void this.openFoodInspectorForRow(isoDate, rowIndex);
+        },
         onDefineIcon: (entryName) => {
           this.openDefineIconForEntry(entryName);
         },
-        onSelectionChange: (selectedCount) => {
-          if (this.daySelectedRowCount !== selectedCount) {
+        onSelectionChange: (selectedCount, singleFoodSelected) => {
+          if (this.daySelectedRowCount !== selectedCount || this.daySingleFoodSelected !== singleFoodSelected) {
             this.daySelectedRowCount = selectedCount;
+            this.daySingleFoodSelected = singleFoodSelected;
             this.deps.workbenchShell.render(this.getLayoutState());
           }
         }
@@ -7706,7 +8939,19 @@ ${clone.outerHTML}`;
         onCloseMainTab: (tabId) => this.closeMainTab(tabId),
         onCloseActiveMainTab: () => this.closeActiveMainTab(),
         onCloseAllMainTabs: () => this.closeAllMainTabs(),
+        onOpenAddFood: () => {
+          const activeDay = parseDayMainTabId(this.activeMainTab);
+          if (activeDay) {
+            this.openAddFoodModal(activeDay);
+          }
+        },
         onSelectCommand: (cmd) => this.deps.dayView.runSelectCommand?.(cmd),
+        onInspectSelectedFood: () => {
+          const selected = this.deps.dayView.getSingleSelectedFoodRow?.();
+          if (selected) {
+            void this.openFoodInspectorForRow(selected.isoDate, selected.rowIndex);
+          }
+        },
         onDefineIconForSelectedRow: () => {
           const entryName = this.deps.dayView.getSingleSelectedEntryName?.();
           if (entryName) {
@@ -7720,7 +8965,7 @@ ${clone.outerHTML}`;
       const onSnifferTrace = (event) => {
         if (event.source !== window || event.origin !== window.location.origin) return;
         const data = event.data;
-        if (data?.source === SNIFFER_SOURCE && data.type === "network-trace" && data.trace) {
+        if (data?.source === SNIFFER_SOURCE2 && data.type === "network-trace" && data.trace) {
           this.handleObservedNetworkTrace(data.trace);
         }
       };
@@ -7742,6 +8987,7 @@ ${clone.outerHTML}`;
           existing && (existing.foodCount !== fresh.foodCount || existing.totalCalories !== fresh.totalCalories || existing.totalWeightGrams !== fresh.totalWeightGrams)
         );
         this.daySnapshots.set(targetIso, fresh);
+        this.captureKnownDiaryGroups(fresh.groups, false);
         this.captureDetectedCalorieTarget(fresh.calorieTargetKcal);
         if (this.dayLoadingIso === targetIso && (fresh.foods.length > 0 || fresh.notes.length > 0)) {
           this.dayLoadingIso = null;
@@ -7900,6 +9146,17 @@ ${clone.outerHTML}`;
               null
             );
           }
+          if (changes.sc_excluded_food_sources !== void 0) {
+            this.excludedFoodSources = normalizeExcludedFoodSources(
+              changes.sc_excluded_food_sources.newValue,
+              []
+            );
+          }
+          if (changes.sc_known_diary_groups !== void 0) {
+            this.knownDiaryGroups = this.normalizeKnownGroupList(
+              changes.sc_known_diary_groups.newValue
+            );
+          }
           if (changes.sc_use_cloud_drive !== void 0) {
             this.useCloudDriveExplicit = typeof changes.sc_use_cloud_drive.newValue === "boolean" ? changes.sc_use_cloud_drive.newValue : null;
           }
@@ -7960,6 +9217,8 @@ ${clone.outerHTML}`;
       this.deps.cloudFileModal.dispose();
       this.deps.calendarPanel.dispose();
       this.deps.dayView.dispose();
+      this.deps.dayAddFoodModal.dispose();
+      this.deps.dayFoodInspectorModal.dispose();
       this.deps.nutrientBreakdownModal.dispose();
       this.deps.nutrientSpreadsheetView.dispose();
       this.deps.daySync.dispose();
@@ -8019,6 +9278,8 @@ ${clone.outerHTML}`;
         "sc_google_sheets_folder_id",
         "sc_daily_calorie_target_override",
         "sc_detected_calorie_target_kcal",
+        "sc_excluded_food_sources",
+        "sc_known_diary_groups",
         "sc_use_cloud_drive",
         "sc_cloud_drive_provider",
         "sc_cloud_prefs_path",
@@ -8079,6 +9340,9 @@ ${clone.outerHTML}`;
         data.sc_detected_calorie_target_kcal,
         null
       );
+      this.excludedFoodSources = normalizeExcludedFoodSources(data.sc_excluded_food_sources, []);
+      this.knownDiaryGroups = this.normalizeKnownGroupList(data.sc_known_diary_groups);
+      this.captureKnownDiaryGroups(scrapeDomMealGroupNames(document), false);
       this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document), false);
       this.preloadConfiguredLucideIcons();
       this.useCloudDriveExplicit = typeof data.sc_use_cloud_drive === "boolean" ? data.sc_use_cloud_drive : null;
@@ -8354,6 +9618,8 @@ ${clone.outerHTML}`;
       this.theme = this.theme === "light" ? "dark" : "light";
       void this.deps.storage.set({ sc_theme: this.theme });
       this.deps.preferencesView.resetDraft(this.getCurrentUserPreferences());
+      this.deps.dayAddFoodModal.setTheme(this.theme);
+      this.deps.dayFoodInspectorModal.setTheme(this.theme);
       this.updatePinnedUI();
     }
     getLocalExtensionOrigin() {
@@ -8396,8 +9662,35 @@ ${clone.outerHTML}`;
         dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(this.dayViewNutrientGroupOrder),
         googleSheetsExportFolderPath: this.googleSheetsExportFolderPath,
         googleSheetsExportFolderId: this.googleSheetsExportFolderId,
-        dailyCalorieTargetOverride: this.dailyCalorieTargetOverride
+        dailyCalorieTargetOverride: this.dailyCalorieTargetOverride,
+        excludedFoodSources: normalizeExcludedFoodSources(this.excludedFoodSources, [])
       };
+    }
+    normalizeKnownGroupList(raw) {
+      if (!Array.isArray(raw)) return [];
+      const out = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const entry of raw) {
+        if (typeof entry !== "string") continue;
+        const trimmed = entry.trim();
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(trimmed);
+      }
+      return out;
+    }
+    captureKnownDiaryGroups(rawGroups, rerender = true) {
+      const normalized = this.normalizeKnownGroupList(rawGroups);
+      if (normalized.length === 0) return;
+      const unchanged = normalized.length === this.knownDiaryGroups.length && normalized.every((g, i) => g === this.knownDiaryGroups[i]);
+      if (unchanged) return;
+      this.knownDiaryGroups = normalized;
+      void this.deps.storage.set({ sc_known_diary_groups: this.knownDiaryGroups });
+      if (rerender) {
+        this.renderDayView();
+      }
     }
     captureDetectedCalorieTarget(rawKcal, rerender = true) {
       const normalized = normalizeOptionalCalorieTarget(rawKcal, null);
@@ -8492,6 +9785,7 @@ ${clone.outerHTML}`;
         const snapshot = await this.deps.daySync.syncAndReadDay(date);
         if (seq !== this.daySyncSeq) return;
         this.daySnapshots.set(iso, snapshot);
+        this.captureKnownDiaryGroups(snapshot.groups, false);
         this.captureDetectedCalorieTarget(snapshot.calorieTargetKcal, false);
       } catch (err) {
         if (seq !== this.daySyncSeq) return;
@@ -8549,6 +9843,163 @@ ${clone.outerHTML}`;
         },
         onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req)
       });
+    }
+    openAddFoodModal(date, explicitGroupName) {
+      const iso = toIsoDateKey(date);
+      const snapshot = this.daySnapshots.get(iso) ?? null;
+      const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
+      const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
+      const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+      this.captureKnownDiaryGroups(domGroupNames, false);
+      const mealGroups = buildDayMealGroupOptions(
+        snapshot,
+        servings,
+        domGroupNames,
+        this.knownDiaryGroups
+      );
+      const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
+      const lastGroup = this.deps.directClient.getContext().lastGroup;
+      const findGroupIndexByName = (name) => {
+        const normalized = (name ?? "").trim().toLowerCase();
+        if (!normalized) return null;
+        const hit = mealGroups.find((g) => g.label.trim().toLowerCase() === normalized);
+        return hit ? hit.index : null;
+      };
+      const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
+      const defaultGroupIndex = findGroupIndexByName(explicitGroupName) ?? findGroupIndexByName(selectedGroupName) ?? (typeof lastGroup === "number" && mealGroups.some((g) => g.index === lastGroup) ? lastGroup : mealGroups[0]?.index ?? 0);
+      this.deps.dayAddFoodModal.open({
+        date,
+        theme: this.theme,
+        mealGroups,
+        defaultGroupIndex,
+        calorieTargetKcal: effectiveTarget.targetKcal,
+        excludedFoodSources: this.excludedFoodSources,
+        searchFoods: (query, opts) => this.deps.directClient.searchFoods(query, opts),
+        loadFoodDetail: async (foodId) => {
+          const bundle = await this.deps.directClient.fetchFoodDetailBundle(foodId);
+          if (bundle?.nutrientProfile) {
+            void this.deps.foodNutrientCache.putMany([bundle.nutrientProfile]).then(() => {
+              void this.refreshNutrientCacheCount();
+            });
+          }
+          return bundle;
+        },
+        onSubmit: async (payload) => {
+          await this.deps.directClient.addFoodServing({
+            date,
+            foodId: payload.foodId,
+            foodName: payload.foodName,
+            measure: payload.measure,
+            measureId: payload.measureId,
+            quantity: payload.quantity,
+            hour: payload.hour,
+            minute: payload.minute,
+            second: payload.second,
+            group: payload.group,
+            order: payload.order,
+            translationId: payload.translationId
+          });
+          const liveParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+          const onSamePageDate = liveParts.year === date.year && liveParts.month === date.month && liveParts.day === date.day;
+          if (onSamePageDate) {
+            await this.deps.directClient.triggerDateBounceRefresh();
+            await new Promise((resolve) => window.setTimeout(resolve, 260));
+          }
+          void this.syncAndLoadDayTab(date, { forceFetchDayInfo: true });
+          this.showToast(
+            `Added ${payload.quantity} ${payload.unitLabel} ${payload.foodName}.`,
+            "success",
+            2600
+          );
+        }
+      });
+    }
+    async openFoodInspectorForRow(isoDate, rowIndex) {
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.daySnapshots.get(isoDate);
+      if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
+      const item = snapshot.foods[rowIndex];
+      if ((item.kind ?? "food") !== "food") return;
+      const seq = ++this.foodInspectorSeq;
+      const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
+      let servings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
+      let profilesById = this.dayNutrientProfiles.get(isoDate) ?? /* @__PURE__ */ new Map();
+      const resolveMatch = () => {
+        const matched = matchSelectedFoodRowsToServings(
+          snapshot.foods,
+          /* @__PURE__ */ new Set([rowIndex]),
+          servings,
+          profilesById
+        )[0] ?? null;
+        const profile = matched ? profilesById.get(matched.foodId) ?? null : null;
+        return { serving: matched, profile };
+      };
+      const initial = resolveMatch();
+      const needsFetch = !initial.serving || !initial.profile;
+      this.deps.dayFoodInspectorModal.open({
+        date,
+        theme: this.theme,
+        item,
+        serving: initial.serving,
+        profile: initial.profile,
+        loading: needsFetch,
+        nutrientPrefs: this.dayViewNutrients,
+        groupOrder: this.dayViewNutrientGroupOrder,
+        calorieTargetKcal: effectiveTarget.targetKcal,
+        onCopyTsv: (tsv, foodName) => {
+          void this.writeClipboardText(tsv);
+          this.showToast(`Copied nutrients for ${foodName} to clipboard.`, "success", 2400);
+        },
+        onOpenNutrientPreferences: () => this.openPreferencesTab("nutrients")
+      });
+      if (!needsFetch) return;
+      try {
+        if (servings.length === 0) {
+          const fetchedServings = await this.deps.directClient.fetchDayInfoServings(date);
+          if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
+          if (fetchedServings) {
+            this.deps.daySync.setCapturedServings(isoDate, fetchedServings);
+            servings = fetchedServings;
+          }
+        }
+        const uniqueFoodIds = Array.from(
+          new Set(servings.map((s) => s.foodId).filter((id) => Number.isInteger(id) && id > 0))
+        );
+        if (uniqueFoodIds.length > 0 && profilesById.size === 0) {
+          const cached = await this.deps.foodNutrientCache.getMany(uniqueFoodIds);
+          if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
+          profilesById = cached;
+        }
+        const afterServings = resolveMatch();
+        let resolvedProfile = afterServings.profile;
+        if (afterServings.serving && !resolvedProfile) {
+          const fetchedProfile = await this.deps.directClient.fetchFoodNutrientProfile(
+            afterServings.serving.foodId
+          );
+          if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
+          if (fetchedProfile) {
+            resolvedProfile = fetchedProfile;
+            const nextMap = new Map(profilesById);
+            nextMap.set(fetchedProfile.foodId, fetchedProfile);
+            this.dayNutrientProfiles.set(isoDate, nextMap);
+            await this.deps.foodNutrientCache.putMany([fetchedProfile]);
+            void this.refreshNutrientCacheCount();
+          }
+        }
+        this.deps.dayFoodInspectorModal.update({
+          serving: afterServings.serving,
+          profile: resolvedProfile,
+          loading: false
+        });
+      } catch (err) {
+        if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
+        const message = err instanceof Error ? err.message : String(err);
+        this.deps.dayFoodInspectorModal.update({
+          loading: false,
+          errorMessage: `Could not load nutrient profile: ${message}`
+        });
+      }
     }
     openNutrientSpreadsheetTab(date, scope, focusNutrientKey, mode = "grouped", selectionContext) {
       this.ensureWorkbenchView();
@@ -8744,6 +10195,7 @@ ${clone.outerHTML}`;
         theme: this.theme,
         date: activeDayDate,
         snapshot,
+        knownGroups: this.knownDiaryGroups,
         nutrientsState: iso ? this.dayNutrientsMap.get(iso) ?? null : null,
         servings: iso ? this.deps.daySync.getCapturedServings(iso) ?? [] : [],
         profilesById: iso ? this.dayNutrientProfiles.get(iso) ?? /* @__PURE__ */ new Map() : /* @__PURE__ */ new Map(),
@@ -8892,6 +10344,7 @@ ${clone.outerHTML}`;
         nextPrefs.dailyCalorieTargetOverride,
         null
       );
+      this.excludedFoodSources = normalizeExcludedFoodSources(nextPrefs.excludedFoodSources, []);
       this.preloadConfiguredLucideIcons();
       this.theme = nextPrefs.theme;
       this.cloudPrefsPath = safePath;
@@ -8913,6 +10366,7 @@ ${clone.outerHTML}`;
         sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
         sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
         sc_daily_calorie_target_override: this.dailyCalorieTargetOverride,
+        sc_excluded_food_sources: this.excludedFoodSources,
         sc_theme: this.theme,
         sc_cloud_prefs_path: this.cloudPrefsPath
       };
@@ -9277,6 +10731,10 @@ ${clone.outerHTML}`;
         snapshot.preferences.dailyCalorieTargetOverride,
         null
       );
+      this.excludedFoodSources = normalizeExcludedFoodSources(
+        snapshot.preferences.excludedFoodSources,
+        []
+      );
       this.preloadConfiguredLucideIcons();
       this.theme = snapshot.preferences.theme;
       this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
@@ -9307,6 +10765,7 @@ ${clone.outerHTML}`;
         sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
         sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
         sc_daily_calorie_target_override: this.dailyCalorieTargetOverride,
+        sc_excluded_food_sources: this.excludedFoodSources,
         sc_theme: this.theme,
         sc_use_cloud_drive: this.useCloudDriveExplicit,
         sc_cloud_drive_provider: this.cloudDriveProvider,
@@ -9350,7 +10809,7 @@ ${clone.outerHTML}`;
     postWatchModeToSniffer(active) {
       try {
         window.postMessage(
-          { source: EXT_SOURCE, type: "set-watch-mode", active },
+          { source: EXT_SOURCE2, type: "set-watch-mode", active },
           window.location.origin
         );
       } catch {
@@ -9460,7 +10919,8 @@ ${clone.outerHTML}`;
         watchCaptureCount: this.watchCaptureCount,
         hideCookiePreferencesButton: this.hideCookiePreferencesButton,
         hideSupportButton: this.hideSupportButton,
-        daySelectedRowCount: this.daySelectedRowCount
+        daySelectedRowCount: this.daySelectedRowCount,
+        daySingleFoodSelected: this.daySingleFoodSelected
       };
     }
     toggleSidebar() {
@@ -10507,1605 +11967,6 @@ ${clone.outerHTML}`;
     }
   };
 
-  // extension-src/cronometer/directApiClient.ts
-  var SNIFFER_SOURCE2 = "cronometer-sc-sniffer";
-  var EXT_SOURCE2 = "cronometer-sc-ext";
-  function resolveTargetGroupAndOrder(rows, context = {}) {
-    let detectedGroup = null;
-    const countsByGroup = /* @__PURE__ */ new Map();
-    let currentGroupIndex = -1;
-    for (const row of rows) {
-      if (row.isGroupHeader) {
-        currentGroupIndex += 1;
-        if (row.isSelected) {
-          detectedGroup = currentGroupIndex;
-        }
-      } else {
-        if (currentGroupIndex < 0) {
-          currentGroupIndex = 0;
-        }
-        countsByGroup.set(currentGroupIndex, (countsByGroup.get(currentGroupIndex) ?? 0) + 1);
-        if (row.isSelected) {
-          detectedGroup = currentGroupIndex;
-        }
-      }
-    }
-    const group = detectedGroup ?? context.lastGroup ?? 0;
-    const domCount = countsByGroup.get(group) ?? 0;
-    const priorCount = context.lastGroup === group ? context.lastOrder ?? 0 : 0;
-    const order = Math.max(domCount, priorCount) + 1;
-    return { group, order };
-  }
-  function findCronometerDateNavButtons(doc = document) {
-    const explicitPrev = doc.querySelector(
-      '.diary-date-nav button.diary-date-previous, button.diary-date-previous, .diary-date-previous, button[title*="Previous" i], button[aria-label*="Previous" i], .diary-date-prev, .date-prev, .prev-day'
-    );
-    const explicitNext = doc.querySelector(
-      '.diary-date-nav button.diary-date-next, button.diary-date-next, .diary-date-next, button[title*="Next" i], button[aria-label*="Next" i], .diary-date-next, .date-next, .next-day'
-    );
-    if (explicitPrev && explicitNext) {
-      return { prevBtn: explicitPrev, nextBtn: explicitNext };
-    }
-    const dateEl = doc.querySelector(
-      ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date"
-    );
-    if (!dateEl) return null;
-    let container = dateEl.parentElement;
-    for (let depth = 0; depth < 3 && container; depth++) {
-      const clickables = Array.from(
-        container.querySelectorAll('button, a, [role="button"], .gwt-Button')
-      ).filter(
-        (el) => el !== dateEl && !dateEl.contains(el) && !el.contains(dateEl) && !el.closest(".diary-date-btn-container")
-      );
-      if (clickables.length >= 2) {
-        let prevBtn = null;
-        let nextBtn = null;
-        for (const el of clickables) {
-          const rel = dateEl.compareDocumentPosition(el);
-          if (rel & Node.DOCUMENT_POSITION_PRECEDING) {
-            prevBtn = el;
-          } else if (rel & Node.DOCUMENT_POSITION_FOLLOWING && !nextBtn) {
-            nextBtn = el;
-          }
-        }
-        if (prevBtn && nextBtn) {
-          return { prevBtn, nextBtn };
-        }
-      }
-      container = container.parentElement;
-    }
-    return null;
-  }
-  var CronometerDirectApiClient = class {
-    constructor() {
-      this.context = {};
-      this.profiles = createDefaultApiProfiles();
-      this.searchCache = /* @__PURE__ */ new Map();
-      this.foodDetailsCache = /* @__PURE__ */ new Map();
-      this.disposed = false;
-      this.handleWindowMessage = (event) => {
-        if (this.disposed) return;
-        if (event.source !== window || event.origin !== window.location.origin) return;
-        const payload = event.data;
-        if (payload?.source === SNIFFER_SOURCE2 && payload.type === "rpc-context" && payload.context && typeof payload.context === "object") {
-          this.context = { ...this.context, ...payload.context };
-        }
-      };
-      window.addEventListener("message", this.handleWindowMessage);
-      this.requestContextFromSniffer();
-    }
-    requestContextFromSniffer() {
-      try {
-        window.postMessage(
-          { source: EXT_SOURCE2, type: "request-rpc-context" },
-          window.location.origin
-        );
-      } catch {
-      }
-    }
-    getContext() {
-      return { ...this.context };
-    }
-    setApiProfiles(profiles) {
-      this.profiles = profiles;
-      this.searchCache.clear();
-      this.foodDetailsCache.clear();
-    }
-    getApiProfiles() {
-      return this.profiles;
-    }
-    hasSessionContext() {
-      const permutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      return Boolean(this.context.userId && this.context.authToken && permutation);
-    }
-    async logFoodItem(foodData, quantity, callbacks, orderOffset = 0) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
-      const query = foodData.foodName.trim();
-      if (!query) {
-        throw new ValidationError("Food name query cannot be empty.", "foodName");
-      }
-      callbacks.onStep(`Direct search: '${query}'...`);
-      const hit = await this.findFoodHit(userId, query);
-      if (!hit) {
-        throw new ValidationError(`No Cronometer food or recipe matched '${query}'.`, "foodName");
-      }
-      callbacks.onStep(`Resolving unit '${foodData.unit}' for ${hit.name}...`);
-      const measureId = await this.resolveMeasureId(hit, foodData.unit);
-      if (!measureId) {
-        throw new ValidationError(`Could not resolve unit '${foodData.unit}' for '${hit.name}'.`, "unit");
-      }
-      const { day, month, year } = parseYyyyMmDdParts(getCronometerPageDateStr());
-      const now = /* @__PURE__ */ new Date();
-      const { group, order } = this.detectTargetGroupAndOrder();
-      void orderOffset;
-      const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-      const rpcBody = buildUpdateDiaryPayload({
-        authToken,
-        userId,
-        foodId: hit.id,
-        measureId,
-        quantity,
-        day,
-        month,
-        year,
-        hour: now.getHours(),
-        minute: now.getMinutes(),
-        second: 0,
-        group,
-        order,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
-        addEntryChangeType: this.context.addEntryChangeType || addProfile.addEntryChangeType,
-        servingType: this.context.servingType || addProfile.servingType,
-        dayType: this.context.dayType || addProfile.dayType,
-        timeType: this.context.timeType || addProfile.timeType
-      });
-      callbacks.onStep(`Sending Direct updateDiary (${quantity} ${foodData.unit})...`);
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
-        throw new NetworkError(
-          `Cronometer updateDiary failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
-        );
-      }
-      this.context = {
-        ...this.context,
-        lastGroup: group,
-        lastOrder: order
-      };
-      callbacks.onStep(`Logged ${quantity} ${foodData.unit} ${hit.name} via Direct API.`);
-      return {
-        foodName: hit.name,
-        foodId: hit.id,
-        measureId,
-        quantity,
-        group,
-        order
-      };
-    }
-    /**
-     * Fetches `/api/v3/food/{foodId}` and extracts a compact per-100 nutrient profile
-     * for persistent IndexedDB caching. Returns null on non-OK responses so a single
-     * missing/retired food never breaks the rest of the day's nutrient summary.
-     */
-    async fetchFoodNutrientProfile(foodId) {
-      if (this.disposed || !Number.isInteger(foodId) || foodId <= 0) return null;
-      const url = buildFoodDataUrl(this.profiles.foodData, foodId);
-      try {
-        const response = await fetch(url, {
-          method: this.profiles.foodData.method || "GET",
-          mode: "cors",
-          credentials: "include",
-          headers: { accept: "application/json, */*" }
-        });
-        if (!response.ok) return null;
-        const parsed = await response.json();
-        return extractFoodNutrientProfile(parsed);
-      } catch {
-        return null;
-      }
-    }
-    /**
-     * Fetches Cronometer's GWT-RPC `getDayInfo` directly for `date` using the passively
-     * captured session token and permutation, returning parsed `DayServingRef[]` or null.
-     */
-    async fetchDayInfoServings(date) {
-      if (this.disposed) return null;
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        return null;
-      }
-      const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-      try {
-        const rpcBody = buildGetDayInfoPayload({
-          authToken,
-          userId,
-          day: date.day,
-          month: date.month,
-          year: date.year,
-          moduleBase,
-          gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
-          dayType: this.context.dayType || addProfile.dayType
-        });
-        const response = await fetch(rpcUrl, {
-          method: "POST",
-          mode: "cors",
-          credentials: "include",
-          headers: {
-            accept: "*/*",
-            "content-type": "text/x-gwt-rpc; charset=UTF-8",
-            "x-gwt-module-base": moduleBase,
-            "x-gwt-permutation": gwtPermutation
-          },
-          body: rpcBody
-        });
-        if (!response.ok) return null;
-        const responseText = await response.text();
-        if (!responseText.startsWith("//OK")) return null;
-        const parsed = parseGetDayInfoResponse(responseText);
-        return parsed.servings;
-      } catch {
-        return null;
-      }
-    }
-    async findFoodHit(userId, query) {
-      const cacheKey = `${userId}:${query.toLowerCase()}`;
-      const cached = this.searchCache.get(cacheKey);
-      if (cached) return cached;
-      const searchUrl = buildFoodSearchUrl(this.profiles.foodSearch, userId, query);
-      const response = await fetch(searchUrl, {
-        method: this.profiles.foodSearch.method || "GET",
-        mode: "cors",
-        credentials: "include",
-        headers: { accept: "application/json, */*" }
-      });
-      if (!response.ok) {
-        throw new NetworkError(
-          `Food search failed with HTTP ${response.status}.`,
-          searchUrl,
-          response.status
-        );
-      }
-      const parsed = await response.json();
-      if (!Array.isArray(parsed)) {
-        throw new ValidationError("Unexpected food search response format.");
-      }
-      const hits = parsed.filter(
-        (item) => Boolean(item && typeof item === "object") && typeof item.id === "number" && typeof item.name === "string"
-      );
-      const best = selectBestFoodSearchResult(hits, query);
-      if (best) {
-        this.searchCache.set(cacheKey, best);
-      }
-      return best;
-    }
-    async resolveMeasureId(hit, desiredUnit) {
-      const details = await this.fetchFoodDetails(hit.id);
-      if (details && details.measures.length > 0) {
-        return selectBestMeasureId(
-          details.measures,
-          desiredUnit,
-          details.defaultMeasureId ?? hit.measureId
-        );
-      }
-      return hit.measureId && hit.measureId > 0 ? hit.measureId : null;
-    }
-    async fetchFoodDetails(foodId) {
-      const cached = this.foodDetailsCache.get(foodId);
-      if (cached) return cached;
-      const url = buildFoodDataUrl(this.profiles.foodData, foodId);
-      const response = await fetch(url, {
-        method: this.profiles.foodData.method || "GET",
-        mode: "cors",
-        credentials: "include",
-        headers: { accept: "application/json, */*" }
-      });
-      if (!response.ok) {
-        return null;
-      }
-      const parsed = await response.json();
-      const measures = Array.isArray(parsed.measures) ? parsed.measures.filter(
-        (m) => Boolean(m && typeof m === "object") && typeof m.id === "number" && typeof m.name === "string"
-      ) : [];
-      const details = {
-        defaultMeasureId: typeof parsed.defaultMeasureId === "number" ? parsed.defaultMeasureId : void 0,
-        measures
-      };
-      this.foodDetailsCache.set(foodId, details);
-      return details;
-    }
-    /**
-     * Detects the currently selected diary group from Cronometer's DOM when available,
-     * using 0-based meal group indexing, and returns the next item order within that group.
-     */
-    detectTargetGroupAndOrder() {
-      const snapshots = [];
-      try {
-        const rows = Array.from(
-          document.querySelectorAll("div.diary-row, tr.diary-row, .crono-table tbody tr")
-        );
-        for (const row of rows) {
-          const isGroupHeader = row.classList.contains("diary-group-header") || row.classList.contains("diary-group-row") || Boolean(row.querySelector(".diary-group-title, .group-header-name"));
-          const isSelected = row.classList.contains("select") || row.classList.contains("selected");
-          snapshots.push({ isGroupHeader, isSelected });
-        }
-      } catch {
-      }
-      return resolveTargetGroupAndOrder(snapshots, this.context);
-    }
-    /**
-     * Triggers a single Previous Day -> Next Day navigation bounce so Cronometer's
-     * GWT client reloads the active diary and recalculates all nutrients without a full page reload.
-     */
-    async triggerDateBounceRefresh(delayMs = 180) {
-      if (this.disposed) return false;
-      const nav = findCronometerDateNavButtons(document);
-      if (!nav) return false;
-      const readDateLabel = () => document.querySelector(".diary-date-btn")?.textContent?.trim() ?? "";
-      try {
-        const initialLabel = readDateLabel();
-        nav.prevBtn.click();
-        const deadline = Date.now() + Math.max(delayMs, 550);
-        while (Date.now() < deadline) {
-          if (this.disposed) return false;
-          await new Promise((resolve) => window.setTimeout(resolve, 30));
-          const currentLabel = readDateLabel();
-          if (initialLabel && currentLabel && currentLabel !== initialLabel) {
-            await new Promise((resolve) => window.setTimeout(resolve, 60));
-            break;
-          }
-        }
-        if (this.disposed) return false;
-        const navAfter = findCronometerDateNavButtons(document);
-        (navAfter?.nextBtn ?? nav.nextBtn).click();
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    dispose() {
-      this.disposed = true;
-      window.removeEventListener("message", this.handleWindowMessage);
-      this.searchCache.clear();
-      this.foodDetailsCache.clear();
-    }
-  };
-
-  // extension-src/cronometer/daySyncController.ts
-  var SNIFFER_SOURCE3 = "cronometer-sc-sniffer";
-  var EXT_SOURCE3 = "cronometer-sc-ext";
-  var FULL_DIARY_ROW_SELECTOR = "div.diary-row, tr.diary-row, .crono-table tbody tr";
-  var DATE_HEADER_SELECTOR = ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date";
-  var MONTH_NAME_TO_NUMBER = {
-    january: 1,
-    jan: 1,
-    february: 2,
-    feb: 2,
-    march: 3,
-    mar: 3,
-    april: 4,
-    apr: 4,
-    may: 5,
-    june: 6,
-    jun: 6,
-    july: 7,
-    jul: 7,
-    august: 8,
-    aug: 8,
-    september: 9,
-    sep: 9,
-    sept: 9,
-    october: 10,
-    oct: 10,
-    november: 11,
-    nov: 11,
-    december: 12,
-    dec: 12
-  };
-  function parseCronometerDateToCalendarDate(rawDateText, now = /* @__PURE__ */ new Date()) {
-    const trimmed = String(rawDateText || "").trim();
-    if (!trimmed) return null;
-    const isoDirect = parseIsoDateKey(trimmed);
-    if (isoDirect) return isoDirect;
-    const lower = trimmed.toLowerCase();
-    if (lower === "today" || lower.includes("today")) {
-      return fromLocalJsDate(now);
-    }
-    if (lower === "yesterday" || lower.includes("yesterday")) {
-      const d = new Date(now);
-      d.setDate(d.getDate() - 1);
-      return fromLocalJsDate(d);
-    }
-    if (lower === "tomorrow" || lower.includes("tomorrow")) {
-      const d = new Date(now);
-      d.setDate(d.getDate() + 1);
-      return fromLocalJsDate(d);
-    }
-    const match = trimmed.match(/([A-Za-z]+)\.?\s+(\d{1,2})(?:,?\s*(\d{4}))?|(\d{1,2})\s+([A-Za-z]+)\.?(?:,?\s*(\d{4}))?/);
-    if (match) {
-      const monthToken = (match[1] ?? match[5] ?? "").toLowerCase();
-      const dayNum = Number.parseInt(match[2] ?? match[4] ?? "0", 10);
-      const explicitYear = match[3] ?? match[6];
-      const fallbackYearMatch = trimmed.match(/\b(20\d{2})\b/);
-      const yearNum = explicitYear ? Number.parseInt(explicitYear, 10) : fallbackYearMatch ? Number.parseInt(fallbackYearMatch[1], 10) : now.getFullYear();
-      const monthNum = MONTH_NAME_TO_NUMBER[monthToken];
-      if (monthNum && dayNum >= 1 && dayNum <= 31 && yearNum >= 2e3 && yearNum <= 2199) {
-        return { year: yearNum, month: monthNum, day: dayNum };
-      }
-    }
-    return null;
-  }
-  function parseGwtDatePickerMonthLabel(rawMonthText) {
-    const trimmed = String(rawMonthText || "").trim();
-    if (!trimmed) return null;
-    const isoYm = trimmed.match(/^(\d{4})[-/](\d{1,2})$/);
-    if (isoYm) {
-      const year2 = Number.parseInt(isoYm[1], 10);
-      const month = Number.parseInt(isoYm[2], 10);
-      if (month >= 1 && month <= 12) return { year: year2, month };
-    }
-    const yearMatch = trimmed.match(/\b(20\d{2}|19\d{2})\b/);
-    if (!yearMatch) return null;
-    const year = Number.parseInt(yearMatch[1], 10);
-    const tokens = trimmed.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
-    for (const token of tokens) {
-      const month = MONTH_NAME_TO_NUMBER[token];
-      if (month) return { year, month };
-    }
-    return null;
-  }
-  function computeMonthNavSteps(current, target) {
-    const currentTotal = current.year * 12 + (current.month - 1);
-    const targetTotal = target.year * 12 + (target.month - 1);
-    const delta = targetTotal - currentTotal;
-    let yearClicks = Math.trunc(delta / 12);
-    let monthClicks = delta - yearClicks * 12;
-    if (monthClicks > 6) {
-      yearClicks += 1;
-      monthClicks -= 12;
-    } else if (monthClicks < -6) {
-      yearClicks -= 1;
-      monthClicks += 12;
-    }
-    return { yearClicks, monthClicks };
-  }
-  function extractEnergyAndUnit(rawEnergyText, fallbackUnit = "kcal") {
-    const trimmed = String(rawEnergyText || "").trim();
-    const numMatch = trimmed.match(/-?\d+(?:,\d{3})*(?:\.\d+)?/);
-    const numeric = numMatch ? Number.parseFloat(numMatch[0].replace(/,/g, "")) : 0;
-    const calories = Number.isFinite(numeric) ? numeric : 0;
-    const unitMatch = trimmed.match(/\b(kcal|kj|cal|calories)\b/i);
-    if (unitMatch) {
-      const rawUnit = unitMatch[1].toLowerCase();
-      if (rawUnit === "kj") return { calories, calorieType: "kJ" };
-      if (rawUnit === "kcal" || rawUnit === "calories") return { calories, calorieType: "kcal" };
-      return { calories, calorieType: unitMatch[1] };
-    }
-    return { calories, calorieType: fallbackUnit || "kcal" };
-  }
-  function parseGetDayInfoDateFromRpcBody(body) {
-    if (typeof body !== "string" || !body.startsWith("7|0|")) return null;
-    const parts = body.split("|");
-    const strCount = Number.parseInt(parts[2] ?? "", 10);
-    if (!Number.isInteger(strCount) || strCount < 4) return null;
-    const table = parts.slice(3, 3 + strCount);
-    if (table[3] !== "getDayInfo") return null;
-    const dayTypeIdx = table.findIndex(
-      (entry) => entry.startsWith("com.cronometer.shared.entries.models.Day/")
-    );
-    if (dayTypeIdx === -1) return null;
-    const dayToken = String(dayTypeIdx + 1);
-    const data = parts.slice(3 + strCount);
-    const paramCount = Number.parseInt(data[4] ?? "", 10);
-    const argStart = Number.isInteger(paramCount) && paramCount >= 1 ? 5 + paramCount : 7;
-    for (let i = argStart; i + 3 < data.length; i++) {
-      if (data[i] !== dayToken) continue;
-      const day = Number.parseInt(data[i + 1] ?? "", 10);
-      const month = Number.parseInt(data[i + 2] ?? "", 10);
-      const year = Number.parseInt(data[i + 3] ?? "", 10);
-      if (day >= 1 && day <= 31 && month >= 1 && month <= 12 && year >= 2e3 && year <= 2199) {
-        return { year, month, day };
-      }
-    }
-    return null;
-  }
-  function shouldFinishDomPollEarly(params) {
-    if (!params.dateMatchesTarget) return false;
-    if (params.currentFoodRowCount > 0 && params.currentFoodSignature !== params.beforeFoodSignature) {
-      return true;
-    }
-    if (params.rpcInFlight) {
-      return false;
-    }
-    const emptyWait = params.cachedEmptyWaitMs ?? 1500;
-    return params.msSinceDateMatched >= emptyWait;
-  }
-  function isExtensionUiElementId(id) {
-    return id.startsWith("cronometer-sc-") || id.startsWith("cronometer-wb-");
-  }
-  function isNodeInsideExtensionUi(node) {
-    let current = node;
-    while (current) {
-      if (current.nodeType === 1) {
-        const el = current;
-        if (el.id && isExtensionUiElementId(el.id)) {
-          return true;
-        }
-      }
-      current = current.parentNode;
-    }
-    return false;
-  }
-  function findStableDiaryObserverRoot(doc = document) {
-    return doc.querySelector("main#cronometerApp, #cronometerApp, #app, main") ?? doc.body ?? doc.documentElement;
-  }
-  var GWT_DATE_PICKER_TRAP_SELECTOR = ".gwt-DatePicker, .gwt-PopupPanel, .datePickerDay, .datePickerMonthSelector, .calendar-date-td, .diary-date-btn, .date-btn";
-  function isGwtDatePickerFocusTrap(el) {
-    if (!el) return false;
-    if (typeof el.closest === "function" && el.closest(GWT_DATE_PICKER_TRAP_SELECTOR)) {
-      return true;
-    }
-    const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
-    if (tag === "INPUT" && typeof el.getAttribute === "function") {
-      if (el.getAttribute("aria-hidden") === "true" || el.getAttribute("tabindex") === "-1") {
-        return true;
-      }
-    }
-    return false;
-  }
-  function normalizeDiaryTime(raw) {
-    const cleaned = String(raw || "").trim();
-    if (!cleaned || cleaned === "--" || cleaned === "\u2014" || cleaned.toLowerCase() === "unknown") {
-      return "";
-    }
-    return cleaned;
-  }
-  function detectDefaultEnergyUnit(doc) {
-    const headerCells = Array.from(
-      doc.querySelectorAll(
-        ".crono-table thead th, .diary-header, .diary-energy-header, th.energy"
-      )
-    );
-    for (const cell of headerCells) {
-      const txt = (cell.textContent ?? "").trim();
-      if (/\bkj\b/i.test(txt)) return "kJ";
-      if (/\bkcal\b/i.test(txt)) return "kcal";
-    }
-    return "kcal";
-  }
-  function classifyDiaryRow(rowHtml, rowClassName = "") {
-    const html = String(rowHtml || "").toLowerCase();
-    const cls = String(rowClassName || "").toLowerCase();
-    if (html.includes("icon-add-biometric") || html.includes("icon-biometric") || html.includes("biometric")) {
-      return "biometric";
-    }
-    if (html.includes("icon-notes") || html.includes("diary-note") || /\bnote\b/.test(cls)) {
-      return "note";
-    }
-    if (html.includes("icon-exercise") || /\bexercise\b/.test(cls) || html.includes('class="exercise') || html.includes("class='exercise") || html.includes("-kcal")) {
-      return "exercise";
-    }
-    return "food";
-  }
-  function normalizeCalorieUnitLabel(rawUnit) {
-    const trimmed = String(rawUnit || "").trim().toLowerCase();
-    if (trimmed === "kj") return "kJ";
-    if (trimmed === "kcal" || trimmed === "calories") return "kcal";
-    if (trimmed === "cal") return "cal";
-    return "";
-  }
-  function scrapeCronometerDaySnapshot(targetDate, doc = document, syncWarning) {
-    const tableRows = doc.querySelectorAll(FULL_DIARY_ROW_SELECTOR);
-    const defaultCalorieUnit = detectDefaultEnergyUnit(doc);
-    const foods = [];
-    const notes = [];
-    const seenNotes = /* @__PURE__ */ new Set();
-    let currentMeal = "";
-    let foodCount = 0;
-    let exerciseCount = 0;
-    let noteCount = 0;
-    let totalWeightGrams = 0;
-    let hasGramEquivalentWeight = false;
-    let totalCalories = 0;
-    let exerciseCalories = 0;
-    for (const row of Array.from(tableRows)) {
-      const mealTitleEl = row.querySelector(".diary-group-title, .group-header-name");
-      if (mealTitleEl?.textContent) {
-        currentMeal = mealTitleEl.textContent.trim();
-        continue;
-      }
-      const tds = row.querySelectorAll("td, div.cell");
-      if (!tds || tds.length < 5) continue;
-      const kind = classifyDiaryRow(row.innerHTML, row.className);
-      if (kind === "biometric") {
-        continue;
-      }
-      const nameEl = row.querySelector(".diary-description, .food-name") || tds[2];
-      const originalName = (nameEl?.textContent ?? "").trim();
-      if (!originalName) continue;
-      const timeEl = row.querySelector(".diary-time") || tds[0];
-      const time = normalizeDiaryTime(timeEl?.textContent ?? "");
-      if (kind === "note") {
-        if (!seenNotes.has(originalName)) {
-          seenNotes.add(originalName);
-          notes.push(originalName);
-        }
-        noteCount += 1;
-        foods.push({
-          kind: "note",
-          meal: currentMeal,
-          time,
-          name: originalName,
-          weight: null,
-          weightType: "",
-          calories: null,
-          calorieType: ""
-        });
-        continue;
-      }
-      const amtEl = row.querySelector(".amount, .diary-amount") || tds[3];
-      let weight = Number.parseFloat((amtEl?.textContent ?? "").replace(/,/g, "")) || 0;
-      if (weight === 0 && amtEl) {
-        const input = amtEl.querySelector("input");
-        if (input?.value) {
-          weight = Number.parseFloat(input.value.replace(/,/g, "")) || 0;
-        }
-      }
-      const unitEl = row.querySelector(".unit, .diary-unit") || tds[4];
-      const weightType = (unitEl?.textContent ?? "").trim();
-      const calEl = row.querySelector(".energy, .diary-energy, .calories") || tds[5];
-      const calText = (calEl?.textContent ?? "").trim();
-      const calUnitCell = row.querySelector(".energy-unit, .diary-energy-unit") || tds[6];
-      const explicitUnit = normalizeCalorieUnitLabel(calUnitCell?.textContent ?? "");
-      const fallbackUnit = explicitUnit || defaultCalorieUnit;
-      const extracted = extractEnergyAndUnit(calText, fallbackUnit);
-      if (kind === "exercise") {
-        const burnedCalories = extracted.calories === 0 ? 0 : -Math.abs(extracted.calories);
-        exerciseCount += 1;
-        exerciseCalories += burnedCalories;
-        foods.push({
-          kind: "exercise",
-          meal: currentMeal,
-          time,
-          name: originalName,
-          weight: weight > 0 ? weight : null,
-          weightType,
-          calories: burnedCalories,
-          calorieType: extracted.calorieType
-        });
-        continue;
-      }
-      const calories = extracted.calories;
-      const isNegativeAdj = originalName.toLowerCase().startsWith("negative adj");
-      foodCount += 1;
-      totalCalories += isNegativeAdj ? -calories : calories;
-      const lowerUnit = weightType.toLowerCase();
-      if (lowerUnit === "g" || lowerUnit === "ml" || lowerUnit === "l") {
-        const multiplier = lowerUnit === "l" ? 1e3 : 1;
-        const delta = weight * multiplier;
-        totalWeightGrams += isNegativeAdj ? -delta : delta;
-        hasGramEquivalentWeight = true;
-      }
-      foods.push({
-        kind: "food",
-        meal: currentMeal,
-        time,
-        name: originalName,
-        weight,
-        weightType,
-        calories,
-        calorieType: extracted.calorieType
-      });
-    }
-    const firstUnitEntry = foods.find((entry) => Boolean(entry.calorieType));
-    const macros = scrapeMacroTargets(doc);
-    const calorieTargetKcal = scrapeDiaryCalorieTarget(doc);
-    return {
-      isoDate: toIsoDateKey(targetDate),
-      date: { ...targetDate },
-      foods,
-      notes,
-      foodCount,
-      exerciseCount,
-      noteCount,
-      totalWeightGrams,
-      hasGramEquivalentWeight,
-      totalCalories,
-      exerciseCalories,
-      netCalories: totalCalories + exerciseCalories,
-      calorieType: firstUnitEntry?.calorieType || defaultCalorieUnit,
-      calorieTargetKcal,
-      macros,
-      syncedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
-      syncWarning
-    };
-  }
-  function findDayCellInDatePicker(pickerRoot, day) {
-    const targetText = String(day);
-    const candidates = Array.from(
-      pickerRoot.querySelectorAll(".calendar-date-td .datePickerDay, .datePickerDay")
-    );
-    for (const el of candidates) {
-      if (el.classList.contains("datePickerDayIsFiller") || el.classList.contains("datePickerDayIsDisabled")) {
-        continue;
-      }
-      if ((el.textContent ?? "").trim() === targetText) {
-        return el;
-      }
-    }
-    return null;
-  }
-  function triggerGwtClick(el) {
-    const opts = { bubbles: true, cancelable: true, view: window };
-    el.dispatchEvent(new MouseEvent("mouseover", opts));
-    el.dispatchEvent(new MouseEvent("mousedown", opts));
-    el.dispatchEvent(new MouseEvent("mouseup", opts));
-    el.dispatchEvent(new MouseEvent("click", opts));
-  }
-  function delay(ms) {
-    return new Promise((resolve) => window.setTimeout(resolve, ms));
-  }
-  function isElementRendered(el) {
-    if (!el || !el.isConnected) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === "none" || style.visibility === "hidden") return false;
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  }
-  var CronometerDaySyncController = class {
-    constructor() {
-      this.disposed = false;
-      this.lastDayInfoLoadedAt = 0;
-      this.lastDayInfoDate = null;
-      this.inFlightDayInfoStartedAt = 0;
-      this.inFlightDayInfoDate = null;
-      this.dayInfoWaiters = [];
-      this.dayInfoListeners = /* @__PURE__ */ new Set();
-      this.diaryChangeListeners = /* @__PURE__ */ new Set();
-      this.servingsByIsoDate = /* @__PURE__ */ new Map();
-      this.diaryObserver = null;
-      this.diaryDebounceTimer = null;
-      this.lastObservedDiaryState = "";
-      this.handleWindowMessage = (event) => {
-        if (this.disposed) return;
-        if (event.source !== window || event.origin !== window.location.origin) return;
-        const data = event.data;
-        if (data?.source !== SNIFFER_SOURCE3) return;
-        if (data.type === "day-info-started") {
-          this.inFlightDayInfoStartedAt = Date.now();
-          this.inFlightDayInfoDate = data.requestBody ? parseGetDayInfoDateFromRpcBody(data.requestBody) : null;
-          return;
-        }
-        if (data.type === "day-info-loaded") {
-          const requestDate = data.requestBody ? parseGetDayInfoDateFromRpcBody(data.requestBody) : null;
-          let resolvedDate = requestDate;
-          if (typeof data.responseText === "string" && data.responseText.length > 0) {
-            const parsed = parseGetDayInfoResponse(data.responseText);
-            if (parsed.date) {
-              resolvedDate = parsed.date;
-            }
-            if (resolvedDate) {
-              this.servingsByIsoDate.set(toIsoDateKey(resolvedDate), parsed.servings);
-            }
-          }
-          if (data.replayed) {
-            for (const listener of Array.from(this.dayInfoListeners)) {
-              try {
-                listener(resolvedDate);
-              } catch {
-              }
-            }
-            return;
-          }
-          this.lastDayInfoLoadedAt = Date.now();
-          this.lastDayInfoDate = resolvedDate;
-          if (!this.inFlightDayInfoDate || !this.lastDayInfoDate || isSameCalendarDate(this.inFlightDayInfoDate, this.lastDayInfoDate)) {
-            this.inFlightDayInfoStartedAt = 0;
-            this.inFlightDayInfoDate = null;
-          }
-          const waiters = this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length);
-          for (const resolve of waiters) {
-            resolve(this.lastDayInfoDate);
-          }
-          for (const listener of Array.from(this.dayInfoListeners)) {
-            try {
-              listener(this.lastDayInfoDate);
-            } catch {
-            }
-          }
-        }
-      };
-      window.addEventListener("message", this.handleWindowMessage);
-      this.requestDayInfoCacheReplay();
-    }
-    requestDayInfoCacheReplay() {
-      try {
-        window.postMessage(
-          { source: EXT_SOURCE3, type: "request-day-info-cache" },
-          window.location.origin
-        );
-      } catch {
-      }
-    }
-    getCapturedServings(isoDate) {
-      const found = this.servingsByIsoDate.get(isoDate);
-      return found ? [...found] : null;
-    }
-    setCapturedServings(isoDate, servings) {
-      this.servingsByIsoDate.set(isoDate, [...servings]);
-    }
-    onDayInfoLoaded(listener) {
-      this.dayInfoListeners.add(listener);
-      return () => {
-        this.dayInfoListeners.delete(listener);
-      };
-    }
-    observeDiaryChanges(listener) {
-      this.diaryChangeListeners.add(listener);
-      this.ensureDiaryObserverActive();
-      return () => {
-        this.diaryChangeListeners.delete(listener);
-        if (this.diaryChangeListeners.size === 0) {
-          this.stopDiaryObserver();
-        }
-      };
-    }
-    getCurrentPageDate() {
-      const dateEl = document.querySelector(DATE_HEADER_SELECTOR);
-      const raw = dateEl?.textContent?.trim() ?? "";
-      if (raw) {
-        const parsed = parseCronometerDateToCalendarDate(raw);
-        if (parsed) return parsed;
-      }
-      const fallback = Array.from(document.querySelectorAll("div, button, span, a")).find(
-        (el) => typeof el.className === "string" && el.className.includes("date") && (el.textContent?.trim().length ?? 0) > 0 && (el.textContent?.trim().length ?? 0) < 28
-      );
-      if (fallback?.textContent) {
-        return parseCronometerDateToCalendarDate(fallback.textContent.trim());
-      }
-      return null;
-    }
-    readCurrentPageDay(fallbackDate) {
-      const activeDate = fallbackDate ?? this.getCurrentPageDate() ?? fromLocalJsDate();
-      return scrapeCronometerDaySnapshot(activeDate, document);
-    }
-    async syncAndReadDay(targetDate) {
-      if (this.disposed) {
-        return scrapeCronometerDaySnapshot(targetDate, document, "Sync controller disposed.");
-      }
-      const currentDate = this.getCurrentPageDate();
-      if (currentDate && isSameCalendarDate(currentDate, targetDate)) {
-        return scrapeCronometerDaySnapshot(targetDate, document);
-      }
-      const beforeSignature = this.captureDiaryDomSignature();
-      const syncStartedAt = Date.now();
-      let clickedNavigation = false;
-      let usedDatePicker = false;
-      let openedPopup = false;
-      try {
-        if (currentDate) {
-          const dayDelta = diffDaysUtc(currentDate, targetDate);
-          if (dayDelta === 1 || dayDelta === -1) {
-            const nav = findCronometerDateNavButtons(document);
-            if (nav) {
-              triggerGwtClick(dayDelta === 1 ? nav.nextBtn : nav.prevBtn);
-              clickedNavigation = true;
-            }
-          }
-        }
-        if (!clickedNavigation) {
-          usedDatePicker = true;
-          let picker = this.findVisibleDatePicker();
-          if (!picker) {
-            const trigger = document.querySelector(DATE_HEADER_SELECTOR);
-            if (trigger) {
-              triggerGwtClick(trigger);
-              openedPopup = true;
-              picker = await this.waitForDatePicker(450);
-            }
-          }
-          if (!picker) {
-            return scrapeCronometerDaySnapshot(
-              targetDate,
-              document,
-              "Could not find Cronometer\u2019s Diary date picker on this page. Switch to the Cronometer Diary view and click Refresh."
-            );
-          }
-          const navigated = await this.navigateDatePickerToDate(picker, targetDate);
-          if (!navigated) {
-            return scrapeCronometerDaySnapshot(
-              targetDate,
-              document,
-              "Could not select the requested date in Cronometer\u2019s calendar widget. Switch to the Cronometer Page tab to check the date."
-            );
-          }
-          clickedNavigation = true;
-          this.releaseGwtDatePickerFocusAndPopup(openedPopup);
-        }
-        if (clickedNavigation) {
-          await this.waitForDiaryLoad(targetDate, beforeSignature, syncStartedAt);
-        }
-      } finally {
-        if (usedDatePicker || openedPopup) {
-          this.releaseGwtDatePickerFocusAndPopup(openedPopup);
-        }
-      }
-      const afterDate = this.getCurrentPageDate();
-      const warning = afterDate && !isSameCalendarDate(afterDate, targetDate) ? `Cronometer currently displays ${toIsoDateKey(afterDate)} instead of ${toIsoDateKey(targetDate)}. Click Refresh to retry.` : void 0;
-      return scrapeCronometerDaySnapshot(targetDate, document, warning);
-    }
-    /**
-     * Dismisses any still-open GWT DatePicker PopupPanel and blurs GWT focus traps
-     * so Chrome tab/reload shortcuts (Ctrl+1..9, Ctrl+Shift+R) are never swallowed.
-     */
-    releaseGwtDatePickerFocusAndPopup(openedPopup) {
-      try {
-        const findOpenDatePopup = () => {
-          const popups = Array.from(document.querySelectorAll(".gwt-PopupPanel"));
-          for (const popup of popups) {
-            if (isElementRendered(popup) && popup.querySelector(".gwt-DatePicker, .datePickerDay, .datePickerMonthSelector")) {
-              return popup;
-            }
-          }
-          return null;
-        };
-        let openPopup = findOpenDatePopup();
-        if (openPopup || openedPopup) {
-          const bodyOpts = { bubbles: true, cancelable: true, view: window };
-          document.body?.dispatchEvent(new MouseEvent("mousedown", bodyOpts));
-          document.body?.dispatchEvent(new MouseEvent("mouseup", bodyOpts));
-          openPopup = findOpenDatePopup();
-          if (openPopup) {
-            const escOpts = {
-              key: "Escape",
-              code: "Escape",
-              keyCode: 27,
-              bubbles: true,
-              cancelable: true
-            };
-            openPopup.dispatchEvent(new KeyboardEvent("keydown", escOpts));
-            document.dispatchEvent(new KeyboardEvent("keydown", escOpts));
-          }
-          if (openedPopup && findOpenDatePopup()) {
-            const trigger = document.querySelector(DATE_HEADER_SELECTOR);
-            if (trigger) triggerGwtClick(trigger);
-          }
-        }
-        const active = document.activeElement;
-        if (active && active !== document.body && (isGwtDatePickerFocusTrap(active) || !isNodeInsideExtensionUi(active))) {
-          active.blur();
-        }
-        const dayViewEl = document.getElementById("cronometer-wb-day-view");
-        if (dayViewEl && isElementRendered(dayViewEl) && (!document.activeElement || !isNodeInsideExtensionUi(document.activeElement))) {
-          if (!dayViewEl.hasAttribute("tabindex")) {
-            dayViewEl.tabIndex = -1;
-          }
-          dayViewEl.focus({ preventScroll: true });
-        }
-      } catch {
-      }
-    }
-    dispose() {
-      this.disposed = true;
-      window.removeEventListener("message", this.handleWindowMessage);
-      this.stopDiaryObserver();
-      this.diaryChangeListeners.clear();
-      this.dayInfoListeners.clear();
-      this.servingsByIsoDate.clear();
-      for (const resolve of this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length)) {
-        resolve(null);
-      }
-    }
-    captureDiaryStateKey() {
-      const pageDate = this.getCurrentPageDate();
-      const dateKey = pageDate ? toIsoDateKey(pageDate) : "";
-      const m = scrapeMacroTargets(document);
-      const targetKcal = scrapeCronometerCalorieTarget(document);
-      return `${dateKey}#${this.captureDiaryDomSignature()}#${m.fatPercent}|${m.carbsPercent}|${m.proteinPercent}|${m.saturatedFat}#${targetKcal ?? ""}`;
-    }
-    ensureDiaryObserverActive() {
-      if (this.disposed || this.diaryObserver || typeof MutationObserver === "undefined") return;
-      const root = findStableDiaryObserverRoot(document);
-      if (!root) return;
-      this.lastObservedDiaryState = this.captureDiaryStateKey();
-      this.diaryObserver = new MutationObserver((mutations) => {
-        if (this.disposed || this.diaryChangeListeners.size === 0) return;
-        let hasExternalMutation = false;
-        for (const mutation of mutations) {
-          if (!isNodeInsideExtensionUi(mutation.target)) {
-            hasExternalMutation = true;
-            break;
-          }
-        }
-        if (!hasExternalMutation) return;
-        if (this.diaryDebounceTimer !== null) {
-          window.clearTimeout(this.diaryDebounceTimer);
-        }
-        this.diaryDebounceTimer = window.setTimeout(() => {
-          this.diaryDebounceTimer = null;
-          if (this.disposed || this.diaryChangeListeners.size === 0) return;
-          const nextState = this.captureDiaryStateKey();
-          if (nextState === this.lastObservedDiaryState) return;
-          this.lastObservedDiaryState = nextState;
-          for (const listener of Array.from(this.diaryChangeListeners)) {
-            try {
-              listener();
-            } catch {
-            }
-          }
-        }, 140);
-      });
-      this.diaryObserver.observe(root, { childList: true, subtree: true, characterData: true });
-    }
-    stopDiaryObserver() {
-      if (this.diaryDebounceTimer !== null) {
-        window.clearTimeout(this.diaryDebounceTimer);
-        this.diaryDebounceTimer = null;
-      }
-      this.diaryObserver?.disconnect();
-      this.diaryObserver = null;
-    }
-    findVisibleDatePicker() {
-      const pickers = Array.from(
-        document.querySelectorAll(".gwt-DatePicker, table.gwt-DatePicker")
-      );
-      for (const picker of pickers) {
-        if (isElementRendered(picker) && picker.querySelector(".datePickerDay")) {
-          return picker;
-        }
-      }
-      const selectorEl = document.querySelector(".datePickerMonthSelector");
-      if (selectorEl) {
-        const parentTable = selectorEl.closest("table, .calendar-sidebar, .gwt-PopupPanel, div") ?? selectorEl.parentElement;
-        if (parentTable && parentTable.querySelector(".datePickerDay")) {
-          return parentTable;
-        }
-      }
-      return null;
-    }
-    async waitForDatePicker(timeoutMs) {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline && !this.disposed) {
-        const picker = this.findVisibleDatePicker();
-        if (picker) return picker;
-        await delay(30);
-      }
-      return this.findVisibleDatePicker();
-    }
-    readPickerMonth(picker) {
-      const monthEl = picker.querySelector(".datePickerMonth") ?? document.querySelector(".datePickerMonth");
-      if (!monthEl?.textContent) return null;
-      return parseGwtDatePickerMonthLabel(monthEl.textContent);
-    }
-    async navigateDatePickerToDate(picker, targetDate) {
-      const targetYm = { year: targetDate.year, month: targetDate.month };
-      for (let pass = 0; pass < 3; pass++) {
-        if (this.disposed) return false;
-        const displayed = this.readPickerMonth(picker);
-        if (!displayed) break;
-        if (displayed.year === targetYm.year && displayed.month === targetYm.month) {
-          break;
-        }
-        const { yearClicks, monthClicks } = computeMonthNavSteps(displayed, targetYm);
-        const maxYearSteps = Math.min(Math.abs(yearClicks), 15);
-        const yearSelector = yearClicks > 0 ? ".datePickerNextYearButton" : ".datePickerPreviousYearButton";
-        for (let i = 0; i < maxYearSteps; i++) {
-          const btn = picker.querySelector(yearSelector) ?? document.querySelector(yearSelector);
-          if (!btn) break;
-          triggerGwtClick(btn);
-          await delay(35);
-        }
-        const maxMonthSteps = Math.min(Math.abs(monthClicks), 12);
-        const monthSelector = monthClicks > 0 ? ".datePickerNextButton" : ".datePickerPreviousButton";
-        for (let i = 0; i < maxMonthSteps; i++) {
-          const btn = picker.querySelector(monthSelector) ?? document.querySelector(monthSelector);
-          if (!btn) break;
-          triggerGwtClick(btn);
-          await delay(35);
-        }
-        await delay(45);
-      }
-      const dayCell = findDayCellInDatePicker(picker, targetDate.day);
-      if (!dayCell) return false;
-      triggerGwtClick(dayCell);
-      return true;
-    }
-    /**
-     * Captures a signature of ONLY the current diary food/note rows (excluding the
-     * header date label) so synchronous date-label changes never look like loaded foods.
-     */
-    captureDiaryDomSignature() {
-      const rows = Array.from(document.querySelectorAll(FULL_DIARY_ROW_SELECTOR));
-      const itemTexts = [];
-      for (const row of rows) {
-        if (row.querySelector(".diary-group-title, .group-header-name")) continue;
-        const tds = row.querySelectorAll("td, div.cell");
-        if (tds.length < 5) continue;
-        const txt = (row.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
-        if (txt) itemTexts.push(txt);
-      }
-      return `${itemTexts.length}|${itemTexts[0] ?? ""}|${itemTexts[itemTexts.length - 1] ?? ""}`;
-    }
-    countDiaryEntryRows() {
-      const rows = Array.from(document.querySelectorAll(FULL_DIARY_ROW_SELECTOR));
-      let count = 0;
-      for (const row of rows) {
-        if (row.querySelector(".diary-group-title, .group-header-name")) continue;
-        if (row.querySelectorAll("td, div.cell").length >= 5) count += 1;
-      }
-      return count;
-    }
-    /**
-     * Waits for GWT to finish flushing diary row mutations after `getDayInfo`
-     * resolves, ending once the diary DOM is quiet for `quietMs` (capped at `maxWaitMs`).
-     */
-    waitForGwtDiarySettle(beforeFoodSignature, quietMs = 180, maxWaitMs = 950) {
-      if (this.disposed) return Promise.resolve();
-      return new Promise((resolve) => {
-        const targetRoot = findStableDiaryObserverRoot(document);
-        let settled = false;
-        let quietTimer = null;
-        let maxTimer = null;
-        let observer = null;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          if (quietTimer !== null) window.clearTimeout(quietTimer);
-          if (maxTimer !== null) window.clearTimeout(maxTimer);
-          observer?.disconnect();
-          resolve();
-        };
-        const scheduleQuiet = (ms) => {
-          if (quietTimer !== null) window.clearTimeout(quietTimer);
-          quietTimer = window.setTimeout(finish, ms);
-        };
-        observer = new MutationObserver((mutations) => {
-          for (const mutation of mutations) {
-            if (!isNodeInsideExtensionUi(mutation.target)) {
-              scheduleQuiet(quietMs);
-              break;
-            }
-          }
-        });
-        observer.observe(targetRoot, { childList: true, subtree: true, characterData: true });
-        maxTimer = window.setTimeout(finish, maxWaitMs);
-        const currentSig = this.captureDiaryDomSignature();
-        const initialWait = this.countDiaryEntryRows() > 0 && currentSig !== beforeFoodSignature ? quietMs : 360;
-        scheduleQuiet(initialWait);
-      });
-    }
-    isDayInfoRpcInFlightFor(targetDate, startedAt) {
-      if (this.inFlightDayInfoStartedAt < startedAt) return false;
-      if (this.lastDayInfoLoadedAt >= this.inFlightDayInfoStartedAt) {
-        if (!this.lastDayInfoDate || isSameCalendarDate(this.lastDayInfoDate, targetDate)) {
-          return false;
-        }
-      }
-      return !this.inFlightDayInfoDate || isSameCalendarDate(this.inFlightDayInfoDate, targetDate);
-    }
-    async waitForDiaryLoad(targetDate, beforeFoodSignature, startedAt) {
-      const rpcPromise = new Promise((resolve) => {
-        if (this.lastDayInfoLoadedAt >= startedAt) {
-          if (!this.lastDayInfoDate || isSameCalendarDate(this.lastDayInfoDate, targetDate)) {
-            resolve("rpc");
-            return;
-          }
-        }
-        const timeout = window.setTimeout(() => resolve("timeout"), 4500);
-        const handler = (loadedDate) => {
-          if (loadedDate && !isSameCalendarDate(loadedDate, targetDate)) {
-            this.dayInfoWaiters.push(handler);
-            return;
-          }
-          window.clearTimeout(timeout);
-          resolve("rpc");
-        };
-        this.dayInfoWaiters.push(handler);
-      });
-      const domPollPromise = (async () => {
-        const deadline = Date.now() + 4200;
-        let dateMatchedAt = null;
-        while (Date.now() < deadline && !this.disposed) {
-          const pageDate = this.getCurrentPageDate();
-          const dateMatchesTarget = Boolean(pageDate && isSameCalendarDate(pageDate, targetDate));
-          if (dateMatchesTarget && dateMatchedAt === null) {
-            dateMatchedAt = Date.now();
-          }
-          const currentFoodRowCount = this.countDiaryEntryRows();
-          const currentFoodSignature = this.captureDiaryDomSignature();
-          if (shouldFinishDomPollEarly({
-            dateMatchesTarget,
-            msSinceDateMatched: dateMatchedAt === null ? 0 : Date.now() - dateMatchedAt,
-            currentFoodRowCount,
-            currentFoodSignature,
-            beforeFoodSignature,
-            rpcInFlight: this.isDayInfoRpcInFlightFor(targetDate, startedAt),
-            cachedEmptyWaitMs: 1500
-          })) {
-            return "dom-cached";
-          }
-          await delay(60);
-        }
-        return "dom-timeout";
-      })();
-      const winner = await Promise.race([rpcPromise, domPollPromise]);
-      if (!this.disposed) {
-        if (winner === "rpc") {
-          await this.waitForGwtDiarySettle(beforeFoodSignature, 180, 950);
-        } else if (winner === "dom-cached") {
-          await this.waitForGwtDiarySettle(beforeFoodSignature, 140, 450);
-        }
-      }
-    }
-  };
-
-  // extension-src/cronometer/daySelection.ts
-  var MACRO_ENTRIES = {
-    fat: NUTRIENT_CATALOG.find((e) => e.key === "fat"),
-    saturated: NUTRIENT_CATALOG.find((e) => e.key === "saturated"),
-    netCarbs: NUTRIENT_CATALOG.find((e) => e.key === "net_carbs"),
-    protein: NUTRIENT_CATALOG.find((e) => e.key === "protein")
-  };
-  function createEmptyRowSelection() {
-    return {
-      selectedIds: /* @__PURE__ */ new Set(),
-      anchorId: null,
-      cursorId: null
-    };
-  }
-  function cloneRowSelection(state) {
-    return {
-      selectedIds: new Set(state.selectedIds),
-      anchorId: state.anchorId,
-      cursorId: state.cursorId
-    };
-  }
-  function pruneRowSelection(state, validRowIds) {
-    const nextIds = /* @__PURE__ */ new Set();
-    for (const id of state.selectedIds) {
-      if (validRowIds.has(id)) nextIds.add(id);
-    }
-    return {
-      selectedIds: nextIds,
-      anchorId: state.anchorId && validRowIds.has(state.anchorId) ? state.anchorId : null,
-      cursorId: state.cursorId && validRowIds.has(state.cursorId) ? state.cursorId : null
-    };
-  }
-  function applyRowClickSelection(state, visibleRowIds, rowId, modifiers = {}) {
-    if (!rowId) return cloneRowSelection(state);
-    if (modifiers.ctrlOrMetaKey) {
-      const nextIds = new Set(state.selectedIds);
-      if (nextIds.has(rowId)) {
-        nextIds.delete(rowId);
-      } else {
-        nextIds.add(rowId);
-      }
-      return {
-        selectedIds: nextIds,
-        anchorId: rowId,
-        cursorId: rowId
-      };
-    }
-    if (modifiers.shiftKey) {
-      const nextIds = new Set(state.selectedIds);
-      const targetIdx = visibleRowIds.indexOf(rowId);
-      const anchorIdx = state.anchorId ? visibleRowIds.indexOf(state.anchorId) : -1;
-      if (anchorIdx !== -1 && targetIdx !== -1) {
-        const start = Math.min(anchorIdx, targetIdx);
-        const end = Math.max(anchorIdx, targetIdx);
-        for (let i = start; i <= end; i += 1) {
-          nextIds.add(visibleRowIds[i]);
-        }
-        return {
-          selectedIds: nextIds,
-          anchorId: state.anchorId,
-          cursorId: rowId
-        };
-      }
-      nextIds.add(rowId);
-      return {
-        selectedIds: nextIds,
-        anchorId: state.anchorId && anchorIdx !== -1 ? state.anchorId : rowId,
-        cursorId: rowId
-      };
-    }
-    if (state.selectedIds.has(rowId)) {
-      return {
-        selectedIds: /* @__PURE__ */ new Set(),
-        anchorId: null,
-        cursorId: rowId
-      };
-    }
-    return {
-      selectedIds: /* @__PURE__ */ new Set([rowId]),
-      anchorId: rowId,
-      cursorId: rowId
-    };
-  }
-  function applyGroupHeadingClickSelection(state, visibleGroupRowIds, modifiers = {}) {
-    if (visibleGroupRowIds.length === 0) {
-      return cloneRowSelection(state);
-    }
-    if (modifiers.shiftKey) {
-      const nextIds = new Set(state.selectedIds);
-      for (const id of visibleGroupRowIds) {
-        nextIds.add(id);
-      }
-      return {
-        selectedIds: nextIds,
-        anchorId: state.anchorId ?? visibleGroupRowIds[0],
-        cursorId: visibleGroupRowIds[visibleGroupRowIds.length - 1]
-      };
-    }
-    const allGroupSelected = visibleGroupRowIds.every((id) => state.selectedIds.has(id));
-    if (allGroupSelected) {
-      return {
-        selectedIds: /* @__PURE__ */ new Set(),
-        anchorId: null,
-        cursorId: visibleGroupRowIds[0]
-      };
-    }
-    return {
-      selectedIds: new Set(visibleGroupRowIds),
-      anchorId: visibleGroupRowIds[0],
-      cursorId: visibleGroupRowIds[visibleGroupRowIds.length - 1]
-    };
-  }
-  function applyArrowKeySelection(state, visibleRowIds, direction, modifiers = {}) {
-    if (visibleRowIds.length === 0) {
-      return cloneRowSelection(state);
-    }
-    const curIdx = state.cursorId ? visibleRowIds.indexOf(state.cursorId) : -1;
-    let nextIdx;
-    if (curIdx === -1) {
-      nextIdx = direction === "down" ? 0 : visibleRowIds.length - 1;
-    } else {
-      nextIdx = Math.max(
-        0,
-        Math.min(visibleRowIds.length - 1, curIdx + (direction === "down" ? 1 : -1))
-      );
-    }
-    const nextId = visibleRowIds[nextIdx];
-    if (modifiers.shiftKey) {
-      const nextIds = new Set(state.selectedIds);
-      if (curIdx !== -1) {
-        nextIds.add(visibleRowIds[curIdx]);
-      }
-      nextIds.add(nextId);
-      return {
-        selectedIds: nextIds,
-        anchorId: state.anchorId ?? (curIdx !== -1 ? visibleRowIds[curIdx] : nextId),
-        cursorId: nextId
-      };
-    }
-    return {
-      selectedIds: /* @__PURE__ */ new Set([nextId]),
-      anchorId: nextId,
-      cursorId: nextId
-    };
-  }
-  function selectAllRows(visibleRowIds) {
-    if (visibleRowIds.length === 0) return createEmptyRowSelection();
-    return {
-      selectedIds: new Set(visibleRowIds),
-      anchorId: visibleRowIds[0],
-      cursorId: visibleRowIds[visibleRowIds.length - 1]
-    };
-  }
-  function invertRowSelection(state, visibleRowIds) {
-    const nextIds = /* @__PURE__ */ new Set();
-    for (const id of visibleRowIds) {
-      if (!state.selectedIds.has(id)) {
-        nextIds.add(id);
-      }
-    }
-    const firstSelected = visibleRowIds.find((id) => nextIds.has(id)) ?? null;
-    return {
-      selectedIds: nextIds,
-      anchorId: firstSelected,
-      cursorId: state.cursorId && visibleRowIds.includes(state.cursorId) ? state.cursorId : firstSelected
-    };
-  }
-  function matchesSelectionPattern(candidateText, rawPattern) {
-    const trimmed = String(rawPattern ?? "").trim();
-    if (!trimmed) return false;
-    const text = String(candidateText ?? "");
-    if (!trimmed.includes("*") && !trimmed.includes("?")) {
-      return text.toLowerCase().includes(trimmed.toLowerCase());
-    }
-    const escaped = trimmed.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
-    return new RegExp(`^${escaped}$`, "i").test(text);
-  }
-  function itemMatchesSelectionPattern(item, rawPattern) {
-    return matchesSelectionPattern(item.name, rawPattern) || matchesSelectionPattern(item.meal, rawPattern) || matchesSelectionPattern(item.time, rawPattern);
-  }
-  function selectRowsByPattern(state, visibleEntries, rawPattern, options = {}) {
-    const matchedIds = visibleEntries.filter((entry) => itemMatchesSelectionPattern(entry.item, rawPattern)).map((entry) => entry.id);
-    const nextIds = options.additive ? new Set(state.selectedIds) : /* @__PURE__ */ new Set();
-    for (const id of matchedIds) {
-      nextIds.add(id);
-    }
-    return {
-      nextState: {
-        selectedIds: nextIds,
-        anchorId: matchedIds[0] ?? (options.additive ? state.anchorId : null),
-        cursorId: matchedIds[matchedIds.length - 1] ?? (options.additive ? state.cursorId : null)
-      },
-      matchedCount: matchedIds.length
-    };
-  }
-  function normalizeMatchText(raw) {
-    return String(raw ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-  }
-  function normalizeMatchTime(raw) {
-    const trimmed = String(raw ?? "").trim().toLowerCase();
-    const match = trimmed.match(/^0?(\d{1,2}):(\d{2})(?:\s*(am|pm))?$/);
-    if (!match) return trimmed;
-    let hh = Number.parseInt(match[1], 10);
-    const mm = match[2];
-    const meridiem = match[3];
-    if (meridiem === "pm" && hh < 12) hh += 12;
-    if (meridiem === "am" && hh === 12) hh = 0;
-    return `${hh}:${mm}`;
-  }
-  function matchSelectedFoodRowsToServings(allItems, selectedIndices, servings, profilesById) {
-    if (selectedIndices.size === 0 || servings.length === 0) return [];
-    const foodEntries = [];
-    for (let i = 0; i < allItems.length; i += 1) {
-      const item = allItems[i];
-      if ((item.kind ?? "food") !== "food") continue;
-      foodEntries.push({
-        idx: i,
-        item,
-        normName: normalizeMatchText(item.name),
-        normTime: normalizeMatchTime(item.time)
-      });
-    }
-    if (foodEntries.length === 0) return [];
-    const orderedServings = [...servings].sort((a, b) => a.group - b.group || a.order - b.order);
-    const usedServingIndices = /* @__PURE__ */ new Set();
-    const matchedByFoodRowIdx = /* @__PURE__ */ new Map();
-    const getServingNormName = (s) => normalizeMatchText(profilesById.get(s.foodId)?.name ?? "");
-    for (const entry of foodEntries) {
-      let bestIdx = -1;
-      let bestWeightDiff = Number.POSITIVE_INFINITY;
-      for (let si = 0; si < orderedServings.length; si += 1) {
-        if (usedServingIndices.has(si)) continue;
-        const s = orderedServings[si];
-        const sName = getServingNormName(s);
-        if (!sName || sName !== entry.normName) continue;
-        if (entry.normTime && normalizeMatchTime(s.time) !== entry.normTime) continue;
-        const weightDiff = entry.item.weight !== null && entry.item.weightType.trim().toLowerCase() === "g" ? Math.abs(s.quantity - entry.item.weight) : 0;
-        if (weightDiff < bestWeightDiff) {
-          bestWeightDiff = weightDiff;
-          bestIdx = si;
-        }
-      }
-      if (bestIdx !== -1) {
-        usedServingIndices.add(bestIdx);
-        matchedByFoodRowIdx.set(entry.idx, orderedServings[bestIdx]);
-      }
-    }
-    for (const entry of foodEntries) {
-      if (matchedByFoodRowIdx.has(entry.idx)) continue;
-      let bestIdx = -1;
-      let bestWeightDiff = Number.POSITIVE_INFINITY;
-      for (let si = 0; si < orderedServings.length; si += 1) {
-        if (usedServingIndices.has(si)) continue;
-        const s = orderedServings[si];
-        const sName = getServingNormName(s);
-        if (!sName || sName !== entry.normName) continue;
-        const weightDiff = entry.item.weight !== null && entry.item.weightType.trim().toLowerCase() === "g" ? Math.abs(s.quantity - entry.item.weight) : 0;
-        if (weightDiff < bestWeightDiff) {
-          bestWeightDiff = weightDiff;
-          bestIdx = si;
-        }
-      }
-      if (bestIdx !== -1) {
-        usedServingIndices.add(bestIdx);
-        matchedByFoodRowIdx.set(entry.idx, orderedServings[bestIdx]);
-      }
-    }
-    const remainingEntries = foodEntries.filter((e) => !matchedByFoodRowIdx.has(e.idx));
-    const remainingServings = orderedServings.filter((_, si) => !usedServingIndices.has(si));
-    if (remainingEntries.length > 0 && remainingEntries.length === remainingServings.length) {
-      for (let i = 0; i < remainingEntries.length; i += 1) {
-        matchedByFoodRowIdx.set(remainingEntries[i].idx, remainingServings[i]);
-      }
-    }
-    const result = [];
-    for (const entry of foodEntries) {
-      if (!selectedIndices.has(entry.idx)) continue;
-      const matched = matchedByFoodRowIdx.get(entry.idx);
-      if (matched) result.push(matched);
-    }
-    return result;
-  }
-  function computeMacrosFromServings(servings, profilesById) {
-    if (servings.length === 0) {
-      return {
-        fatPercent: "0%",
-        carbsPercent: "0%",
-        proteinPercent: "0%",
-        saturatedFat: "0g"
-      };
-    }
-    let matchedAnyProfile = false;
-    let fatG = 0;
-    let satFatG = 0;
-    let carbsG = 0;
-    let proteinG = 0;
-    for (const serving of servings) {
-      const profile = profilesById.get(serving.foodId);
-      if (!profile) continue;
-      matchedAnyProfile = true;
-      const scale = serving.quantity / 100;
-      fatG += resolveFoodNutrientPer100(MACRO_ENTRIES.fat, "g", profile.nutrients) * scale;
-      satFatG += resolveFoodNutrientPer100(MACRO_ENTRIES.saturated, "g", profile.nutrients) * scale;
-      carbsG += resolveFoodNutrientPer100(MACRO_ENTRIES.netCarbs, "g", profile.nutrients) * scale;
-      proteinG += resolveFoodNutrientPer100(MACRO_ENTRIES.protein, "g", profile.nutrients) * scale;
-    }
-    if (!matchedAnyProfile) {
-      return null;
-    }
-    const fatKcal = Math.max(0, fatG) * 9;
-    const carbsKcal = Math.max(0, carbsG) * 4;
-    const proteinKcal = Math.max(0, proteinG) * 4;
-    const totalKcal = fatKcal + carbsKcal + proteinKcal;
-    let fatPct = 0;
-    let carbsPct = 0;
-    let proteinPct = 0;
-    if (totalKcal > 1e-6) {
-      fatPct = Math.round(fatKcal / totalKcal * 100);
-      carbsPct = Math.round(carbsKcal / totalKcal * 100);
-      proteinPct = Math.max(0, 100 - fatPct - carbsPct);
-    }
-    const roundedSat = Math.round(satFatG * 10) / 10;
-    const satStr = `${Number.isInteger(roundedSat) ? roundedSat.toFixed(0) : roundedSat.toFixed(1)}g`;
-    return {
-      fatPercent: `${fatPct}%`,
-      carbsPercent: `${carbsPct}%`,
-      proteinPercent: `${proteinPct}%`,
-      saturatedFat: satStr
-    };
-  }
-
   // extension-src/cronometer/dayViewNutrients.ts
   var NUTRIENT_MASONRY_MIN_TWO_COL_WIDTH = 640;
   var NUTRIENT_MASONRY_MIN_THREE_COL_WIDTH = 960;
@@ -12754,6 +12615,18 @@ ${clone.outerHTML}`;
     .sc-dv-btn-primary:hover:not(:disabled) {
       background-color: #1d4ed8;
       border-color: #1d4ed8;
+    }
+
+    .sc-dv-btn-add {
+      background-color: #16a34a;
+      border-color: #16a34a;
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-dv-btn-add:hover:not(:disabled) {
+      background-color: #15803d;
+      border-color: #15803d;
     }
 
     .sc-dv-body {
@@ -13410,6 +13283,16 @@ ${clone.outerHTML}`;
       outline: none;
     }
 
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-sep {
+      height: 1px;
+      margin: 4px 2px;
+      background-color: #e2e8f0;
+    }
+
+    #cronometer-wb-dv-context-menu[data-theme="dark"] .sc-dv-ctx-sep {
+      background-color: #334155;
+    }
+
     .sc-dv-macro-row {
       display: flex;
       flex-wrap: wrap;
@@ -13468,8 +13351,10 @@ ${clone.outerHTML}`;
       this.activeResizeCleanup = null;
       this.scrollPositions = /* @__PURE__ */ new Map();
       this.selectionByIso = /* @__PURE__ */ new Map();
+      this.selectedGroupByIso = /* @__PURE__ */ new Map();
       this.lastNutrientColumnCount = 3;
       this.lastReportedSelectionCount = -1;
+      this.lastReportedSingleFoodSelected = false;
     }
     mount(callbacks) {
       this.callbacks = callbacks;
@@ -13519,7 +13404,7 @@ ${clone.outerHTML}`;
         this.clearActiveResize();
         this.closePatternModal();
         this.closeContextMenu();
-        this.notifySelectionChange(0);
+        this.notifySelectionChange(0, false);
         return;
       }
       const nextIso = toIsoDateKey(state.date);
@@ -13549,6 +13434,47 @@ ${clone.outerHTML}`;
       if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
       return state.snapshot.foods[idx].name || null;
     }
+    getSingleSelectedFoodRow() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size !== 1) return null;
+      const [onlyId] = Array.from(selection.selectedIds);
+      const idx = Number.parseInt(onlyId, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
+      const item = state.snapshot.foods[idx];
+      if (getEntryKind(item) !== "food") return null;
+      return { isoDate: this.activeIsoDate, rowIndex: idx, item };
+    }
+    getPreferredAddFoodGroupName() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const explicitEmptyGroup = this.selectedGroupByIso.get(this.activeIsoDate);
+      if (explicitEmptyGroup && explicitEmptyGroup.trim()) {
+        return explicitEmptyGroup.trim();
+      }
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size === 0) return null;
+      const groupNames = /* @__PURE__ */ new Set();
+      let firstLabel = null;
+      for (const id of selection.selectedIds) {
+        const idx = Number.parseInt(id, 10);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
+        const meal = state.snapshot.foods[idx].meal.trim() || "Uncategorized";
+        groupNames.add(meal.toLowerCase());
+        if (firstLabel === null) firstLabel = meal;
+      }
+      if (groupNames.size === 1 && firstLabel) {
+        return firstLabel;
+      }
+      if (selection.cursorId && selection.selectedIds.has(selection.cursorId)) {
+        const cursorIdx = Number.parseInt(selection.cursorId, 10);
+        if (Number.isInteger(cursorIdx) && cursorIdx >= 0 && cursorIdx < state.snapshot.foods.length) {
+          return state.snapshot.foods[cursorIdx].meal.trim() || "Uncategorized";
+        }
+      }
+      return null;
+    }
     runSelectCommand(cmd) {
       const state = this.lastState;
       if (!state?.visible || !state.date || !state.snapshot || !this.activeIsoDate) return;
@@ -13557,12 +13483,15 @@ ${clone.outerHTML}`;
       const visibleIds = visibleItems.map((entry) => entry.id);
       const current = this.getSelectionState(isoDate, state.snapshot);
       if (cmd === "all") {
+        this.selectedGroupByIso.delete(isoDate);
         this.selectionByIso.set(isoDate, selectAllRows(visibleIds));
         this.rerenderSelectionDependentSections();
       } else if (cmd === "none") {
+        this.selectedGroupByIso.delete(isoDate);
         this.selectionByIso.set(isoDate, createEmptyRowSelection());
         this.rerenderSelectionDependentSections();
       } else if (cmd === "invert") {
+        this.selectedGroupByIso.delete(isoDate);
         this.selectionByIso.set(isoDate, invertRowSelection(current, visibleIds));
         this.rerenderSelectionDependentSections();
       } else if (cmd === "byPattern") {
@@ -13572,20 +13501,22 @@ ${clone.outerHTML}`;
     clearTabState(isoDate) {
       this.scrollPositions.delete(isoDate);
       this.selectionByIso.delete(isoDate);
+      this.selectedGroupByIso.delete(isoDate);
       if (this.activeIsoDate === isoDate) {
         this.activeIsoDate = null;
         this.closePatternModal();
         this.closeContextMenu();
-        this.notifySelectionChange(0);
+        this.notifySelectionChange(0, false);
       }
     }
     clearAllTabStates() {
       this.scrollPositions.clear();
       this.selectionByIso.clear();
+      this.selectedGroupByIso.clear();
       this.activeIsoDate = null;
       this.closePatternModal();
       this.closeContextMenu();
-      this.notifySelectionChange(0);
+      this.notifySelectionChange(0, false);
     }
     dispose() {
       this.clearActiveResize();
@@ -13599,6 +13530,7 @@ ${clone.outerHTML}`;
       this.resizeObserver = null;
       this.scrollPositions.clear();
       this.selectionByIso.clear();
+      this.selectedGroupByIso.clear();
       this.containerEl?.remove();
       this.styleEl?.remove();
       this.containerEl = null;
@@ -13607,11 +13539,15 @@ ${clone.outerHTML}`;
       this.lastState = null;
       this.activeIsoDate = null;
       this.lastReportedSelectionCount = -1;
+      this.lastReportedSingleFoodSelected = false;
     }
-    notifySelectionChange(count) {
-      if (this.lastReportedSelectionCount === count) return;
+    notifySelectionChange(count, singleFoodSelected) {
+      if (this.lastReportedSelectionCount === count && this.lastReportedSingleFoodSelected === singleFoodSelected) {
+        return;
+      }
       this.lastReportedSelectionCount = count;
-      this.callbacks?.onSelectionChange?.(count);
+      this.lastReportedSingleFoodSelected = singleFoodSelected;
+      this.callbacks?.onSelectionChange?.(count, singleFoodSelected);
     }
     clearActiveResize() {
       if (this.activeResizeCleanup) {
@@ -13823,6 +13759,7 @@ ${clone.outerHTML}`;
           <div class="sc-dv-subtitle">${escapeHtml(subtitleText)}</div>
         </div>
         <div class="sc-dv-actions">
+          <button type="button" class="sc-dv-btn sc-dv-btn-add" data-dv-action="add-food" title="Add Food to ${escapeHtml(formatShortDisplayDate(date))} (A)">+ Add Food</button>
           <button type="button" class="sc-dv-btn" data-dv-action="refresh" ${state.loading ? "disabled" : ""}>Refresh</button>
           <button type="button" class="sc-dv-btn sc-dv-btn-primary" data-dv-action="open-cronometer">Cronometer Page</button>
           <button type="button" class="sc-dv-btn" data-dv-action="close" title="Close ${escapeHtml(formatShortDisplayDate(date))}">Close</button>
@@ -13883,7 +13820,10 @@ ${clone.outerHTML}`;
       this.bindTableEvents();
       this.bindScrollTracking(isoDate);
       this.restoreScroll(isoDate);
-      this.notifySelectionChange(scope.selectedCount);
+      this.notifySelectionChange(
+        scope.selectedCount,
+        scope.selectedCount === 1 && scope.selectedFoodCount === 1
+      );
     }
     formatCountHint(snapshot) {
       if (!snapshot) return "0 items";
@@ -13946,30 +13886,66 @@ ${clone.outerHTML}`;
     buildPlainHeader(colKey, label) {
       return `<th><span>${escapeHtml(label)}</span>${this.buildColResizerHandle(colKey)}</th>`;
     }
+    resolveOrderedGroupNames(snapshot, knownGroups) {
+      const baseSource = snapshot.groups && snapshot.groups.length > 0 ? snapshot.groups : knownGroups && knownGroups.length > 0 ? knownGroups : [];
+      const ordered = [];
+      const seen = /* @__PURE__ */ new Set();
+      const addLabel = (raw) => {
+        const label = raw.replace(/\s+/g, " ").trim();
+        if (!label) return;
+        const key = label.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        ordered.push(label);
+      };
+      for (const grp of baseSource) {
+        addLabel(grp);
+      }
+      for (const item of snapshot.foods) {
+        if (item.meal.trim()) {
+          addLabel(item.meal);
+        }
+      }
+      const hasUncategorizedItem = snapshot.foods.some((item) => !item.meal.trim());
+      if (ordered.length > 0 && hasUncategorizedItem && !seen.has("uncategorized")) {
+        ordered.unshift("Uncategorized");
+      }
+      return ordered;
+    }
     buildFoodsTableHtml(state, scope = this.resolveSelectionScope(state)) {
       const snapshot = state.snapshot;
       if (!snapshot) {
         return state.loading ? '<div class="sc-dv-empty">Loading diary from Cronometer\u2026</div>' : '<div class="sc-dv-empty">No diary data loaded yet. Click Refresh to read from Cronometer.</div>';
       }
-      if (snapshot.foods.length === 0) {
+      const orderedGroups = this.resolveOrderedGroupNames(snapshot, state.knownGroups);
+      const filterNeedle = this.filterQuery.trim().toLowerCase();
+      const isFiltered = filterNeedle.length > 0;
+      const indexedRows = this.getVisibleIndexedItems(snapshot);
+      if (snapshot.foods.length === 0 && (orderedGroups.length === 0 || this.sortKey !== null)) {
         const label = state.date ? formatShortDisplayDate(state.date) : snapshot.isoDate;
         return `<div class="sc-dv-empty">No diary entries logged for ${escapeHtml(label)}.</div>`;
       }
-      const indexedRows = this.getVisibleIndexedItems(snapshot);
-      if (indexedRows.length === 0) {
+      const matchingEmptyGroups = isFiltered && this.sortKey === null ? orderedGroups.filter((name) => name.toLowerCase().includes(filterNeedle)) : [];
+      if (indexedRows.length === 0 && isFiltered && matchingEmptyGroups.length === 0) {
         return `<div class="sc-dv-empty">No diary entries match \u201C${escapeHtml(this.filterQuery)}\u201D.</div>`;
       }
       const isoDate = state.date ? toIsoDateKey(state.date) : this.activeIsoDate;
       const selection = isoDate ? this.getSelectionState(isoDate, snapshot) : createEmptyRowSelection();
-      const showGroupDividers = this.sortKey === null && indexedRows.some((entry) => Boolean(entry.item.meal));
+      const selectedEmptyGroup = isoDate ? this.selectedGroupByIso.get(isoDate) ?? null : null;
+      const showGroupDividers = this.sortKey === null && orderedGroups.length > 0;
       const bodyChunks = [];
       if (showGroupDividers) {
+        const entriesByGroupKey = /* @__PURE__ */ new Map();
         const groupTotals = /* @__PURE__ */ new Map();
         for (const entry of indexedRows) {
           const { item, id } = entry;
-          const key = item.meal || "Uncategorized";
+          const label = item.meal.trim() || "Uncategorized";
+          const normKey = label.toLowerCase();
+          const list = entriesByGroupKey.get(normKey) ?? [];
+          list.push(entry);
+          entriesByGroupKey.set(normKey, list);
           const kind = getEntryKind(item);
-          const prev = groupTotals.get(key) ?? {
+          const prev = groupTotals.get(normKey) ?? {
             count: 0,
             foodCount: 0,
             exerciseCount: 0,
@@ -13988,44 +13964,49 @@ ${clone.outerHTML}`;
             prev.exerciseCount += 1;
             prev.exerciseCalories += item.calories;
           }
-          groupTotals.set(key, prev);
+          groupTotals.set(normKey, prev);
         }
-        let lastMeal = null;
-        for (const entry of indexedRows) {
-          const mealKey = entry.item.meal || "Uncategorized";
-          if (mealKey !== lastMeal) {
-            lastMeal = mealKey;
-            const meta = groupTotals.get(mealKey);
-            const groupRowIds = meta?.rowIds ?? [];
-            const allGroupSelected = groupRowIds.length > 0 && groupRowIds.every((rowId) => selection.selectedIds.has(rowId));
-            const metaParts = [];
-            if (meta) {
-              metaParts.push(`${meta.count} ${meta.count === 1 ? "item" : "items"}`);
-              if (meta.foodCount > 0) {
-                metaParts.push(`${formatCompactMetric(meta.foodCalories)} ${meta.unit}`);
-              }
-              if (meta.exerciseCount > 0) {
-                metaParts.push(`${formatCompactMetric(meta.exerciseCalories)} ${meta.unit} exercise`);
-              }
-            }
-            bodyChunks.push(`
-            <tr
-              class="sc-dv-group-row${allGroupSelected ? " is-group-selected" : ""}"
-              data-dv-group-row="${escapeHtml(mealKey)}"
-              data-dv-group-ids="${escapeHtml(groupRowIds.join(","))}"
-              title="Click to select/unselect group \xB7 Shift+click to add group to selection"
-            >
-              <td colspan="6">
-                <div class="sc-dv-group-inner">
-                  <span>${escapeHtml(mealKey)}</span>
-                  <span class="sc-dv-group-meta">${escapeHtml(metaParts.join(" \xB7 "))}</span>
-                </div>
-              </td>
-              <td class="sc-dv-filler-cell"></td>
-            </tr>
-          `);
+        for (const mealKey of orderedGroups) {
+          const normKey = mealKey.toLowerCase();
+          const groupEntries = entriesByGroupKey.get(normKey) ?? [];
+          if (isFiltered && groupEntries.length === 0 && !normKey.includes(filterNeedle)) {
+            continue;
           }
-          bodyChunks.push(this.buildFoodRowHtml(entry, state, selection));
+          const meta = groupTotals.get(normKey);
+          const groupRowIds = meta?.rowIds ?? [];
+          const isGroupSelected = groupRowIds.length > 0 ? groupRowIds.every((rowId) => selection.selectedIds.has(rowId)) : Boolean(selectedEmptyGroup && selectedEmptyGroup.toLowerCase() === normKey);
+          const metaParts = [];
+          if (meta && meta.count > 0) {
+            metaParts.push(`${meta.count} ${meta.count === 1 ? "item" : "items"}`);
+            if (meta.foodCount > 0) {
+              metaParts.push(`${formatCompactMetric(meta.foodCalories)} ${meta.unit}`);
+            }
+            if (meta.exerciseCount > 0) {
+              metaParts.push(`${formatCompactMetric(meta.exerciseCalories)} ${meta.unit} exercise`);
+            }
+          } else {
+            metaParts.push("0 items");
+          }
+          const titleHint = groupRowIds.length > 0 ? "Click to select/unselect group \xB7 Shift+click to add \xB7 Right-click to add food" : "Click to select group \xB7 Right-click to add food";
+          bodyChunks.push(`
+          <tr
+            class="sc-dv-group-row${isGroupSelected ? " is-group-selected" : ""}"
+            data-dv-group-row="${escapeHtml(mealKey)}"
+            data-dv-group-ids="${escapeHtml(groupRowIds.join(","))}"
+            title="${titleHint}"
+          >
+            <td colspan="6">
+              <div class="sc-dv-group-inner">
+                <span>${escapeHtml(mealKey)}</span>
+                <span class="sc-dv-group-meta">${escapeHtml(metaParts.join(" \xB7 "))}</span>
+              </div>
+            </td>
+            <td class="sc-dv-filler-cell"></td>
+          </tr>
+        `);
+          for (const entry of groupEntries) {
+            bodyChunks.push(this.buildFoodRowHtml(entry, state, selection));
+          }
         }
       } else {
         for (const entry of indexedRows) {
@@ -14041,7 +14022,6 @@ ${clone.outerHTML}`;
         macros: scope.active ? scope.macros : snapshot.macros,
         calorieType: snapshot.calorieType
       });
-      const isFiltered = this.filterQuery.trim().length > 0;
       const foodRowLabel = scope.active ? visibleSummary.exerciseCount > 0 ? `Selected food total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})` : `Selected (${scope.selectedCount} ${scope.selectedCount === 1 ? "item" : "items"})` : visibleSummary.exerciseCount > 0 ? `Food total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})` : isFiltered ? `Showing ${indexedRows.length} of ${snapshot.foods.length}` : `Total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})`;
       const exerciseFooterHtml = visibleSummary.exerciseCount > 0 ? `
           <tr class="sc-dv-foot-sub">
@@ -14261,7 +14241,9 @@ ${clone.outerHTML}`;
       )) {
         btn.addEventListener("click", () => {
           const action = btn.dataset.dvAction;
-          if (action === "refresh") {
+          if (action === "add-food") {
+            this.callbacks?.onOpenAddFood?.(date);
+          } else if (action === "refresh") {
             this.callbacks?.onRefresh(date);
           } else if (action === "open-cronometer") {
             this.callbacks?.onOpenCronometerPage();
@@ -14387,21 +14369,32 @@ ${clone.outerHTML}`;
             shiftKey: ev.shiftKey,
             ctrlOrMetaKey: ev.ctrlKey || ev.metaKey
           });
+          this.selectedGroupByIso.delete(this.activeIsoDate);
           this.selectionByIso.set(this.activeIsoDate, next);
           this.rerenderSelectionDependentSections();
+        });
+        rowEl.addEventListener("dblclick", (ev) => {
+          if (ev.button !== 0 || !this.lastState?.snapshot || !this.activeIsoDate) return;
+          const rowId = rowEl.dataset.dvRowId;
+          if (!rowId) return;
+          const idx = Number.parseInt(rowId, 10);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) return;
+          const entry = this.lastState.snapshot.foods[idx];
+          if (getEntryKind(entry) !== "food") return;
+          this.callbacks?.onInspectFoodRow?.(this.activeIsoDate, idx);
         });
         rowEl.addEventListener("contextmenu", (ev) => {
           const highlighted = typeof window !== "undefined" ? window.getSelection()?.toString().trim() : "";
           if (highlighted) return;
           const rowId = rowEl.dataset.dvRowId;
-          if (!rowId || !this.lastState?.snapshot) return;
+          if (!rowId || !this.lastState?.snapshot || !this.activeIsoDate) return;
           const idx = Number.parseInt(rowId, 10);
           if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) return;
           const entry = this.lastState.snapshot.foods[idx];
           if (!entry?.name) return;
           ev.preventDefault();
           ev.stopPropagation();
-          this.openContextMenu(ev.clientX, ev.clientY, entry.name);
+          this.openContextMenu(ev.clientX, ev.clientY, this.activeIsoDate, entry, idx);
         });
       }
       for (const groupEl of Array.from(
@@ -14414,15 +14407,42 @@ ${clone.outerHTML}`;
         });
         groupEl.addEventListener("click", (ev) => {
           if (ev.button !== 0 || !this.lastState?.snapshot || !this.activeIsoDate) return;
+          const mealName = (groupEl.dataset.dvGroupRow || "").trim();
           const rawIds = groupEl.dataset.dvGroupIds || "";
           const groupRowIds = rawIds ? rawIds.split(",").filter(Boolean) : [];
-          if (groupRowIds.length === 0) return;
+          if (groupRowIds.length === 0) {
+            const prevSelected = this.selectedGroupByIso.get(this.activeIsoDate) ?? null;
+            const isSame = Boolean(
+              prevSelected && mealName && prevSelected.toLowerCase() === mealName.toLowerCase()
+            );
+            if (isSame && !ev.shiftKey) {
+              this.selectedGroupByIso.delete(this.activeIsoDate);
+            } else if (mealName) {
+              this.selectedGroupByIso.set(this.activeIsoDate, mealName);
+            }
+            if (!ev.shiftKey) {
+              this.selectionByIso.set(this.activeIsoDate, createEmptyRowSelection());
+            }
+            this.rerenderSelectionDependentSections();
+            return;
+          }
+          this.selectedGroupByIso.delete(this.activeIsoDate);
           const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
           const next = applyGroupHeadingClickSelection(current, groupRowIds, {
             shiftKey: ev.shiftKey
           });
           this.selectionByIso.set(this.activeIsoDate, next);
           this.rerenderSelectionDependentSections();
+        });
+        groupEl.addEventListener("contextmenu", (ev) => {
+          const highlighted = typeof window !== "undefined" ? window.getSelection()?.toString().trim() : "";
+          if (highlighted) return;
+          if (!this.lastState?.date) return;
+          const mealName = (groupEl.dataset.dvGroupRow || "").trim();
+          if (!mealName) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.openGroupContextMenu(ev.clientX, ev.clientY, this.lastState.date, mealName);
         });
       }
       for (const img of Array.from(
@@ -14520,7 +14540,7 @@ ${clone.outerHTML}`;
       if (!this.lastState?.visible || !this.lastState.date || !this.lastState.snapshot || !this.activeIsoDate) {
         return;
       }
-      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal")) {
+      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal") || document.getElementById("cronometer-sc-day-add-food-modal") || document.getElementById("cronometer-sc-day-food-inspector-modal")) {
         return;
       }
       const activeEl = document.activeElement;
@@ -14532,9 +14552,15 @@ ${clone.outerHTML}`;
         this.runSelectCommand("all");
         return;
       }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "a") {
+        ev.preventDefault();
+        this.callbacks?.onOpenAddFood?.(this.lastState.date);
+        return;
+      }
       if (ev.key === "Escape") {
         const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
-        if (current.selectedIds.size > 0) {
+        const hasEmptyGroup = Boolean(this.selectedGroupByIso.get(this.activeIsoDate));
+        if (current.selectedIds.size > 0 || hasEmptyGroup) {
           ev.preventDefault();
           this.runSelectCommand("none");
         }
@@ -14544,6 +14570,7 @@ ${clone.outerHTML}`;
         const visibleIds = this.getVisibleIndexedItems(this.lastState.snapshot).map((e) => e.id);
         if (visibleIds.length === 0) return;
         ev.preventDefault();
+        this.selectedGroupByIso.delete(this.activeIsoDate);
         const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
         const next = applyArrowKeySelection(
           current,
@@ -14648,7 +14675,63 @@ ${clone.outerHTML}`;
       this.patternModalEl.remove();
       this.patternModalEl = null;
     }
-    openContextMenu(clientX, clientY, entryName) {
+    openContextMenu(clientX, clientY, isoDate, entry, rowIndex) {
+      this.closeContextMenu();
+      const theme = this.lastState?.theme ?? "light";
+      const activeDate = this.lastState?.date ?? null;
+      const isFood = getEntryKind(entry) === "food";
+      const groupLabel = entry.meal.trim();
+      const menu = document.createElement("div");
+      menu.id = "cronometer-wb-dv-context-menu";
+      menu.dataset.theme = theme;
+      menu.setAttribute("role", "menu");
+      menu.style.left = `${clientX}px`;
+      menu.style.top = `${clientY}px`;
+      const inspectBtnHtml = isFood ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="inspect-nutrients">
+          <span>Inspect Nutrients</span>
+        </button>
+      ` : "";
+      const addFoodHtml = activeDate ? `
+        <div class="sc-dv-ctx-sep"></div>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food">
+          <span>${groupLabel ? `Add Food to ${escapeHtml(groupLabel)}\u2026` : "Add Food\u2026"}</span>
+        </button>
+      ` : "";
+      menu.innerHTML = `
+      <div class="sc-dv-ctx-header" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</div>
+      ${inspectBtnHtml}
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="define-icon">
+        <span>Define Icon</span>
+      </button>
+      ${addFoodHtml}
+    `;
+      const inspectBtn = menu.querySelector('[data-dv-ctx-action="inspect-nutrients"]');
+      inspectBtn?.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeContextMenu();
+        this.callbacks?.onInspectFoodRow?.(isoDate, rowIndex);
+      });
+      const defineBtn = menu.querySelector('[data-dv-ctx-action="define-icon"]');
+      defineBtn?.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeContextMenu();
+        this.callbacks?.onDefineIcon?.(entry.name);
+      });
+      const addFoodBtn = menu.querySelector('[data-dv-ctx-action="add-food"]');
+      addFoodBtn?.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closeContextMenu();
+        if (activeDate) {
+          this.callbacks?.onOpenAddFood?.(activeDate, groupLabel || void 0);
+        }
+      });
+      this.mountContextMenu(menu, clientX, clientY);
+    }
+    openGroupContextMenu(clientX, clientY, date, groupName) {
       this.closeContextMenu();
       const theme = this.lastState?.theme ?? "light";
       const menu = document.createElement("div");
@@ -14658,18 +14741,21 @@ ${clone.outerHTML}`;
       menu.style.left = `${clientX}px`;
       menu.style.top = `${clientY}px`;
       menu.innerHTML = `
-      <div class="sc-dv-ctx-header" title="${escapeHtml(entryName)}">${escapeHtml(entryName)}</div>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="define-icon">
-        <span>Define Icon</span>
+      <div class="sc-dv-ctx-header" title="${escapeHtml(groupName)}">${escapeHtml(groupName)}</div>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food-group">
+        <span>Add Food\u2026</span>
       </button>
     `;
-      const defineBtn = menu.querySelector('[data-dv-ctx-action="define-icon"]');
-      defineBtn?.addEventListener("click", (ev) => {
+      const addBtn = menu.querySelector('[data-dv-ctx-action="add-food-group"]');
+      addBtn?.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
         this.closeContextMenu();
-        this.callbacks?.onDefineIcon?.(entryName);
+        this.callbacks?.onOpenAddFood?.(date, groupName);
       });
+      this.mountContextMenu(menu, clientX, clientY);
+    }
+    mountContextMenu(menu, clientX, clientY) {
       document.body.appendChild(menu);
       this.contextMenuEl = menu;
       const rect = menu.getBoundingClientRect();
@@ -14756,7 +14842,10 @@ ${clone.outerHTML}`;
       if (this.activeIsoDate) {
         this.restoreScroll(this.activeIsoDate);
       }
-      this.notifySelectionChange(scope.selectedCount);
+      this.notifySelectionChange(
+        scope.selectedCount,
+        scope.selectedCount === 1 && scope.selectedFoodCount === 1
+      );
     }
     rerenderTableOnly() {
       this.rerenderSelectionDependentSections();
@@ -14838,6 +14927,2876 @@ ${clone.outerHTML}`;
       apply();
       if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function" && saved.bodyScrollTop > 0 && bodyEl && bodyEl.scrollTop !== saved.bodyScrollTop) {
         window.requestAnimationFrame(() => apply());
+      }
+    }
+  };
+
+  // extension-src/cronometer/dayAddFoodModal.ts
+  var DAY_ADD_FOOD_MODAL_ID = "cronometer-sc-day-add-food-modal";
+  var DAY_ADD_FOOD_STYLE_ID = "cronometer-sc-day-add-food-style";
+  var SEARCH_DEBOUNCE_MS = 250;
+  function formatCurrentLocalTimeHm(now = /* @__PURE__ */ new Date()) {
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+  function parseTimeInputToHms(raw, fallback = /* @__PURE__ */ new Date()) {
+    const match = String(raw || "").trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (match) {
+      const hour = Number.parseInt(match[1], 10);
+      const minute = Number.parseInt(match[2], 10);
+      const second = match[3] ? Number.parseInt(match[3], 10) : 0;
+      if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && second >= 0 && second <= 59) {
+        return { hour, minute, second };
+      }
+    }
+    return {
+      hour: fallback.getHours(),
+      minute: fallback.getMinutes(),
+      second: 0
+    };
+  }
+  function getDefaultQuantityForMeasure(measure) {
+    const name = (measure?.name || "").trim().toLowerCase();
+    if (name === "g" || name === "gram" || name === "grams" || name === "ml") {
+      return 100;
+    }
+    return 1;
+  }
+  function formatMeasureOptionLabel(measure) {
+    const name = measure.name.trim() || "serving";
+    const lower = name.toLowerCase();
+    if (lower === "g" || lower === "gram" || lower === "grams" || lower === "ml") {
+      return name;
+    }
+    if (typeof measure.value === "number" && Number.isFinite(measure.value) && measure.value > 0) {
+      const perUnit = getMeasureGramsPerUnit(measure);
+      return `${name} (${formatCompactMetric(perUnit)} g)`;
+    }
+    return name;
+  }
+  function buildDayAddFoodModalCss() {
+    return `
+    #${DAY_ADD_FOOD_MODAL_ID} {
+      --daf-surface: #ffffff;
+      --daf-panel: #f8fafc;
+      --daf-hover: #f1f5f9;
+      --daf-border: #cbd5e1;
+      --daf-border-soft: #e2e8f0;
+      --daf-text: #0f172a;
+      --daf-muted: #475569;
+      --daf-blue: #2563eb;
+      --daf-blue-tint: #eff6ff;
+      --daf-blue-border: #bfdbfe;
+      --daf-green: #16a34a;
+      --daf-green-hover: #15803d;
+      --daf-green-tint: #f0fdf4;
+      --daf-green-border: #86efac;
+      --daf-red: #dc2626;
+      --daf-red-tint: #fef2f2;
+      --daf-red-border: #fecaca;
+      position: fixed;
+      inset: 0;
+      z-index: 1000014;
+      background-color: rgba(15, 23, 42, 0.56);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      color: var(--daf-text);
+      user-select: text;
+    }
+
+    #${DAY_ADD_FOOD_MODAL_ID}[data-theme="dark"] {
+      --daf-surface: #0f172a;
+      --daf-panel: #0b1120;
+      --daf-hover: #1e293b;
+      --daf-border: #334155;
+      --daf-border-soft: #1e293b;
+      --daf-text: #f1f5f9;
+      --daf-muted: #94a3b8;
+      --daf-blue: #60a5fa;
+      --daf-blue-tint: #172554;
+      --daf-blue-border: #1d4ed8;
+      --daf-green: #4ade80;
+      --daf-green-hover: #16a34a;
+      --daf-green-tint: #052e16;
+      --daf-green-border: #166534;
+      --daf-red: #f87171;
+      --daf-red-tint: #450a0a;
+      --daf-red-border: #991b1b;
+      background-color: rgba(2, 6, 23, 0.74);
+    }
+
+    .sc-daf-dialog {
+      width: min(860px, 95vw);
+      max-height: min(680px, 90vh);
+      background-color: var(--daf-surface);
+      border: 1px solid var(--daf-border);
+      border-radius: 10px;
+      box-shadow: 0 22px 48px rgba(0, 0, 0, 0.35);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-sizing: border-box;
+    }
+
+    .sc-daf-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 13px 18px;
+      background-color: var(--daf-panel);
+      border-bottom: 1px solid var(--daf-border);
+      flex-shrink: 0;
+    }
+
+    .sc-daf-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--daf-text);
+    }
+
+    .sc-daf-sub {
+      margin-top: 2px;
+      font-size: 12px;
+      color: var(--daf-muted);
+    }
+
+    .sc-daf-close {
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      color: var(--daf-muted);
+      font-size: 19px;
+      line-height: 1;
+      width: 28px;
+      height: 28px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .sc-daf-close:hover {
+      background-color: var(--daf-hover);
+      color: var(--daf-text);
+    }
+
+    .sc-daf-grid {
+      display: grid;
+      grid-template-columns: minmax(260px, 1.05fr) minmax(300px, 1fr);
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    @media (max-width: 700px) {
+      .sc-daf-grid {
+        grid-template-columns: 1fr;
+        overflow-y: auto;
+      }
+    }
+
+    .sc-daf-col-left {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-right: 1px solid var(--daf-border-soft);
+      padding: 14px 16px;
+      gap: 10px;
+      box-sizing: border-box;
+    }
+
+    .sc-daf-col-right {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 14px 16px;
+      gap: 12px;
+      overflow-y: auto;
+      box-sizing: border-box;
+    }
+
+    .sc-daf-search-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .sc-daf-input,
+    .sc-daf-select {
+      width: 100%;
+      box-sizing: border-box;
+      background-color: var(--daf-panel);
+      color: var(--daf-text);
+      border: 1px solid var(--daf-border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .sc-daf-input:focus,
+    .sc-daf-select:focus {
+      border-color: var(--daf-blue);
+    }
+
+    .sc-daf-results {
+      flex: 1;
+      min-height: 220px;
+      overflow-y: auto;
+      border: 1px solid var(--daf-border-soft);
+      border-radius: 7px;
+      background-color: var(--daf-panel);
+    }
+
+    .sc-daf-result-btn {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 3px;
+      padding: 8px 11px;
+      background: transparent;
+      border: none;
+      border-bottom: 1px solid var(--daf-border-soft);
+      text-align: left;
+      cursor: pointer;
+      color: var(--daf-text);
+      font-family: inherit;
+      box-sizing: border-box;
+    }
+
+    .sc-daf-result-btn:last-child {
+      border-bottom: none;
+    }
+
+    .sc-daf-result-btn:hover {
+      background-color: var(--daf-hover);
+    }
+
+    .sc-daf-result-btn.is-selected {
+      background-color: var(--daf-blue-tint);
+      box-shadow: inset 3px 0 0 var(--daf-blue);
+    }
+
+    .sc-daf-result-name {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--daf-text);
+      line-height: 1.35;
+    }
+
+    .sc-daf-result-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--daf-muted);
+    }
+
+    .sc-daf-filter-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--daf-muted);
+    }
+
+    .sc-daf-filter-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      color: var(--daf-text);
+    }
+
+    .sc-daf-filter-count {
+      font-size: 11px;
+      color: var(--daf-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-daf-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background-color: var(--daf-green-tint);
+      border: 1px solid var(--daf-green-border);
+      color: var(--daf-green);
+    }
+
+    .sc-daf-badge-national {
+      background-color: var(--daf-blue-tint);
+      border-color: var(--daf-blue-border);
+      color: var(--daf-blue);
+    }
+
+    .sc-daf-badge-branded {
+      background-color: var(--daf-surface);
+      border-color: var(--daf-border);
+      color: var(--daf-muted);
+    }
+
+    .sc-daf-empty {
+      padding: 24px 14px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--daf-muted);
+      line-height: 1.5;
+    }
+
+    .sc-daf-detail-head {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .sc-daf-selected-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--daf-text);
+      line-height: 1.35;
+    }
+
+    .sc-daf-selected-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--daf-muted);
+    }
+
+    .sc-daf-form-grid {
+      display: grid;
+      grid-template-columns: 115px 1fr;
+      gap: 10px;
+    }
+
+    .sc-daf-form-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 125px;
+      gap: 10px;
+    }
+
+    .sc-daf-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .sc-daf-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--daf-muted);
+    }
+
+    .sc-daf-preview-card {
+      background-color: var(--daf-panel);
+      border: 1px solid var(--daf-border-soft);
+      border-radius: 8px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-daf-preview-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sc-daf-kcal {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--daf-text);
+    }
+
+    .sc-daf-grams {
+      font-size: 11.5px;
+      color: var(--daf-muted);
+    }
+
+    .sc-daf-target-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      background-color: var(--daf-blue-tint);
+      border: 1px solid var(--daf-blue-border);
+      color: var(--daf-blue);
+    }
+
+    .sc-daf-target-chip.is-green {
+      background-color: var(--daf-green-tint);
+      border-color: var(--daf-green-border);
+      color: var(--daf-green);
+    }
+
+    .sc-daf-target-chip.is-red {
+      background-color: var(--daf-red-tint);
+      border-color: var(--daf-red-border);
+      color: var(--daf-red);
+    }
+
+    .sc-daf-macros {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .sc-daf-macro-box {
+      background-color: var(--daf-surface);
+      border: 1px solid var(--daf-border-soft);
+      border-radius: 6px;
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .sc-daf-macro-label {
+      font-size: 10.5px;
+      color: var(--daf-muted);
+    }
+
+    .sc-daf-macro-val {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--daf-text);
+    }
+
+    .sc-daf-status {
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .sc-daf-status-error {
+      background-color: var(--daf-red-tint);
+      border: 1px solid var(--daf-red-border);
+      color: var(--daf-red);
+    }
+
+    .sc-daf-status-success {
+      background-color: var(--daf-green-tint);
+      border: 1px solid var(--daf-green-border);
+      color: var(--daf-green);
+    }
+
+    .sc-daf-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 18px;
+      background-color: var(--daf-panel);
+      border-top: 1px solid var(--daf-border);
+      flex-shrink: 0;
+    }
+
+    .sc-daf-footer-hint {
+      font-size: 11.5px;
+      color: var(--daf-muted);
+    }
+
+    .sc-daf-footer-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-daf-btn {
+      background-color: var(--daf-surface);
+      color: var(--daf-text);
+      border: 1px solid var(--daf-border);
+      border-radius: 6px;
+      padding: 6px 13px;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .sc-daf-btn:hover:not(:disabled) {
+      background-color: var(--daf-hover);
+    }
+
+    .sc-daf-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .sc-daf-btn-primary {
+      background-color: #16a34a;
+      border-color: #16a34a;
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-daf-btn-primary:hover:not(:disabled) {
+      background-color: #15803d;
+      border-color: #15803d;
+    }
+
+    .sc-daf-btn-secondary {
+      background-color: var(--daf-blue-tint);
+      border-color: var(--daf-blue-border);
+      color: var(--daf-blue);
+      font-weight: 600;
+    }
+  `;
+  }
+  var DayAddFoodModal = class {
+    constructor() {
+      this.overlayEl = null;
+      this.styleEl = null;
+      this.ctx = null;
+      this.keydownHandler = null;
+      this.searchTimer = null;
+      this.searchSeq = 0;
+      this.detailSeq = 0;
+      this.rawResults = [];
+      this.results = [];
+      this.excludedSources = [];
+      this.applySourceFilter = false;
+      this.hiddenByFilterCount = 0;
+      this.selectedHit = null;
+      this.selectedDetail = null;
+      this.selectedMeasureId = null;
+      this.quantityText = "100";
+      this.selectedGroupIndex = 0;
+      this.timeValue = "";
+      this.searchLoading = false;
+      this.detailLoading = false;
+      this.submitting = false;
+      this.statusMessage = null;
+      this.nextOrderByGroup = /* @__PURE__ */ new Map();
+    }
+    open(ctx) {
+      this.close();
+      this.ctx = ctx;
+      this.ensureStyles();
+      this.rawResults = [];
+      this.results = [];
+      this.excludedSources = normalizeExcludedFoodSources(ctx.excludedFoodSources);
+      this.applySourceFilter = this.excludedSources.length > 0;
+      this.hiddenByFilterCount = 0;
+      this.selectedHit = null;
+      this.selectedDetail = null;
+      this.selectedMeasureId = null;
+      this.quantityText = "100";
+      this.selectedGroupIndex = ctx.defaultGroupIndex ?? ctx.mealGroups[0]?.index ?? 0;
+      this.timeValue = formatCurrentLocalTimeHm();
+      this.searchLoading = false;
+      this.detailLoading = false;
+      this.submitting = false;
+      this.statusMessage = null;
+      this.nextOrderByGroup.clear();
+      for (const grp of ctx.mealGroups) {
+        this.nextOrderByGroup.set(grp.index, grp.nextOrder);
+      }
+      const overlay = document.createElement("div");
+      overlay.id = DAY_ADD_FOOD_MODAL_ID;
+      overlay.dataset.theme = ctx.theme;
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-labelledby", "cronometer-sc-daf-title");
+      const groupOptionsHtml = ctx.mealGroups.map(
+        (grp) => `<option value="${grp.index}"${grp.index === this.selectedGroupIndex ? " selected" : ""}>${escapeHtml(grp.label)}</option>`
+      ).join("");
+      const filterBarHtml = this.excludedSources.length > 0 ? `
+          <div class="sc-daf-filter-bar">
+            <label class="sc-daf-filter-check">
+              <input type="checkbox" data-daf-apply-filter ${this.applySourceFilter ? "checked" : ""} />
+              <span>Apply source exclusions (${this.excludedSources.length})</span>
+            </label>
+            <span class="sc-daf-filter-count" data-daf-filter-count></span>
+          </div>
+        ` : "";
+      overlay.innerHTML = `
+      <div class="sc-daf-dialog">
+        <div class="sc-daf-header">
+          <div>
+            <h3 id="cronometer-sc-daf-title" class="sc-daf-title">Add Food</h3>
+            <div class="sc-daf-sub">${escapeHtml(formatFullDisplayDate(ctx.date))}</div>
+          </div>
+          <button type="button" class="sc-daf-close" data-daf-close aria-label="Close Add Food">\xD7</button>
+        </div>
+
+        <div class="sc-daf-grid">
+          <div class="sc-daf-col-left">
+            <div class="sc-daf-search-row">
+              <input
+                type="text"
+                class="sc-daf-input"
+                data-daf-search
+                placeholder="Search Cronometer foods & recipes\u2026"
+                aria-label="Search foods"
+              />
+              <button type="button" class="sc-daf-btn" data-daf-search-btn>Search</button>
+            </div>
+            ${filterBarHtml}
+            <div class="sc-daf-results" data-daf-results role="listbox" aria-label="Food search results">
+              <div class="sc-daf-empty">Type a food or recipe name to search your Cronometer database.</div>
+            </div>
+          </div>
+
+          <div class="sc-daf-col-right">
+            <div data-daf-detail-area>
+              <div class="sc-daf-empty">Select a food from the search results to configure serving size, meal group, and time.</div>
+            </div>
+
+            <div class="sc-daf-form-grid-2">
+              <label class="sc-daf-field">
+                <span class="sc-daf-label">Meal group</span>
+                <select class="sc-daf-select" data-daf-group>${groupOptionsHtml}</select>
+              </label>
+              <label class="sc-daf-field">
+                <span class="sc-daf-label">Time</span>
+                <input type="time" class="sc-daf-input" data-daf-time value="${escapeHtml(this.timeValue)}" />
+              </label>
+            </div>
+
+            <div data-daf-status-wrap></div>
+          </div>
+        </div>
+
+        <div class="sc-daf-footer">
+          <span class="sc-daf-footer-hint">Up/Down to browse results \xB7 Ctrl+Enter to add</span>
+          <div class="sc-daf-footer-actions">
+            <button type="button" class="sc-daf-btn" data-daf-close>Cancel</button>
+            <button type="button" class="sc-daf-btn sc-daf-btn-secondary" data-daf-submit-keep disabled>Add &amp; Keep Open</button>
+            <button type="button" class="sc-daf-btn sc-daf-btn-primary" data-daf-submit disabled>Add to Diary</button>
+          </div>
+        </div>
+      </div>
+    `;
+      overlay.addEventListener("mousedown", (ev) => {
+        if (ev.target === overlay && !this.submitting) {
+          this.close();
+        }
+      });
+      for (const closeBtn of Array.from(overlay.querySelectorAll("[data-daf-close]"))) {
+        closeBtn.addEventListener("click", () => {
+          if (!this.submitting) this.close();
+        });
+      }
+      const searchInput = overlay.querySelector("[data-daf-search]");
+      const searchBtn = overlay.querySelector("[data-daf-search-btn]");
+      const groupSelect = overlay.querySelector("[data-daf-group]");
+      const timeInput = overlay.querySelector("[data-daf-time]");
+      const submitBtn = overlay.querySelector("[data-daf-submit]");
+      const submitKeepBtn = overlay.querySelector("[data-daf-submit-keep]");
+      searchInput?.addEventListener("input", () => {
+        this.scheduleSearch(searchInput.value);
+      });
+      searchInput?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.ctrlKey && !ev.metaKey) {
+          ev.preventDefault();
+          this.clearSearchTimer();
+          void this.executeSearch(searchInput.value);
+        } else if (ev.key === "ArrowDown" && this.results.length > 0) {
+          ev.preventDefault();
+          this.moveSelectedResult(1);
+        } else if (ev.key === "ArrowUp" && this.results.length > 0) {
+          ev.preventDefault();
+          this.moveSelectedResult(-1);
+        }
+      });
+      searchBtn?.addEventListener("click", () => {
+        this.clearSearchTimer();
+        void this.executeSearch(searchInput?.value ?? "");
+      });
+      const filterCheckbox = overlay.querySelector("[data-daf-apply-filter]");
+      filterCheckbox?.addEventListener("change", () => {
+        this.applySourceFilter = filterCheckbox.checked;
+        if (this.rawResults.length > 0) {
+          this.applyCurrentSourceFilter();
+          this.renderResultsList();
+        } else if ((searchInput?.value ?? "").trim().length >= 2) {
+          void this.executeSearch(searchInput?.value ?? "");
+        }
+      });
+      groupSelect?.addEventListener("change", () => {
+        const parsed = Number.parseInt(groupSelect.value, 10);
+        if (Number.isInteger(parsed) && parsed >= 0) {
+          this.selectedGroupIndex = parsed;
+        }
+      });
+      timeInput?.addEventListener("input", () => {
+        this.timeValue = timeInput.value;
+      });
+      submitBtn?.addEventListener("click", () => {
+        void this.submit(false);
+      });
+      submitKeepBtn?.addEventListener("click", () => {
+        void this.submit(true);
+      });
+      this.keydownHandler = (ev) => {
+        if (!this.overlayEl) return;
+        if (ev.key === "Escape") {
+          if (!this.submitting) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.close();
+          }
+          return;
+        }
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void this.submit(false);
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler, true);
+      document.body.appendChild(overlay);
+      this.overlayEl = overlay;
+      searchInput?.focus();
+    }
+    setTheme(theme) {
+      if (this.ctx) {
+        this.ctx.theme = theme;
+      }
+      if (this.overlayEl) {
+        this.overlayEl.dataset.theme = theme;
+      }
+    }
+    isOpen() {
+      return this.overlayEl !== null;
+    }
+    close() {
+      this.clearSearchTimer();
+      this.searchSeq += 1;
+      this.detailSeq += 1;
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
+      this.overlayEl?.remove();
+      this.overlayEl = null;
+      this.ctx = null;
+    }
+    dispose() {
+      this.close();
+      this.styleEl?.remove();
+      this.styleEl = null;
+    }
+    ensureStyles() {
+      if (this.styleEl && document.head.contains(this.styleEl)) return;
+      const existing = document.getElementById(DAY_ADD_FOOD_STYLE_ID);
+      if (existing) {
+        this.styleEl = existing;
+        return;
+      }
+      const style = document.createElement("style");
+      style.id = DAY_ADD_FOOD_STYLE_ID;
+      style.textContent = buildDayAddFoodModalCss();
+      document.head.appendChild(style);
+      this.styleEl = style;
+    }
+    clearSearchTimer() {
+      if (this.searchTimer !== null) {
+        window.clearTimeout(this.searchTimer);
+        this.searchTimer = null;
+      }
+    }
+    scheduleSearch(query) {
+      this.clearSearchTimer();
+      const trimmed = query.trim();
+      if (trimmed.length < 2) {
+        this.searchSeq += 1;
+        this.searchLoading = false;
+        this.rawResults = [];
+        this.results = [];
+        this.hiddenByFilterCount = 0;
+        this.updateFilterCountLabel();
+        this.renderResultsList(
+          trimmed.length === 0 ? "Type a food or recipe name to search your Cronometer database." : "Enter at least 2 characters or press Enter to search."
+        );
+        return;
+      }
+      this.searchTimer = window.setTimeout(() => {
+        this.searchTimer = null;
+        void this.executeSearch(trimmed);
+      }, SEARCH_DEBOUNCE_MS);
+    }
+    applyCurrentSourceFilter() {
+      if (!this.applySourceFilter || this.excludedSources.length === 0) {
+        this.results = [...this.rawResults];
+        this.hiddenByFilterCount = 0;
+      } else {
+        const kept = [];
+        let hidden = 0;
+        for (const hit of this.rawResults) {
+          if (isFoodSearchHitExcluded(hit, this.excludedSources)) {
+            hidden += 1;
+          } else {
+            kept.push(hit);
+          }
+        }
+        this.results = kept;
+        this.hiddenByFilterCount = hidden;
+      }
+      this.updateFilterCountLabel();
+    }
+    updateFilterCountLabel() {
+      const countEl = this.overlayEl?.querySelector("[data-daf-filter-count]");
+      if (!countEl) return;
+      if (this.hiddenByFilterCount > 0) {
+        countEl.textContent = `${this.hiddenByFilterCount} hidden by source filter`;
+      } else {
+        countEl.textContent = "";
+      }
+    }
+    buildSourceBadgeHtml(hit) {
+      const key = normalizeFoodSourceKey(hit.source, hit);
+      const meta = getFoodSourceDisplayMeta(key);
+      if (meta.key === "OTHER" && !hit.source && !hit.recipe && !hit.meal && !hit.recipeOrMeal) {
+        return "";
+      }
+      const tierClass = meta.tier === "lab" ? "" : meta.tier === "national" ? " sc-daf-badge-national" : " sc-daf-badge-branded";
+      return `<span class="sc-daf-badge${tierClass}">${escapeHtml(meta.label)}</span>`;
+    }
+    async executeSearch(rawQuery) {
+      if (!this.ctx || !this.overlayEl) return;
+      const query = rawQuery.trim();
+      if (!query) {
+        this.rawResults = [];
+        this.results = [];
+        this.hiddenByFilterCount = 0;
+        this.updateFilterCountLabel();
+        this.renderResultsList("Type a food or recipe name to search your Cronometer database.");
+        return;
+      }
+      const seq = ++this.searchSeq;
+      this.searchLoading = true;
+      this.statusMessage = null;
+      this.renderStatus();
+      this.renderResultsList("Searching Cronometer\u2026");
+      try {
+        const maxResults = this.applySourceFilter && this.excludedSources.length > 0 ? 100 : 50;
+        const hits = await this.ctx.searchFoods(query, { maxResults });
+        if (seq !== this.searchSeq || !this.overlayEl) return;
+        this.searchLoading = false;
+        this.rawResults = hits;
+        this.applyCurrentSourceFilter();
+        this.renderResultsList();
+      } catch (err) {
+        if (seq !== this.searchSeq || !this.overlayEl) return;
+        this.searchLoading = false;
+        this.rawResults = [];
+        this.results = [];
+        this.hiddenByFilterCount = 0;
+        this.updateFilterCountLabel();
+        const message = err instanceof Error ? err.message : String(err);
+        this.statusMessage = { kind: "error", text: message };
+        this.renderStatus();
+        this.renderResultsList("Search failed. Check the message on the right.");
+      }
+    }
+    moveSelectedResult(delta) {
+      if (this.results.length === 0) return;
+      const currentIdx = this.selectedHit ? this.results.findIndex((h) => h.id === this.selectedHit?.id) : -1;
+      const nextIdx = currentIdx < 0 ? delta > 0 ? 0 : this.results.length - 1 : Math.max(0, Math.min(this.results.length - 1, currentIdx + delta));
+      const target = this.results[nextIdx];
+      if (target) {
+        void this.selectHit(target);
+      }
+    }
+    renderResultsList(emptyMessage) {
+      const listEl = this.overlayEl?.querySelector("[data-daf-results]");
+      if (!listEl) return;
+      if (this.searchLoading && emptyMessage) {
+        listEl.innerHTML = `<div class="sc-daf-empty">${escapeHtml(emptyMessage)}</div>`;
+        return;
+      }
+      if (this.results.length === 0) {
+        const fallbackMsg = this.hiddenByFilterCount > 0 ? `All ${this.hiddenByFilterCount} matching foods were hidden by your source exclusions. Untick "Apply source exclusions" above to show them.` : "No matching foods or recipes found.";
+        listEl.innerHTML = `<div class="sc-daf-empty">${escapeHtml(
+          emptyMessage || fallbackMsg
+        )}</div>`;
+        return;
+      }
+      listEl.innerHTML = this.results.map((hit) => {
+        const isSelected = this.selectedHit?.id === hit.id;
+        const sourceBadge = this.buildSourceBadgeHtml(hit);
+        const unitHint = hit.measureDisplayName ? `<span>Default: ${escapeHtml(hit.measureDisplayName)}</span>` : "";
+        return `
+          <button
+            type="button"
+            class="sc-daf-result-btn${isSelected ? " is-selected" : ""}"
+            data-daf-hit-id="${hit.id}"
+            role="option"
+            aria-selected="${isSelected ? "true" : "false"}"
+          >
+            <span class="sc-daf-result-name">${escapeHtml(hit.name)}</span>
+            ${sourceBadge || unitHint ? `<span class="sc-daf-result-meta">${sourceBadge}${unitHint}</span>` : ""}
+          </button>
+        `;
+      }).join("");
+      for (const btn of Array.from(listEl.querySelectorAll("[data-daf-hit-id]"))) {
+        btn.addEventListener("click", () => {
+          const id = Number.parseInt(btn.dataset.dafHitId || "", 10);
+          const hit = this.results.find((item) => item.id === id);
+          if (hit) {
+            void this.selectHit(hit);
+          }
+        });
+      }
+      if (this.selectedHit) {
+        const selectedBtn = listEl.querySelector(
+          `[data-daf-hit-id="${this.selectedHit.id}"]`
+        );
+        selectedBtn?.scrollIntoView({ block: "nearest" });
+      }
+    }
+    async selectHit(hit) {
+      if (!this.ctx || !this.overlayEl) return;
+      const seq = ++this.detailSeq;
+      this.selectedHit = hit;
+      this.selectedDetail = null;
+      this.selectedMeasureId = hit.measureId ?? null;
+      this.detailLoading = true;
+      this.statusMessage = null;
+      this.renderStatus();
+      this.renderResultsList();
+      this.renderDetailArea();
+      this.updateSubmitButtons();
+      try {
+        const bundle = await this.ctx.loadFoodDetail(hit.id);
+        if (seq !== this.detailSeq || !this.overlayEl) return;
+        this.detailLoading = false;
+        this.selectedDetail = bundle;
+        const measures = this.getAvailableMeasures();
+        const preferredMeasure = measures.find((m) => m.id === (bundle?.defaultMeasureId ?? hit.measureId)) ?? measures[0] ?? null;
+        this.selectedMeasureId = preferredMeasure?.id ?? hit.measureId ?? null;
+        this.quantityText = String(getDefaultQuantityForMeasure(preferredMeasure));
+        this.renderDetailArea();
+        this.updateSubmitButtons();
+        const qtyInput = this.overlayEl.querySelector("[data-daf-qty]");
+        qtyInput?.focus();
+        qtyInput?.select();
+      } catch (err) {
+        if (seq !== this.detailSeq || !this.overlayEl) return;
+        this.detailLoading = false;
+        const message = err instanceof Error ? err.message : String(err);
+        this.statusMessage = { kind: "error", text: `Could not load serving details: ${message}` };
+        this.renderDetailArea();
+        this.renderStatus();
+        this.updateSubmitButtons();
+      }
+    }
+    getAvailableMeasures() {
+      const raw = this.selectedDetail?.measures ?? [];
+      const visible = raw.filter((m) => !m.hidden);
+      const list = visible.length > 0 ? visible : raw;
+      if (list.length > 0) return list;
+      if (this.selectedHit?.measureId && this.selectedHit.measureId > 0) {
+        return [
+          {
+            id: this.selectedHit.measureId,
+            name: this.selectedHit.measureDisplayName || "serving"
+          }
+        ];
+      }
+      return [];
+    }
+    getSelectedMeasure() {
+      const measures = this.getAvailableMeasures();
+      if (measures.length === 0) return null;
+      return measures.find((m) => m.id === this.selectedMeasureId) ?? measures[0];
+    }
+    renderDetailArea() {
+      const area = this.overlayEl?.querySelector("[data-daf-detail-area]");
+      if (!area) return;
+      if (!this.selectedHit) {
+        area.innerHTML = '<div class="sc-daf-empty">Select a food from the search results to configure serving size, meal group, and time.</div>';
+        return;
+      }
+      if (this.detailLoading) {
+        area.innerHTML = `
+        <div class="sc-daf-selected-title">${escapeHtml(this.selectedHit.name)}</div>
+        <div class="sc-daf-empty">Loading serving units &amp; nutrition profile\u2026</div>
+      `;
+        return;
+      }
+      const measures = this.getAvailableMeasures();
+      const activeMeasure = this.getSelectedMeasure();
+      if (activeMeasure && this.selectedMeasureId !== activeMeasure.id) {
+        this.selectedMeasureId = activeMeasure.id;
+      }
+      const measureOptionsHtml = measures.length > 0 ? measures.map(
+        (m) => `<option value="${m.id}"${m.id === activeMeasure?.id ? " selected" : ""}>${escapeHtml(formatMeasureOptionLabel(m))}</option>`
+      ).join("") : '<option value="">No units available</option>';
+      const displayFoodName = this.selectedHit.name || this.selectedDetail?.name || "";
+      const canonicalName = this.selectedDetail?.name || "";
+      const showCanonicalHint = Boolean(canonicalName) && canonicalName.trim().toLowerCase() !== displayFoodName.trim().toLowerCase();
+      const detailSourceBadge = this.buildSourceBadgeHtml(this.selectedHit);
+      area.innerHTML = `
+      <div class="sc-daf-detail-head">
+        <div class="sc-daf-selected-title">${escapeHtml(displayFoodName)}</div>
+        ${detailSourceBadge || showCanonicalHint ? `<div class="sc-daf-selected-meta">${detailSourceBadge}${showCanonicalHint ? `<span>Base entry: ${escapeHtml(canonicalName)}</span>` : ""}</div>` : ""}
+      </div>
+      <div class="sc-daf-form-grid" style="margin-top: 10px;">
+        <label class="sc-daf-field">
+          <span class="sc-daf-label">Amount</span>
+          <input
+            type="number"
+            step="any"
+            min="0.01"
+            class="sc-daf-input"
+            data-daf-qty
+            value="${escapeHtml(this.quantityText)}"
+          />
+        </label>
+        <label class="sc-daf-field">
+          <span class="sc-daf-label">Serving unit</span>
+          <select class="sc-daf-select" data-daf-unit ${measures.length === 0 ? "disabled" : ""}>${measureOptionsHtml}</select>
+        </label>
+      </div>
+      <div data-daf-preview-wrap style="margin-top: 10px;">
+        ${this.buildPreviewHtml()}
+      </div>
+    `;
+      const qtyInput = area.querySelector("[data-daf-qty]");
+      const unitSelect = area.querySelector("[data-daf-unit]");
+      qtyInput?.addEventListener("input", () => {
+        this.quantityText = qtyInput.value;
+        this.updatePreviewOnly();
+        this.updateSubmitButtons();
+      });
+      qtyInput?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.ctrlKey && !ev.metaKey) {
+          ev.preventDefault();
+          void this.submit(false);
+        }
+      });
+      unitSelect?.addEventListener("change", () => {
+        const nextId = Number.parseInt(unitSelect.value, 10);
+        if (Number.isInteger(nextId) && nextId > 0) {
+          this.selectedMeasureId = nextId;
+          this.updatePreviewOnly();
+          this.updateSubmitButtons();
+        }
+      });
+    }
+    buildPreviewHtml() {
+      const qty = Number.parseFloat(this.quantityText);
+      const activeMeasure = this.getSelectedMeasure();
+      const profile = this.selectedDetail?.nutrientProfile ?? null;
+      if (!profile) {
+        return `
+        <div class="sc-daf-preview-card">
+          <div class="sc-daf-grams">Nutrition preview unavailable for this entry, but it can still be logged.</div>
+        </div>
+      `;
+      }
+      const preview = computeFoodServingPreview(
+        profile,
+        activeMeasure,
+        Number.isFinite(qty) && qty > 0 ? qty : 0,
+        this.ctx?.calorieTargetKcal ?? null
+      );
+      const targetChipHtml = preview.targetPercent !== null ? `<span class="sc-daf-target-chip${preview.targetPercent > 100 ? " is-red" : preview.targetPercent >= 25 ? " is-green" : ""}">${preview.targetPercent}% of daily target</span>` : "";
+      return `
+      <div class="sc-daf-preview-card">
+        <div class="sc-daf-preview-top">
+          <div>
+            <span class="sc-daf-kcal">${escapeHtml(formatCompactMetric(preview.calories))} kcal</span>
+            <span class="sc-daf-grams"> \xB7 ${escapeHtml(formatCompactMetric(preview.grams))} g</span>
+          </div>
+          ${targetChipHtml}
+        </div>
+        <div class="sc-daf-macros">
+          <div class="sc-daf-macro-box">
+            <span class="sc-daf-macro-label">Protein</span>
+            <span class="sc-daf-macro-val">${escapeHtml(formatCompactMetric(preview.proteinG))} g</span>
+          </div>
+          <div class="sc-daf-macro-box">
+            <span class="sc-daf-macro-label">Net carbs</span>
+            <span class="sc-daf-macro-val">${escapeHtml(formatCompactMetric(preview.netCarbsG))} g</span>
+          </div>
+          <div class="sc-daf-macro-box">
+            <span class="sc-daf-macro-label">Fat</span>
+            <span class="sc-daf-macro-val">${escapeHtml(formatCompactMetric(preview.fatG))} g</span>
+          </div>
+          <div class="sc-daf-macro-box">
+            <span class="sc-daf-macro-label">Sat. fat</span>
+            <span class="sc-daf-macro-val">${escapeHtml(formatCompactMetric(preview.satFatG))} g</span>
+          </div>
+        </div>
+      </div>
+    `;
+    }
+    updatePreviewOnly() {
+      const wrap = this.overlayEl?.querySelector("[data-daf-preview-wrap]");
+      if (wrap) {
+        wrap.innerHTML = this.buildPreviewHtml();
+      }
+    }
+    renderStatus() {
+      const wrap = this.overlayEl?.querySelector("[data-daf-status-wrap]");
+      if (!wrap) return;
+      if (!this.statusMessage) {
+        wrap.innerHTML = "";
+        return;
+      }
+      const cls = this.statusMessage.kind === "error" ? "sc-daf-status sc-daf-status-error" : "sc-daf-status sc-daf-status-success";
+      wrap.innerHTML = `<div class="${cls}">${escapeHtml(this.statusMessage.text)}</div>`;
+    }
+    canSubmit() {
+      if (!this.selectedHit || this.detailLoading || this.submitting) return false;
+      const qty = Number.parseFloat(this.quantityText);
+      const measureId = this.getSelectedMeasure()?.id ?? this.selectedMeasureId;
+      return Number.isFinite(qty) && qty > 0 && typeof measureId === "number" && measureId > 0;
+    }
+    updateSubmitButtons() {
+      const enabled = this.canSubmit();
+      const submitBtn = this.overlayEl?.querySelector("[data-daf-submit]");
+      const submitKeepBtn = this.overlayEl?.querySelector("[data-daf-submit-keep]");
+      if (submitBtn) {
+        submitBtn.disabled = !enabled;
+        submitBtn.textContent = this.submitting ? "Adding\u2026" : "Add to Diary";
+      }
+      if (submitKeepBtn) {
+        submitKeepBtn.disabled = !enabled;
+      }
+    }
+    async submit(keepOpen) {
+      if (!this.ctx || !this.canSubmit() || !this.selectedHit) return;
+      const qty = Number.parseFloat(this.quantityText);
+      const measure = this.getSelectedMeasure();
+      const measureId = measure?.id ?? this.selectedMeasureId;
+      if (!measureId || !Number.isFinite(qty) || qty <= 0) return;
+      const { hour, minute, second } = parseTimeInputToHms(this.timeValue);
+      const order = this.nextOrderByGroup.get(this.selectedGroupIndex) ?? 1;
+      const translationId = extractHitTranslationId(this.selectedHit);
+      const foodName = this.selectedHit.name || this.selectedDetail?.name || "";
+      const unitLabel = measure?.name || this.selectedHit.measureDisplayName || "serving";
+      this.submitting = true;
+      this.statusMessage = null;
+      this.renderStatus();
+      this.updateSubmitButtons();
+      try {
+        await this.ctx.onSubmit({
+          foodId: this.selectedHit.id,
+          foodName,
+          translationId,
+          measure,
+          measureId,
+          quantity: qty,
+          unitLabel,
+          hour,
+          minute,
+          second,
+          group: this.selectedGroupIndex,
+          order,
+          keepOpen
+        });
+        this.nextOrderByGroup.set(this.selectedGroupIndex, order + 1);
+        this.submitting = false;
+        if (!keepOpen) {
+          this.close();
+          return;
+        }
+        if (!this.overlayEl) return;
+        this.statusMessage = {
+          kind: "success",
+          text: `Added ${formatCompactMetric(qty)} ${unitLabel} ${foodName}.`
+        };
+        this.renderStatus();
+        this.updateSubmitButtons();
+        const searchInput = this.overlayEl.querySelector("[data-daf-search]");
+        searchInput?.focus();
+        searchInput?.select();
+      } catch (err) {
+        this.submitting = false;
+        const message = err instanceof Error ? err.message : String(err);
+        this.statusMessage = { kind: "error", text: message };
+        this.renderStatus();
+        this.updateSubmitButtons();
+      }
+    }
+  };
+
+  // extension-src/cronometer/dayFoodInspectorModal.ts
+  var DAY_FOOD_INSPECTOR_MODAL_ID = "cronometer-sc-day-food-inspector-modal";
+  var DAY_FOOD_INSPECTOR_STYLE_ID = "cronometer-sc-day-food-inspector-style";
+  function buildAllNutrientsEnabledPrefs(basePrefs) {
+    const allEnabled = {};
+    for (const entry of NUTRIENT_CATALOG) {
+      const existing = basePrefs[entry.key];
+      allEnabled[entry.key] = {
+        enabled: true,
+        unit: existing?.unit ?? entry.defaultUnit,
+        rda: existing ? existing.rda : entry.defaultRda,
+        max: existing ? existing.max : entry.defaultMax
+      };
+    }
+    return allEnabled;
+  }
+  function buildFoodInspectorTsv(params) {
+    const lines = [
+      `Food	${params.foodName}`,
+      `Serving	${params.amountText}`,
+      `Calories	${params.caloriesText}`,
+      "",
+      "Group	Nutrient	Amount	Unit	% Daily Target"
+    ];
+    for (const group of params.groups) {
+      for (const row of group.rows) {
+        lines.push(
+          [
+            group.label,
+            row.name,
+            formatNutrientQuantity(row.amount),
+            row.unit,
+            row.percentRda !== null ? formatNutrientPercent(row.percentRda) : ""
+          ].join("	")
+        );
+      }
+    }
+    return lines.join("\n");
+  }
+  function buildDayFoodInspectorCss() {
+    return `
+    #${DAY_FOOD_INSPECTOR_MODAL_ID} {
+      --dfi-surface: #ffffff;
+      --dfi-panel: #f8fafc;
+      --dfi-hover: #f1f5f9;
+      --dfi-border: #cbd5e1;
+      --dfi-border-soft: #e2e8f0;
+      --dfi-text: #0f172a;
+      --dfi-muted: #475569;
+      --dfi-blue: #2563eb;
+      --dfi-blue-tint: #eff6ff;
+      --dfi-blue-border: #bfdbfe;
+      --dfi-green: #16a34a;
+      --dfi-green-tint: #f0fdf4;
+      --dfi-green-border: #86efac;
+      --dfi-red: #dc2626;
+      --dfi-red-tint: #fef2f2;
+      --dfi-red-border: #fecaca;
+      --dfi-track: #e2e8f0;
+      position: fixed;
+      inset: 0;
+      z-index: 1000014;
+      background-color: rgba(15, 23, 42, 0.56);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      color: var(--dfi-text);
+      user-select: text;
+    }
+
+    #${DAY_FOOD_INSPECTOR_MODAL_ID}[data-theme="dark"] {
+      --dfi-surface: #0f172a;
+      --dfi-panel: #0b1120;
+      --dfi-hover: #1e293b;
+      --dfi-border: #334155;
+      --dfi-border-soft: #1e293b;
+      --dfi-text: #f1f5f9;
+      --dfi-muted: #94a3b8;
+      --dfi-blue: #60a5fa;
+      --dfi-blue-tint: #172554;
+      --dfi-blue-border: #1d4ed8;
+      --dfi-green: #4ade80;
+      --dfi-green-tint: #052e16;
+      --dfi-green-border: #166534;
+      --dfi-red: #f87171;
+      --dfi-red-tint: #450a0a;
+      --dfi-red-border: #991b1b;
+      --dfi-track: #1e293b;
+      background-color: rgba(2, 6, 23, 0.74);
+    }
+
+    .sc-dfi-dialog {
+      width: min(920px, 95vw);
+      max-height: min(760px, 91vh);
+      background-color: var(--dfi-surface);
+      border: 1px solid var(--dfi-border);
+      border-radius: 10px;
+      box-shadow: 0 22px 48px rgba(0, 0, 0, 0.36);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-sizing: border-box;
+    }
+
+    .sc-dfi-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      background-color: var(--dfi-panel);
+      border-bottom: 1px solid var(--dfi-border);
+      flex-shrink: 0;
+    }
+
+    .sc-dfi-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--dfi-text);
+      line-height: 1.3;
+    }
+
+    .sc-dfi-meta {
+      margin-top: 4px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--dfi-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-dfi-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      background-color: var(--dfi-blue-tint);
+      border: 1px solid var(--dfi-blue-border);
+      color: var(--dfi-blue);
+    }
+
+    .sc-dfi-chip.is-green {
+      background-color: var(--dfi-green-tint);
+      border-color: var(--dfi-green-border);
+      color: var(--dfi-green);
+    }
+
+    .sc-dfi-chip.is-red {
+      background-color: var(--dfi-red-tint);
+      border-color: var(--dfi-red-border);
+      color: var(--dfi-red);
+    }
+
+    .sc-dfi-close {
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      color: var(--dfi-muted);
+      font-size: 19px;
+      line-height: 1;
+      width: 28px;
+      height: 28px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .sc-dfi-close:hover {
+      background-color: var(--dfi-hover);
+      color: var(--dfi-text);
+    }
+
+    .sc-dfi-macro-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+      gap: 8px;
+      padding: 11px 18px;
+      border-bottom: 1px solid var(--dfi-border-soft);
+      background-color: var(--dfi-surface);
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-dfi-macro-card {
+      background-color: var(--dfi-panel);
+      border: 1px solid var(--dfi-border-soft);
+      border-radius: 6px;
+      padding: 7px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .sc-dfi-macro-label {
+      font-size: 11px;
+      color: var(--dfi-muted);
+    }
+
+    .sc-dfi-macro-val {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--dfi-text);
+    }
+
+    .sc-dfi-macro-val.is-green {
+      color: var(--dfi-green);
+    }
+
+    .sc-dfi-macro-val.is-blue {
+      color: var(--dfi-blue);
+    }
+
+    .sc-dfi-macro-val.is-red {
+      color: var(--dfi-red);
+    }
+
+    .sc-dfi-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 18px;
+      background-color: var(--dfi-panel);
+      border-bottom: 1px solid var(--dfi-border-soft);
+      flex-shrink: 0;
+    }
+
+    .sc-dfi-toolbar-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-dfi-seg {
+      display: inline-flex;
+      border: 1px solid var(--dfi-border);
+      border-radius: 6px;
+      overflow: hidden;
+      background-color: var(--dfi-surface);
+    }
+
+    .sc-dfi-seg-btn {
+      background: transparent;
+      border: none;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--dfi-muted);
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .sc-dfi-seg-btn.is-active {
+      background-color: var(--dfi-blue);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-dfi-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--dfi-text);
+      cursor: pointer;
+    }
+
+    .sc-dfi-filter {
+      background-color: var(--dfi-surface);
+      color: var(--dfi-text);
+      border: 1px solid var(--dfi-border);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 12px;
+      width: 185px;
+      outline: none;
+      font-family: inherit;
+    }
+
+    .sc-dfi-filter:focus {
+      border-color: var(--dfi-blue);
+    }
+
+    .sc-dfi-btn {
+      background-color: var(--dfi-surface);
+      color: var(--dfi-text);
+      border: 1px solid var(--dfi-border);
+      border-radius: 6px;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .sc-dfi-btn:hover:not(:disabled) {
+      background-color: var(--dfi-hover);
+    }
+
+    .sc-dfi-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px 18px 20px;
+      box-sizing: border-box;
+    }
+
+    .sc-dfi-groups {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 12px;
+      align-items: start;
+    }
+
+    .sc-dfi-group-card {
+      border: 1px solid var(--dfi-border);
+      border-radius: 8px;
+      background-color: var(--dfi-surface);
+      overflow: hidden;
+    }
+
+    .sc-dfi-group-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 11px;
+      background-color: var(--dfi-panel);
+      border-bottom: 1px solid var(--dfi-border-soft);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--dfi-text);
+    }
+
+    .sc-dfi-group-count {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--dfi-muted);
+    }
+
+    .sc-dfi-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-dfi-table tr {
+      border-bottom: 1px solid var(--dfi-border-soft);
+    }
+
+    .sc-dfi-table tr:last-child {
+      border-bottom: none;
+    }
+
+    .sc-dfi-table td {
+      padding: 5px 10px;
+      vertical-align: middle;
+    }
+
+    .sc-dfi-col-name {
+      color: var(--dfi-text);
+    }
+
+    .sc-dfi-col-amt {
+      text-align: right;
+      white-space: nowrap;
+      color: var(--dfi-text);
+      font-weight: 500;
+    }
+
+    .sc-dfi-col-bar {
+      width: 82px;
+    }
+
+    .sc-dfi-track {
+      width: 100%;
+      height: 7px;
+      border-radius: 999px;
+      background-color: var(--dfi-track);
+      overflow: hidden;
+    }
+
+    .sc-dfi-fill {
+      height: 100%;
+      border-radius: 999px;
+      background-color: var(--dfi-blue);
+    }
+
+    .sc-dfi-fill.is-met {
+      background-color: var(--dfi-green);
+    }
+
+    .sc-dfi-fill.is-over {
+      background-color: var(--dfi-red);
+    }
+
+    .sc-dfi-col-pct {
+      text-align: right;
+      white-space: nowrap;
+      width: 46px;
+      color: var(--dfi-muted);
+      font-weight: 600;
+      font-size: 11.5px;
+    }
+
+    .sc-dfi-col-pct.is-met {
+      color: var(--dfi-green);
+    }
+
+    .sc-dfi-col-pct.is-over {
+      color: var(--dfi-red);
+    }
+
+    .sc-dfi-empty {
+      padding: 32px 16px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--dfi-muted);
+      line-height: 1.5;
+    }
+  `;
+  }
+  var DayFoodInspectorModal = class {
+    constructor() {
+      this.overlayEl = null;
+      this.styleEl = null;
+      this.ctx = null;
+      this.keydownHandler = null;
+      this.scopeMode = "configured";
+      this.hideZeros = false;
+      this.filterQuery = "";
+    }
+    open(ctx) {
+      this.close();
+      this.ctx = { ...ctx };
+      this.scopeMode = "configured";
+      this.hideZeros = false;
+      this.filterQuery = "";
+      this.ensureStyles();
+      const overlay = document.createElement("div");
+      overlay.id = DAY_FOOD_INSPECTOR_MODAL_ID;
+      overlay.dataset.theme = ctx.theme;
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-labelledby", "cronometer-sc-dfi-title");
+      overlay.addEventListener("mousedown", (ev) => {
+        if (ev.target === overlay) {
+          this.close();
+        }
+      });
+      this.keydownHandler = (ev) => {
+        if (!this.overlayEl) return;
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.close();
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler, true);
+      document.body.appendChild(overlay);
+      this.overlayEl = overlay;
+      this.renderDialog();
+    }
+    update(patch) {
+      if (!this.ctx || !this.overlayEl) return;
+      this.ctx = { ...this.ctx, ...patch };
+      this.renderDialog();
+    }
+    setTheme(theme) {
+      if (this.ctx) {
+        this.ctx.theme = theme;
+      }
+      if (this.overlayEl) {
+        this.overlayEl.dataset.theme = theme;
+      }
+    }
+    isOpen() {
+      return this.overlayEl !== null;
+    }
+    close() {
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
+      this.overlayEl?.remove();
+      this.overlayEl = null;
+      this.ctx = null;
+    }
+    dispose() {
+      this.close();
+      this.styleEl?.remove();
+      this.styleEl = null;
+    }
+    ensureStyles() {
+      if (this.styleEl && document.head.contains(this.styleEl)) return;
+      const existing = document.getElementById(DAY_FOOD_INSPECTOR_STYLE_ID);
+      if (existing) {
+        this.styleEl = existing;
+        return;
+      }
+      const style = document.createElement("style");
+      style.id = DAY_FOOD_INSPECTOR_STYLE_ID;
+      style.textContent = buildDayFoodInspectorCss();
+      document.head.appendChild(style);
+      this.styleEl = style;
+    }
+    computeVisibleGroups() {
+      if (!this.ctx || !this.ctx.serving || !this.ctx.profile) return [];
+      const activePrefs = this.scopeMode === "all" ? buildAllNutrientsEnabledPrefs(this.ctx.nutrientPrefs) : this.ctx.nutrientPrefs;
+      const singleMap = /* @__PURE__ */ new Map([
+        [this.ctx.profile.foodId, this.ctx.profile]
+      ]);
+      const summary = computeDayNutrientSummary(
+        [this.ctx.serving],
+        singleMap,
+        activePrefs,
+        this.ctx.groupOrder
+      );
+      const needle = this.filterQuery.trim().toLowerCase();
+      const filtered = [];
+      for (const group of summary.groups) {
+        const rows = group.rows.filter((row) => {
+          if (this.hideZeros && row.amount <= 0) return false;
+          if (needle && !row.name.toLowerCase().includes(needle) && !group.label.toLowerCase().includes(needle)) {
+            return false;
+          }
+          return true;
+        });
+        if (rows.length > 0) {
+          filtered.push({
+            ...group,
+            rows
+          });
+        }
+      }
+      return filtered;
+    }
+    formatAmountText() {
+      if (!this.ctx) return "";
+      const { item, serving } = this.ctx;
+      if (item.weight !== null) {
+        return `${formatCompactMetric(item.weight)} ${item.weightType || ""}`.trim();
+      }
+      if (serving) {
+        return `${formatCompactMetric(serving.quantity)} g`;
+      }
+      return "\u2014";
+    }
+    formatCaloriesText() {
+      if (!this.ctx) return "\u2014";
+      const { item, serving, profile } = this.ctx;
+      if (item.calories !== null) {
+        return `${formatCompactMetric(item.calories)} ${item.calorieType || "kcal"}`.trim();
+      }
+      if (serving && profile && Number.isFinite(profile.nutrients[208])) {
+        const kcal = profile.nutrients[208] * serving.quantity / 100;
+        return `${formatCompactMetric(kcal)} kcal`;
+      }
+      return "\u2014";
+    }
+    renderDialog() {
+      if (!this.overlayEl || !this.ctx) return;
+      const { date, item, serving, profile, loading, errorMessage, calorieTargetKcal } = this.ctx;
+      const amountText = this.formatAmountText();
+      const caloriesText = this.formatCaloriesText();
+      const caloriesNumeric = item.calories !== null ? item.calories : serving && profile && Number.isFinite(profile.nutrients[208]) ? profile.nutrients[208] * serving.quantity / 100 : null;
+      const targetPct = caloriesNumeric !== null && typeof calorieTargetKcal === "number" && Number.isFinite(calorieTargetKcal) && calorieTargetKcal > 0 ? Math.round(caloriesNumeric / calorieTargetKcal * 100) : null;
+      const metaParts = [formatShortDisplayDate(date)];
+      if (item.meal) metaParts.push(item.meal);
+      if (item.time) metaParts.push(item.time);
+      if (amountText) metaParts.push(amountText);
+      if (serving && item.weightType.toLowerCase() !== "g") {
+        metaParts.push(`${formatCompactMetric(serving.quantity)} g base`);
+      }
+      const targetChipHtml = targetPct !== null ? `<span class="sc-dfi-chip${targetPct > 100 ? " is-red" : targetPct >= 25 ? " is-green" : ""}">${targetPct}% of daily target</span>` : "";
+      const macroStripHtml = this.buildMacroStripHtml(caloriesText);
+      this.overlayEl.innerHTML = `
+      <div class="sc-dfi-dialog">
+        <div class="sc-dfi-header">
+          <div>
+            <h3 id="cronometer-sc-dfi-title" class="sc-dfi-title">${escapeHtml(item.name)}</h3>
+            <div class="sc-dfi-meta">
+              <span>${escapeHtml(metaParts.join(" \xB7 "))}</span>
+              ${targetChipHtml}
+            </div>
+          </div>
+          <button type="button" class="sc-dfi-close" data-dfi-close aria-label="Close Inspector">\xD7</button>
+        </div>
+
+        ${macroStripHtml}
+
+        <div class="sc-dfi-toolbar">
+          <div class="sc-dfi-toolbar-group">
+            <div class="sc-dfi-seg" role="group" aria-label="Nutrient scope">
+              <button type="button" class="sc-dfi-seg-btn${this.scopeMode === "configured" ? " is-active" : ""}" data-dfi-scope="configured">Configured</button>
+              <button type="button" class="sc-dfi-seg-btn${this.scopeMode === "all" ? " is-active" : ""}" data-dfi-scope="all">All 87 nutrients</button>
+            </div>
+            <label class="sc-dfi-check">
+              <input type="checkbox" data-dfi-hide-zeros ${this.hideZeros ? "checked" : ""} />
+              <span>Hide zeros</span>
+            </label>
+          </div>
+          <div class="sc-dfi-toolbar-group">
+            <input
+              type="text"
+              class="sc-dfi-filter"
+              data-dfi-filter
+              placeholder="Filter nutrients\u2026"
+              aria-label="Filter nutrients"
+              value="${escapeHtml(this.filterQuery)}"
+            />
+            <button type="button" class="sc-dfi-btn" data-dfi-copy ${!serving || !profile || loading ? "disabled" : ""}>Copy TSV</button>
+            <button type="button" class="sc-dfi-btn" data-dfi-prefs>Nutrient Settings</button>
+          </div>
+        </div>
+
+        <div class="sc-dfi-body" data-dfi-body>
+          ${this.buildBodyHtml(Boolean(loading), errorMessage ?? null)}
+        </div>
+      </div>
+    `;
+      this.overlayEl.querySelector("[data-dfi-close]")?.addEventListener("click", () => this.close());
+      for (const btn of Array.from(
+        this.overlayEl.querySelectorAll("[data-dfi-scope]")
+      )) {
+        btn.addEventListener("click", () => {
+          const nextMode = btn.dataset.dfiScope;
+          if (!nextMode || nextMode === this.scopeMode) return;
+          this.scopeMode = nextMode;
+          this.renderBodyAndToolbarState();
+        });
+      }
+      const hideZerosEl = this.overlayEl.querySelector("[data-dfi-hide-zeros]");
+      hideZerosEl?.addEventListener("change", () => {
+        this.hideZeros = hideZerosEl.checked;
+        this.renderBodyOnly();
+      });
+      const filterEl = this.overlayEl.querySelector("[data-dfi-filter]");
+      filterEl?.addEventListener("input", () => {
+        this.filterQuery = filterEl.value;
+        this.renderBodyOnly();
+      });
+      this.overlayEl.querySelector("[data-dfi-copy]")?.addEventListener("click", () => {
+        if (!this.ctx) return;
+        const groups = this.computeVisibleGroups();
+        const tsv = buildFoodInspectorTsv({
+          foodName: this.ctx.item.name,
+          amountText: this.formatAmountText(),
+          caloriesText: this.formatCaloriesText(),
+          groups
+        });
+        this.ctx.onCopyTsv?.(tsv, this.ctx.item.name);
+      });
+      this.overlayEl.querySelector("[data-dfi-prefs]")?.addEventListener("click", () => {
+        const cb = this.ctx?.onOpenNutrientPreferences;
+        this.close();
+        cb?.();
+      });
+    }
+    buildMacroStripHtml(caloriesText) {
+      if (!this.ctx) return "";
+      const { serving, profile } = this.ctx;
+      if (!serving || !profile) {
+        return `
+        <div class="sc-dfi-macro-strip">
+          <div class="sc-dfi-macro-card">
+            <span class="sc-dfi-macro-label">Energy</span>
+            <span class="sc-dfi-macro-val">${escapeHtml(caloriesText)}</span>
+          </div>
+        </div>
+      `;
+      }
+      const scale = serving.quantity / 100;
+      const proteinG = Math.max(0, (profile.nutrients[203] ?? 0) * scale);
+      const carbsG = Math.max(0, (profile.nutrients[205] ?? 0) * scale);
+      const fatG = Math.max(0, (profile.nutrients[204] ?? 0) * scale);
+      const singleMap = /* @__PURE__ */ new Map([[profile.foodId, profile]]);
+      const ratios = computeMacrosFromServings([serving], singleMap);
+      return `
+      <div class="sc-dfi-macro-strip">
+        <div class="sc-dfi-macro-card">
+          <span class="sc-dfi-macro-label">Energy</span>
+          <span class="sc-dfi-macro-val">${escapeHtml(caloriesText)}</span>
+        </div>
+        <div class="sc-dfi-macro-card">
+          <span class="sc-dfi-macro-label">Protein</span>
+          <span class="sc-dfi-macro-val is-green">${escapeHtml(formatCompactMetric(proteinG))} g${ratios ? ` (${escapeHtml(ratios.proteinPercent)})` : ""}</span>
+        </div>
+        <div class="sc-dfi-macro-card">
+          <span class="sc-dfi-macro-label">Carbs</span>
+          <span class="sc-dfi-macro-val is-blue">${escapeHtml(formatCompactMetric(carbsG))} g${ratios ? ` (${escapeHtml(ratios.carbsPercent)})` : ""}</span>
+        </div>
+        <div class="sc-dfi-macro-card">
+          <span class="sc-dfi-macro-label">Fat</span>
+          <span class="sc-dfi-macro-val is-red">${escapeHtml(formatCompactMetric(fatG))} g${ratios ? ` (${escapeHtml(ratios.fatPercent)})` : ""}</span>
+        </div>
+        <div class="sc-dfi-macro-card">
+          <span class="sc-dfi-macro-label">Saturated fat</span>
+          <span class="sc-dfi-macro-val">${escapeHtml(ratios?.saturatedFat ?? "0g")}</span>
+        </div>
+      </div>
+    `;
+    }
+    buildBodyHtml(loading, errorMessage) {
+      if (loading) {
+        return '<div class="sc-dfi-empty">Loading full nutrient profile from Cronometer\u2026</div>';
+      }
+      if (errorMessage) {
+        return `<div class="sc-dfi-empty">${escapeHtml(errorMessage)}</div>`;
+      }
+      if (!this.ctx?.serving || !this.ctx?.profile) {
+        return '<div class="sc-dfi-empty">Nutrient profile is not available yet for this food entry. Click Refresh in Day View to sync serving details from Cronometer.</div>';
+      }
+      const groups = this.computeVisibleGroups();
+      if (groups.length === 0) {
+        return '<div class="sc-dfi-empty">No nutrients match the current filter.</div>';
+      }
+      const cardsHtml = groups.map((group) => {
+        const rowsHtml = group.rows.map((row) => {
+          const padLeft = 10 + row.indent * 12;
+          const fillCls = row.status === "overMax" ? " is-over" : row.status === "met" ? " is-met" : "";
+          const pctText = row.percentRda !== null ? formatNutrientPercent(row.percentRda) : "\u2014";
+          return `
+              <tr>
+                <td class="sc-dfi-col-name" style="padding-left: ${padLeft}px;">${escapeHtml(row.name)}</td>
+                <td class="sc-dfi-col-amt">${escapeHtml(formatNutrientQuantity(row.amount))} ${escapeHtml(row.unit)}</td>
+                <td class="sc-dfi-col-bar">
+                  <div class="sc-dfi-track">
+                    <div class="sc-dfi-fill${fillCls}" style="width: ${Math.max(0, Math.min(100, row.barPercent))}%;"></div>
+                  </div>
+                </td>
+                <td class="sc-dfi-col-pct${fillCls}">${escapeHtml(pctText)}</td>
+              </tr>
+            `;
+        }).join("");
+        return `
+          <section class="sc-dfi-group-card">
+            <div class="sc-dfi-group-head">
+              <span>${escapeHtml(group.label)}</span>
+              <span class="sc-dfi-group-count">${group.rows.length}</span>
+            </div>
+            <table class="sc-dfi-table">
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </section>
+        `;
+      }).join("");
+      return `<div class="sc-dfi-groups">${cardsHtml}</div>`;
+    }
+    renderBodyAndToolbarState() {
+      if (!this.overlayEl) return;
+      for (const btn of Array.from(
+        this.overlayEl.querySelectorAll("[data-dfi-scope]")
+      )) {
+        btn.classList.toggle("is-active", btn.dataset.dfiScope === this.scopeMode);
+      }
+      this.renderBodyOnly();
+    }
+    renderBodyOnly() {
+      if (!this.overlayEl || !this.ctx) return;
+      const bodyEl = this.overlayEl.querySelector("[data-dfi-body]");
+      if (bodyEl) {
+        bodyEl.innerHTML = this.buildBodyHtml(
+          Boolean(this.ctx.loading),
+          this.ctx.errorMessage ?? null
+        );
+      }
+    }
+  };
+
+  // extension-src/cronometer/daySyncController.ts
+  var SNIFFER_SOURCE3 = "cronometer-sc-sniffer";
+  var EXT_SOURCE3 = "cronometer-sc-ext";
+  var FULL_DIARY_ROW_SELECTOR = "div.diary-row, tr.diary-row, .crono-table tbody tr";
+  var DATE_HEADER_SELECTOR = ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date";
+  var MONTH_NAME_TO_NUMBER = {
+    january: 1,
+    jan: 1,
+    february: 2,
+    feb: 2,
+    march: 3,
+    mar: 3,
+    april: 4,
+    apr: 4,
+    may: 5,
+    june: 6,
+    jun: 6,
+    july: 7,
+    jul: 7,
+    august: 8,
+    aug: 8,
+    september: 9,
+    sep: 9,
+    sept: 9,
+    october: 10,
+    oct: 10,
+    november: 11,
+    nov: 11,
+    december: 12,
+    dec: 12
+  };
+  function parseCronometerDateToCalendarDate(rawDateText, now = /* @__PURE__ */ new Date()) {
+    const trimmed = String(rawDateText || "").trim();
+    if (!trimmed) return null;
+    const isoDirect = parseIsoDateKey(trimmed);
+    if (isoDirect) return isoDirect;
+    const lower = trimmed.toLowerCase();
+    if (lower === "today" || lower.includes("today")) {
+      return fromLocalJsDate(now);
+    }
+    if (lower === "yesterday" || lower.includes("yesterday")) {
+      const d = new Date(now);
+      d.setDate(d.getDate() - 1);
+      return fromLocalJsDate(d);
+    }
+    if (lower === "tomorrow" || lower.includes("tomorrow")) {
+      const d = new Date(now);
+      d.setDate(d.getDate() + 1);
+      return fromLocalJsDate(d);
+    }
+    const match = trimmed.match(/([A-Za-z]+)\.?\s+(\d{1,2})(?:,?\s*(\d{4}))?|(\d{1,2})\s+([A-Za-z]+)\.?(?:,?\s*(\d{4}))?/);
+    if (match) {
+      const monthToken = (match[1] ?? match[5] ?? "").toLowerCase();
+      const dayNum = Number.parseInt(match[2] ?? match[4] ?? "0", 10);
+      const explicitYear = match[3] ?? match[6];
+      const fallbackYearMatch = trimmed.match(/\b(20\d{2})\b/);
+      const yearNum = explicitYear ? Number.parseInt(explicitYear, 10) : fallbackYearMatch ? Number.parseInt(fallbackYearMatch[1], 10) : now.getFullYear();
+      const monthNum = MONTH_NAME_TO_NUMBER[monthToken];
+      if (monthNum && dayNum >= 1 && dayNum <= 31 && yearNum >= 2e3 && yearNum <= 2199) {
+        return { year: yearNum, month: monthNum, day: dayNum };
+      }
+    }
+    return null;
+  }
+  function parseGwtDatePickerMonthLabel(rawMonthText) {
+    const trimmed = String(rawMonthText || "").trim();
+    if (!trimmed) return null;
+    const isoYm = trimmed.match(/^(\d{4})[-/](\d{1,2})$/);
+    if (isoYm) {
+      const year2 = Number.parseInt(isoYm[1], 10);
+      const month = Number.parseInt(isoYm[2], 10);
+      if (month >= 1 && month <= 12) return { year: year2, month };
+    }
+    const yearMatch = trimmed.match(/\b(20\d{2}|19\d{2})\b/);
+    if (!yearMatch) return null;
+    const year = Number.parseInt(yearMatch[1], 10);
+    const tokens = trimmed.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
+    for (const token of tokens) {
+      const month = MONTH_NAME_TO_NUMBER[token];
+      if (month) return { year, month };
+    }
+    return null;
+  }
+  function computeMonthNavSteps(current, target) {
+    const currentTotal = current.year * 12 + (current.month - 1);
+    const targetTotal = target.year * 12 + (target.month - 1);
+    const delta = targetTotal - currentTotal;
+    let yearClicks = Math.trunc(delta / 12);
+    let monthClicks = delta - yearClicks * 12;
+    if (monthClicks > 6) {
+      yearClicks += 1;
+      monthClicks -= 12;
+    } else if (monthClicks < -6) {
+      yearClicks -= 1;
+      monthClicks += 12;
+    }
+    return { yearClicks, monthClicks };
+  }
+  function extractEnergyAndUnit(rawEnergyText, fallbackUnit = "kcal") {
+    const trimmed = String(rawEnergyText || "").trim();
+    const numMatch = trimmed.match(/-?\d+(?:,\d{3})*(?:\.\d+)?/);
+    const numeric = numMatch ? Number.parseFloat(numMatch[0].replace(/,/g, "")) : 0;
+    const calories = Number.isFinite(numeric) ? numeric : 0;
+    const unitMatch = trimmed.match(/\b(kcal|kj|cal|calories)\b/i);
+    if (unitMatch) {
+      const rawUnit = unitMatch[1].toLowerCase();
+      if (rawUnit === "kj") return { calories, calorieType: "kJ" };
+      if (rawUnit === "kcal" || rawUnit === "calories") return { calories, calorieType: "kcal" };
+      return { calories, calorieType: unitMatch[1] };
+    }
+    return { calories, calorieType: fallbackUnit || "kcal" };
+  }
+  function parseGetDayInfoDateFromRpcBody(body) {
+    if (typeof body !== "string" || !body.startsWith("7|0|")) return null;
+    const parts = body.split("|");
+    const strCount = Number.parseInt(parts[2] ?? "", 10);
+    if (!Number.isInteger(strCount) || strCount < 4) return null;
+    const table = parts.slice(3, 3 + strCount);
+    if (table[3] !== "getDayInfo") return null;
+    const dayTypeIdx = table.findIndex(
+      (entry) => entry.startsWith("com.cronometer.shared.entries.models.Day/")
+    );
+    if (dayTypeIdx === -1) return null;
+    const dayToken = String(dayTypeIdx + 1);
+    const data = parts.slice(3 + strCount);
+    const paramCount = Number.parseInt(data[4] ?? "", 10);
+    const argStart = Number.isInteger(paramCount) && paramCount >= 1 ? 5 + paramCount : 7;
+    for (let i = argStart; i + 3 < data.length; i++) {
+      if (data[i] !== dayToken) continue;
+      const day = Number.parseInt(data[i + 1] ?? "", 10);
+      const month = Number.parseInt(data[i + 2] ?? "", 10);
+      const year = Number.parseInt(data[i + 3] ?? "", 10);
+      if (day >= 1 && day <= 31 && month >= 1 && month <= 12 && year >= 2e3 && year <= 2199) {
+        return { year, month, day };
+      }
+    }
+    return null;
+  }
+  function shouldFinishDomPollEarly(params) {
+    if (!params.dateMatchesTarget) return false;
+    if (params.currentFoodRowCount > 0 && params.currentFoodSignature !== params.beforeFoodSignature) {
+      return true;
+    }
+    if (params.rpcInFlight) {
+      return false;
+    }
+    const emptyWait = params.cachedEmptyWaitMs ?? 1500;
+    return params.msSinceDateMatched >= emptyWait;
+  }
+  function isExtensionUiElementId(id) {
+    return id.startsWith("cronometer-sc-") || id.startsWith("cronometer-wb-");
+  }
+  function isNodeInsideExtensionUi(node) {
+    let current = node;
+    while (current) {
+      if (current.nodeType === 1) {
+        const el = current;
+        if (el.id && isExtensionUiElementId(el.id)) {
+          return true;
+        }
+      }
+      current = current.parentNode;
+    }
+    return false;
+  }
+  function findStableDiaryObserverRoot(doc = document) {
+    return doc.querySelector("main#cronometerApp, #cronometerApp, #app, main") ?? doc.body ?? doc.documentElement;
+  }
+  var GWT_DATE_PICKER_TRAP_SELECTOR = ".gwt-DatePicker, .gwt-PopupPanel, .datePickerDay, .datePickerMonthSelector, .calendar-date-td, .diary-date-btn, .date-btn";
+  function isGwtDatePickerFocusTrap(el) {
+    if (!el) return false;
+    if (typeof el.closest === "function" && el.closest(GWT_DATE_PICKER_TRAP_SELECTOR)) {
+      return true;
+    }
+    const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
+    if (tag === "INPUT" && typeof el.getAttribute === "function") {
+      if (el.getAttribute("aria-hidden") === "true" || el.getAttribute("tabindex") === "-1") {
+        return true;
+      }
+    }
+    return false;
+  }
+  function normalizeDiaryTime(raw) {
+    const cleaned = String(raw || "").trim();
+    if (!cleaned || cleaned === "--" || cleaned === "\u2014" || cleaned.toLowerCase() === "unknown") {
+      return "";
+    }
+    return cleaned;
+  }
+  function detectDefaultEnergyUnit(doc) {
+    const headerCells = Array.from(
+      doc.querySelectorAll(
+        ".crono-table thead th, .diary-header, .diary-energy-header, th.energy"
+      )
+    );
+    for (const cell of headerCells) {
+      const txt = (cell.textContent ?? "").trim();
+      if (/\bkj\b/i.test(txt)) return "kJ";
+      if (/\bkcal\b/i.test(txt)) return "kcal";
+    }
+    return "kcal";
+  }
+  function classifyDiaryRow(rowHtml, rowClassName = "") {
+    const html = String(rowHtml || "").toLowerCase();
+    const cls = String(rowClassName || "").toLowerCase();
+    if (html.includes("icon-add-biometric") || html.includes("icon-biometric") || html.includes("biometric")) {
+      return "biometric";
+    }
+    if (html.includes("icon-notes") || html.includes("diary-note") || /\bnote\b/.test(cls)) {
+      return "note";
+    }
+    if (html.includes("icon-exercise") || /\bexercise\b/.test(cls) || html.includes('class="exercise') || html.includes("class='exercise") || html.includes("-kcal")) {
+      return "exercise";
+    }
+    return "food";
+  }
+  function normalizeCalorieUnitLabel(rawUnit) {
+    const trimmed = String(rawUnit || "").trim().toLowerCase();
+    if (trimmed === "kj") return "kJ";
+    if (trimmed === "kcal" || trimmed === "calories") return "kcal";
+    if (trimmed === "cal") return "cal";
+    return "";
+  }
+  function scrapeCronometerDaySnapshot(targetDate, doc = document, syncWarning) {
+    const tableRows = doc.querySelectorAll(FULL_DIARY_ROW_SELECTOR);
+    const defaultCalorieUnit = detectDefaultEnergyUnit(doc);
+    const groups = [];
+    const seenGroups = /* @__PURE__ */ new Set();
+    const foods = [];
+    const notes = [];
+    const seenNotes = /* @__PURE__ */ new Set();
+    let currentMeal = "";
+    let foodCount = 0;
+    let exerciseCount = 0;
+    let noteCount = 0;
+    let totalWeightGrams = 0;
+    let hasGramEquivalentWeight = false;
+    let totalCalories = 0;
+    let exerciseCalories = 0;
+    for (const row of Array.from(tableRows)) {
+      const mealTitleEl = row.querySelector(".diary-group-title, .group-header-name");
+      if (mealTitleEl?.textContent) {
+        const trimmedGroup = mealTitleEl.textContent.replace(/\s+/g, " ").trim();
+        currentMeal = trimmedGroup;
+        if (trimmedGroup) {
+          const key = trimmedGroup.toLowerCase();
+          if (!seenGroups.has(key)) {
+            seenGroups.add(key);
+            groups.push(trimmedGroup);
+          }
+        }
+        continue;
+      }
+      const tds = row.querySelectorAll("td, div.cell");
+      if (!tds || tds.length < 5) continue;
+      const kind = classifyDiaryRow(row.innerHTML, row.className);
+      if (kind === "biometric") {
+        continue;
+      }
+      const nameEl = row.querySelector(".diary-description, .food-name") || tds[2];
+      const originalName = (nameEl?.textContent ?? "").trim();
+      if (!originalName) continue;
+      const timeEl = row.querySelector(".diary-time") || tds[0];
+      const time = normalizeDiaryTime(timeEl?.textContent ?? "");
+      if (kind === "note") {
+        if (!seenNotes.has(originalName)) {
+          seenNotes.add(originalName);
+          notes.push(originalName);
+        }
+        noteCount += 1;
+        foods.push({
+          kind: "note",
+          meal: currentMeal,
+          time,
+          name: originalName,
+          weight: null,
+          weightType: "",
+          calories: null,
+          calorieType: ""
+        });
+        continue;
+      }
+      const amtEl = row.querySelector(".amount, .diary-amount") || tds[3];
+      let weight = Number.parseFloat((amtEl?.textContent ?? "").replace(/,/g, "")) || 0;
+      if (weight === 0 && amtEl) {
+        const input = amtEl.querySelector("input");
+        if (input?.value) {
+          weight = Number.parseFloat(input.value.replace(/,/g, "")) || 0;
+        }
+      }
+      const unitEl = row.querySelector(".unit, .diary-unit") || tds[4];
+      const weightType = (unitEl?.textContent ?? "").trim();
+      const calEl = row.querySelector(".energy, .diary-energy, .calories") || tds[5];
+      const calText = (calEl?.textContent ?? "").trim();
+      const calUnitCell = row.querySelector(".energy-unit, .diary-energy-unit") || tds[6];
+      const explicitUnit = normalizeCalorieUnitLabel(calUnitCell?.textContent ?? "");
+      const fallbackUnit = explicitUnit || defaultCalorieUnit;
+      const extracted = extractEnergyAndUnit(calText, fallbackUnit);
+      if (kind === "exercise") {
+        const burnedCalories = extracted.calories === 0 ? 0 : -Math.abs(extracted.calories);
+        exerciseCount += 1;
+        exerciseCalories += burnedCalories;
+        foods.push({
+          kind: "exercise",
+          meal: currentMeal,
+          time,
+          name: originalName,
+          weight: weight > 0 ? weight : null,
+          weightType,
+          calories: burnedCalories,
+          calorieType: extracted.calorieType
+        });
+        continue;
+      }
+      const calories = extracted.calories;
+      const isNegativeAdj = originalName.toLowerCase().startsWith("negative adj");
+      foodCount += 1;
+      totalCalories += isNegativeAdj ? -calories : calories;
+      const lowerUnit = weightType.toLowerCase();
+      if (lowerUnit === "g" || lowerUnit === "ml" || lowerUnit === "l") {
+        const multiplier = lowerUnit === "l" ? 1e3 : 1;
+        const delta = weight * multiplier;
+        totalWeightGrams += isNegativeAdj ? -delta : delta;
+        hasGramEquivalentWeight = true;
+      }
+      foods.push({
+        kind: "food",
+        meal: currentMeal,
+        time,
+        name: originalName,
+        weight,
+        weightType,
+        calories,
+        calorieType: extracted.calorieType
+      });
+    }
+    const firstUnitEntry = foods.find((entry) => Boolean(entry.calorieType));
+    const macros = scrapeMacroTargets(doc);
+    const calorieTargetKcal = scrapeDiaryCalorieTarget(doc);
+    return {
+      isoDate: toIsoDateKey(targetDate),
+      date: { ...targetDate },
+      groups,
+      foods,
+      notes,
+      foodCount,
+      exerciseCount,
+      noteCount,
+      totalWeightGrams,
+      hasGramEquivalentWeight,
+      totalCalories,
+      exerciseCalories,
+      netCalories: totalCalories + exerciseCalories,
+      calorieType: firstUnitEntry?.calorieType || defaultCalorieUnit,
+      calorieTargetKcal,
+      macros,
+      syncedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
+      syncWarning
+    };
+  }
+  function findDayCellInDatePicker(pickerRoot, day) {
+    const targetText = String(day);
+    const candidates = Array.from(
+      pickerRoot.querySelectorAll(".calendar-date-td .datePickerDay, .datePickerDay")
+    );
+    for (const el of candidates) {
+      if (el.classList.contains("datePickerDayIsFiller") || el.classList.contains("datePickerDayIsDisabled")) {
+        continue;
+      }
+      if ((el.textContent ?? "").trim() === targetText) {
+        return el;
+      }
+    }
+    return null;
+  }
+  function triggerGwtClick(el) {
+    const opts = { bubbles: true, cancelable: true, view: window };
+    el.dispatchEvent(new MouseEvent("mouseover", opts));
+    el.dispatchEvent(new MouseEvent("mousedown", opts));
+    el.dispatchEvent(new MouseEvent("mouseup", opts));
+    el.dispatchEvent(new MouseEvent("click", opts));
+  }
+  function delay(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+  function isElementRendered(el) {
+    if (!el || !el.isConnected) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+  var CronometerDaySyncController = class {
+    constructor() {
+      this.disposed = false;
+      this.lastDayInfoLoadedAt = 0;
+      this.lastDayInfoDate = null;
+      this.inFlightDayInfoStartedAt = 0;
+      this.inFlightDayInfoDate = null;
+      this.dayInfoWaiters = [];
+      this.dayInfoListeners = /* @__PURE__ */ new Set();
+      this.diaryChangeListeners = /* @__PURE__ */ new Set();
+      this.servingsByIsoDate = /* @__PURE__ */ new Map();
+      this.diaryObserver = null;
+      this.diaryDebounceTimer = null;
+      this.lastObservedDiaryState = "";
+      this.handleWindowMessage = (event) => {
+        if (this.disposed) return;
+        if (event.source !== window || event.origin !== window.location.origin) return;
+        const data = event.data;
+        if (data?.source !== SNIFFER_SOURCE3) return;
+        if (data.type === "day-info-started") {
+          this.inFlightDayInfoStartedAt = Date.now();
+          this.inFlightDayInfoDate = data.requestBody ? parseGetDayInfoDateFromRpcBody(data.requestBody) : null;
+          return;
+        }
+        if (data.type === "day-info-loaded") {
+          const requestDate = data.requestBody ? parseGetDayInfoDateFromRpcBody(data.requestBody) : null;
+          let resolvedDate = requestDate;
+          if (typeof data.responseText === "string" && data.responseText.length > 0) {
+            const parsed = parseGetDayInfoResponse(data.responseText);
+            if (parsed.date) {
+              resolvedDate = parsed.date;
+            }
+            if (resolvedDate) {
+              this.servingsByIsoDate.set(toIsoDateKey(resolvedDate), parsed.servings);
+            }
+          }
+          if (data.replayed) {
+            for (const listener of Array.from(this.dayInfoListeners)) {
+              try {
+                listener(resolvedDate);
+              } catch {
+              }
+            }
+            return;
+          }
+          this.lastDayInfoLoadedAt = Date.now();
+          this.lastDayInfoDate = resolvedDate;
+          if (!this.inFlightDayInfoDate || !this.lastDayInfoDate || isSameCalendarDate(this.inFlightDayInfoDate, this.lastDayInfoDate)) {
+            this.inFlightDayInfoStartedAt = 0;
+            this.inFlightDayInfoDate = null;
+          }
+          const waiters = this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length);
+          for (const resolve of waiters) {
+            resolve(this.lastDayInfoDate);
+          }
+          for (const listener of Array.from(this.dayInfoListeners)) {
+            try {
+              listener(this.lastDayInfoDate);
+            } catch {
+            }
+          }
+        }
+      };
+      window.addEventListener("message", this.handleWindowMessage);
+      this.requestDayInfoCacheReplay();
+    }
+    requestDayInfoCacheReplay() {
+      try {
+        window.postMessage(
+          { source: EXT_SOURCE3, type: "request-day-info-cache" },
+          window.location.origin
+        );
+      } catch {
+      }
+    }
+    getCapturedServings(isoDate) {
+      const found = this.servingsByIsoDate.get(isoDate);
+      return found ? [...found] : null;
+    }
+    setCapturedServings(isoDate, servings) {
+      this.servingsByIsoDate.set(isoDate, [...servings]);
+    }
+    onDayInfoLoaded(listener) {
+      this.dayInfoListeners.add(listener);
+      return () => {
+        this.dayInfoListeners.delete(listener);
+      };
+    }
+    observeDiaryChanges(listener) {
+      this.diaryChangeListeners.add(listener);
+      this.ensureDiaryObserverActive();
+      return () => {
+        this.diaryChangeListeners.delete(listener);
+        if (this.diaryChangeListeners.size === 0) {
+          this.stopDiaryObserver();
+        }
+      };
+    }
+    getCurrentPageDate() {
+      const dateEl = document.querySelector(DATE_HEADER_SELECTOR);
+      const raw = dateEl?.textContent?.trim() ?? "";
+      if (raw) {
+        const parsed = parseCronometerDateToCalendarDate(raw);
+        if (parsed) return parsed;
+      }
+      const fallback = Array.from(document.querySelectorAll("div, button, span, a")).find(
+        (el) => typeof el.className === "string" && el.className.includes("date") && (el.textContent?.trim().length ?? 0) > 0 && (el.textContent?.trim().length ?? 0) < 28
+      );
+      if (fallback?.textContent) {
+        return parseCronometerDateToCalendarDate(fallback.textContent.trim());
+      }
+      return null;
+    }
+    readCurrentPageDay(fallbackDate) {
+      const activeDate = fallbackDate ?? this.getCurrentPageDate() ?? fromLocalJsDate();
+      return scrapeCronometerDaySnapshot(activeDate, document);
+    }
+    async syncAndReadDay(targetDate) {
+      if (this.disposed) {
+        return scrapeCronometerDaySnapshot(targetDate, document, "Sync controller disposed.");
+      }
+      const currentDate = this.getCurrentPageDate();
+      if (currentDate && isSameCalendarDate(currentDate, targetDate)) {
+        return scrapeCronometerDaySnapshot(targetDate, document);
+      }
+      const beforeSignature = this.captureDiaryDomSignature();
+      const syncStartedAt = Date.now();
+      let clickedNavigation = false;
+      let usedDatePicker = false;
+      let openedPopup = false;
+      try {
+        if (currentDate) {
+          const dayDelta = diffDaysUtc(currentDate, targetDate);
+          if (dayDelta === 1 || dayDelta === -1) {
+            const nav = findCronometerDateNavButtons(document);
+            if (nav) {
+              triggerGwtClick(dayDelta === 1 ? nav.nextBtn : nav.prevBtn);
+              clickedNavigation = true;
+            }
+          }
+        }
+        if (!clickedNavigation) {
+          usedDatePicker = true;
+          let picker = this.findVisibleDatePicker();
+          if (!picker) {
+            const trigger = document.querySelector(DATE_HEADER_SELECTOR);
+            if (trigger) {
+              triggerGwtClick(trigger);
+              openedPopup = true;
+              picker = await this.waitForDatePicker(450);
+            }
+          }
+          if (!picker) {
+            return scrapeCronometerDaySnapshot(
+              targetDate,
+              document,
+              "Could not find Cronometer\u2019s Diary date picker on this page. Switch to the Cronometer Diary view and click Refresh."
+            );
+          }
+          const navigated = await this.navigateDatePickerToDate(picker, targetDate);
+          if (!navigated) {
+            return scrapeCronometerDaySnapshot(
+              targetDate,
+              document,
+              "Could not select the requested date in Cronometer\u2019s calendar widget. Switch to the Cronometer Page tab to check the date."
+            );
+          }
+          clickedNavigation = true;
+          this.releaseGwtDatePickerFocusAndPopup(openedPopup);
+        }
+        if (clickedNavigation) {
+          await this.waitForDiaryLoad(targetDate, beforeSignature, syncStartedAt);
+        }
+      } finally {
+        if (usedDatePicker || openedPopup) {
+          this.releaseGwtDatePickerFocusAndPopup(openedPopup);
+        }
+      }
+      const afterDate = this.getCurrentPageDate();
+      const warning = afterDate && !isSameCalendarDate(afterDate, targetDate) ? `Cronometer currently displays ${toIsoDateKey(afterDate)} instead of ${toIsoDateKey(targetDate)}. Click Refresh to retry.` : void 0;
+      return scrapeCronometerDaySnapshot(targetDate, document, warning);
+    }
+    /**
+     * Dismisses any still-open GWT DatePicker PopupPanel and blurs GWT focus traps
+     * so Chrome tab/reload shortcuts (Ctrl+1..9, Ctrl+Shift+R) are never swallowed.
+     */
+    releaseGwtDatePickerFocusAndPopup(openedPopup) {
+      try {
+        const findOpenDatePopup = () => {
+          const popups = Array.from(document.querySelectorAll(".gwt-PopupPanel"));
+          for (const popup of popups) {
+            if (isElementRendered(popup) && popup.querySelector(".gwt-DatePicker, .datePickerDay, .datePickerMonthSelector")) {
+              return popup;
+            }
+          }
+          return null;
+        };
+        let openPopup = findOpenDatePopup();
+        if (openPopup || openedPopup) {
+          const bodyOpts = { bubbles: true, cancelable: true, view: window };
+          document.body?.dispatchEvent(new MouseEvent("mousedown", bodyOpts));
+          document.body?.dispatchEvent(new MouseEvent("mouseup", bodyOpts));
+          openPopup = findOpenDatePopup();
+          if (openPopup) {
+            const escOpts = {
+              key: "Escape",
+              code: "Escape",
+              keyCode: 27,
+              bubbles: true,
+              cancelable: true
+            };
+            openPopup.dispatchEvent(new KeyboardEvent("keydown", escOpts));
+            document.dispatchEvent(new KeyboardEvent("keydown", escOpts));
+          }
+          if (openedPopup && findOpenDatePopup()) {
+            const trigger = document.querySelector(DATE_HEADER_SELECTOR);
+            if (trigger) triggerGwtClick(trigger);
+          }
+        }
+        const active = document.activeElement;
+        if (active && active !== document.body && (isGwtDatePickerFocusTrap(active) || !isNodeInsideExtensionUi(active))) {
+          active.blur();
+        }
+        const dayViewEl = document.getElementById("cronometer-wb-day-view");
+        if (dayViewEl && isElementRendered(dayViewEl) && (!document.activeElement || !isNodeInsideExtensionUi(document.activeElement))) {
+          if (!dayViewEl.hasAttribute("tabindex")) {
+            dayViewEl.tabIndex = -1;
+          }
+          dayViewEl.focus({ preventScroll: true });
+        }
+      } catch {
+      }
+    }
+    dispose() {
+      this.disposed = true;
+      window.removeEventListener("message", this.handleWindowMessage);
+      this.stopDiaryObserver();
+      this.diaryChangeListeners.clear();
+      this.dayInfoListeners.clear();
+      this.servingsByIsoDate.clear();
+      for (const resolve of this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length)) {
+        resolve(null);
+      }
+    }
+    captureDiaryStateKey() {
+      const pageDate = this.getCurrentPageDate();
+      const dateKey = pageDate ? toIsoDateKey(pageDate) : "";
+      const m = scrapeMacroTargets(document);
+      const targetKcal = scrapeCronometerCalorieTarget(document);
+      return `${dateKey}#${this.captureDiaryDomSignature()}#${m.fatPercent}|${m.carbsPercent}|${m.proteinPercent}|${m.saturatedFat}#${targetKcal ?? ""}`;
+    }
+    ensureDiaryObserverActive() {
+      if (this.disposed || this.diaryObserver || typeof MutationObserver === "undefined") return;
+      const root = findStableDiaryObserverRoot(document);
+      if (!root) return;
+      this.lastObservedDiaryState = this.captureDiaryStateKey();
+      this.diaryObserver = new MutationObserver((mutations) => {
+        if (this.disposed || this.diaryChangeListeners.size === 0) return;
+        let hasExternalMutation = false;
+        for (const mutation of mutations) {
+          if (!isNodeInsideExtensionUi(mutation.target)) {
+            hasExternalMutation = true;
+            break;
+          }
+        }
+        if (!hasExternalMutation) return;
+        if (this.diaryDebounceTimer !== null) {
+          window.clearTimeout(this.diaryDebounceTimer);
+        }
+        this.diaryDebounceTimer = window.setTimeout(() => {
+          this.diaryDebounceTimer = null;
+          if (this.disposed || this.diaryChangeListeners.size === 0) return;
+          const nextState = this.captureDiaryStateKey();
+          if (nextState === this.lastObservedDiaryState) return;
+          this.lastObservedDiaryState = nextState;
+          for (const listener of Array.from(this.diaryChangeListeners)) {
+            try {
+              listener();
+            } catch {
+            }
+          }
+        }, 140);
+      });
+      this.diaryObserver.observe(root, { childList: true, subtree: true, characterData: true });
+    }
+    stopDiaryObserver() {
+      if (this.diaryDebounceTimer !== null) {
+        window.clearTimeout(this.diaryDebounceTimer);
+        this.diaryDebounceTimer = null;
+      }
+      this.diaryObserver?.disconnect();
+      this.diaryObserver = null;
+    }
+    findVisibleDatePicker() {
+      const pickers = Array.from(
+        document.querySelectorAll(".gwt-DatePicker, table.gwt-DatePicker")
+      );
+      for (const picker of pickers) {
+        if (isElementRendered(picker) && picker.querySelector(".datePickerDay")) {
+          return picker;
+        }
+      }
+      const selectorEl = document.querySelector(".datePickerMonthSelector");
+      if (selectorEl) {
+        const parentTable = selectorEl.closest("table, .calendar-sidebar, .gwt-PopupPanel, div") ?? selectorEl.parentElement;
+        if (parentTable && parentTable.querySelector(".datePickerDay")) {
+          return parentTable;
+        }
+      }
+      return null;
+    }
+    async waitForDatePicker(timeoutMs) {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline && !this.disposed) {
+        const picker = this.findVisibleDatePicker();
+        if (picker) return picker;
+        await delay(30);
+      }
+      return this.findVisibleDatePicker();
+    }
+    readPickerMonth(picker) {
+      const monthEl = picker.querySelector(".datePickerMonth") ?? document.querySelector(".datePickerMonth");
+      if (!monthEl?.textContent) return null;
+      return parseGwtDatePickerMonthLabel(monthEl.textContent);
+    }
+    async navigateDatePickerToDate(picker, targetDate) {
+      const targetYm = { year: targetDate.year, month: targetDate.month };
+      for (let pass = 0; pass < 3; pass++) {
+        if (this.disposed) return false;
+        const displayed = this.readPickerMonth(picker);
+        if (!displayed) break;
+        if (displayed.year === targetYm.year && displayed.month === targetYm.month) {
+          break;
+        }
+        const { yearClicks, monthClicks } = computeMonthNavSteps(displayed, targetYm);
+        const maxYearSteps = Math.min(Math.abs(yearClicks), 15);
+        const yearSelector = yearClicks > 0 ? ".datePickerNextYearButton" : ".datePickerPreviousYearButton";
+        for (let i = 0; i < maxYearSteps; i++) {
+          const btn = picker.querySelector(yearSelector) ?? document.querySelector(yearSelector);
+          if (!btn) break;
+          triggerGwtClick(btn);
+          await delay(35);
+        }
+        const maxMonthSteps = Math.min(Math.abs(monthClicks), 12);
+        const monthSelector = monthClicks > 0 ? ".datePickerNextButton" : ".datePickerPreviousButton";
+        for (let i = 0; i < maxMonthSteps; i++) {
+          const btn = picker.querySelector(monthSelector) ?? document.querySelector(monthSelector);
+          if (!btn) break;
+          triggerGwtClick(btn);
+          await delay(35);
+        }
+        await delay(45);
+      }
+      const dayCell = findDayCellInDatePicker(picker, targetDate.day);
+      if (!dayCell) return false;
+      triggerGwtClick(dayCell);
+      return true;
+    }
+    /**
+     * Captures a signature of ONLY the current diary food/note rows (excluding the
+     * header date label) so synchronous date-label changes never look like loaded foods.
+     */
+    captureDiaryDomSignature() {
+      const rows = Array.from(document.querySelectorAll(FULL_DIARY_ROW_SELECTOR));
+      const itemTexts = [];
+      for (const row of rows) {
+        if (row.querySelector(".diary-group-title, .group-header-name")) continue;
+        const tds = row.querySelectorAll("td, div.cell");
+        if (tds.length < 5) continue;
+        const txt = (row.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+        if (txt) itemTexts.push(txt);
+      }
+      return `${itemTexts.length}|${itemTexts[0] ?? ""}|${itemTexts[itemTexts.length - 1] ?? ""}`;
+    }
+    countDiaryEntryRows() {
+      const rows = Array.from(document.querySelectorAll(FULL_DIARY_ROW_SELECTOR));
+      let count = 0;
+      for (const row of rows) {
+        if (row.querySelector(".diary-group-title, .group-header-name")) continue;
+        if (row.querySelectorAll("td, div.cell").length >= 5) count += 1;
+      }
+      return count;
+    }
+    /**
+     * Waits for GWT to finish flushing diary row mutations after `getDayInfo`
+     * resolves, ending once the diary DOM is quiet for `quietMs` (capped at `maxWaitMs`).
+     */
+    waitForGwtDiarySettle(beforeFoodSignature, quietMs = 180, maxWaitMs = 950) {
+      if (this.disposed) return Promise.resolve();
+      return new Promise((resolve) => {
+        const targetRoot = findStableDiaryObserverRoot(document);
+        let settled = false;
+        let quietTimer = null;
+        let maxTimer = null;
+        let observer = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (quietTimer !== null) window.clearTimeout(quietTimer);
+          if (maxTimer !== null) window.clearTimeout(maxTimer);
+          observer?.disconnect();
+          resolve();
+        };
+        const scheduleQuiet = (ms) => {
+          if (quietTimer !== null) window.clearTimeout(quietTimer);
+          quietTimer = window.setTimeout(finish, ms);
+        };
+        observer = new MutationObserver((mutations) => {
+          for (const mutation of mutations) {
+            if (!isNodeInsideExtensionUi(mutation.target)) {
+              scheduleQuiet(quietMs);
+              break;
+            }
+          }
+        });
+        observer.observe(targetRoot, { childList: true, subtree: true, characterData: true });
+        maxTimer = window.setTimeout(finish, maxWaitMs);
+        const currentSig = this.captureDiaryDomSignature();
+        const initialWait = this.countDiaryEntryRows() > 0 && currentSig !== beforeFoodSignature ? quietMs : 360;
+        scheduleQuiet(initialWait);
+      });
+    }
+    isDayInfoRpcInFlightFor(targetDate, startedAt) {
+      if (this.inFlightDayInfoStartedAt < startedAt) return false;
+      if (this.lastDayInfoLoadedAt >= this.inFlightDayInfoStartedAt) {
+        if (!this.lastDayInfoDate || isSameCalendarDate(this.lastDayInfoDate, targetDate)) {
+          return false;
+        }
+      }
+      return !this.inFlightDayInfoDate || isSameCalendarDate(this.inFlightDayInfoDate, targetDate);
+    }
+    async waitForDiaryLoad(targetDate, beforeFoodSignature, startedAt) {
+      const rpcPromise = new Promise((resolve) => {
+        if (this.lastDayInfoLoadedAt >= startedAt) {
+          if (!this.lastDayInfoDate || isSameCalendarDate(this.lastDayInfoDate, targetDate)) {
+            resolve("rpc");
+            return;
+          }
+        }
+        const timeout = window.setTimeout(() => resolve("timeout"), 4500);
+        const handler = (loadedDate) => {
+          if (loadedDate && !isSameCalendarDate(loadedDate, targetDate)) {
+            this.dayInfoWaiters.push(handler);
+            return;
+          }
+          window.clearTimeout(timeout);
+          resolve("rpc");
+        };
+        this.dayInfoWaiters.push(handler);
+      });
+      const domPollPromise = (async () => {
+        const deadline = Date.now() + 4200;
+        let dateMatchedAt = null;
+        while (Date.now() < deadline && !this.disposed) {
+          const pageDate = this.getCurrentPageDate();
+          const dateMatchesTarget = Boolean(pageDate && isSameCalendarDate(pageDate, targetDate));
+          if (dateMatchesTarget && dateMatchedAt === null) {
+            dateMatchedAt = Date.now();
+          }
+          const currentFoodRowCount = this.countDiaryEntryRows();
+          const currentFoodSignature = this.captureDiaryDomSignature();
+          if (shouldFinishDomPollEarly({
+            dateMatchesTarget,
+            msSinceDateMatched: dateMatchedAt === null ? 0 : Date.now() - dateMatchedAt,
+            currentFoodRowCount,
+            currentFoodSignature,
+            beforeFoodSignature,
+            rpcInFlight: this.isDayInfoRpcInFlightFor(targetDate, startedAt),
+            cachedEmptyWaitMs: 1500
+          })) {
+            return "dom-cached";
+          }
+          await delay(60);
+        }
+        return "dom-timeout";
+      })();
+      const winner = await Promise.race([rpcPromise, domPollPromise]);
+      if (!this.disposed) {
+        if (winner === "rpc") {
+          await this.waitForGwtDiarySettle(beforeFoodSignature, 180, 950);
+        } else if (winner === "dom-cached") {
+          await this.waitForGwtDiarySettle(beforeFoodSignature, 140, 450);
+        }
       }
     }
   };
@@ -19298,7 +22257,7 @@ ${clone.outerHTML}`;
     return `Updated ${date.toLocaleString()}`;
   }
   function arePreferencesEqual(a, b) {
-    return a.directMode === b.directMode && a.directAutoRefresh === b.directAutoRefresh && a.onlyShowErrorMessages === b.onlyShowErrorMessages && a.theme === b.theme && a.useCloudDrive === b.useCloudDrive && a.cloudDriveProvider === b.cloudDriveProvider && a.cloudPrefsPath === b.cloudPrefsPath && a.hideCookiePreferencesButton === b.hideCookiePreferencesButton && a.hideSupportButton === b.hideSupportButton && a.calendarPinnedMode === b.calendarPinnedMode && a.calendarPinnedYearOffset === b.calendarPinnedYearOffset && a.calendarPinnedFixedMonth === b.calendarPinnedFixedMonth && a.calendarPinnedFixedYear === b.calendarPinnedFixedYear && a.dayViewColors.light.groupHeaderBg === b.dayViewColors.light.groupHeaderBg && a.dayViewColors.light.noteRowBg === b.dayViewColors.light.noteRowBg && a.dayViewColors.light.exerciseRowBg === b.dayViewColors.light.exerciseRowBg && a.dayViewColors.dark.groupHeaderBg === b.dayViewColors.dark.groupHeaderBg && a.dayViewColors.dark.noteRowBg === b.dayViewColors.dark.noteRowBg && a.dayViewColors.dark.exerciseRowBg === b.dayViewColors.dark.exerciseRowBg && DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) && areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) && areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) && areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder) && a.googleSheetsExportFolderPath === b.googleSheetsExportFolderPath && a.googleSheetsExportFolderId === b.googleSheetsExportFolderId && a.dailyCalorieTargetOverride === b.dailyCalorieTargetOverride;
+    return a.directMode === b.directMode && a.directAutoRefresh === b.directAutoRefresh && a.onlyShowErrorMessages === b.onlyShowErrorMessages && a.theme === b.theme && a.useCloudDrive === b.useCloudDrive && a.cloudDriveProvider === b.cloudDriveProvider && a.cloudPrefsPath === b.cloudPrefsPath && a.hideCookiePreferencesButton === b.hideCookiePreferencesButton && a.hideSupportButton === b.hideSupportButton && a.calendarPinnedMode === b.calendarPinnedMode && a.calendarPinnedYearOffset === b.calendarPinnedYearOffset && a.calendarPinnedFixedMonth === b.calendarPinnedFixedMonth && a.calendarPinnedFixedYear === b.calendarPinnedFixedYear && a.dayViewColors.light.groupHeaderBg === b.dayViewColors.light.groupHeaderBg && a.dayViewColors.light.noteRowBg === b.dayViewColors.light.noteRowBg && a.dayViewColors.light.exerciseRowBg === b.dayViewColors.light.exerciseRowBg && a.dayViewColors.dark.groupHeaderBg === b.dayViewColors.dark.groupHeaderBg && a.dayViewColors.dark.noteRowBg === b.dayViewColors.dark.noteRowBg && a.dayViewColors.dark.exerciseRowBg === b.dayViewColors.dark.exerciseRowBg && DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) && areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) && areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) && areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder) && a.googleSheetsExportFolderPath === b.googleSheetsExportFolderPath && a.googleSheetsExportFolderId === b.googleSheetsExportFolderId && a.dailyCalorieTargetOverride === b.dailyCalorieTargetOverride && areExcludedFoodSourcesEqual(a.excludedFoodSources, b.excludedFoodSources);
   }
   var CronometerPreferencesView = class {
     constructor(iconCatalog) {
@@ -19793,6 +22752,8 @@ ${clone.outerHTML}`;
 
         ${this.buildDayViewAppearanceCardHtml(draft, palette)}
 
+        ${this.buildFoodSearchSourcesCardHtml(draft, palette)}
+
         <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
           <div>
             <div style="font-size: 14px; font-weight: 600; color: ${palette.textPrimary};">Page Overlays</div>
@@ -19952,6 +22913,73 @@ ${clone.outerHTML}`;
             ${widthsDefault ? "disabled" : ""}
             style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 11px; font-size: 11.5px; font-weight: 500; cursor: ${widthsDefault ? "not-allowed" : "pointer"}; opacity: ${widthsDefault ? "0.55" : "1"}; flex-shrink: 0;"
           >Reset column widths</button>
+        </div>
+      </div>
+    `;
+    }
+    buildFoodSearchSourcesCardHtml(draft, palette) {
+      const excludedSet = new Set(normalizeExcludedFoodSources(draft.excludedFoodSources));
+      const labPresetExcluded = getLabCustomExcludedFoodSources();
+      const isLabPresetActive = areExcludedFoodSourcesEqual(draft.excludedFoodSources, labPresetExcluded);
+      const isAllowAllActive = excludedSet.size === 0;
+      const rowsHtml = KNOWN_FOOD_SOURCES.map((src) => {
+        const checked = excludedSet.has(src.key);
+        const badgeColor = src.tier === "lab" ? palette.accentGreen : src.tier === "national" ? palette.accentBlue : palette.textMuted;
+        return `
+        <label style="
+          display: flex;
+          align-items: flex-start;
+          gap: 8px;
+          padding: 7px 9px;
+          background: ${palette.surface};
+          border: 1px solid ${checked ? palette.accentRed : palette.border};
+          border-radius: 6px;
+          cursor: pointer;
+          box-sizing: border-box;
+        ">
+          <input
+            type="checkbox"
+            data-pref-exclude-source="${escapeHtml(src.key)}"
+            ${checked ? "checked" : ""}
+            style="margin-top: 2px; cursor: pointer;"
+          />
+          <span style="display: flex; flex-direction: column; gap: 2px; min-width: 0;">
+            <span style="display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <span style="font-size: 12px; font-weight: 600; color: ${badgeColor};">${escapeHtml(src.label)}</span>
+              ${checked ? `<span style="font-size: 10.5px; font-weight: 600; color: ${palette.accentRed};">Excluded</span>` : ""}
+            </span>
+            <span style="font-size: 11px; color: ${palette.textMuted}; line-height: 1.35;">${escapeHtml(src.description)}</span>
+          </span>
+        </label>
+      `;
+      }).join("");
+      return `
+      <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 11px;">
+        <div style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px;">
+          <div style="flex: 1 1 280px; min-width: 0;">
+            <div style="font-size: 14px; font-weight: 600; color: ${palette.textPrimary};">Food Search Sources</div>
+            <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">
+              Tick any database source to hide it from the Day View Add Food search list (useful for hiding label-only sources without full micronutrients). Direct shortcode lookups are never filtered.
+            </div>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0;">
+            <button
+              type="button"
+              id="cronometer-prefs-sources-lab-only"
+              ${isLabPresetActive ? "disabled" : ""}
+              style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 5px 10px; font-size: 11.5px; font-weight: 600; cursor: ${isLabPresetActive ? "not-allowed" : "pointer"}; opacity: ${isLabPresetActive ? "0.55" : "1"};"
+            >Lab &amp; Custom only</button>
+            <button
+              type="button"
+              id="cronometer-prefs-sources-allow-all"
+              ${isAllowAllActive ? "disabled" : ""}
+              style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 10px; font-size: 11.5px; font-weight: 500; cursor: ${isAllowAllActive ? "not-allowed" : "pointer"}; opacity: ${isAllowAllActive ? "0.55" : "1"};"
+            >Allow all</button>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px;">
+          ${rowsHtml}
         </div>
       </div>
     `;
@@ -20362,6 +23390,42 @@ ${clone.outerHTML}`;
         };
         this.renderContent();
       });
+      for (const cb of Array.from(
+        root.querySelectorAll("[data-pref-exclude-source]")
+      )) {
+        cb.addEventListener("change", () => {
+          if (!this.draftPrefs) return;
+          const sourceKey = cb.dataset.prefExcludeSource;
+          if (!sourceKey) return;
+          const nextSet = new Set(normalizeExcludedFoodSources(this.draftPrefs.excludedFoodSources));
+          if (cb.checked) {
+            nextSet.add(sourceKey);
+          } else {
+            nextSet.delete(sourceKey);
+          }
+          this.draftPrefs = {
+            ...this.draftPrefs,
+            excludedFoodSources: Array.from(nextSet)
+          };
+          this.renderContent();
+        });
+      }
+      root.querySelector("#cronometer-prefs-sources-lab-only")?.addEventListener("click", () => {
+        if (!this.draftPrefs) return;
+        this.draftPrefs = {
+          ...this.draftPrefs,
+          excludedFoodSources: getLabCustomExcludedFoodSources()
+        };
+        this.renderContent();
+      });
+      root.querySelector("#cronometer-prefs-sources-allow-all")?.addEventListener("click", () => {
+        if (!this.draftPrefs) return;
+        this.draftPrefs = {
+          ...this.draftPrefs,
+          excludedFoodSources: []
+        };
+        this.renderContent();
+      });
       for (const btn of Array.from(root.querySelectorAll("[data-pref-cal-mode]"))) {
         btn.addEventListener("click", () => {
           if (!this.draftPrefs) return;
@@ -20591,6 +23655,8 @@ ${clone.outerHTML}`;
     const cloudFileModal = new CloudFileModal();
     const calendarPanel = new CronometerCalendarPanel();
     const dayView = new CronometerDayView();
+    const dayAddFoodModal = new DayAddFoodModal();
+    const dayFoodInspectorModal = new DayFoodInspectorModal();
     const nutrientBreakdownModal = new NutrientBreakdownModal();
     const nutrientSpreadsheetView = new CronometerNutrientSpreadsheetView();
     const daySync = new CronometerDaySyncController();
@@ -20608,6 +23674,8 @@ ${clone.outerHTML}`;
       cloudFileModal,
       calendarPanel,
       dayView,
+      dayAddFoodModal,
+      dayFoodInspectorModal,
       nutrientBreakdownModal,
       nutrientSpreadsheetView,
       daySync,

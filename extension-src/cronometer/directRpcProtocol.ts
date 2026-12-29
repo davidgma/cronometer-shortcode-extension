@@ -36,6 +36,10 @@ export interface FoodSearchHit {
   id: number;
   name: string;
   displayString?: string;
+  source?: string;
+  translationId?: number;
+  foodTranslationId?: number;
+  synonymId?: number;
   measureId?: number;
   measureDisplayName?: string;
   retired?: boolean;
@@ -77,12 +81,29 @@ export interface UpdateDiaryEntryParams {
   second: number;
   group: number;
   order: number;
+  translationId?: number;
   moduleBase?: string;
   gwtStrongName?: string;
   addEntryChangeType?: string;
   servingType?: string;
   dayType?: string;
   timeType?: string;
+}
+
+/**
+ * Extracts a positive integer Cronometer synonym/translation ID from a food
+ * search hit (`translationId` / `foodTranslationId` / `synonymId`), returning
+ * `0` when the canonical food name applies.
+ */
+export function extractHitTranslationId(hit: FoodSearchHit | null | undefined): number {
+  if (!hit) return 0;
+  const candidates = [hit.translationId, hit.foodTranslationId, hit.synonymId];
+  for (const val of candidates) {
+    if (typeof val === 'number' && Number.isInteger(val) && val > 0) {
+      return val;
+    }
+  }
+  return 0;
 }
 
 const UNIT_ALIASES: Record<string, string[]> = {
@@ -317,6 +338,12 @@ export function buildUpdateDiaryPayload(params: UpdateDiaryEntryParams): string 
   const safeHour = Math.max(0, Math.min(23, Math.trunc(params.hour)));
   const safeMinute = Math.max(0, Math.min(59, Math.trunc(params.minute)));
   const safeSecond = Math.max(0, Math.min(59, Math.trunc(params.second)));
+  const safeTranslationId =
+    typeof params.translationId === 'number' &&
+    Number.isInteger(params.translationId) &&
+    params.translationId > 0
+      ? params.translationId
+      : 0;
 
   const stringTable = [
     moduleBase,
@@ -367,7 +394,7 @@ export function buildUpdateDiaryPayload(params: UpdateDiaryEntryParams): string 
     params.foodId,
     'A',
     params.measureId,
-    0,
+    safeTranslationId,
   ];
 
   return `7|0|${stringTable.length}|${stringTable.join('|')}|${dataTail.join('|')}|`;

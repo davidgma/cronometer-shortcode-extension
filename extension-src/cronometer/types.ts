@@ -119,6 +119,7 @@ export interface UserPreferences {
   googleSheetsExportFolderPath: string;
   googleSheetsExportFolderId: string;
   dailyCalorieTargetOverride: number | null;
+  excludedFoodSources: string[];
 }
 
 export interface CronometerConfigBundle {

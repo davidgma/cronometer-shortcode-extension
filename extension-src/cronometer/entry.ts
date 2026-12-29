@@ -13,6 +13,8 @@ import { ChromeStorageRepository } from '../infrastructure/storageRepository.ts'
 import { CronometerCalendarPanel } from './calendarPanel.ts';
 import { CloudFileModal } from './cloudFileModal.ts';
 import { CronometerSidebarController } from './cronometerSidebar.ts';
+import { DayAddFoodModal } from './dayAddFoodModal.ts';
+import { DayFoodInspectorModal } from './dayFoodInspectorModal.ts';
 import { CronometerDaySyncController } from './daySyncController.ts';
 import { CronometerDayView } from './dayView.ts';
 import { CronometerDetailExporter } from './diaryExporter.ts';
@@ -45,6 +47,8 @@ if (!window.hasCronometerShortcodeCompanion) {
   const cloudFileModal = new CloudFileModal();
   const calendarPanel = new CronometerCalendarPanel();
   const dayView = new CronometerDayView();
+  const dayAddFoodModal = new DayAddFoodModal();
+  const dayFoodInspectorModal = new DayFoodInspectorModal();
   const nutrientBreakdownModal = new NutrientBreakdownModal();
   const nutrientSpreadsheetView = new CronometerNutrientSpreadsheetView();
   const daySync = new CronometerDaySyncController();
@@ -63,6 +67,8 @@ if (!window.hasCronometerShortcodeCompanion) {
     cloudFileModal,
     calendarPanel,
     dayView,
+    dayAddFoodModal,
+    dayFoodInspectorModal,
     nutrientBreakdownModal,
     nutrientSpreadsheetView,
     daySync,

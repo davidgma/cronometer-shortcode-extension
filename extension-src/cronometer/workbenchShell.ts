@@ -206,6 +206,7 @@ export interface WorkbenchLayoutState {
   hideCookiePreferencesButton: boolean;
   hideSupportButton: boolean;
   daySelectedRowCount?: number;
+  daySingleFoodSelected?: boolean;
 }
 
 export interface WorkbenchShellCallbacks {
@@ -219,7 +220,9 @@ export interface WorkbenchShellCallbacks {
   onCloseMainTab(tabId: MainTabId): void;
   onCloseActiveMainTab(): void;
   onCloseAllMainTabs(): void;
+  onOpenAddFood?(): void;
   onSelectCommand?(cmd: DaySelectMenuCommand): void;
+  onInspectSelectedFood?(): void;
   onDefineIconForSelectedRow?(): void;
   onStartWatch(target: ApiWatchTarget): void;
   onStopWatch(): void;
@@ -794,8 +797,10 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private menuBarEl: HTMLDivElement | null = null;
   private editMenuBtn: HTMLButtonElement | null = null;
   private editDropdownEl: HTMLDivElement | null = null;
+  private addFoodItemEl: HTMLButtonElement | null = null;
   private selectTriggerEl: HTMLButtonElement | null = null;
   private selectSubmenuEl: HTMLDivElement | null = null;
+  private inspectFoodItemEl: HTMLButtonElement | null = null;
   private defineIconItemEl: HTMLButtonElement | null = null;
   private tabsSubmenuEl: HTMLDivElement | null = null;
   private closeActiveTabItemEl: HTMLButtonElement | null = null;
@@ -933,6 +938,11 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
     const isDayTabActive = isWorkbench && parseDayMainTabId(state.activeMainTab) !== null;
     this.isSelectMenuEnabled = isDayTabActive;
+    if (this.addFoodItemEl) {
+      this.addFoodItemEl.disabled = !isDayTabActive;
+      this.addFoodItemEl.style.opacity = isDayTabActive ? '1' : '0.45';
+      this.addFoodItemEl.style.cursor = isDayTabActive ? 'pointer' : 'default';
+    }
     if (!isDayTabActive && this.isSelectSubmenuOpen) {
       this.setSelectSubmenuOpen(false);
     }
@@ -949,6 +959,13 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
         item.style.opacity = isDayTabActive ? '1' : '0.45';
         item.style.cursor = isDayTabActive ? 'pointer' : 'default';
       }
+    }
+
+    if (this.inspectFoodItemEl) {
+      const canInspectFood = isDayTabActive && Boolean(state.daySingleFoodSelected);
+      this.inspectFoodItemEl.disabled = !canInspectFood;
+      this.inspectFoodItemEl.style.opacity = canInspectFood ? '1' : '0.45';
+      this.inspectFoodItemEl.style.cursor = canInspectFood ? 'pointer' : 'default';
     }
 
     if (this.defineIconItemEl) {
@@ -1034,8 +1051,10 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.menuBarEl = null;
     this.editMenuBtn = null;
     this.editDropdownEl = null;
+    this.addFoodItemEl = null;
     this.selectTriggerEl = null;
     this.selectSubmenuEl = null;
+    this.inspectFoodItemEl = null;
     this.defineIconItemEl = null;
     this.tabsSubmenuEl = null;
     this.closeActiveTabItemEl = null;
@@ -1345,6 +1364,19 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     );
     editGroup.dropdown.appendChild(this.createDivider());
 
+    const addFoodItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-add-food',
+      label: 'Add Food…',
+      hint: 'A',
+      onClick: () => {
+        if (addFoodItem.disabled) return;
+        this.closeMenus();
+        this.callbacks?.onOpenAddFood?.();
+      },
+    });
+    editGroup.dropdown.appendChild(addFoodItem);
+    editGroup.dropdown.appendChild(this.createDivider());
+
     const selectWrapper = document.createElement('div');
     selectWrapper.style.position = 'relative';
 
@@ -1391,6 +1423,17 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     selectWrapper.appendChild(selectTrigger);
     selectWrapper.appendChild(selectSubmenu);
     editGroup.dropdown.appendChild(selectWrapper);
+
+    const inspectFoodItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-inspect-food',
+      label: 'Inspect Nutrients',
+      onClick: () => {
+        if (inspectFoodItem.disabled) return;
+        this.closeMenus();
+        this.callbacks?.onInspectSelectedFood?.();
+      },
+    });
+    editGroup.dropdown.appendChild(inspectFoodItem);
 
     const defineIconItem = this.createMenuItem({
       id: 'cronometer-wb-menu-define-icon',
@@ -1615,8 +1658,10 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.menuBarEl = bar;
     this.editMenuBtn = editGroup.button;
     this.editDropdownEl = editGroup.dropdown;
+    this.addFoodItemEl = addFoodItem;
     this.selectTriggerEl = selectTrigger;
     this.selectSubmenuEl = selectSubmenu;
+    this.inspectFoodItemEl = inspectFoodItem;
     this.defineIconItemEl = defineIconItem;
     this.tabsSubmenuEl = tabsSubmenu;
     this.closeActiveTabItemEl = closeActiveItem;

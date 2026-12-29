@@ -81,6 +81,7 @@ import { sanitizeSummaryPath } from '../extension-src/cronometer/cronometerSideb
 import {
   buildGetDayInfoPayload,
   buildUpdateDiaryPayload,
+  extractHitTranslationId,
   extractUserIdFromApiUrl,
   packGroupOrder,
   parseGwtRpcContextFromBody,
@@ -131,9 +132,22 @@ import {
 } from '../extension-src/cronometer/nutrientSpreadsheetView.ts';
 import { IndexedDbFoodNutrientCache } from '../extension-src/infrastructure/foodNutrientCache.ts';
 import {
+  buildDayMealGroupOptions,
+  computeFoodServingGrams,
+  computeFoodServingPreview,
   findCronometerDateNavButtons,
+  getMeasureGramsPerUnit,
   resolveTargetGroupAndOrder,
 } from '../extension-src/cronometer/directApiClient.ts';
+import {
+  formatMeasureOptionLabel,
+  getDefaultQuantityForMeasure,
+  parseTimeInputToHms,
+} from '../extension-src/cronometer/dayAddFoodModal.ts';
+import {
+  buildAllNutrientsEnabledPrefs,
+  buildFoodInspectorTsv,
+} from '../extension-src/cronometer/dayFoodInspectorModal.ts';
 import {
   applyTraceToApiProfiles,
   buildFoodDataUrl,
@@ -168,14 +182,20 @@ import {
 import {
   areDayViewColorsDefault,
   areDayViewColumnWidthsDefault,
+  areExcludedFoodSourcesEqual,
   buildUnifiedPreferencesExport,
   clampDayViewColumnWidth,
   createDefaultDayViewColors,
   createDefaultDayViewColumnWidths,
   createDefaultPreferences,
   DAY_VIEW_COLUMN_BOUNDS,
+  getFoodSourceDisplayMeta,
+  getLabCustomExcludedFoodSources,
+  isFoodSearchHitExcluded,
   normalizeDayViewColors,
   normalizeDayViewColumnWidths,
+  normalizeExcludedFoodSources,
+  normalizeFoodSourceKey,
   normalizeHexColor,
   normalizeOptionalCalorieTarget,
   normalizePreferences,
@@ -3294,6 +3314,271 @@ async function runAll(): Promise<void> {
     assert.equal(existing.target, 'food');
 
     catalog.dispose();
+  });
+
+  await test('Day View Add Food serving gram scaling, nutrition preview, meal groups, and time helpers', () => {
+    const gramMeasure = { id: 1, name: 'g', amount: 1, value: 1 };
+    const cupMeasure = { id: 2, name: 'cup', amount: 1, value: 240 };
+    const multiAmountMeasure = { id: 3, name: '100 g', amount: 100, value: 100 };
+
+    assert.equal(getMeasureGramsPerUnit(gramMeasure), 1);
+    assert.equal(getMeasureGramsPerUnit(cupMeasure), 240);
+    assert.equal(getMeasureGramsPerUnit(multiAmountMeasure), 1);
+    assert.equal(computeFoodServingGrams(gramMeasure, 150), 150);
+    assert.equal(computeFoodServingGrams(cupMeasure, 0.5), 120);
+    assert.equal(computeFoodServingGrams(null, 2), 2);
+    assert.equal(computeFoodServingGrams(cupMeasure, -5), 0);
+
+    const oatsProfile = {
+      foodId: 5001,
+      name: 'Rolled Oats',
+      nutrients: {
+        208: 389,
+        203: 16.9,
+        205: 66.3,
+        291: 10.6,
+        204: 6.9,
+        606: 1.2,
+      },
+      cachedAt: 1000,
+    };
+
+    const preview = computeFoodServingPreview(oatsProfile, cupMeasure, 0.5, 2200);
+    assert.equal(preview.grams, 120);
+    assert.equal(Math.round(preview.calories), Math.round(389 * 1.2));
+    assert.ok(Math.abs(preview.proteinG - 16.9 * 1.2) < 1e-6);
+    assert.ok(Math.abs(preview.netCarbsG - (66.3 - 10.6) * 1.2) < 1e-6);
+    assert.ok(Math.abs(preview.fatG - 6.9 * 1.2) < 1e-6);
+    assert.ok(Math.abs(preview.satFatG - 1.2 * 1.2) < 1e-6);
+    assert.equal(preview.targetPercent, Math.round((389 * 1.2 / 2200) * 100));
+
+    const noProfilePreview = computeFoodServingPreview(null, gramMeasure, 50, 2200);
+    assert.equal(noProfilePreview.grams, 50);
+    assert.equal(noProfilePreview.calories, 0);
+    assert.equal(noProfilePreview.targetPercent, null);
+
+    // Meal group options from DOM headers + servings max orders
+    const domOptions = buildDayMealGroupOptions(
+      null,
+      [
+        { servingId: 's1', foodId: 1, measureId: 1, quantity: 100, group: 1, order: 3, time: '08:00' },
+        { servingId: 's2', foodId: 2, measureId: 1, quantity: 50, group: 1, order: 1, time: '08:05' },
+      ],
+      ['Uncategorized', 'Breakfast', 'Lunch']
+    );
+    assert.deepEqual(domOptions, [
+      { index: 0, label: 'Uncategorized', nextOrder: 1 },
+      { index: 1, label: 'Breakfast', nextOrder: 4 },
+      { index: 2, label: 'Lunch', nextOrder: 1 },
+    ]);
+
+    // Empty day falls back to group 0 Uncategorized
+    const emptyOptions = buildDayMealGroupOptions(null, []);
+    assert.deepEqual(emptyOptions, [{ index: 0, label: 'Uncategorized', nextOrder: 1 }]);
+
+    assert.equal(getDefaultQuantityForMeasure(gramMeasure), 100);
+    assert.equal(getDefaultQuantityForMeasure(cupMeasure), 1);
+    assert.equal(formatMeasureOptionLabel(gramMeasure), 'g');
+    assert.equal(formatMeasureOptionLabel(cupMeasure), 'cup (240 g)');
+
+    const parsedTime = parseTimeInputToHms('09:45');
+    assert.deepEqual(parsedTime, { hour: 9, minute: 45, second: 0 });
+    const fallbackDate = new Date(2026, 11, 29, 14, 22, 0);
+    assert.deepEqual(parseTimeInputToHms('invalid', fallbackDate), {
+      hour: 14,
+      minute: 22,
+      second: 0,
+    });
+  });
+
+  await test('Single-row Food Nutrition Inspector all-87 prefs expansion and TSV builder', () => {
+    const basePrefs = createDefaultDayViewNutrients();
+    const allEnabled = buildAllNutrientsEnabledPrefs(basePrefs);
+
+    assert.equal(Object.keys(allEnabled).length, NUTRIENT_CATALOG.length);
+    assert.equal(countEnabledNutrients(allEnabled), NUTRIENT_CATALOG.length);
+    // Preserves customized unit/RDA from user preferences
+    basePrefs.vitamin_d = { enabled: false, unit: 'µg', rda: 25, max: 100 };
+    const expanded = buildAllNutrientsEnabledPrefs(basePrefs);
+    assert.equal(expanded.vitamin_d.enabled, true);
+    assert.equal(expanded.vitamin_d.unit, 'µg');
+    assert.equal(expanded.vitamin_d.rda, 25);
+
+    const profile = {
+      foodId: 888,
+      name: 'Salmon Fillet',
+      nutrients: { 203: 20, 204: 13, 606: 3.1, 324: 526, 418: 3.2 },
+      cachedAt: 1000,
+    };
+    const serving = {
+      servingId: 'srv-1',
+      foodId: 888,
+      measureId: 1,
+      quantity: 150,
+      group: 2,
+      order: 1,
+      time: '18:30',
+    };
+    const summary = computeDayNutrientSummary(
+      [serving],
+      new Map([[888, profile]]),
+      expanded,
+      createDefaultNutrientGroupOrder()
+    );
+    const tsv = buildFoodInspectorTsv({
+      foodName: 'Salmon Fillet',
+      amountText: '150 g',
+      caloriesText: '312 kcal',
+      groups: summary.groups,
+    });
+    assert.ok(tsv.startsWith('Food\tSalmon Fillet\nServing\t150 g\nCalories\t312 kcal\n'));
+    assert.ok(tsv.includes('Protein\tProtein\t30\tg\t'));
+    assert.ok(tsv.includes('Vitamins\tB12 (Cobalamin)\t4.8\tµg\t'));
+  });
+
+  await test('Add Food translationId serialization, food source exclusions, and empty diary meal groups', () => {
+    // 1. translationId extraction & GWT-RPC updateDiaryEntry serialization (preserves synonym display names like Apple Cider Vinegar)
+    assert.equal(extractHitTranslationId({ id: 10, name: 'Apple Cider Vinegar', translationId: 54321 }), 54321);
+    assert.equal(extractHitTranslationId({ id: 10, name: 'Apple Cider Vinegar', foodTranslationId: 12345 }), 12345);
+    assert.equal(extractHitTranslationId({ id: 10, name: 'Apple Cider Vinegar', synonymId: 777 }), 777);
+    assert.equal(extractHitTranslationId({ id: 10, name: 'Cider Vinegar' }), 0);
+
+    const payloadWithTranslation = buildUpdateDiaryPayload({
+      authToken: 'baaf71e013d4cfe6e45a62ad5b25ebee',
+      userId: 99,
+      foodId: 444,
+      measureId: 555,
+      quantity: 15,
+      year: 2026,
+      month: 12,
+      day: 29,
+      hour: 8,
+      minute: 30,
+      second: 0,
+      group: 1,
+      order: 2,
+      translationId: 54321,
+    });
+    assert.ok(payloadWithTranslation.endsWith('|54321|'), `Expected payload to end with |54321|, got: ${payloadWithTranslation.slice(-30)}`);
+
+    const payloadDefaultTranslation = buildUpdateDiaryPayload({
+      authToken: 'baaf71e013d4cfe6e45a62ad5b25ebee',
+      userId: 99,
+      foodId: 444,
+      measureId: 555,
+      quantity: 15,
+      year: 2026,
+      month: 12,
+      day: 29,
+      hour: 8,
+      minute: 30,
+      second: 0,
+      group: 1,
+      order: 2,
+    });
+    assert.ok(payloadDefaultTranslation.endsWith('|0|'), `Expected payload to end with |0|, got: ${payloadDefaultTranslation.slice(-30)}`);
+
+    // 2. Food source normalization, badge tiers, Lab & Custom preset, and hit exclusion
+    assert.equal(normalizeFoodSourceKey('NCCDB'), 'NCCDB');
+    assert.equal(normalizeFoodSourceKey('USDA'), 'USDA');
+    assert.equal(normalizeFoodSourceKey('CUSTOM'), 'CUSTOM');
+    assert.equal(normalizeFoodSourceKey('Branded Foods'), 'USDA_BRANDED');
+    assert.equal(normalizeFoodSourceKey('CRDB'), 'CRDB');
+    assert.equal(normalizeFoodSourceKey('UnknownSourceXYZ'), 'UNKNOWNSOURCEXYZ');
+    assert.equal(normalizeFoodSourceKey(''), 'OTHER');
+    assert.equal(normalizeFoodSourceKey('NCCDB', { recipe: true }), 'RECIPE');
+
+    assert.equal(getFoodSourceDisplayMeta('NCCDB').tier, 'lab');
+    assert.equal(getFoodSourceDisplayMeta('CUSTOM').label, 'Custom Food');
+    assert.equal(getFoodSourceDisplayMeta('CNF').tier, 'national');
+    assert.equal(getFoodSourceDisplayMeta('CRDB').tier, 'branded');
+    assert.equal(getFoodSourceDisplayMeta('MyVendorDB').label, 'MyVendorDB');
+    assert.equal(getFoodSourceDisplayMeta('MyVendorDB').tier, 'branded');
+
+    const labOnlyExcluded = getLabCustomExcludedFoodSources();
+    assert.equal(labOnlyExcluded.includes('NCCDB'), false);
+    assert.equal(labOnlyExcluded.includes('USDA'), false);
+    assert.equal(labOnlyExcluded.includes('CUSTOM'), false);
+    assert.equal(labOnlyExcluded.includes('RECIPE'), false);
+    assert.equal(labOnlyExcluded.includes('CRDB'), true);
+    assert.equal(labOnlyExcluded.includes('UPC'), true);
+    assert.equal(labOnlyExcluded.includes('OTHER'), true);
+
+    assert.equal(isFoodSearchHitExcluded({ source: 'NCCDB' }, labOnlyExcluded), false);
+    assert.equal(isFoodSearchHitExcluded({ source: 'CUSTOM' }, labOnlyExcluded), false);
+    assert.equal(isFoodSearchHitExcluded({ source: 'CRDB', recipe: true }, labOnlyExcluded), false);
+    assert.equal(isFoodSearchHitExcluded({ source: 'CRDB' }, labOnlyExcluded), true);
+    assert.equal(isFoodSearchHitExcluded({ source: 'UnrecognizedDB' }, labOnlyExcluded), true);
+    assert.equal(isFoodSearchHitExcluded({ source: 'CRDB' }, []), false);
+
+    assert.equal(
+      areExcludedFoodSourcesEqual(['CRDB', 'USDA_BRANDED'], ['usda_branded', 'crdb', 'CRDB']),
+      true
+    );
+    assert.deepEqual(normalizeExcludedFoodSources(['crdb', '  ', 'upc', 'CRDB']), ['CRDB', 'UPC']);
+
+    // Unified preferences JSON export/import preserves excludedFoodSources
+    const basePrefs = createDefaultPreferences();
+    basePrefs.excludedFoodSources = ['CRDB', 'UPC', 'OTHER'];
+    const exportedBundle = buildUnifiedPreferencesExport({
+      preferences: basePrefs,
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    });
+    const reimportedBundle = parseUnifiedPreferencesImport(JSON.stringify(exportedBundle), {
+      preferences: createDefaultPreferences(),
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    });
+    assert.deepEqual(reimportedBundle.snapshot.preferences.excludedFoodSources, ['CRDB', 'UPC', 'OTHER']);
+
+    // 3. buildDayMealGroupOptions includes empty groups from snapshot.groups / fallbackGroupNames and aligns 1-based offsets when Uncategorized is hidden
+    const emptyGroupOptions = buildDayMealGroupOptions(
+      {
+        isoDate: '2026-12-29',
+        date: { year: 2026, month: 12, day: 29 },
+        groups: ['Breakfast', 'Lunch', 'Dinner', 'Snacks'],
+        foods: [
+          { kind: 'food', meal: 'Breakfast', time: '08:00', name: 'Oats', weight: 60, weightType: 'g', calories: 225, calorieType: 'kcal' },
+        ],
+        notes: [],
+        foodCount: 1,
+        exerciseCount: 0,
+        noteCount: 0,
+        totalWeightGrams: 60,
+        hasGramEquivalentWeight: true,
+        totalCalories: 225,
+        exerciseCalories: 0,
+        netCalories: 225,
+        calorieType: 'kcal',
+        macros: { fatPercent: '', carbsPercent: '', proteinPercent: '', saturatedFat: '' },
+        syncedAtIso: '2026-12-29T08:00:00.000Z',
+      },
+      [{ servingId: 's1', foodId: 1, measureId: 1, quantity: 60, group: 1, order: 2, time: '08:00' }],
+      [],
+      ['Breakfast', 'Lunch', 'Dinner', 'Snacks']
+    );
+    assert.deepEqual(emptyGroupOptions, [
+      { index: 1, label: 'Breakfast', nextOrder: 3 },
+      { index: 2, label: 'Lunch', nextOrder: 1 },
+      { index: 3, label: 'Dinner', nextOrder: 1 },
+      { index: 4, label: 'Snacks', nextOrder: 1 },
+    ]);
+
+    const fallbackOnlyOptions = buildDayMealGroupOptions(null, [], [], ['Uncategorized', 'Breakfast', 'Dinner']);
+    assert.deepEqual(fallbackOnlyOptions, [
+      { index: 0, label: 'Uncategorized', nextOrder: 1 },
+      { index: 1, label: 'Breakfast', nextOrder: 1 },
+      { index: 2, label: 'Dinner', nextOrder: 1 },
+    ]);
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

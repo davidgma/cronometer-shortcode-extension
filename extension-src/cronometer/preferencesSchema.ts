@@ -97,6 +97,229 @@ export interface UnifiedPreferencesExport extends UnifiedPreferencesSnapshot {
 export const MIN_DAILY_CALORIE_TARGET_KCAL = 100;
 export const MAX_DAILY_CALORIE_TARGET_KCAL = 25000;
 
+export type FoodSourceTier = 'lab' | 'national' | 'branded';
+
+export interface FoodSourceMeta {
+  key: string;
+  label: string;
+  description: string;
+  tier: FoodSourceTier;
+}
+
+export const KNOWN_FOOD_SOURCES: readonly FoodSourceMeta[] = [
+  {
+    key: 'NCCDB',
+    label: 'NCCDB',
+    description: 'Nutrition Coordinating Center (full lab micronutrients)',
+    tier: 'lab',
+  },
+  {
+    key: 'USDA',
+    label: 'USDA',
+    description: 'USDA SR28 & Foundation Foods (full lab micronutrients)',
+    tier: 'lab',
+  },
+  {
+    key: 'CUSTOM',
+    label: 'Custom Food',
+    description: 'Your own custom foods',
+    tier: 'lab',
+  },
+  {
+    key: 'RECIPE',
+    label: 'Recipe / Meal',
+    description: 'Your custom recipes and meals',
+    tier: 'lab',
+  },
+  {
+    key: 'CNF',
+    label: 'CNF',
+    description: 'Canadian Nutrient File (national lab database)',
+    tier: 'national',
+  },
+  {
+    key: 'NUTTAB',
+    label: 'NUTTAB',
+    description: 'Australian Food Composition Database',
+    tier: 'national',
+  },
+  {
+    key: 'IFCT',
+    label: 'IFCT',
+    description: 'Indian Food Composition Tables',
+    tier: 'national',
+  },
+  {
+    key: 'CRDB',
+    label: 'CRDB',
+    description: 'Cronometer community / packaged entries (often label-only)',
+    tier: 'branded',
+  },
+  {
+    key: 'USDA_BRANDED',
+    label: 'USDA Branded',
+    description: 'USDA Branded Food Products (nutrition label only)',
+    tier: 'branded',
+  },
+  {
+    key: 'ESHA',
+    label: 'ESHA',
+    description: 'ESHA Research branded database (often macros only)',
+    tier: 'branded',
+  },
+  {
+    key: 'UPC',
+    label: 'UPC / Barcode',
+    description: 'Packaged barcode scans (nutrition label only)',
+    tier: 'branded',
+  },
+  {
+    key: 'OTHER',
+    label: 'Other / Unknown',
+    description: 'Any other or unlisted food database source',
+    tier: 'branded',
+  },
+] as const;
+
+export const LAB_CUSTOM_FOOD_SOURCES: readonly string[] = [
+  'NCCDB',
+  'USDA',
+  'CUSTOM',
+  'RECIPE',
+] as const;
+
+const KNOWN_FOOD_SOURCE_MAP = new Map<string, FoodSourceMeta>(
+  KNOWN_FOOD_SOURCES.map((entry) => [entry.key, entry])
+);
+const KNOWN_NON_OTHER_SOURCE_KEYS = new Set<string>(
+  KNOWN_FOOD_SOURCES.filter((entry) => entry.key !== 'OTHER').map((entry) => entry.key)
+);
+
+/** Returns the list of food sources excluded by the "Lab & Custom only" preset. */
+export function getLabCustomExcludedFoodSources(): string[] {
+  const allowed = new Set(LAB_CUSTOM_FOOD_SOURCES);
+  return KNOWN_FOOD_SOURCES.map((s) => s.key).filter((key) => !allowed.has(key));
+}
+
+/**
+ * Normalizes a Cronometer food search hit's database source label (plus recipe/meal flags)
+ * into a canonical source key such as `NCCDB`, `USDA`, `CUSTOM`, `RECIPE`, `CRDB`, or `USDA_BRANDED`.
+ */
+export function normalizeFoodSourceKey(
+  rawSource: unknown,
+  flags?: { recipe?: boolean; meal?: boolean; recipeOrMeal?: boolean }
+): string {
+  if (flags?.recipe || flags?.meal || flags?.recipeOrMeal) {
+    return 'RECIPE';
+  }
+  const raw = typeof rawSource === 'string' ? rawSource.trim() : '';
+  if (!raw) return 'OTHER';
+
+  const upper = raw.toUpperCase().replace(/\s+/g, ' ');
+  if (upper === 'NCCDB' || upper === 'NCC') return 'NCCDB';
+  if (
+    upper === 'USDA' ||
+    upper === 'USDA SR28' ||
+    upper === 'SR28' ||
+    upper === 'USDA FOUNDATION' ||
+    upper === 'FOUNDATION'
+  ) {
+    return 'USDA';
+  }
+  if (
+    upper === 'USDA_BRANDED' ||
+    upper === 'USDA BRANDED' ||
+    upper === 'BRANDED' ||
+    upper === 'BRANDED FOODS' ||
+    upper === 'BFPD' ||
+    upper === 'LI'
+  ) {
+    return 'USDA_BRANDED';
+  }
+  if (upper === 'CUSTOM' || upper === 'CUSTOM FOOD' || upper === 'USER' || upper === 'MY FOODS') {
+    return 'CUSTOM';
+  }
+  if (upper === 'RECIPE' || upper === 'CUSTOM RECIPE' || upper === 'MEAL') {
+    return 'RECIPE';
+  }
+  if (upper === 'CRDB' || upper === 'COMMUNITY') return 'CRDB';
+  if (upper === 'CNF') return 'CNF';
+  if (upper === 'NUTTAB' || upper === 'AUSNUT' || upper === 'AFCD') return 'NUTTAB';
+  if (upper === 'IFCT') return 'IFCT';
+  if (upper === 'ESHA') return 'ESHA';
+  if (upper === 'UPC' || upper === 'BARCODE') return 'UPC';
+  if (upper === 'OTHER' || upper === 'UNKNOWN') return 'OTHER';
+  return upper;
+}
+
+/** Returns display metadata and quality tier for a normalized food database source key. */
+export function getFoodSourceDisplayMeta(sourceKey: string): {
+  key: string;
+  label: string;
+  tier: FoodSourceTier;
+} {
+  const known = KNOWN_FOOD_SOURCE_MAP.get(sourceKey);
+  if (known) {
+    return { key: known.key, label: known.label, tier: known.tier };
+  }
+  const clean = String(sourceKey || '').trim();
+  return {
+    key: clean || 'OTHER',
+    label: clean || 'Other',
+    tier: 'branded',
+  };
+}
+
+/** Safely normalizes an array of excluded food database source keys. */
+export function normalizeExcludedFoodSources(
+  raw: unknown,
+  fallback: readonly string[] = []
+): string[] {
+  if (!Array.isArray(raw)) {
+    return [...fallback];
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim()) continue;
+    const key = normalizeFoodSourceKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(key);
+  }
+  return result;
+}
+
+/** Compares two excluded food source arrays as sets regardless of ordering. */
+export function areExcludedFoodSourcesEqual(
+  a: readonly string[],
+  b: readonly string[]
+): boolean {
+  const setA = new Set(normalizeExcludedFoodSources(a));
+  const setB = new Set(normalizeExcludedFoodSources(b));
+  if (setA.size !== setB.size) return false;
+  for (const key of setA) {
+    if (!setB.has(key)) return false;
+  }
+  return true;
+}
+
+/** Returns true when a Cronometer food search hit should be hidden by `excludedSources`. */
+export function isFoodSearchHitExcluded(
+  hit: { source?: string; recipe?: boolean; meal?: boolean; recipeOrMeal?: boolean },
+  excludedSources: readonly string[]
+): boolean {
+  if (!excludedSources || excludedSources.length === 0) return false;
+  const excludedSet = new Set(normalizeExcludedFoodSources(excludedSources));
+  if (excludedSet.size === 0) return false;
+  const key = normalizeFoodSourceKey(hit.source, hit);
+  if (excludedSet.has(key)) return true;
+  if (excludedSet.has('OTHER') && !KNOWN_NON_OTHER_SOURCE_KEYS.has(key)) {
+    return true;
+  }
+  return false;
+}
+
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return fallback;
@@ -264,6 +487,7 @@ export function cloneUserPreferences(prefs: UserPreferences): UserPreferences {
     dayViewIcons: cloneDayViewIcons(prefs.dayViewIcons),
     dayViewNutrients: cloneDayViewNutrients(prefs.dayViewNutrients),
     dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(prefs.dayViewNutrientGroupOrder),
+    excludedFoodSources: normalizeExcludedFoodSources(prefs.excludedFoodSources),
   };
 }
 
@@ -291,6 +515,7 @@ export function createDefaultPreferences(): UserPreferences {
     googleSheetsExportFolderPath: '',
     googleSheetsExportFolderId: '',
     dailyCalorieTargetOverride: null,
+    excludedFoodSources: [],
   };
 }
 
@@ -389,6 +614,10 @@ export function normalizePreferences(
     dailyCalorieTargetOverride: normalizeOptionalCalorieTarget(
       obj.dailyCalorieTargetOverride,
       fallback.dailyCalorieTargetOverride
+    ),
+    excludedFoodSources: normalizeExcludedFoodSources(
+      obj.excludedFoodSources,
+      fallback.excludedFoodSources
     ),
   };
 }

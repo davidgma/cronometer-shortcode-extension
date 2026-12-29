@@ -75,6 +75,7 @@ export interface DayFoodItem {
 export interface DayDiarySnapshot {
   isoDate: string;
   date: CalendarDate;
+  groups?: string[];
   foods: DayFoodItem[];
   notes: string[];
   foodCount: number;
@@ -434,6 +435,8 @@ export function scrapeCronometerDaySnapshot(
   const tableRows = doc.querySelectorAll(FULL_DIARY_ROW_SELECTOR);
   const defaultCalorieUnit = detectDefaultEnergyUnit(doc);
 
+  const groups: string[] = [];
+  const seenGroups = new Set<string>();
   const foods: DayFoodItem[] = [];
   const notes: string[] = [];
   const seenNotes = new Set<string>();
@@ -450,7 +453,15 @@ export function scrapeCronometerDaySnapshot(
   for (const row of Array.from(tableRows)) {
     const mealTitleEl = row.querySelector('.diary-group-title, .group-header-name');
     if (mealTitleEl?.textContent) {
-      currentMeal = mealTitleEl.textContent.trim();
+      const trimmedGroup = mealTitleEl.textContent.replace(/\s+/g, ' ').trim();
+      currentMeal = trimmedGroup;
+      if (trimmedGroup) {
+        const key = trimmedGroup.toLowerCase();
+        if (!seenGroups.has(key)) {
+          seenGroups.add(key);
+          groups.push(trimmedGroup);
+        }
+      }
       continue;
     }
 
@@ -556,6 +567,7 @@ export function scrapeCronometerDaySnapshot(
   return {
     isoDate: toIsoDateKey(targetDate),
     date: { ...targetDate },
+    groups,
     foods,
     notes,
     foodCount,

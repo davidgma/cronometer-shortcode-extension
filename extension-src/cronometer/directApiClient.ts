@@ -5,6 +5,9 @@
  * Purpose: OOP infrastructure client logging foods and recipes directly to
  * Cronometer's REST search/food endpoints and GWT-RPC updateDiary endpoint,
  * using passively captured session context and exposing explicit dispose().
+ * Docs:
+ * - Fetch API: https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API
+ * - Window.postMessage: https://developer.mozilla.org/en-US/docs/Web/API/Window/postMessage
  */
 
 import { CachedFoodNutrientProfile } from '../infrastructure/foodNutrientCache.ts';
@@ -16,11 +19,13 @@ import {
   CronometerApiProfiles,
 } from './apiProfiles.ts';
 import { CalendarDate } from './calendarPanel.ts';
+import { DayDiarySnapshot } from './daySyncController.ts';
 import { getCronometerPageDateStr } from './diaryExporter.ts';
 import {
   buildGetDayInfoPayload,
   buildUpdateDiaryPayload,
   CRONOMETER_MODULE_BASE,
+  extractHitTranslationId,
   FoodMeasure,
   FoodSearchHit,
   parseYyyyMmDdParts,
@@ -51,6 +56,46 @@ export interface DirectLogCallbacks {
   onStep(text: string): void;
 }
 
+export interface FoodDetailBundle {
+  foodId: number;
+  name: string;
+  defaultMeasureId?: number;
+  measures: FoodMeasure[];
+  nutrientProfile: CachedFoodNutrientProfile | null;
+}
+
+export interface AddFoodServingRequest {
+  date: CalendarDate;
+  foodId: number;
+  foodName: string;
+  measure: FoodMeasure | null;
+  measureId: number;
+  quantity: number;
+  hour: number;
+  minute: number;
+  second?: number;
+  group: number;
+  order: number;
+  translationId?: number;
+}
+
+export interface FoodServingPreview {
+  grams: number;
+  calories: number;
+  proteinG: number;
+  netCarbsG: number;
+  totalCarbsG: number;
+  fatG: number;
+  satFatG: number;
+  targetPercent: number | null;
+}
+
+export interface DayMealGroupOption {
+  index: number;
+  label: string;
+  nextOrder: number;
+}
+
 export interface CronometerDirectClientPort {
   hasSessionContext(): boolean;
   getContext(): RpcSessionContext;
@@ -62,6 +107,9 @@ export interface CronometerDirectClientPort {
     callbacks: DirectLogCallbacks,
     orderOffset?: number
   ): Promise<DirectLogResult>;
+  searchFoods(query: string, options?: { maxResults?: number }): Promise<FoodSearchHit[]>;
+  fetchFoodDetailBundle(foodId: number): Promise<FoodDetailBundle | null>;
+  addFoodServing(params: AddFoodServingRequest): Promise<DirectLogResult>;
   fetchFoodNutrientProfile(foodId: number): Promise<CachedFoodNutrientProfile | null>;
   fetchDayInfoServings(date: CalendarDate): Promise<DayServingRef[] | null>;
   triggerDateBounceRefresh(delayMs?: number): Promise<boolean>;
@@ -168,16 +216,236 @@ export function findCronometerDateNavButtons(
   return null;
 }
 
-interface CachedFoodDetails {
-  defaultMeasureId?: number;
-  measures: FoodMeasure[];
+/**
+ * Returns grams per 1 unit of a Cronometer `FoodMeasure`.
+ * Cronometer's `/api/v3/food/{id}` measures store `value` as the gram weight
+ * corresponding to `amount` units (defaulting to 1 when omitted).
+ */
+export function getMeasureGramsPerUnit(measure: FoodMeasure | null | undefined): number {
+  if (!measure) return 1;
+  const weight = typeof measure.value === 'number' && Number.isFinite(measure.value) && measure.value > 0
+    ? measure.value
+    : 0;
+  if (weight <= 0) return 1;
+  const divisor =
+    typeof measure.amount === 'number' && Number.isFinite(measure.amount) && measure.amount > 0
+      ? measure.amount
+      : 1;
+  return weight / divisor;
+}
+
+/**
+ * Converts a user-entered quantity of `measure` into Cronometer's base grams
+ * sent on `Serving` records and used to scale per-100g nutrient profiles.
+ */
+export function computeFoodServingGrams(
+  measure: FoodMeasure | null | undefined,
+  quantity: number
+): number {
+  if (!Number.isFinite(quantity) || quantity <= 0) return 0;
+  return Math.round(quantity * getMeasureGramsPerUnit(measure) * 10000) / 10000;
+}
+
+/**
+ * Computes live calories, macros, saturated fat, and % of daily calorie target
+ * for a candidate serving using a cached `/api/v3/food/{id}` nutrient profile.
+ */
+export function computeFoodServingPreview(
+  profile: CachedFoodNutrientProfile | null | undefined,
+  measure: FoodMeasure | null | undefined,
+  quantity: number,
+  calorieTargetKcal?: number | null
+): FoodServingPreview {
+  const grams = computeFoodServingGrams(measure, quantity);
+  if (!profile || grams <= 0) {
+    return {
+      grams,
+      calories: 0,
+      proteinG: 0,
+      netCarbsG: 0,
+      totalCarbsG: 0,
+      fatG: 0,
+      satFatG: 0,
+      targetPercent: null,
+    };
+  }
+
+  const n = profile.nutrients;
+  const scale = grams / 100;
+  const proteinG = Math.max(0, (n[203] ?? 0) * scale);
+  const totalCarbsG = Math.max(0, (n[205] ?? 0) * scale);
+  const fatG = Math.max(0, (n[204] ?? 0) * scale);
+  const satFatG = Math.max(0, (n[606] ?? 0) * scale);
+
+  const netCarbsPer100 = Object.prototype.hasOwnProperty.call(n, -1205) && Number.isFinite(n[-1205])
+    ? n[-1205]
+    : Math.max(0, (n[205] ?? 0) - (n[291] ?? 0) - (n[10009] ?? 0) - (n[10010] ?? 0));
+  const netCarbsG = Math.max(0, netCarbsPer100 * scale);
+
+  const rawKcal =
+    Object.prototype.hasOwnProperty.call(n, 208) && Number.isFinite(n[208])
+      ? Math.max(0, n[208] * scale)
+      : Math.max(0, proteinG * 4 + netCarbsG * 4 + fatG * 9);
+
+  const targetPercent =
+    typeof calorieTargetKcal === 'number' &&
+    Number.isFinite(calorieTargetKcal) &&
+    calorieTargetKcal > 0
+      ? Math.round((rawKcal / calorieTargetKcal) * 100)
+      : null;
+
+  return {
+    grams,
+    calories: rawKcal,
+    proteinG,
+    netCarbsG,
+    totalCarbsG,
+    fatG,
+    satFatG,
+    targetPercent,
+  };
+}
+
+/**
+ * Scrapes visible Cronometer diary group header labels in DOM order when
+ * Cronometer's diary table is mounted on the active page.
+ */
+export function scrapeDomMealGroupNames(doc: Document = document): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  try {
+    const headerEls = Array.from(
+      doc.querySelectorAll<HTMLElement>('.diary-group-title, .group-header-name')
+    );
+    for (const el of headerEls) {
+      const label = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      names.push(label);
+    }
+  } catch {
+    // Non-fatal DOM scrape fallback
+  }
+  return names;
+}
+
+function deduplicateGroupNames(names: readonly string[] | undefined): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of names ?? []) {
+    const label = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(label);
+  }
+  return result;
+}
+
+/**
+ * Builds selectable 0-based Cronometer meal group options (with next item order)
+ * from live DOM group headers, Day View snapshot groups/meals, cached account
+ * fallback groups, and `getDayInfo` servings.
+ */
+export function buildDayMealGroupOptions(
+  snapshot: DayDiarySnapshot | null,
+  servings: readonly DayServingRef[],
+  domGroupNames: readonly string[] = [],
+  fallbackGroupNames: readonly string[] = []
+): DayMealGroupOption[] {
+  const maxOrderByGroup = new Map<number, number>();
+  for (const serving of servings) {
+    const prev = maxOrderByGroup.get(serving.group) ?? 0;
+    if (serving.order > prev) {
+      maxOrderByGroup.set(serving.group, serving.order);
+    }
+  }
+
+  const labelByIndex = new Map<number, string>();
+  const cleanDomNames = deduplicateGroupNames(domGroupNames);
+  const cleanSnapshotGroups = deduplicateGroupNames(snapshot?.groups);
+  const cleanFallbackGroups = deduplicateGroupNames(fallbackGroupNames);
+  const orderedGroupNames =
+    cleanDomNames.length > 0
+      ? cleanDomNames
+      : cleanSnapshotGroups.length > 0
+        ? cleanSnapshotGroups
+        : cleanFallbackGroups;
+
+  if (orderedGroupNames.length > 0) {
+    const firstIsUncategorized = orderedGroupNames[0].toLowerCase() === 'uncategorized';
+    const hasUnheadedFood = (snapshot?.foods ?? []).some((item) => !item.meal.trim());
+    let baseOffset = 0;
+
+    if (!firstIsUncategorized) {
+      if (hasUnheadedFood) {
+        baseOffset = 1;
+        labelByIndex.set(0, 'Uncategorized');
+      } else if (servings.length > 0) {
+        const servingGroups = Array.from(new Set(servings.map((s) => s.group))).sort(
+          (a, b) => a - b
+        );
+        const minServingGroup = servingGroups[0];
+        const populatedMeals = new Set(
+          (snapshot?.foods ?? [])
+            .filter((item) => (item.kind ?? 'food') === 'food' && item.meal.trim())
+            .map((item) => item.meal.trim().toLowerCase())
+        );
+        const firstPopulatedPos = orderedGroupNames.findIndex((name) =>
+          populatedMeals.has(name.toLowerCase())
+        );
+        if (firstPopulatedPos >= 0 && minServingGroup === firstPopulatedPos + 1) {
+          baseOffset = 1;
+        }
+      }
+    }
+
+    for (let i = 0; i < orderedGroupNames.length; i += 1) {
+      labelByIndex.set(i + baseOffset, orderedGroupNames[i]);
+    }
+  } else {
+    const snapshotMeals = deduplicateGroupNames((snapshot?.foods ?? []).map((item) => item.meal));
+    const servingGroups = Array.from(new Set(servings.map((s) => s.group))).sort((a, b) => a - b);
+    if (snapshotMeals.length > 0) {
+      if (servingGroups.length === snapshotMeals.length) {
+        for (let i = 0; i < snapshotMeals.length; i += 1) {
+          labelByIndex.set(servingGroups[i], snapshotMeals[i]);
+        }
+      } else {
+        for (let i = 0; i < snapshotMeals.length; i += 1) {
+          labelByIndex.set(i, snapshotMeals[i]);
+        }
+      }
+    }
+  }
+
+  for (const groupIdx of maxOrderByGroup.keys()) {
+    if (!labelByIndex.has(groupIdx)) {
+      labelByIndex.set(groupIdx, groupIdx === 0 ? 'Uncategorized' : `Group ${groupIdx + 1}`);
+    }
+  }
+
+  if (labelByIndex.size === 0) {
+    labelByIndex.set(0, 'Uncategorized');
+  }
+
+  return Array.from(labelByIndex.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([index, label]) => ({
+      index,
+      label,
+      nextOrder: (maxOrderByGroup.get(index) ?? 0) + 1,
+    }));
 }
 
 export class CronometerDirectApiClient implements CronometerDirectClientPort {
   private context: RpcSessionContext = {};
   private profiles: CronometerApiProfiles = createDefaultApiProfiles();
   private readonly searchCache = new Map<string, FoodSearchHit>();
-  private readonly foodDetailsCache = new Map<number, CachedFoodDetails>();
+  private readonly foodDetailsCache = new Map<number, FoodDetailBundle>();
   private readonly handleWindowMessage: (event: MessageEvent) => void;
   private disposed = false;
 
@@ -297,6 +565,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       second: 0,
       group,
       order,
+      translationId: extractHitTranslationId(hit),
       moduleBase,
       gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
       addEntryChangeType: this.context.addEntryChangeType || addProfile.addEntryChangeType,
@@ -348,14 +617,50 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
   }
 
   /**
-   * Fetches `/api/v3/food/{foodId}` and extracts a compact per-100 nutrient profile
-   * for persistent IndexedDB caching. Returns null on non-OK responses so a single
-   * missing/retired food never breaks the rest of the day's nutrient summary.
+   * Searches Cronometer's `/api/v3/user/{userId}/food-search/string` endpoint and
+   * returns up to `maxResults` matching foods/recipes (non-retired items ranked first).
    */
-  public async fetchFoodNutrientProfile(
-    foodId: number
-  ): Promise<CachedFoodNutrientProfile | null> {
+  public async searchFoods(
+    query: string,
+    options?: { maxResults?: number }
+  ): Promise<FoodSearchHit[]> {
+    if (this.disposed) {
+      throw new ValidationError('Direct API client has been disposed.');
+    }
+
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+
+    if (!this.context.userId) {
+      this.requestContextFromSniffer();
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+    }
+
+    const userId = this.context.userId;
+    if (!userId) {
+      throw new ValidationError(
+        'Cronometer session user ID not captured yet. Switch dates or reload Cronometer once to initialize.'
+      );
+    }
+
+    const requestedMax =
+      typeof options?.maxResults === 'number' && Number.isFinite(options.maxResults)
+        ? Math.max(1, Math.min(150, Math.trunc(options.maxResults)))
+        : 50;
+    const hits = await this.fetchFoodSearchHits(userId, trimmed, requestedMax);
+    const active = hits.filter((h) => !h.retired);
+    const retired = hits.filter((h) => Boolean(h.retired));
+    return [...active, ...retired].slice(0, requestedMax);
+  }
+
+  /**
+   * Fetches `/api/v3/food/{foodId}` once and returns measures, defaultMeasureId,
+   * and extracted per-100 nutrient profile (cached in memory for repeat views).
+   */
+  public async fetchFoodDetailBundle(foodId: number): Promise<FoodDetailBundle | null> {
     if (this.disposed || !Number.isInteger(foodId) || foodId <= 0) return null;
+    const cached = this.foodDetailsCache.get(foodId);
+    if (cached) return cached;
 
     const url = buildFoodDataUrl(this.profiles.foodData, foodId);
     try {
@@ -366,11 +671,147 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
         headers: { accept: 'application/json, */*' },
       });
       if (!response.ok) return null;
-      const parsed: unknown = await response.json();
-      return extractFoodNutrientProfile(parsed);
+
+      const parsed = (await response.json()) as {
+        id?: unknown;
+        name?: unknown;
+        defaultMeasureId?: unknown;
+        measures?: unknown;
+      };
+
+      const measures: FoodMeasure[] = Array.isArray(parsed.measures)
+        ? parsed.measures.filter(
+            (m): m is FoodMeasure =>
+              Boolean(m && typeof m === 'object') &&
+              typeof (m as FoodMeasure).id === 'number' &&
+              typeof (m as FoodMeasure).name === 'string'
+          )
+        : [];
+
+      const nutrientProfile = extractFoodNutrientProfile(parsed);
+      const bundle: FoodDetailBundle = {
+        foodId,
+        name: typeof parsed.name === 'string' ? parsed.name.trim() : nutrientProfile?.name ?? '',
+        defaultMeasureId:
+          typeof parsed.defaultMeasureId === 'number' ? parsed.defaultMeasureId : undefined,
+        measures,
+        nutrientProfile,
+      };
+      this.foodDetailsCache.set(foodId, bundle);
+      return bundle;
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Logs a specific food serving directly to `params.date` via Cronometer's
+   * GWT-RPC `updateDiary` (`AddEntryChange`), converting measure quantities into
+   * Cronometer's normalized base grams (`Serving.grams`).
+   */
+  public async addFoodServing(params: AddFoodServingRequest): Promise<DirectLogResult> {
+    if (this.disposed) {
+      throw new ValidationError('Direct API client has been disposed.');
+    }
+
+    if (!this.hasSessionContext()) {
+      this.requestContextFromSniffer();
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+    }
+
+    const { userId, authToken } = this.context;
+    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+    if (!userId || !authToken || !gwtPermutation) {
+      throw new ValidationError(
+        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
+      );
+    }
+
+    if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
+      throw new ValidationError('Quantity must be a positive number.', 'quantity');
+    }
+
+    const baseGrams = computeFoodServingGrams(params.measure, params.quantity);
+    if (!Number.isFinite(baseGrams) || baseGrams <= 0) {
+      throw new ValidationError('Calculated serving amount must be positive.', 'quantity');
+    }
+
+    const addProfile = this.profiles.addServing;
+    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
+    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+
+    const rpcBody = buildUpdateDiaryPayload({
+      authToken,
+      userId,
+      foodId: params.foodId,
+      measureId: params.measureId,
+      quantity: baseGrams,
+      day: params.date.day,
+      month: params.date.month,
+      year: params.date.year,
+      hour: params.hour,
+      minute: params.minute,
+      second: params.second ?? 0,
+      group: params.group,
+      order: params.order,
+      translationId: params.translationId ?? 0,
+      moduleBase,
+      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      addEntryChangeType: this.context.addEntryChangeType || addProfile.addEntryChangeType,
+      servingType: this.context.servingType || addProfile.servingType,
+      dayType: this.context.dayType || addProfile.dayType,
+      timeType: this.context.timeType || addProfile.timeType,
+    });
+
+    const response = await fetch(rpcUrl, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'include',
+      headers: {
+        accept: '*/*',
+        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
+        'x-gwt-module-base': moduleBase,
+        'x-gwt-permutation': gwtPermutation,
+      },
+      body: rpcBody,
+    });
+
+    const responseText = await response.text();
+    if (!response.ok || !responseText.startsWith('//OK')) {
+      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
+      throw new NetworkError(
+        `Cronometer updateDiary failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
+        rpcUrl,
+        response.status
+      );
+    }
+
+    this.context = {
+      ...this.context,
+      lastGroup: params.group,
+      lastOrder: params.order,
+    };
+
+    return {
+      foodName: params.foodName,
+      foodId: params.foodId,
+      measureId: params.measureId,
+      quantity: baseGrams,
+      group: params.group,
+      order: params.order,
+    };
+  }
+
+  /**
+   * Fetches `/api/v3/food/{foodId}` and extracts a compact per-100 nutrient profile
+   * for persistent IndexedDB caching. Returns null on non-OK responses so a single
+   * missing/retired food never breaks the rest of the day's nutrient summary.
+   */
+  public async fetchFoodNutrientProfile(
+    foodId: number
+  ): Promise<CachedFoodNutrientProfile | null> {
+    const bundle = await this.fetchFoodDetailBundle(foodId);
+    return bundle?.nutrientProfile ?? null;
   }
 
   /**
@@ -431,12 +872,22 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     }
   }
 
-  private async findFoodHit(userId: number, query: string): Promise<FoodSearchHit | null> {
-    const cacheKey = `${userId}:${query.toLowerCase()}`;
-    const cached = this.searchCache.get(cacheKey);
-    if (cached) return cached;
-
-    const searchUrl = buildFoodSearchUrl(this.profiles.foodSearch, userId, query);
+  private async fetchFoodSearchHits(
+    userId: number,
+    query: string,
+    maxResults?: number
+  ): Promise<FoodSearchHit[]> {
+    const profile =
+      typeof maxResults === 'number' && Number.isFinite(maxResults) && maxResults > 0
+        ? {
+            ...this.profiles.foodSearch,
+            staticParams: {
+              ...this.profiles.foodSearch.staticParams,
+              maxResults: String(Math.trunc(maxResults)),
+            },
+          }
+        : this.profiles.foodSearch;
+    const searchUrl = buildFoodSearchUrl(profile, userId, query);
 
     const response = await fetch(searchUrl, {
       method: this.profiles.foodSearch.method || 'GET',
@@ -458,14 +909,20 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       throw new ValidationError('Unexpected food search response format.');
     }
 
-    const hits: FoodSearchHit[] = parsed
-      .filter(
-        (item): item is FoodSearchHit =>
-          Boolean(item && typeof item === 'object') &&
-          typeof (item as FoodSearchHit).id === 'number' &&
-          typeof (item as FoodSearchHit).name === 'string'
-      );
+    return parsed.filter(
+      (item): item is FoodSearchHit =>
+        Boolean(item && typeof item === 'object') &&
+        typeof (item as FoodSearchHit).id === 'number' &&
+        typeof (item as FoodSearchHit).name === 'string'
+    );
+  }
 
+  private async findFoodHit(userId: number, query: string): Promise<FoodSearchHit | null> {
+    const cacheKey = `${userId}:${query.toLowerCase()}`;
+    const cached = this.searchCache.get(cacheKey);
+    if (cached) return cached;
+
+    const hits = await this.fetchFoodSearchHits(userId, query);
     const best = selectBestFoodSearchResult(hits, query);
     if (best) {
       this.searchCache.set(cacheKey, best);
@@ -474,7 +931,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
   }
 
   private async resolveMeasureId(hit: FoodSearchHit, desiredUnit: string): Promise<number | null> {
-    const details = await this.fetchFoodDetails(hit.id);
+    const details = await this.fetchFoodDetailBundle(hit.id);
     if (details && details.measures.length > 0) {
       return selectBestMeasureId(
         details.measures,
@@ -483,46 +940,6 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       );
     }
     return hit.measureId && hit.measureId > 0 ? hit.measureId : null;
-  }
-
-  private async fetchFoodDetails(foodId: number): Promise<CachedFoodDetails | null> {
-    const cached = this.foodDetailsCache.get(foodId);
-    if (cached) return cached;
-
-    const url = buildFoodDataUrl(this.profiles.foodData, foodId);
-    const response = await fetch(url, {
-      method: this.profiles.foodData.method || 'GET',
-      mode: 'cors',
-      credentials: 'include',
-      headers: { accept: 'application/json, */*' },
-    });
-
-    if (!response.ok) {
-      // Custom recipes or cached entries may occasionally omit /api/v3/food/{id}; fall back to search measureId
-      return null;
-    }
-
-    const parsed = (await response.json()) as {
-      defaultMeasureId?: unknown;
-      measures?: unknown;
-    };
-
-    const measures: FoodMeasure[] = Array.isArray(parsed.measures)
-      ? parsed.measures.filter(
-          (m): m is FoodMeasure =>
-            Boolean(m && typeof m === 'object') &&
-            typeof (m as FoodMeasure).id === 'number' &&
-            typeof (m as FoodMeasure).name === 'string'
-        )
-      : [];
-
-    const details: CachedFoodDetails = {
-      defaultMeasureId:
-        typeof parsed.defaultMeasureId === 'number' ? parsed.defaultMeasureId : undefined,
-      measures,
-    };
-    this.foodDetailsCache.set(foodId, details);
-    return details;
   }
 
   /**

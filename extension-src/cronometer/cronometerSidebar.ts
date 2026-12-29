@@ -70,6 +70,9 @@ import {
 } from './calendarPanel.ts';
 import { CloudFileModalPort } from './cloudFileModal.ts';
 import { validateShortcodesMap } from './configTransfer.ts';
+import { DayAddFoodModalPort } from './dayAddFoodModal.ts';
+import { DayFoodInspectorPort } from './dayFoodInspectorModal.ts';
+import { matchSelectedFoodRowsToServings } from './daySelection.ts';
 import { CronometerDaySyncPort, DayDiarySnapshot } from './daySyncController.ts';
 import { DayViewNutrientSelectionContext, DayViewPort } from './dayView.ts';
 import { DayViewNutrientsState } from './dayViewNutrients.ts';
@@ -87,7 +90,12 @@ import {
   renderMappingsList,
   renderSimpleStringList,
 } from './listRenderers.ts';
-import { CronometerDirectClientPort } from './directApiClient.ts';
+import {
+  buildDayMealGroupOptions,
+  CronometerDirectClientPort,
+  scrapeDomMealGroupNames,
+} from './directApiClient.ts';
+import { parseYyyyMmDdParts } from './directRpcProtocol.ts';
 import { IconCatalogServicePort } from './iconCatalogService.ts';
 import {
   BUILTIN_LUCIDE_INNER_SVGS,
@@ -116,6 +124,7 @@ import {
   createDefaultDayViewColumnWidths,
   normalizeDayViewColors,
   normalizeDayViewColumnWidths,
+  normalizeExcludedFoodSources,
   normalizeOptionalCalorieTarget,
   parseUnifiedPreferencesImport,
   shouldDisplayToast,
@@ -194,6 +203,8 @@ export interface CronometerSidebarDeps {
   cloudFileModal: CloudFileModalPort;
   calendarPanel: CalendarPanelPort;
   dayView: DayViewPort;
+  dayAddFoodModal: DayAddFoodModalPort;
+  dayFoodInspectorModal: DayFoodInspectorPort;
   nutrientBreakdownModal: NutrientBreakdownModalPort;
   nutrientSpreadsheetView: NutrientSpreadsheetViewPort;
   daySync: CronometerDaySyncPort;
@@ -236,7 +247,11 @@ export class CronometerSidebarController {
   private googleSheetsExportFolderId = '';
   private dailyCalorieTargetOverride: number | null = null;
   private detectedCalorieTargetKcal: number | null = null;
+  private excludedFoodSources: string[] = [];
+  private knownDiaryGroups: string[] = [];
   private daySelectedRowCount = 0;
+  private daySingleFoodSelected = false;
+  private foodInspectorSeq = 0;
   private useCloudDriveExplicit: boolean | null = null;
   private cloudDriveProvider: CloudDriveProvider | '' = '';
   private cloudPrefsPath: string = DEFAULT_CLOUD_PREFS_PATH;
@@ -343,6 +358,9 @@ export class CronometerSidebarController {
       onRefresh: (date) => {
         void this.syncAndLoadDayTab(date, { forceFetchDayInfo: true });
       },
+      onOpenAddFood: (date, preferredGroupName) => {
+        this.openAddFoodModal(date, preferredGroupName);
+      },
       onOpenCronometerPage: () => this.openCronometerPageTab(),
       onCloseTab: (isoDate) => this.closeMainTab(`day:${isoDate}`),
       onColumnWidthsChange: (widths) => {
@@ -355,12 +373,19 @@ export class CronometerSidebarController {
       onOpenNutrientBreakdown: (isoDate, groupId, nutrientKey, selectionContext) => {
         this.openNutrientBreakdownModal(isoDate, groupId, nutrientKey, selectionContext);
       },
+      onInspectFoodRow: (isoDate, rowIndex) => {
+        void this.openFoodInspectorForRow(isoDate, rowIndex);
+      },
       onDefineIcon: (entryName) => {
         this.openDefineIconForEntry(entryName);
       },
-      onSelectionChange: (selectedCount) => {
-        if (this.daySelectedRowCount !== selectedCount) {
+      onSelectionChange: (selectedCount, singleFoodSelected) => {
+        if (
+          this.daySelectedRowCount !== selectedCount ||
+          this.daySingleFoodSelected !== singleFoodSelected
+        ) {
           this.daySelectedRowCount = selectedCount;
+          this.daySingleFoodSelected = singleFoodSelected;
           this.deps.workbenchShell.render(this.getLayoutState());
         }
       },
@@ -383,7 +408,19 @@ export class CronometerSidebarController {
       onCloseMainTab: (tabId) => this.closeMainTab(tabId),
       onCloseActiveMainTab: () => this.closeActiveMainTab(),
       onCloseAllMainTabs: () => this.closeAllMainTabs(),
+      onOpenAddFood: () => {
+        const activeDay = parseDayMainTabId(this.activeMainTab);
+        if (activeDay) {
+          this.openAddFoodModal(activeDay);
+        }
+      },
       onSelectCommand: (cmd) => this.deps.dayView.runSelectCommand?.(cmd),
+      onInspectSelectedFood: () => {
+        const selected = this.deps.dayView.getSingleSelectedFoodRow?.();
+        if (selected) {
+          void this.openFoodInspectorForRow(selected.isoDate, selected.rowIndex);
+        }
+      },
       onDefineIconForSelectedRow: () => {
         const entryName = this.deps.dayView.getSingleSelectedEntryName?.();
         if (entryName) {
@@ -436,6 +473,7 @@ export class CronometerSidebarController {
             existing.totalWeightGrams !== fresh.totalWeightGrams)
       );
       this.daySnapshots.set(targetIso, fresh);
+      this.captureKnownDiaryGroups(fresh.groups, false);
       this.captureDetectedCalorieTarget(fresh.calorieTargetKcal);
       if (this.dayLoadingIso === targetIso && (fresh.foods.length > 0 || fresh.notes.length > 0)) {
         this.dayLoadingIso = null;
@@ -611,6 +649,17 @@ export class CronometerSidebarController {
             null
           );
         }
+        if (changes.sc_excluded_food_sources !== undefined) {
+          this.excludedFoodSources = normalizeExcludedFoodSources(
+            changes.sc_excluded_food_sources.newValue,
+            []
+          );
+        }
+        if (changes.sc_known_diary_groups !== undefined) {
+          this.knownDiaryGroups = this.normalizeKnownGroupList(
+            changes.sc_known_diary_groups.newValue
+          );
+        }
         if (changes.sc_use_cloud_drive !== undefined) {
           this.useCloudDriveExplicit =
             typeof changes.sc_use_cloud_drive.newValue === 'boolean'
@@ -676,6 +725,8 @@ export class CronometerSidebarController {
     this.deps.cloudFileModal.dispose();
     this.deps.calendarPanel.dispose();
     this.deps.dayView.dispose();
+    this.deps.dayAddFoodModal.dispose();
+    this.deps.dayFoodInspectorModal.dispose();
     this.deps.nutrientBreakdownModal.dispose();
     this.deps.nutrientSpreadsheetView.dispose();
     this.deps.daySync.dispose();
@@ -739,6 +790,8 @@ export class CronometerSidebarController {
       sc_google_sheets_folder_id?: string;
       sc_daily_calorie_target_override?: number | null;
       sc_detected_calorie_target_kcal?: number | null;
+      sc_excluded_food_sources?: string[];
+      sc_known_diary_groups?: string[];
       sc_use_cloud_drive?: boolean;
       sc_cloud_drive_provider?: string;
       sc_cloud_prefs_path?: string;
@@ -781,6 +834,8 @@ export class CronometerSidebarController {
       'sc_google_sheets_folder_id',
       'sc_daily_calorie_target_override',
       'sc_detected_calorie_target_kcal',
+      'sc_excluded_food_sources',
+      'sc_known_diary_groups',
       'sc_use_cloud_drive',
       'sc_cloud_drive_provider',
       'sc_cloud_prefs_path',
@@ -868,6 +923,9 @@ export class CronometerSidebarController {
       data.sc_detected_calorie_target_kcal,
       null
     );
+    this.excludedFoodSources = normalizeExcludedFoodSources(data.sc_excluded_food_sources, []);
+    this.knownDiaryGroups = this.normalizeKnownGroupList(data.sc_known_diary_groups);
+    this.captureKnownDiaryGroups(scrapeDomMealGroupNames(document), false);
     this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document), false);
     this.preloadConfiguredLucideIcons();
     this.useCloudDriveExplicit =
@@ -1210,6 +1268,8 @@ export class CronometerSidebarController {
     this.theme = this.theme === 'light' ? 'dark' : 'light';
     void this.deps.storage.set({ sc_theme: this.theme });
     this.deps.preferencesView.resetDraft(this.getCurrentUserPreferences());
+    this.deps.dayAddFoodModal.setTheme(this.theme);
+    this.deps.dayFoodInspectorModal.setTheme(this.theme);
     this.updatePinnedUI();
   }
 
@@ -1262,7 +1322,41 @@ export class CronometerSidebarController {
       googleSheetsExportFolderPath: this.googleSheetsExportFolderPath,
       googleSheetsExportFolderId: this.googleSheetsExportFolderId,
       dailyCalorieTargetOverride: this.dailyCalorieTargetOverride,
+      excludedFoodSources: normalizeExcludedFoodSources(this.excludedFoodSources, []),
     };
+  }
+
+  private normalizeKnownGroupList(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of raw) {
+      if (typeof entry !== 'string') continue;
+      const trimmed = entry.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(trimmed);
+    }
+    return out;
+  }
+
+  private captureKnownDiaryGroups(
+    rawGroups: readonly string[] | undefined,
+    rerender = true
+  ): void {
+    const normalized = this.normalizeKnownGroupList(rawGroups);
+    if (normalized.length === 0) return;
+    const unchanged =
+      normalized.length === this.knownDiaryGroups.length &&
+      normalized.every((g, i) => g === this.knownDiaryGroups[i]);
+    if (unchanged) return;
+    this.knownDiaryGroups = normalized;
+    void this.deps.storage.set({ sc_known_diary_groups: this.knownDiaryGroups });
+    if (rerender) {
+      this.renderDayView();
+    }
   }
 
   private captureDetectedCalorieTarget(
@@ -1377,6 +1471,7 @@ export class CronometerSidebarController {
       const snapshot = await this.deps.daySync.syncAndReadDay(date);
       if (seq !== this.daySyncSeq) return;
       this.daySnapshots.set(iso, snapshot);
+      this.captureKnownDiaryGroups(snapshot.groups, false);
       this.captureDetectedCalorieTarget(snapshot.calorieTargetKcal, false);
     } catch (err) {
       if (seq !== this.daySyncSeq) return;
@@ -1445,6 +1540,197 @@ export class CronometerSidebarController {
       },
       onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req),
     });
+  }
+
+  private openAddFoodModal(date: CalendarDate, explicitGroupName?: string): void {
+    const iso = toIsoDateKey(date);
+    const snapshot = this.daySnapshots.get(iso) ?? null;
+    const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
+    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+    const isSamePageDate =
+      pageParts.year === date.year &&
+      pageParts.month === date.month &&
+      pageParts.day === date.day;
+    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+    this.captureKnownDiaryGroups(domGroupNames, false);
+    const mealGroups = buildDayMealGroupOptions(
+      snapshot,
+      servings,
+      domGroupNames,
+      this.knownDiaryGroups
+    );
+    const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
+    const lastGroup = this.deps.directClient.getContext().lastGroup;
+
+    // Priority: right-clicked group > currently selected empty group / selected row's group > last-used group > first group
+    const findGroupIndexByName = (name: string | null | undefined): number | null => {
+      const normalized = (name ?? '').trim().toLowerCase();
+      if (!normalized) return null;
+      const hit = mealGroups.find((g) => g.label.trim().toLowerCase() === normalized);
+      return hit ? hit.index : null;
+    };
+
+    const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
+    const defaultGroupIndex =
+      findGroupIndexByName(explicitGroupName) ??
+      findGroupIndexByName(selectedGroupName) ??
+      (typeof lastGroup === 'number' && mealGroups.some((g) => g.index === lastGroup)
+        ? lastGroup
+        : mealGroups[0]?.index ?? 0);
+
+    this.deps.dayAddFoodModal.open({
+      date,
+      theme: this.theme,
+      mealGroups,
+      defaultGroupIndex,
+      calorieTargetKcal: effectiveTarget.targetKcal,
+      excludedFoodSources: this.excludedFoodSources,
+      searchFoods: (query, opts) => this.deps.directClient.searchFoods(query, opts),
+      loadFoodDetail: async (foodId) => {
+        const bundle = await this.deps.directClient.fetchFoodDetailBundle(foodId);
+        if (bundle?.nutrientProfile) {
+          void this.deps.foodNutrientCache.putMany([bundle.nutrientProfile]).then(() => {
+            void this.refreshNutrientCacheCount();
+          });
+        }
+        return bundle;
+      },
+      onSubmit: async (payload) => {
+        await this.deps.directClient.addFoodServing({
+          date,
+          foodId: payload.foodId,
+          foodName: payload.foodName,
+          measure: payload.measure,
+          measureId: payload.measureId,
+          quantity: payload.quantity,
+          hour: payload.hour,
+          minute: payload.minute,
+          second: payload.second,
+          group: payload.group,
+          order: payload.order,
+          translationId: payload.translationId,
+        });
+
+        const liveParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+        const onSamePageDate =
+          liveParts.year === date.year &&
+          liveParts.month === date.month &&
+          liveParts.day === date.day;
+
+        if (onSamePageDate) {
+          await this.deps.directClient.triggerDateBounceRefresh();
+          await new Promise((resolve) => window.setTimeout(resolve, 260));
+        }
+
+        void this.syncAndLoadDayTab(date, { forceFetchDayInfo: true });
+        this.showToast(
+          `Added ${payload.quantity} ${payload.unitLabel} ${payload.foodName}.`,
+          'success',
+          2600
+        );
+      },
+    });
+  }
+
+  private async openFoodInspectorForRow(isoDate: string, rowIndex: number): Promise<void> {
+    const date = parseIsoDateKey(isoDate);
+    const snapshot = this.daySnapshots.get(isoDate);
+    if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
+    const item = snapshot.foods[rowIndex];
+    if ((item.kind ?? 'food') !== 'food') return;
+
+    const seq = ++this.foodInspectorSeq;
+    const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
+    let servings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
+    let profilesById =
+      this.dayNutrientProfiles.get(isoDate) ?? new Map<number, CachedFoodNutrientProfile>();
+
+    const resolveMatch = (): {
+      serving: ReturnType<typeof matchSelectedFoodRowsToServings>[number] | null;
+      profile: CachedFoodNutrientProfile | null;
+    } => {
+      const matched = matchSelectedFoodRowsToServings(
+        snapshot.foods,
+        new Set([rowIndex]),
+        servings,
+        profilesById
+      )[0] ?? null;
+      const profile = matched ? (profilesById.get(matched.foodId) ?? null) : null;
+      return { serving: matched, profile };
+    };
+
+    const initial = resolveMatch();
+    const needsFetch = !initial.serving || !initial.profile;
+
+    this.deps.dayFoodInspectorModal.open({
+      date,
+      theme: this.theme,
+      item,
+      serving: initial.serving,
+      profile: initial.profile,
+      loading: needsFetch,
+      nutrientPrefs: this.dayViewNutrients,
+      groupOrder: this.dayViewNutrientGroupOrder,
+      calorieTargetKcal: effectiveTarget.targetKcal,
+      onCopyTsv: (tsv, foodName) => {
+        void this.writeClipboardText(tsv);
+        this.showToast(`Copied nutrients for ${foodName} to clipboard.`, 'success', 2400);
+      },
+      onOpenNutrientPreferences: () => this.openPreferencesTab('nutrients'),
+    });
+
+    if (!needsFetch) return;
+
+    try {
+      if (servings.length === 0) {
+        const fetchedServings = await this.deps.directClient.fetchDayInfoServings(date);
+        if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
+        if (fetchedServings) {
+          this.deps.daySync.setCapturedServings(isoDate, fetchedServings);
+          servings = fetchedServings;
+        }
+      }
+
+      const uniqueFoodIds = Array.from(
+        new Set(servings.map((s) => s.foodId).filter((id) => Number.isInteger(id) && id > 0))
+      );
+      if (uniqueFoodIds.length > 0 && profilesById.size === 0) {
+        const cached = await this.deps.foodNutrientCache.getMany(uniqueFoodIds);
+        if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
+        profilesById = cached;
+      }
+
+      const afterServings = resolveMatch();
+      let resolvedProfile = afterServings.profile;
+
+      if (afterServings.serving && !resolvedProfile) {
+        const fetchedProfile = await this.deps.directClient.fetchFoodNutrientProfile(
+          afterServings.serving.foodId
+        );
+        if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
+        if (fetchedProfile) {
+          resolvedProfile = fetchedProfile;
+          const nextMap = new Map(profilesById);
+          nextMap.set(fetchedProfile.foodId, fetchedProfile);
+          this.dayNutrientProfiles.set(isoDate, nextMap);
+          await this.deps.foodNutrientCache.putMany([fetchedProfile]);
+          void this.refreshNutrientCacheCount();
+        }
+      }
+
+      this.deps.dayFoodInspectorModal.update({
+        serving: afterServings.serving,
+        profile: resolvedProfile,
+        loading: false,
+      });
+    } catch (err) {
+      if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.deps.dayFoodInspectorModal.update({
+        loading: false,
+        errorMessage: `Could not load nutrient profile: ${message}`,
+      });
+    }
   }
 
   private openNutrientSpreadsheetTab(
@@ -1674,6 +1960,7 @@ export class CronometerSidebarController {
       theme: this.theme,
       date: activeDayDate,
       snapshot,
+      knownGroups: this.knownDiaryGroups,
       nutrientsState: iso ? (this.dayNutrientsMap.get(iso) ?? null) : null,
       servings: iso ? (this.deps.daySync.getCapturedServings(iso) ?? []) : [],
       profilesById: iso
@@ -1850,6 +2137,7 @@ export class CronometerSidebarController {
       nextPrefs.dailyCalorieTargetOverride,
       null
     );
+    this.excludedFoodSources = normalizeExcludedFoodSources(nextPrefs.excludedFoodSources, []);
     this.preloadConfiguredLucideIcons();
     this.theme = nextPrefs.theme;
     this.cloudPrefsPath = safePath;
@@ -1872,6 +2160,7 @@ export class CronometerSidebarController {
       sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
       sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
       sc_daily_calorie_target_override: this.dailyCalorieTargetOverride,
+      sc_excluded_food_sources: this.excludedFoodSources,
       sc_theme: this.theme,
       sc_cloud_prefs_path: this.cloudPrefsPath,
     };
@@ -2332,6 +2621,10 @@ export class CronometerSidebarController {
       snapshot.preferences.dailyCalorieTargetOverride,
       null
     );
+    this.excludedFoodSources = normalizeExcludedFoodSources(
+      snapshot.preferences.excludedFoodSources,
+      []
+    );
     this.preloadConfiguredLucideIcons();
     this.theme = snapshot.preferences.theme;
     this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
@@ -2366,6 +2659,7 @@ export class CronometerSidebarController {
       sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
       sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
       sc_daily_calorie_target_override: this.dailyCalorieTargetOverride,
+      sc_excluded_food_sources: this.excludedFoodSources,
       sc_theme: this.theme,
       sc_use_cloud_drive: this.useCloudDriveExplicit,
       sc_cloud_drive_provider: this.cloudDriveProvider,
@@ -2542,6 +2836,7 @@ export class CronometerSidebarController {
       hideCookiePreferencesButton: this.hideCookiePreferencesButton,
       hideSupportButton: this.hideSupportButton,
       daySelectedRowCount: this.daySelectedRowCount,
+      daySingleFoodSelected: this.daySingleFoodSelected,
     };
   }
 

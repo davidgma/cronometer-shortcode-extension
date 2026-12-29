@@ -35,11 +35,15 @@ import { PreferencesNutrientsTab } from './preferencesNutrientsTab.ts';
 import {
   areDayViewColorsDefault,
   areDayViewColumnWidthsDefault,
+  areExcludedFoodSourcesEqual,
   cloneUserPreferences,
   createDefaultDayViewColors,
   createDefaultDayViewColumnWidths,
   DAY_VIEW_COLUMN_BOUNDS,
   DAY_VIEW_COLUMN_KEYS,
+  getLabCustomExcludedFoodSources,
+  KNOWN_FOOD_SOURCES,
+  normalizeExcludedFoodSources,
   normalizeHexColor,
 } from './preferencesSchema.ts';
 import {
@@ -218,7 +222,8 @@ function arePreferencesEqual(a: UserPreferences, b: UserPreferences): boolean {
     areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder) &&
     a.googleSheetsExportFolderPath === b.googleSheetsExportFolderPath &&
     a.googleSheetsExportFolderId === b.googleSheetsExportFolderId &&
-    a.dailyCalorieTargetOverride === b.dailyCalorieTargetOverride
+    a.dailyCalorieTargetOverride === b.dailyCalorieTargetOverride &&
+    areExcludedFoodSourcesEqual(a.excludedFoodSources, b.excludedFoodSources)
   );
 }
 
@@ -828,6 +833,8 @@ export class CronometerPreferencesView implements PreferencesViewPort {
 
         ${this.buildDayViewAppearanceCardHtml(draft, palette)}
 
+        ${this.buildFoodSearchSourcesCardHtml(draft, palette)}
+
         <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;">
           <div>
             <div style="font-size: 14px; font-weight: 600; color: ${palette.textPrimary};">Page Overlays</div>
@@ -998,6 +1005,81 @@ export class CronometerPreferencesView implements PreferencesViewPort {
             ${widthsDefault ? 'disabled' : ''}
             style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 11px; font-size: 11.5px; font-weight: 500; cursor: ${widthsDefault ? 'not-allowed' : 'pointer'}; opacity: ${widthsDefault ? '0.55' : '1'}; flex-shrink: 0;"
           >Reset column widths</button>
+        </div>
+      </div>
+    `;
+  }
+
+  private buildFoodSearchSourcesCardHtml(draft: UserPreferences, palette: PrefsPalette): string {
+    const excludedSet = new Set(normalizeExcludedFoodSources(draft.excludedFoodSources));
+    const labPresetExcluded = getLabCustomExcludedFoodSources();
+    const isLabPresetActive = areExcludedFoodSourcesEqual(draft.excludedFoodSources, labPresetExcluded);
+    const isAllowAllActive = excludedSet.size === 0;
+
+    const rowsHtml = KNOWN_FOOD_SOURCES.map((src) => {
+      const checked = excludedSet.has(src.key);
+      const badgeColor =
+        src.tier === 'lab'
+          ? palette.accentGreen
+          : src.tier === 'national'
+            ? palette.accentBlue
+            : palette.textMuted;
+      return `
+        <label style="
+          display: flex;
+          align-items: flex-start;
+          gap: 8px;
+          padding: 7px 9px;
+          background: ${palette.surface};
+          border: 1px solid ${checked ? palette.accentRed : palette.border};
+          border-radius: 6px;
+          cursor: pointer;
+          box-sizing: border-box;
+        ">
+          <input
+            type="checkbox"
+            data-pref-exclude-source="${escapeHtml(src.key)}"
+            ${checked ? 'checked' : ''}
+            style="margin-top: 2px; cursor: pointer;"
+          />
+          <span style="display: flex; flex-direction: column; gap: 2px; min-width: 0;">
+            <span style="display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <span style="font-size: 12px; font-weight: 600; color: ${badgeColor};">${escapeHtml(src.label)}</span>
+              ${checked ? `<span style="font-size: 10.5px; font-weight: 600; color: ${palette.accentRed};">Excluded</span>` : ''}
+            </span>
+            <span style="font-size: 11px; color: ${palette.textMuted}; line-height: 1.35;">${escapeHtml(src.description)}</span>
+          </span>
+        </label>
+      `;
+    }).join('');
+
+    return `
+      <div style="background: ${palette.cardBg}; border: 1px solid ${palette.border}; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 11px;">
+        <div style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px;">
+          <div style="flex: 1 1 280px; min-width: 0;">
+            <div style="font-size: 14px; font-weight: 600; color: ${palette.textPrimary};">Food Search Sources</div>
+            <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">
+              Tick any database source to hide it from the Day View Add Food search list (useful for hiding label-only sources without full micronutrients). Direct shortcode lookups are never filtered.
+            </div>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0;">
+            <button
+              type="button"
+              id="cronometer-prefs-sources-lab-only"
+              ${isLabPresetActive ? 'disabled' : ''}
+              style="background: ${palette.accentGreen}; color: #ffffff; border: none; border-radius: 6px; padding: 5px 10px; font-size: 11.5px; font-weight: 600; cursor: ${isLabPresetActive ? 'not-allowed' : 'pointer'}; opacity: ${isLabPresetActive ? '0.55' : '1'};"
+            >Lab &amp; Custom only</button>
+            <button
+              type="button"
+              id="cronometer-prefs-sources-allow-all"
+              ${isAllowAllActive ? 'disabled' : ''}
+              style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 10px; font-size: 11.5px; font-weight: 500; cursor: ${isAllowAllActive ? 'not-allowed' : 'pointer'}; opacity: ${isAllowAllActive ? '0.55' : '1'};"
+            >Allow all</button>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px;">
+          ${rowsHtml}
         </div>
       </div>
     `;
@@ -1499,6 +1581,46 @@ export class CronometerPreferencesView implements PreferencesViewPort {
       this.draftPrefs = {
         ...this.draftPrefs,
         dayViewColumnWidths: createDefaultDayViewColumnWidths(),
+      };
+      this.renderContent();
+    });
+
+    // Food Search Sources exclusion checkboxes & presets
+    for (const cb of Array.from(
+      root.querySelectorAll<HTMLInputElement>('[data-pref-exclude-source]')
+    )) {
+      cb.addEventListener('change', () => {
+        if (!this.draftPrefs) return;
+        const sourceKey = cb.dataset.prefExcludeSource;
+        if (!sourceKey) return;
+        const nextSet = new Set(normalizeExcludedFoodSources(this.draftPrefs.excludedFoodSources));
+        if (cb.checked) {
+          nextSet.add(sourceKey);
+        } else {
+          nextSet.delete(sourceKey);
+        }
+        this.draftPrefs = {
+          ...this.draftPrefs,
+          excludedFoodSources: Array.from(nextSet),
+        };
+        this.renderContent();
+      });
+    }
+
+    root.querySelector('#cronometer-prefs-sources-lab-only')?.addEventListener('click', () => {
+      if (!this.draftPrefs) return;
+      this.draftPrefs = {
+        ...this.draftPrefs,
+        excludedFoodSources: getLabCustomExcludedFoodSources(),
+      };
+      this.renderContent();
+    });
+
+    root.querySelector('#cronometer-prefs-sources-allow-all')?.addEventListener('click', () => {
+      if (!this.draftPrefs) return;
+      this.draftPrefs = {
+        ...this.draftPrefs,
+        excludedFoodSources: [],
       };
       this.renderContent();
     });
