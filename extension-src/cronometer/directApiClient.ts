@@ -22,7 +22,9 @@ import { CalendarDate } from './calendarPanel.ts';
 import { DayDiarySnapshot } from './daySyncController.ts';
 import { getCronometerPageDateStr } from './diaryExporter.ts';
 import {
+  buildEditServingPayload,
   buildGetDayInfoPayload,
+  buildRemoveServingPayload,
   buildUpdateDiaryPayload,
   CRONOMETER_MODULE_BASE,
   extractHitTranslationId,
@@ -79,6 +81,26 @@ export interface AddFoodServingRequest {
   translationId?: number;
 }
 
+export interface EditFoodServingRequest {
+  date: CalendarDate;
+  servingId: string;
+  foodId: number;
+  foodName: string;
+  measure: FoodMeasure | null;
+  measureId: number;
+  /** User-entered quantity in the selected measure's units. */
+  quantity: number;
+  hour?: number | null;
+  minute?: number | null;
+  second?: number | null;
+  group: number;
+  order: number;
+  translationId?: number;
+  shortVal?: number | null;
+  flag1?: number;
+  flag2?: number;
+}
+
 export interface FoodServingPreview {
   grams: number;
   calories: number;
@@ -110,6 +132,8 @@ export interface CronometerDirectClientPort {
   searchFoods(query: string, options?: { maxResults?: number }): Promise<FoodSearchHit[]>;
   fetchFoodDetailBundle(foodId: number): Promise<FoodDetailBundle | null>;
   addFoodServing(params: AddFoodServingRequest): Promise<DirectLogResult>;
+  editFoodServing(params: EditFoodServingRequest): Promise<DirectLogResult>;
+  removeFoodServing(servingId: string): Promise<void>;
   fetchFoodNutrientProfile(foodId: number): Promise<CachedFoodNutrientProfile | null>;
   fetchDayInfoServings(date: CalendarDate): Promise<DayServingRef[] | null>;
   triggerDateBounceRefresh(delayMs?: number): Promise<boolean>;
@@ -244,6 +268,20 @@ export function computeFoodServingGrams(
 ): number {
   if (!Number.isFinite(quantity) || quantity <= 0) return 0;
   return Math.round(quantity * getMeasureGramsPerUnit(measure) * 10000) / 10000;
+}
+
+/**
+ * Inverse of `computeFoodServingGrams`: converts Cronometer's stored base grams
+ * back into user-facing units for `measure` (e.g. `120 g` -> `0.5 cup`).
+ */
+export function computeDisplayQuantityFromBaseGrams(
+  measure: FoodMeasure | null | undefined,
+  baseGrams: number
+): number {
+  if (!Number.isFinite(baseGrams) || baseGrams <= 0) return 0;
+  const gramsPerUnit = getMeasureGramsPerUnit(measure);
+  if (!Number.isFinite(gramsPerUnit) || gramsPerUnit <= 0) return 0;
+  return Math.round((baseGrams / gramsPerUnit) * 10000) / 10000;
 }
 
 /**
@@ -800,6 +838,159 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       group: params.group,
       order: params.order,
     };
+  }
+
+  /**
+   * Updates an existing diary food serving via Cronometer's GWT-RPC `editServing`,
+   * preserving `servingId`, `translationId`, and `shortVal` while applying updated
+   * quantity, unit/measure, meal group, order, and time.
+   */
+  public async editFoodServing(params: EditFoodServingRequest): Promise<DirectLogResult> {
+    if (this.disposed) {
+      throw new ValidationError('Direct API client has been disposed.');
+    }
+
+    if (!this.hasSessionContext()) {
+      this.requestContextFromSniffer();
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+    }
+
+    const { userId, authToken } = this.context;
+    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+    if (!userId || !authToken || !gwtPermutation) {
+      throw new ValidationError(
+        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
+      );
+    }
+
+    if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
+      throw new ValidationError('Quantity must be a positive number.', 'quantity');
+    }
+
+    const baseGrams = computeFoodServingGrams(params.measure, params.quantity);
+    if (!Number.isFinite(baseGrams) || baseGrams <= 0) {
+      throw new ValidationError('Calculated serving amount must be positive.', 'quantity');
+    }
+
+    const addProfile = this.profiles.addServing;
+    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
+    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+
+    const rpcBody = buildEditServingPayload({
+      authToken,
+      userId,
+      servingId: params.servingId,
+      foodId: params.foodId,
+      measureId: params.measureId,
+      quantity: baseGrams,
+      day: params.date.day,
+      month: params.date.month,
+      year: params.date.year,
+      hour: params.hour,
+      minute: params.minute,
+      second: params.second ?? 0,
+      group: params.group,
+      order: params.order,
+      translationId: params.translationId ?? 0,
+      shortVal: params.shortVal,
+      flag1: params.flag1,
+      flag2: params.flag2,
+      moduleBase,
+      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      servingType: this.context.servingType || addProfile.servingType,
+      dayType: this.context.dayType || addProfile.dayType,
+      timeType: this.context.timeType || addProfile.timeType,
+      shortType: this.context.shortType,
+    });
+
+    const response = await fetch(rpcUrl, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'include',
+      headers: {
+        accept: '*/*',
+        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
+        'x-gwt-module-base': moduleBase,
+        'x-gwt-permutation': gwtPermutation,
+      },
+      body: rpcBody,
+    });
+
+    const responseText = await response.text();
+    if (!response.ok || !responseText.startsWith('//OK')) {
+      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
+      throw new NetworkError(
+        `Cronometer editServing failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
+        rpcUrl,
+        response.status
+      );
+    }
+
+    return {
+      foodName: params.foodName,
+      foodId: params.foodId,
+      measureId: params.measureId,
+      quantity: baseGrams,
+      group: params.group,
+      order: params.order,
+    };
+  }
+
+  /**
+   * Deletes an existing diary food serving via Cronometer's GWT-RPC `removeServing`.
+   */
+  public async removeFoodServing(servingId: string): Promise<void> {
+    if (this.disposed) {
+      throw new ValidationError('Direct API client has been disposed.');
+    }
+
+    if (!this.hasSessionContext()) {
+      this.requestContextFromSniffer();
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+    }
+
+    const { userId, authToken } = this.context;
+    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+    if (!userId || !authToken || !gwtPermutation) {
+      throw new ValidationError(
+        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
+      );
+    }
+
+    const addProfile = this.profiles.addServing;
+    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
+    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+
+    const rpcBody = buildRemoveServingPayload({
+      authToken,
+      userId,
+      servingId,
+      moduleBase,
+      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+    });
+
+    const response = await fetch(rpcUrl, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'include',
+      headers: {
+        accept: '*/*',
+        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
+        'x-gwt-module-base': moduleBase,
+        'x-gwt-permutation': gwtPermutation,
+      },
+      body: rpcBody,
+    });
+
+    const responseText = await response.text();
+    if (!response.ok || !responseText.startsWith('//OK')) {
+      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
+      throw new NetworkError(
+        `Cronometer removeServing failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
+        rpcUrl,
+        response.status
+      );
+    }
   }
 
   /**

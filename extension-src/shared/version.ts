@@ -12,7 +12,7 @@ import { ValidationError } from './errors.ts';
 export const APP_NAME = 'Cronometer Shortcode Extension';
 
 /** Canonical display version bumped by +0.001 on every code-changing turn. */
-export const APP_VERSION = '1.345';
+export const APP_VERSION = '1.348';
 
 /** Single source of truth for copyright and GPLv3 licensing metadata. */
 export const APP_AUTHOR = 'David Ma';

@@ -442,7 +442,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.345";
+  var APP_VERSION = "1.348";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -2271,6 +2271,7 @@
   var DEFAULT_SERVING_TYPE = "com.cronometer.shared.entries.models.Serving/2895043750";
   var DEFAULT_DAY_TYPE = "com.cronometer.shared.entries.models.Day/782579793";
   var DEFAULT_TIME_TYPE = "com.cronometer.shared.entries.models.Time/1552252503";
+  var DEFAULT_SHORT_TYPE = "java.lang.Short/551743396";
   function extractHitTranslationId(hit) {
     if (!hit) return 0;
     const candidates = [hit.translationId, hit.foodTranslationId, hit.synonymId];
@@ -2333,6 +2334,8 @@
         result.dayType = entry;
       } else if (entry.startsWith("com.cronometer.shared.entries.models.Time/")) {
         result.timeType = entry;
+      } else if (entry.startsWith("java.lang.Short/")) {
+        result.shortType = entry;
       }
     }
     const data = parts.slice(3 + strCount);
@@ -2528,6 +2531,143 @@
       params.day,
       params.month,
       params.year,
+      params.userId
+    ];
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  function buildEditServingPayload(params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    const cleanServingId = String(params.servingId ?? "").trim();
+    if (!cleanServingId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanServingId)) {
+      throw new ValidationError("Invalid or missing Cronometer servingId.", "servingId");
+    }
+    if (!Number.isInteger(params.foodId) || params.foodId <= 0) {
+      throw new ValidationError("Invalid Cronometer foodId.", "foodId");
+    }
+    if (!Number.isInteger(params.measureId) || params.measureId <= 0) {
+      throw new ValidationError("Invalid Cronometer measureId.", "measureId");
+    }
+    if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
+      throw new ValidationError("Quantity must be a positive finite number.", "quantity");
+    }
+    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3 || params.year > 2199) {
+      throw new ValidationError("Invalid Cronometer diary date.", "date");
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const servingType = params.servingType || DEFAULT_SERVING_TYPE;
+    const dayType = params.dayType || DEFAULT_DAY_TYPE;
+    const shortType = params.shortType || DEFAULT_SHORT_TYPE;
+    const timeType = params.timeType || DEFAULT_TIME_TYPE;
+    const hasShort = typeof params.shortVal === "number" && Number.isInteger(params.shortVal);
+    const hasTime = typeof params.hour === "number" && Number.isInteger(params.hour) && typeof params.minute === "number" && Number.isInteger(params.minute);
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      "editServing",
+      "java.lang.String/2004016611",
+      servingType,
+      "I",
+      params.authToken,
+      dayType
+    ];
+    let shortTypeIdx = 0;
+    if (hasShort) {
+      stringTable.push(shortType);
+      shortTypeIdx = stringTable.length;
+    }
+    let timeTypeIdx = 0;
+    if (hasTime) {
+      stringTable.push(timeType);
+      timeTypeIdx = stringTable.length;
+    }
+    const packedGroupOrder = packGroupOrder(params.group, params.order);
+    const safeFlag1 = typeof params.flag1 === "number" && Number.isInteger(params.flag1) && params.flag1 >= 0 ? params.flag1 : 1;
+    const safeFlag2 = typeof params.flag2 === "number" && Number.isInteger(params.flag2) && params.flag2 >= 0 ? params.flag2 : 1;
+    const safeTranslationId = typeof params.translationId === "number" && Number.isInteger(params.translationId) && params.translationId > 0 ? params.translationId : 0;
+    const dataTail = [
+      1,
+      2,
+      3,
+      4,
+      3,
+      5,
+      6,
+      7,
+      8,
+      6,
+      9,
+      params.day,
+      params.month,
+      params.year,
+      safeFlag1,
+      safeFlag2
+    ];
+    if (hasShort) {
+      dataTail.push(shortTypeIdx, params.shortVal);
+    } else {
+      dataTail.push(0);
+    }
+    dataTail.push(packedGroupOrder);
+    if (hasTime) {
+      const safeHour = Math.max(0, Math.min(23, Math.trunc(params.hour)));
+      const safeMinute = Math.max(0, Math.min(59, Math.trunc(params.minute)));
+      const safeSecond = Math.max(0, Math.min(59, Math.trunc(params.second ?? 0)));
+      dataTail.push(timeTypeIdx, safeHour, safeMinute, safeSecond);
+    } else {
+      dataTail.push(0);
+    }
+    dataTail.push(
+      params.userId,
+      params.quantity,
+      params.foodId,
+      cleanServingId,
+      params.measureId,
+      safeTranslationId,
+      params.userId
+    );
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  function buildRemoveServingPayload(params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    const cleanServingId = String(params.servingId ?? "").trim();
+    if (!cleanServingId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanServingId)) {
+      throw new ValidationError("Invalid or missing Cronometer servingId.", "servingId");
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      "removeServing",
+      "java.lang.String/2004016611",
+      "J",
+      "I",
+      params.authToken
+    ];
+    const dataTail = [
+      1,
+      2,
+      3,
+      4,
+      3,
+      5,
+      6,
+      7,
+      8,
+      cleanServingId,
       params.userId
     ];
     return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
@@ -3355,9 +3495,11 @@
       }
       p -= 2;
       if (p < 6) return null;
+      let shortVal = null;
       const shortTok = arr[p];
       if (shortTypeIdx > 0 && shortTok === shortTypeIdx) {
         if (p < 2 || !isInt(arr[p - 1])) return null;
+        shortVal = arr[p - 1];
         p -= 2;
       } else if (isInt(shortTok) && shortTok <= 0) {
         p -= 1;
@@ -3368,6 +3510,7 @@
       const packedOrder = arr[p];
       p -= 1;
       let time = "";
+      let seconds = 0;
       if (p < 5) return null;
       const timeTok = arr[p];
       if (timeTypeIdx > 0 && timeTok === timeTypeIdx) {
@@ -3379,6 +3522,7 @@
           return null;
         }
         time = `${pad2(hour)}:${pad2(minute)}`;
+        seconds = second;
         p -= 4;
       } else if (isInt(timeTok) && timeTok <= 0) {
         p -= 1;
@@ -3407,7 +3551,12 @@
           quantity,
           group,
           order,
-          time
+          time,
+          seconds,
+          translationId,
+          shortVal,
+          flag1,
+          flag2
         },
         nextIdx: p - 6
       };
@@ -3918,7 +4067,11 @@
     }
     const curIdx = state.cursorId ? visibleRowIds.indexOf(state.cursorId) : -1;
     let nextIdx;
-    if (curIdx === -1) {
+    if (direction === "home") {
+      nextIdx = 0;
+    } else if (direction === "end") {
+      nextIdx = visibleRowIds.length - 1;
+    } else if (curIdx === -1) {
       nextIdx = direction === "down" ? 0 : visibleRowIds.length - 1;
     } else {
       nextIdx = Math.max(
@@ -3929,10 +4082,19 @@
     const nextId = visibleRowIds[nextIdx];
     if (modifiers.shiftKey) {
       const nextIds = new Set(state.selectedIds);
-      if (curIdx !== -1) {
-        nextIds.add(visibleRowIds[curIdx]);
+      if (direction === "home" || direction === "end") {
+        const anchorIdx = state.anchorId ? visibleRowIds.indexOf(state.anchorId) : curIdx;
+        const startIdx = anchorIdx !== -1 ? Math.min(anchorIdx, nextIdx) : nextIdx;
+        const endIdx = anchorIdx !== -1 ? Math.max(anchorIdx, nextIdx) : nextIdx;
+        for (let i = startIdx; i <= endIdx; i += 1) {
+          nextIds.add(visibleRowIds[i]);
+        }
+      } else {
+        if (curIdx !== -1) {
+          nextIds.add(visibleRowIds[curIdx]);
+        }
+        nextIds.add(nextId);
       }
-      nextIds.add(nextId);
       return {
         selectedIds: nextIds,
         anchorId: state.anchorId ?? (curIdx !== -1 ? visibleRowIds[curIdx] : nextId),
@@ -4129,6 +4291,1571 @@
       proteinPercent: `${proteinPct}%`,
       saturatedFat: satStr
     };
+  }
+
+  // extension-src/cronometer/dayServingTransfer.ts
+  function parseServingTimeParts(timeStr, fallbackSeconds = 0) {
+    const trimmed = String(timeStr ?? "").trim();
+    const match = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (!match) return null;
+    const hour = Number.parseInt(match[1], 10);
+    const minute = Number.parseInt(match[2], 10);
+    const parsedSec = match[3] !== void 0 ? Number.parseInt(match[3], 10) : Number.isInteger(fallbackSeconds) ? fallbackSeconds : 0;
+    if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) {
+      return null;
+    }
+    const second = Math.max(0, Math.min(59, Math.trunc(parsedSec)));
+    return { hour, minute, second };
+  }
+  function resolvePastedTimestamp(params) {
+    const now = params.now ?? /* @__PURE__ */ new Date();
+    const nowHms = {
+      hour: now.getHours(),
+      minute: now.getMinutes(),
+      second: now.getSeconds()
+    };
+    if (!params.preserveOriginalTime) {
+      return nowHms;
+    }
+    const sameDayDifferentGroup = params.sourceIsoDate === params.targetIsoDate && params.sourceGroupIndex !== null && params.sourceGroupIndex !== params.targetGroupIndex;
+    if (sameDayDifferentGroup) {
+      return nowHms;
+    }
+    return parseServingTimeParts(params.originalTime, params.originalSeconds ?? 0) ?? nowHms;
+  }
+  function computeSequentialGroupOrders(existingServings, targetGroupIndex, count) {
+    if (!Number.isInteger(count) || count <= 0) return [];
+    let maxOrder = 0;
+    for (const serving of existingServings) {
+      if (serving.group === targetGroupIndex && serving.order > maxOrder) {
+        maxOrder = serving.order;
+      }
+    }
+    const orders = [];
+    for (let i = 1; i <= count; i++) {
+      orders.push(maxOrder + i);
+    }
+    return orders;
+  }
+  function computeReorderedGroupUpdates(params) {
+    const draggedSet = new Set(
+      params.draggedServingIds.map((id) => String(id).trim()).filter((id) => id.length > 0)
+    );
+    if (draggedSet.size === 0) return [];
+    const dragged = [];
+    for (const serving of params.allServings) {
+      if (serving.servingId && draggedSet.has(serving.servingId)) {
+        dragged.push(serving);
+      }
+    }
+    if (dragged.length === 0) return [];
+    if (params.targetServingId && draggedSet.has(params.targetServingId)) {
+      return [];
+    }
+    const targetRemaining = params.allServings.map((serving, index) => ({ serving, index })).filter(
+      ({ serving }) => serving.group === params.targetGroupIndex && (!serving.servingId || !draggedSet.has(serving.servingId))
+    ).sort((a, b) => a.serving.order - b.serving.order || a.index - b.index).map((entry) => entry.serving);
+    let insertIndex = targetRemaining.length;
+    if (params.dropPosition !== "end" && params.targetServingId) {
+      const anchorIdx = targetRemaining.findIndex((s) => s.servingId === params.targetServingId);
+      if (anchorIdx >= 0) {
+        insertIndex = params.dropPosition === "before" ? anchorIdx : anchorIdx + 1;
+      }
+    }
+    const finalTargetList = [
+      ...targetRemaining.slice(0, insertIndex),
+      ...dragged,
+      ...targetRemaining.slice(insertIndex)
+    ];
+    const changes = [];
+    for (let i = 0; i < finalTargetList.length; i++) {
+      const serving = finalTargetList[i];
+      const desiredOrder = i + 1;
+      if (serving.group !== params.targetGroupIndex || serving.order !== desiredOrder) {
+        changes.push({
+          serving,
+          newGroup: params.targetGroupIndex,
+          newOrder: desiredOrder
+        });
+      }
+    }
+    return changes;
+  }
+  function buildClipboardSummaryLabel(clipboard) {
+    if (!clipboard || clipboard.entries.length === 0) return "";
+    const count = clipboard.entries.length;
+    const noun = count === 1 ? "food" : "foods";
+    const parsedDate = parseIsoDateKey(clipboard.sourceIsoDate);
+    const datePart = parsedDate ? formatShortDisplayDate(parsedDate) : clipboard.sourceIsoDate;
+    if (clipboard.sourceGroupLabel) {
+      return `${count} ${noun} from ${clipboard.sourceGroupLabel} (${datePart})`;
+    }
+    return `${count} ${noun} from ${datePart}`;
+  }
+  function shouldCaptureDayViewScroll(params) {
+    if (params.isRestoring) return false;
+    if (params.savedScrollTop > 0 && params.currentScrollTop === 0) {
+      if (params.isLoading) return false;
+      if (params.currentFoodRowCount === 0) return false;
+      if (params.scrollHeight <= params.clientHeight + 2) return false;
+    }
+    return true;
+  }
+
+  // extension-src/cronometer/daySyncQueue.ts
+  var pendingServingCounter = 0;
+  function createPendingServingId() {
+    pendingServingCounter += 1;
+    return `__pending_${Date.now()}_${pendingServingCounter}`;
+  }
+  function isPendingServingId(servingId) {
+    return typeof servingId === "string" && servingId.startsWith("__pending_");
+  }
+  function rebuildDaySnapshotTotals(snapshot) {
+    let foodCount = 0;
+    let exerciseCount = 0;
+    let noteCount = 0;
+    let totalWeightGrams = 0;
+    let hasGramEquivalentWeight = false;
+    let totalCalories = 0;
+    let exerciseCalories = 0;
+    for (const item of snapshot.foods) {
+      const kind = item.kind ?? "food";
+      if (kind === "note") {
+        noteCount += 1;
+        continue;
+      }
+      if (kind === "exercise") {
+        exerciseCount += 1;
+        if (typeof item.calories === "number" && Number.isFinite(item.calories)) {
+          exerciseCalories += Math.abs(item.calories);
+        }
+        continue;
+      }
+      foodCount += 1;
+      if (typeof item.calories === "number" && Number.isFinite(item.calories)) {
+        totalCalories += item.calories;
+      }
+      if (typeof item.weight === "number" && Number.isFinite(item.weight)) {
+        const unit = (item.weightType || "").trim().toLowerCase();
+        if (unit === "g" || unit === "ml" || unit === "grams" || unit === "gram") {
+          totalWeightGrams += item.weight;
+          hasGramEquivalentWeight = true;
+        }
+      }
+    }
+    return {
+      ...snapshot,
+      foodCount,
+      exerciseCount,
+      noteCount,
+      totalWeightGrams: Math.round(totalWeightGrams * 100) / 100,
+      hasGramEquivalentWeight,
+      totalCalories: Math.round(totalCalories * 10) / 10,
+      exerciseCalories: Math.round(exerciseCalories * 10) / 10,
+      netCalories: Math.round((totalCalories - exerciseCalories) * 10) / 10,
+      syncedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  function applyOptimisticAddFood(snapshot, servings, newItem, newServing) {
+    const nextFoods = [...snapshot.foods];
+    const targetMeal = newItem.meal.trim().toLowerCase();
+    let insertIdx = nextFoods.length;
+    if (targetMeal) {
+      let lastMatchIdx = -1;
+      for (let i = 0; i < nextFoods.length; i++) {
+        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+          lastMatchIdx = i;
+        }
+      }
+      const snapshotGroups = snapshot.groups ?? [];
+      if (lastMatchIdx >= 0) {
+        insertIdx = lastMatchIdx + 1;
+      } else if (snapshotGroups.length > 0) {
+        const targetGroupPos = snapshotGroups.findIndex(
+          (g) => g.trim().toLowerCase() === targetMeal
+        );
+        if (targetGroupPos >= 0) {
+          for (let i = 0; i < nextFoods.length; i++) {
+            const itemGroupPos = snapshotGroups.findIndex(
+              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+            );
+            if (itemGroupPos > targetGroupPos) {
+              insertIdx = i;
+              break;
+            }
+          }
+        }
+      }
+    }
+    nextFoods.splice(insertIdx, 0, newItem);
+    const nextGroups = [...snapshot.groups ?? []];
+    if (newItem.meal.trim() && !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)) {
+      nextGroups.push(newItem.meal.trim());
+    }
+    return {
+      snapshot: rebuildDaySnapshotTotals({
+        ...snapshot,
+        groups: nextGroups,
+        foods: nextFoods
+      }),
+      servings: [...servings, newServing]
+    };
+  }
+  function applyOptimisticEditFood(snapshot, servings, params) {
+    const nextFoods = [...snapshot.foods];
+    if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
+      const prev = nextFoods[params.rowIndex];
+      const merged = { ...prev, ...params.updatedItem };
+      const mealChanged = prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
+      if (!mealChanged) {
+        nextFoods[params.rowIndex] = merged;
+      } else {
+        nextFoods.splice(params.rowIndex, 1);
+        const targetMeal = merged.meal.trim().toLowerCase();
+        let insertIdx = nextFoods.length;
+        let lastMatchIdx = -1;
+        for (let i = 0; i < nextFoods.length; i++) {
+          if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+            lastMatchIdx = i;
+          }
+        }
+        if (lastMatchIdx >= 0) {
+          insertIdx = lastMatchIdx + 1;
+        }
+        nextFoods.splice(insertIdx, 0, merged);
+      }
+    }
+    const nextServings = servings.map(
+      (s) => s.servingId === params.servingId ? { ...s, ...params.updatedServing } : s
+    );
+    return {
+      snapshot: rebuildDaySnapshotTotals({
+        ...snapshot,
+        foods: nextFoods
+      }),
+      servings: nextServings
+    };
+  }
+  function applyOptimisticDeleteFoods(snapshot, servings, rowIndices, servingIds) {
+    const removeRowSet = new Set(rowIndices);
+    const removeIdSet = new Set(servingIds);
+    const nextFoods = snapshot.foods.filter((_, idx) => !removeRowSet.has(idx));
+    const nextServings = servings.filter((s) => !s.servingId || !removeIdSet.has(s.servingId));
+    return {
+      snapshot: rebuildDaySnapshotTotals({
+        ...snapshot,
+        foods: nextFoods
+      }),
+      servings: nextServings
+    };
+  }
+  function applyOptimisticMoveOrReorderFoods(snapshot, servings, params) {
+    const movedSet = new Set(params.movedRowIndices);
+    const movedItems = [];
+    const remaining = [];
+    for (let i = 0; i < snapshot.foods.length; i++) {
+      const item = snapshot.foods[i];
+      if (movedSet.has(i)) {
+        movedItems.push({
+          ...item,
+          meal: params.targetGroupLabel || item.meal
+        });
+      } else {
+        remaining.push({ origIdx: i, item });
+      }
+    }
+    let insertPos = remaining.length;
+    if (params.position !== "end" && params.targetRowIndex !== null) {
+      const anchorPos = remaining.findIndex((r) => r.origIdx === params.targetRowIndex);
+      if (anchorPos >= 0) {
+        insertPos = params.position === "before" ? anchorPos : anchorPos + 1;
+      }
+    } else {
+      const targetMealLower = params.targetGroupLabel.trim().toLowerCase();
+      let lastInGroup = -1;
+      for (let i = 0; i < remaining.length; i++) {
+        if (remaining[i].item.meal.trim().toLowerCase() === targetMealLower) {
+          lastInGroup = i;
+        }
+      }
+      const snapshotGroups = snapshot.groups ?? [];
+      if (lastInGroup >= 0) {
+        insertPos = lastInGroup + 1;
+      } else if (targetMealLower && snapshotGroups.length > 0) {
+        const targetGroupPos = snapshotGroups.findIndex(
+          (g) => g.trim().toLowerCase() === targetMealLower
+        );
+        if (targetGroupPos >= 0) {
+          for (let i = 0; i < remaining.length; i++) {
+            const itemGroupPos = snapshotGroups.findIndex(
+              (g) => g.trim().toLowerCase() === remaining[i].item.meal.trim().toLowerCase()
+            );
+            if (itemGroupPos > targetGroupPos) {
+              insertPos = i;
+              break;
+            }
+          }
+        }
+      }
+    }
+    const nextFoods = [
+      ...remaining.slice(0, insertPos).map((r) => r.item),
+      ...movedItems,
+      ...remaining.slice(insertPos).map((r) => r.item)
+    ];
+    const changeById = /* @__PURE__ */ new Map();
+    for (const ch of params.orderChanges) {
+      if (ch.serving.servingId) {
+        changeById.set(ch.serving.servingId, ch);
+      }
+    }
+    const nextServings = servings.map((s) => {
+      const ch = s.servingId ? changeById.get(s.servingId) : void 0;
+      return ch ? { ...s, group: ch.newGroup, order: ch.newOrder } : s;
+    });
+    return {
+      snapshot: rebuildDaySnapshotTotals({
+        ...snapshot,
+        foods: nextFoods
+      }),
+      servings: nextServings
+    };
+  }
+  function matchReconciledServerServingId(serverServings, knownRealIdsBeforeAdd, expected) {
+    const candidates = serverServings.filter(
+      (s) => s.servingId && !knownRealIdsBeforeAdd.has(s.servingId) && s.foodId === expected.foodId
+    );
+    if (candidates.length === 0) return null;
+    if (candidates.length === 1) return candidates[0].servingId;
+    const exact = candidates.find(
+      (s) => s.measureId === expected.measureId && s.group === expected.group && Math.abs(s.quantity - expected.quantity) < 0.05
+    );
+    return exact?.servingId ?? candidates[candidates.length - 1].servingId;
+  }
+  var DaySyncQueue = class {
+    constructor() {
+      this.callbacks = {};
+      this.queue = [];
+      this.tempIdMap = /* @__PURE__ */ new Map();
+      this.touchedIsoDates = /* @__PURE__ */ new Set();
+      this.processing = false;
+      this.activeTask = null;
+      this.disposed = false;
+      this.syncedResetTimer = null;
+      this.beforeUnloadHandler = null;
+      this.status = {
+        state: "idle",
+        pendingCount: 0,
+        activeLabel: "",
+        lastError: null
+      };
+    }
+    setCallbacks(callbacks) {
+      this.callbacks = callbacks;
+    }
+    getStatus() {
+      return { ...this.status };
+    }
+    hasPendingWork(isoDate) {
+      if (!isoDate) {
+        return this.processing || this.queue.length > 0;
+      }
+      if (this.activeTask?.isoDate === isoDate) return true;
+      return this.queue.some((t) => t.isoDate === isoDate);
+    }
+    enqueue(task) {
+      if (this.disposed) return;
+      this.clearSyncedResetTimer();
+      this.queue.push(task);
+      this.touchedIsoDates.add(task.isoDate);
+      this.emitStatus({
+        state: "syncing",
+        pendingCount: this.queue.length + (this.activeTask ? 1 : 0),
+        activeLabel: this.activeTask?.label || task.label,
+        lastError: null
+      });
+      this.ensureBeforeUnloadGuard(true);
+      if (!this.processing) {
+        void this.drain();
+      }
+    }
+    dispose() {
+      this.disposed = true;
+      this.queue.length = 0;
+      this.tempIdMap.clear();
+      this.touchedIsoDates.clear();
+      this.activeTask = null;
+      this.processing = false;
+      this.clearSyncedResetTimer();
+      this.ensureBeforeUnloadGuard(false);
+    }
+    async drain() {
+      if (this.processing || this.disposed) return;
+      this.processing = true;
+      let hadError = false;
+      const ctx = {
+        resolveServingId: (id) => this.tempIdMap.get(id) ?? id,
+        registerReconciledServingId: (tempId, realServingId) => {
+          if (tempId && realServingId) {
+            this.tempIdMap.set(tempId, realServingId);
+          }
+        }
+      };
+      try {
+        while (!this.disposed && this.queue.length > 0) {
+          const task = this.queue.shift();
+          this.activeTask = task;
+          this.emitStatus({
+            state: "syncing",
+            pendingCount: this.queue.length + 1,
+            activeLabel: task.label,
+            lastError: null
+          });
+          try {
+            await task.run(ctx);
+          } catch (err) {
+            hadError = true;
+            const message = err instanceof Error ? err.message : String(err);
+            this.emitStatus({
+              state: "error",
+              pendingCount: this.queue.length,
+              activeLabel: task.label,
+              lastError: message
+            });
+            this.callbacks.onTaskError?.(task.isoDate, task.label, err);
+          }
+        }
+        this.activeTask = null;
+        if (this.disposed) return;
+        const datesToReconcile = [];
+        for (const iso of this.touchedIsoDates) {
+          const parsed = parseIsoDateKey(iso);
+          if (parsed) datesToReconcile.push(parsed);
+        }
+        this.touchedIsoDates.clear();
+        if (!hadError && datesToReconcile.length > 0 && this.callbacks.onIdleReconcile) {
+          this.emitStatus({
+            state: "syncing",
+            pendingCount: 1,
+            activeLabel: "Finalizing sync with Cronometer\u2026",
+            lastError: null
+          });
+          try {
+            await this.callbacks.onIdleReconcile(datesToReconcile);
+          } catch {
+          }
+        }
+      } finally {
+        this.activeTask = null;
+        this.processing = false;
+        if (!this.disposed && this.queue.length > 0) {
+          void this.drain();
+        } else if (!this.disposed) {
+          this.ensureBeforeUnloadGuard(false);
+          this.tempIdMap.clear();
+          if (!hadError) {
+            this.emitStatus({
+              state: "synced",
+              pendingCount: 0,
+              activeLabel: "Synced with Cronometer",
+              lastError: null
+            });
+            this.scheduleIdleReset(1800);
+          } else {
+            this.scheduleIdleReset(4500);
+          }
+        }
+      }
+    }
+    emitStatus(next) {
+      this.status = next;
+      this.callbacks.onStatusChange?.(this.getStatus());
+    }
+    scheduleIdleReset(delayMs) {
+      this.clearSyncedResetTimer();
+      if (typeof window === "undefined" || typeof window.setTimeout !== "function") {
+        this.emitStatus({ state: "idle", pendingCount: 0, activeLabel: "", lastError: null });
+        return;
+      }
+      this.syncedResetTimer = window.setTimeout(() => {
+        this.syncedResetTimer = null;
+        if (!this.disposed && !this.processing && this.queue.length === 0) {
+          this.emitStatus({ state: "idle", pendingCount: 0, activeLabel: "", lastError: null });
+        }
+      }, delayMs);
+    }
+    clearSyncedResetTimer() {
+      if (this.syncedResetTimer !== null && typeof window !== "undefined") {
+        window.clearTimeout(this.syncedResetTimer);
+        this.syncedResetTimer = null;
+      }
+    }
+    ensureBeforeUnloadGuard(active) {
+      if (typeof window === "undefined") return;
+      if (active && !this.beforeUnloadHandler) {
+        this.beforeUnloadHandler = (ev) => {
+          if (this.processing || this.queue.length > 0) {
+            ev.preventDefault();
+            ev.returnValue = "";
+          }
+        };
+        window.addEventListener("beforeunload", this.beforeUnloadHandler);
+      } else if (!active && this.beforeUnloadHandler) {
+        window.removeEventListener("beforeunload", this.beforeUnloadHandler);
+        this.beforeUnloadHandler = null;
+      }
+    }
+  };
+
+  // extension-src/cronometer/dayTransferFoodModal.ts
+  var DAY_TRANSFER_FOOD_MODAL_ID = "cronometer-sc-day-transfer-food-modal";
+  var DAY_TRANSFER_FOOD_STYLE_ID = "cronometer-sc-day-transfer-food-styles";
+  function escapeHtml2(text) {
+    return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function offsetCalendarDate(base, deltaDays) {
+    const js = new Date(base.year, base.month - 1, base.day + deltaDays);
+    return {
+      year: js.getFullYear(),
+      month: js.getMonth() + 1,
+      day: js.getDate()
+    };
+  }
+  function ensureTransferModalStyles() {
+    if (document.getElementById(DAY_TRANSFER_FOOD_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = DAY_TRANSFER_FOOD_STYLE_ID;
+    style.textContent = `
+    #${DAY_TRANSFER_FOOD_MODAL_ID} {
+      --dtf-bg: #ffffff;
+      --dtf-surface: #f8fafc;
+      --dtf-border: #cbd5e1;
+      --dtf-border-soft: #e2e8f0;
+      --dtf-text: #0f172a;
+      --dtf-muted: #64748b;
+      --dtf-accent: #2563eb;
+      --dtf-accent-hover: #1d4ed8;
+      --dtf-accent-soft: #eff6ff;
+      --dtf-green: #16a34a;
+      --dtf-green-hover: #15803d;
+      --dtf-danger: #dc2626;
+      --dtf-danger-soft: #fef2f2;
+      position: fixed;
+      inset: 0;
+      z-index: 1000018;
+      background: rgba(15, 23, 42, 0.54);
+      backdrop-filter: blur(2px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    #${DAY_TRANSFER_FOOD_MODAL_ID}[data-theme="dark"] {
+      --dtf-bg: #0f172a;
+      --dtf-surface: #1e293b;
+      --dtf-border: #334155;
+      --dtf-border-soft: #263449;
+      --dtf-text: #f1f5f9;
+      --dtf-muted: #94a3b8;
+      --dtf-accent: #3b82f6;
+      --dtf-accent-hover: #2563eb;
+      --dtf-accent-soft: #172554;
+      --dtf-green: #22c55e;
+      --dtf-green-hover: #16a34a;
+      --dtf-danger: #f87171;
+      --dtf-danger-soft: #450a0a;
+    }
+
+    .sc-dtf-card {
+      width: min(500px, 94vw);
+      max-height: min(640px, 90vh);
+      background: var(--dtf-bg);
+      color: var(--dtf-text);
+      border: 1px solid var(--dtf-border);
+      border-radius: 10px;
+      box-shadow: 0 24px 54px rgba(2, 6, 23, 0.42);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .sc-dtf-header {
+      padding: 14px 18px;
+      background: var(--dtf-surface);
+      border-bottom: 1px solid var(--dtf-border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .sc-dtf-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--dtf-text);
+    }
+
+    .sc-dtf-subtitle {
+      font-size: 12px;
+      color: var(--dtf-muted);
+      margin-top: 2px;
+    }
+
+    .sc-dtf-close {
+      border: 1px solid var(--dtf-border);
+      background: var(--dtf-bg);
+      color: var(--dtf-text);
+      border-radius: 6px;
+      width: 28px;
+      height: 28px;
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+
+    .sc-dtf-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .sc-dtf-preview-list {
+      max-height: 145px;
+      overflow-y: auto;
+      border: 1px solid var(--dtf-border-soft);
+      border-radius: 7px;
+      background: var(--dtf-surface);
+      padding: 6px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .sc-dtf-preview-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+      padding: 3px 0;
+      border-bottom: 1px solid var(--dtf-border-soft);
+    }
+
+    .sc-dtf-preview-row:last-child {
+      border-bottom: none;
+    }
+
+    .sc-dtf-preview-name {
+      font-weight: 600;
+      color: var(--dtf-text);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sc-dtf-preview-meta {
+      font-size: 11.5px;
+      color: var(--dtf-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .sc-dtf-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .sc-dtf-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--dtf-text);
+    }
+
+    .sc-dtf-input,
+    .sc-dtf-select {
+      width: 100%;
+      box-sizing: border-box;
+      border: 1px solid var(--dtf-border);
+      border-radius: 6px;
+      background: var(--dtf-bg);
+      color: var(--dtf-text);
+      padding: 8px 10px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .sc-dtf-input:focus,
+    .sc-dtf-select:focus {
+      border-color: var(--dtf-accent);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18);
+    }
+
+    .sc-dtf-date-presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .sc-dtf-preset-btn {
+      border: 1px solid var(--dtf-border);
+      background: var(--dtf-surface);
+      color: var(--dtf-text);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .sc-dtf-preset-btn:hover {
+      border-color: var(--dtf-accent);
+      background: var(--dtf-accent-soft);
+      color: var(--dtf-accent);
+    }
+
+    .sc-dtf-group-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
+    .sc-dtf-group-option {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 11px;
+      border: 1px solid var(--dtf-border-soft);
+      border-radius: 7px;
+      background: var(--dtf-bg);
+      color: var(--dtf-text);
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    .sc-dtf-group-option:hover {
+      border-color: var(--dtf-accent);
+      background: var(--dtf-accent-soft);
+    }
+
+    .sc-dtf-group-option[data-selected="true"] {
+      border-color: var(--dtf-accent);
+      background: var(--dtf-accent-soft);
+      font-weight: 600;
+    }
+
+    .sc-dtf-group-radio-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-dtf-current-tag {
+      font-size: 11px;
+      color: var(--dtf-muted);
+    }
+
+    .sc-dtf-checkbox-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 10px 12px;
+      border: 1px solid var(--dtf-border-soft);
+      border-radius: 7px;
+      background: var(--dtf-surface);
+      cursor: pointer;
+    }
+
+    .sc-dtf-checkbox-row input {
+      margin-top: 2px;
+      cursor: pointer;
+    }
+
+    .sc-dtf-checkbox-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--dtf-text);
+    }
+
+    .sc-dtf-checkbox-hint {
+      font-size: 11.5px;
+      color: var(--dtf-muted);
+      margin-top: 2px;
+      line-height: 1.4;
+    }
+
+    .sc-dtf-error {
+      font-size: 12px;
+      color: var(--dtf-danger);
+      background: var(--dtf-danger-soft);
+      border: 1px solid var(--dtf-danger);
+      border-radius: 6px;
+      padding: 7px 10px;
+    }
+
+    .sc-dtf-footer {
+      padding: 12px 18px;
+      border-top: 1px solid var(--dtf-border-soft);
+      background: var(--dtf-surface);
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .sc-dtf-btn {
+      border: 1px solid var(--dtf-border);
+      background: var(--dtf-bg);
+      color: var(--dtf-text);
+      border-radius: 6px;
+      padding: 7px 14px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .sc-dtf-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .sc-dtf-btn-primary {
+      border-color: var(--dtf-accent);
+      background: var(--dtf-accent);
+      color: #ffffff;
+    }
+
+    .sc-dtf-btn-primary:hover:not(:disabled) {
+      background: var(--dtf-accent-hover);
+      border-color: var(--dtf-accent-hover);
+    }
+
+    .sc-dtf-btn-green {
+      border-color: var(--dtf-green);
+      background: var(--dtf-green);
+      color: #ffffff;
+    }
+
+    .sc-dtf-btn-green:hover:not(:disabled) {
+      background: var(--dtf-green-hover);
+      border-color: var(--dtf-green-hover);
+    }
+  `;
+    document.head.appendChild(style);
+  }
+  var DayTransferFoodModal = class {
+    constructor() {
+      this.overlayEl = null;
+      this.keydownHandler = null;
+      this.submitting = false;
+    }
+    isOpen() {
+      return this.overlayEl !== null;
+    }
+    setTheme(theme) {
+      if (this.overlayEl) {
+        this.overlayEl.dataset.theme = theme;
+      }
+    }
+    openMoveToGroup(options) {
+      this.close();
+      ensureTransferModalStyles();
+      const groups = options.mealGroups;
+      const defaultGroup = groups.find((g) => g.index !== options.currentGroupIndex) ?? groups[0] ?? null;
+      let selectedGroupIndex = defaultGroup ? defaultGroup.index : 0;
+      const count = options.items.length;
+      const title = count === 1 ? "Move food to group" : `Move ${count} foods to group`;
+      const previewHtml = this.buildPreviewListHtml(options.items);
+      const overlay = document.createElement("div");
+      overlay.id = DAY_TRANSFER_FOOD_MODAL_ID;
+      overlay.dataset.theme = options.theme;
+      const renderGroupOptions = () => groups.map((g) => {
+        const isSelected = g.index === selectedGroupIndex;
+        const isCurrent = options.currentGroupIndex !== null && g.index === options.currentGroupIndex;
+        return `
+            <label class="sc-dtf-group-option" data-group-option="${g.index}" data-selected="${isSelected ? "true" : "false"}">
+              <span class="sc-dtf-group-radio-wrap">
+                <input type="radio" name="sc-dtf-move-group" value="${g.index}" ${isSelected ? "checked" : ""} />
+                <span>${escapeHtml2(g.label)}</span>
+              </span>
+              ${isCurrent ? '<span class="sc-dtf-current-tag">Current group</span>' : ""}
+            </label>
+          `;
+      }).join("");
+      overlay.innerHTML = `
+      <div class="sc-dtf-card" role="dialog" aria-modal="true" aria-label="${escapeHtml2(title)}">
+        <div class="sc-dtf-header">
+          <div>
+            <h3 class="sc-dtf-title">${escapeHtml2(title)}</h3>
+            <div class="sc-dtf-subtitle">${escapeHtml2(formatShortDisplayDate(options.date))}</div>
+          </div>
+          <button type="button" class="sc-dtf-close" data-dtf-close aria-label="Close">\xD7</button>
+        </div>
+
+        <div class="sc-dtf-body">
+          ${previewHtml}
+          <div class="sc-dtf-field">
+            <div class="sc-dtf-label">Destination meal group</div>
+            <div class="sc-dtf-group-list" data-dtf-group-list>
+              ${renderGroupOptions()}
+            </div>
+          </div>
+          <div class="sc-dtf-error" data-dtf-error style="display: none;"></div>
+        </div>
+
+        <div class="sc-dtf-footer">
+          <button type="button" class="sc-dtf-btn" data-dtf-close>Cancel</button>
+          <button type="button" class="sc-dtf-btn sc-dtf-btn-primary" data-dtf-confirm>Move ${count === 1 ? "Food" : `${count} Foods`}</button>
+        </div>
+      </div>
+    `;
+      this.mountOverlay(overlay);
+      const groupListEl = overlay.querySelector("[data-dtf-group-list]");
+      const confirmBtn = overlay.querySelector("[data-dtf-confirm]");
+      const errorEl = overlay.querySelector("[data-dtf-error]");
+      const updateSelectionUi = () => {
+        for (const labelEl of Array.from(overlay.querySelectorAll("[data-group-option]"))) {
+          const idx = Number.parseInt(labelEl.dataset.groupOption ?? "", 10);
+          const isSel = idx === selectedGroupIndex;
+          labelEl.dataset.selected = isSel ? "true" : "false";
+          const radio = labelEl.querySelector('input[type="radio"]');
+          if (radio) radio.checked = isSel;
+        }
+      };
+      groupListEl?.addEventListener("change", (ev) => {
+        const target = ev.target;
+        if (!target || target.type !== "radio") return;
+        const parsed = Number.parseInt(target.value, 10);
+        if (Number.isInteger(parsed)) {
+          selectedGroupIndex = parsed;
+          updateSelectionUi();
+        }
+      });
+      const submit = async () => {
+        if (this.submitting) return;
+        const chosen = groups.find((g) => g.index === selectedGroupIndex);
+        if (!chosen) return;
+        this.submitting = true;
+        if (confirmBtn) {
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = "Moving\u2026";
+        }
+        if (errorEl) {
+          errorEl.style.display = "none";
+          errorEl.textContent = "";
+        }
+        try {
+          await options.onConfirm(chosen.index, chosen.label);
+          this.close();
+        } catch (err) {
+          this.submitting = false;
+          if (confirmBtn) {
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = `Move ${count === 1 ? "Food" : `${count} Foods`}`;
+          }
+          if (errorEl) {
+            errorEl.textContent = err instanceof Error ? err.message : String(err);
+            errorEl.style.display = "block";
+          }
+        }
+      };
+      confirmBtn?.addEventListener("click", () => {
+        void submit();
+      });
+      this.bindKeydown(
+        () => this.close(),
+        () => {
+          void submit();
+        }
+      );
+      overlay.querySelector('input[type="radio"]:checked')?.focus();
+    }
+    openCopyToDate(options) {
+      this.close();
+      ensureTransferModalStyles();
+      const today = fromLocalJsDate();
+      const yesterday = offsetCalendarDate(today, -1);
+      const tomorrow = offsetCalendarDate(today, 1);
+      const sourceIso = toIsoDateKey(options.sourceDate);
+      const todayIso = toIsoDateKey(today);
+      const initialDate = options.defaultTargetDate ?? (sourceIso !== todayIso ? today : options.sourceDate);
+      const count = options.items.length;
+      const title = `Copy ${options.scopeLabel} to Date / Group`;
+      const previewHtml = this.buildPreviewListHtml(options.items);
+      const groupOptionsHtml = [
+        `<option value="__keep__" ${options.defaultTargetGroupIndex === null ? "selected" : ""}>Keep original meal group(s)</option>`,
+        ...options.mealGroups.map(
+          (g) => `<option value="${g.index}" ${options.defaultTargetGroupIndex === g.index ? "selected" : ""}>${escapeHtml2(g.label)}</option>`
+        )
+      ].join("");
+      const overlay = document.createElement("div");
+      overlay.id = DAY_TRANSFER_FOOD_MODAL_ID;
+      overlay.dataset.theme = options.theme;
+      overlay.innerHTML = `
+      <div class="sc-dtf-card" role="dialog" aria-modal="true" aria-label="${escapeHtml2(title)}">
+        <div class="sc-dtf-header">
+          <div>
+            <h3 class="sc-dtf-title">${escapeHtml2(title)}</h3>
+            <div class="sc-dtf-subtitle">From ${escapeHtml2(formatShortDisplayDate(options.sourceDate))} \xB7 ${count} ${count === 1 ? "food" : "foods"}</div>
+          </div>
+          <button type="button" class="sc-dtf-close" data-dtf-close aria-label="Close">\xD7</button>
+        </div>
+
+        <div class="sc-dtf-body">
+          ${previewHtml}
+
+          <div class="sc-dtf-field">
+            <label class="sc-dtf-label" for="sc-dtf-target-date">Target date</label>
+            <input
+              id="sc-dtf-target-date"
+              type="date"
+              class="sc-dtf-input"
+              data-dtf-date
+              value="${escapeHtml2(toIsoDateKey(initialDate))}"
+            />
+            <div class="sc-dtf-date-presets">
+              <button type="button" class="sc-dtf-preset-btn" data-dtf-date-preset="${escapeHtml2(toIsoDateKey(yesterday))}">Yesterday (${escapeHtml2(formatShortDisplayDate(yesterday))})</button>
+              <button type="button" class="sc-dtf-preset-btn" data-dtf-date-preset="${escapeHtml2(todayIso)}">Today (${escapeHtml2(formatShortDisplayDate(today))})</button>
+              <button type="button" class="sc-dtf-preset-btn" data-dtf-date-preset="${escapeHtml2(toIsoDateKey(tomorrow))}">Tomorrow (${escapeHtml2(formatShortDisplayDate(tomorrow))})</button>
+            </div>
+          </div>
+
+          <div class="sc-dtf-field">
+            <label class="sc-dtf-label" for="sc-dtf-target-group">Target meal group</label>
+            <select id="sc-dtf-target-group" class="sc-dtf-select" data-dtf-group>
+              ${groupOptionsHtml}
+            </select>
+          </div>
+
+          <label class="sc-dtf-checkbox-row">
+            <input type="checkbox" data-dtf-preserve-time checked />
+            <div>
+              <div class="sc-dtf-checkbox-title">Preserve original timestamps</div>
+              <div class="sc-dtf-checkbox-hint">Keeps each food's original time when copying to another date or the same meal group. Uses the current time when copying into a different group on the same day.</div>
+            </div>
+          </label>
+
+          <div class="sc-dtf-error" data-dtf-error style="display: none;"></div>
+        </div>
+
+        <div class="sc-dtf-footer">
+          <button type="button" class="sc-dtf-btn" data-dtf-close>Cancel</button>
+          <button type="button" class="sc-dtf-btn sc-dtf-btn-green" data-dtf-confirm>Copy ${count === 1 ? "Food" : `${count} Foods`}</button>
+        </div>
+      </div>
+    `;
+      this.mountOverlay(overlay);
+      const dateInput = overlay.querySelector("[data-dtf-date]");
+      const groupSelect = overlay.querySelector("[data-dtf-group]");
+      const preserveCheck = overlay.querySelector("[data-dtf-preserve-time]");
+      const confirmBtn = overlay.querySelector("[data-dtf-confirm]");
+      const errorEl = overlay.querySelector("[data-dtf-error]");
+      for (const presetBtn of Array.from(overlay.querySelectorAll("[data-dtf-date-preset]"))) {
+        presetBtn.addEventListener("click", () => {
+          const presetIso = presetBtn.dataset.dtfDatePreset;
+          if (presetIso && dateInput) {
+            dateInput.value = presetIso;
+          }
+        });
+      }
+      const submit = async () => {
+        if (this.submitting) return;
+        const parsedDate = parseIsoDateKey(dateInput?.value ?? "");
+        if (!parsedDate) {
+          if (errorEl) {
+            errorEl.textContent = "Please select a valid target date.";
+            errorEl.style.display = "block";
+          }
+          dateInput?.focus();
+          return;
+        }
+        const rawGroup = groupSelect?.value ?? "__keep__";
+        let targetGroupIndex = null;
+        let targetGroupLabel = "original meal groups";
+        if (rawGroup !== "__keep__") {
+          const parsedGroup = Number.parseInt(rawGroup, 10);
+          if (Number.isInteger(parsedGroup)) {
+            targetGroupIndex = parsedGroup;
+            targetGroupLabel = options.mealGroups.find((g) => g.index === parsedGroup)?.label ?? `Group ${parsedGroup}`;
+          }
+        }
+        const preserveOriginalTime = Boolean(preserveCheck?.checked ?? true);
+        this.submitting = true;
+        if (confirmBtn) {
+          confirmBtn.disabled = true;
+          confirmBtn.textContent = "Copying\u2026";
+        }
+        if (errorEl) {
+          errorEl.style.display = "none";
+          errorEl.textContent = "";
+        }
+        try {
+          await options.onConfirm({
+            targetDate: parsedDate,
+            targetGroupIndex,
+            targetGroupLabel,
+            preserveOriginalTime
+          });
+          this.close();
+        } catch (err) {
+          this.submitting = false;
+          if (confirmBtn) {
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = `Copy ${count === 1 ? "Food" : `${count} Foods`}`;
+          }
+          if (errorEl) {
+            errorEl.textContent = err instanceof Error ? err.message : String(err);
+            errorEl.style.display = "block";
+          }
+        }
+      };
+      confirmBtn?.addEventListener("click", () => {
+        void submit();
+      });
+      this.bindKeydown(
+        () => this.close(),
+        () => {
+          void submit();
+        }
+      );
+      dateInput?.focus();
+    }
+    close() {
+      this.submitting = false;
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
+      if (this.overlayEl) {
+        this.overlayEl.remove();
+        this.overlayEl = null;
+      }
+    }
+    dispose() {
+      this.close();
+      document.getElementById(DAY_TRANSFER_FOOD_STYLE_ID)?.remove();
+    }
+    mountOverlay(overlay) {
+      document.body.appendChild(overlay);
+      this.overlayEl = overlay;
+      overlay.addEventListener("click", (ev) => {
+        if (ev.target === overlay && !this.submitting) {
+          this.close();
+        }
+      });
+      for (const closeBtn of Array.from(overlay.querySelectorAll("[data-dtf-close]"))) {
+        closeBtn.addEventListener("click", () => {
+          if (!this.submitting) this.close();
+        });
+      }
+    }
+    bindKeydown(onEscape, onEnter) {
+      this.keydownHandler = (ev) => {
+        if (!this.overlayEl) return;
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!this.submitting) onEscape();
+          return;
+        }
+        if (ev.key === "Enter" && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+          const activeTag = (document.activeElement?.tagName ?? "").toLowerCase();
+          if (activeTag === "button") return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          onEnter();
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler, true);
+    }
+    buildPreviewListHtml(items) {
+      const visibleItems = items.slice(0, 8);
+      const remaining = items.length - visibleItems.length;
+      const rowsHtml = visibleItems.map((item) => {
+        const metaParts = [item.amountLabel, item.groupLabel].filter((p) => p.length > 0);
+        return `
+          <div class="sc-dtf-preview-row">
+            <span class="sc-dtf-preview-name">${escapeHtml2(item.foodName)}</span>
+            <span class="sc-dtf-preview-meta">${escapeHtml2(metaParts.join(" \xB7 "))}</span>
+          </div>
+        `;
+      }).join("");
+      const extraHtml = remaining > 0 ? `<div class="sc-dtf-preview-row"><span class="sc-dtf-preview-meta">+ ${remaining} more ${remaining === 1 ? "food" : "foods"}\u2026</span></div>` : "";
+      return `<div class="sc-dtf-preview-list">${rowsHtml}${extraHtml}</div>`;
+    }
+  };
+
+  // extension-src/cronometer/dayViewNutrients.ts
+  var NUTRIENT_MASONRY_MIN_TWO_COL_WIDTH = 640;
+  var NUTRIENT_MASONRY_MIN_THREE_COL_WIDTH = 960;
+  var NUTRIENT_MASONRY_MAX_COLUMNS = 3;
+  var NUTRIENT_CARD_HEADER_ROW_WEIGHT = 2.4;
+  function computeNutrientMasonryColumnCount(availableWidthPx, cardCount) {
+    const safeCount = Math.max(0, Math.floor(cardCount));
+    if (safeCount <= 1) return 1;
+    if (!Number.isFinite(availableWidthPx) || availableWidthPx <= 0) {
+      return Math.min(NUTRIENT_MASONRY_MAX_COLUMNS, safeCount);
+    }
+    if (availableWidthPx >= NUTRIENT_MASONRY_MIN_THREE_COL_WIDTH) {
+      return Math.min(NUTRIENT_MASONRY_MAX_COLUMNS, safeCount);
+    }
+    if (availableWidthPx >= NUTRIENT_MASONRY_MIN_TWO_COL_WIDTH) {
+      return Math.min(2, safeCount);
+    }
+    return 1;
+  }
+  function packNutrientCardsIntoColumns(groups, columnCount) {
+    if (groups.length === 0) return [];
+    const cols = Math.max(1, Math.min(Math.floor(columnCount) || 1, groups.length));
+    const columns = Array.from({ length: cols }, () => []);
+    const heights = Array.from({ length: cols }, () => 0);
+    for (const group of groups) {
+      let bestIdx = 0;
+      for (let i = 1; i < cols; i += 1) {
+        if (heights[i] < heights[bestIdx]) {
+          bestIdx = i;
+        }
+      }
+      columns[bestIdx].push(group);
+      heights[bestIdx] += NUTRIENT_CARD_HEADER_ROW_WEIGHT + group.rows.length;
+    }
+    return columns.filter((col) => col.length > 0);
+  }
+  function buildDayViewNutrientsCss() {
+    return `
+    #cronometer-wb-day-view {
+      --dv-bar-track: #e2e8f0;
+      --dv-bar-under: #94a3b8;
+      --dv-bar-met: #16a34a;
+      --dv-bar-over: #dc2626;
+      --dv-bar-empty-border: #cbd5e1;
+    }
+
+    #cronometer-wb-day-view[data-theme="dark"] {
+      --dv-bar-track: #1e293b;
+      --dv-bar-under: #64748b;
+      --dv-bar-met: #22c55e;
+      --dv-bar-over: #ef4444;
+      --dv-bar-empty-border: #334155;
+    }
+
+    .sc-dv-nutrients-wrap {
+      display: flex;
+      flex-direction: row;
+      align-items: flex-start;
+      gap: 14px;
+      padding: 12px;
+      overflow-x: auto;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-dv-nutrient-col {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 14px;
+      flex: 0 0 auto;
+      width: fit-content;
+      max-width: 100%;
+      min-width: 0;
+    }
+
+    .sc-dv-nutrient-card {
+      width: 100%;
+      max-width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--dv-border-strong);
+      border-radius: 7px;
+      background-color: var(--dv-surface);
+      box-sizing: border-box;
+    }
+
+    .sc-dv-nutrient-card-head {
+      background-color: var(--dv-panel);
+      border-bottom: 1px solid var(--dv-border);
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--dv-text-strong);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .sc-dv-nutrient-card-head-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .sc-dv-nutrient-card-count {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--dv-muted);
+    }
+
+    .sc-dv-nutrient-breakdown-btn {
+      background-color: var(--dv-surface);
+      color: var(--dv-blue);
+      border: 1px solid var(--dv-blue-border);
+      border-radius: 5px;
+      padding: 2px 7px;
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1.3;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+
+    .sc-dv-nutrient-breakdown-btn:hover {
+      background-color: var(--dv-blue-tint);
+      border-color: var(--dv-blue);
+    }
+
+    .sc-dv-nutrient-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+      line-height: 1.35;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-dv-nutrient-table tbody tr {
+      border-bottom: 1px solid var(--dv-border);
+      cursor: pointer;
+      transition: background-color 0.1s ease;
+    }
+
+    .sc-dv-nutrient-table tbody tr:last-child {
+      border-bottom: none;
+    }
+
+    .sc-dv-nutrient-table tbody tr:hover {
+      background-color: var(--dv-row-hover);
+    }
+
+    .sc-dv-nutrient-table tbody tr:hover .sc-dv-nut-name {
+      color: var(--dv-blue);
+    }
+
+    .sc-dv-nut-name {
+      white-space: nowrap;
+      width: 100%;
+      padding: 4px 10px 4px 10px;
+      color: var(--dv-text);
+    }
+
+    .sc-dv-nut-name.is-root {
+      font-weight: 600;
+      color: var(--dv-text-strong);
+    }
+
+    .sc-dv-nut-qty {
+      white-space: nowrap;
+      text-align: right;
+      padding: 4px 8px;
+      color: var(--dv-text-strong);
+      font-weight: 500;
+    }
+
+    .sc-dv-nut-unit {
+      color: var(--dv-muted);
+      font-weight: 400;
+    }
+
+    .sc-dv-nut-bar-cell {
+      padding: 4px 6px;
+      vertical-align: middle;
+    }
+
+    .sc-dv-nut-bar-track {
+      width: 66px;
+      height: 9px;
+      border-radius: 999px;
+      background-color: var(--dv-bar-track);
+      overflow: hidden;
+      box-sizing: border-box;
+    }
+
+    .sc-dv-nut-bar-track.is-no-target {
+      background-color: transparent;
+      border: 1px dashed var(--dv-bar-empty-border);
+    }
+
+    .sc-dv-nut-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.16s ease;
+    }
+
+    .sc-dv-nut-bar-fill.is-under {
+      background-color: var(--dv-bar-under);
+    }
+
+    .sc-dv-nut-bar-fill.is-met {
+      background-color: var(--dv-bar-met);
+    }
+
+    .sc-dv-nut-bar-fill.is-over {
+      background-color: var(--dv-bar-over);
+    }
+
+    .sc-dv-nut-pct {
+      white-space: nowrap;
+      text-align: right;
+      padding: 4px 10px 4px 6px;
+      font-weight: 600;
+      min-width: 36px;
+    }
+
+    .sc-dv-nut-pct.is-under {
+      color: var(--dv-muted);
+    }
+
+    .sc-dv-nut-pct.is-met {
+      color: var(--dv-green);
+    }
+
+    .sc-dv-nut-pct.is-over {
+      color: var(--dv-red);
+    }
+
+    .sc-dv-nut-pct.is-no-target {
+      color: var(--dv-muted);
+      font-weight: 500;
+    }
+  `;
+  }
+  function buildRowTooltip(row) {
+    const parts = [`${row.name}: ${formatNutrientQuantity(row.amount)} ${row.unit}`];
+    if (row.rda !== null) {
+      parts.push(`RDA ${formatNutrientQuantity(row.rda)} ${row.unit}`);
+    }
+    if (row.max !== null) {
+      parts.push(`Max ${formatNutrientQuantity(row.max)} ${row.unit}`);
+    }
+    if (row.percentRda !== null) {
+      parts.push(`${Math.round(row.percentRda)}% of RDA`);
+    }
+    parts.push("Click for food breakdown");
+    return parts.join(" \xB7 ");
+  }
+  function mapStatusClass(status) {
+    if (status === "met") return "is-met";
+    if (status === "overMax") return "is-over";
+    if (status === "noTarget") return "is-no-target";
+    return "is-under";
+  }
+  function buildNutrientRowHtml(row) {
+    const statusCls = mapStatusClass(row.status);
+    const indentPx = 10 + row.indent * 12;
+    const nameCls = row.indent === 0 ? "sc-dv-nut-name is-root" : "sc-dv-nut-name";
+    const clampedBar = Math.max(0, Math.min(100, Math.round(row.barPercent)));
+    const tooltip = buildRowTooltip(row);
+    const trackCls = row.status === "noTarget" ? "sc-dv-nut-bar-track is-no-target" : "sc-dv-nut-bar-track";
+    const fillHtml = row.status === "noTarget" ? "" : `<div class="sc-dv-nut-bar-fill ${statusCls}" style="width: ${clampedBar}%;"></div>`;
+    return `
+    <tr title="${escapeHtml(tooltip)}" data-dv-nutrient-row="${escapeHtml(row.key)}" data-dv-nutrient-row-group="${escapeHtml(row.group)}">
+      <td class="${nameCls}" style="padding-left: ${indentPx}px;">${escapeHtml(row.name)}</td>
+      <td class="sc-dv-nut-qty">${escapeHtml(formatNutrientQuantity(row.amount))} <span class="sc-dv-nut-unit">${escapeHtml(row.unit)}</span></td>
+      <td class="sc-dv-nut-bar-cell">
+        <div class="${trackCls}" aria-hidden="true">${fillHtml}</div>
+      </td>
+      <td class="sc-dv-nut-pct ${statusCls}">${escapeHtml(formatNutrientPercent(row.percentRda))}</td>
+    </tr>
+  `;
+  }
+  function buildGroupCardHtml(card) {
+    const rowsHtml = card.rows.map((row) => buildNutrientRowHtml(row)).join("");
+    return `
+    <div class="sc-dv-nutrient-card" data-dv-nutrient-group="${escapeHtml(card.id)}">
+      <div class="sc-dv-nutrient-card-head">
+        <span>${escapeHtml(card.label)}</span>
+        <span class="sc-dv-nutrient-card-head-right">
+          <span class="sc-dv-nutrient-card-count">${card.rows.length}</span>
+          <button
+            type="button"
+            class="sc-dv-nutrient-breakdown-btn"
+            data-dv-nutrient-breakdown-group="${escapeHtml(card.id)}"
+            title="Show food breakdown and spreadsheet options for ${escapeHtml(card.label)}"
+          >Breakdown</button>
+        </span>
+      </div>
+      <table class="sc-dv-nutrient-table">
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+    </div>
+  `;
+  }
+  function buildDayViewNutrientsSectionHtml(state, hasFoods, columnCount = NUTRIENT_MASONRY_MAX_COLUMNS, selectionLabel = null) {
+    if (!hasFoods && !state?.loading && !state?.computation?.servingCount && !selectionLabel) {
+      return "";
+    }
+    let hintText = "";
+    if (state?.loading) {
+      hintText = state.fetchingCount && state.fetchingCount > 0 ? `Fetching ${state.fetchingCount} ${state.fetchingCount === 1 ? "food" : "foods"}\u2026` : "Calculating nutrients\u2026";
+    } else if (state?.computation) {
+      const missing = state.computation.missingFoodIds.length;
+      if (missing > 0) {
+        hintText = `${missing} ${missing === 1 ? "food" : "foods"} unavailable from Cronometer food API`;
+      }
+    }
+    let bodyHtml = "";
+    if (state?.error) {
+      bodyHtml = `<div class="sc-dv-empty">${escapeHtml(state.error)}</div>`;
+    } else if (state?.loading && !state.computation) {
+      bodyHtml = `<div class="sc-dv-empty">${escapeHtml(hintText || "Calculating nutrients\u2026")}</div>`;
+    } else if (state?.servingsUnavailable) {
+      bodyHtml = '<div class="sc-dv-empty">Nutrient details are not loaded for this day yet. Click Refresh to fetch serving data from Cronometer.</div>';
+    } else if (!state?.computation) {
+      bodyHtml = '<div class="sc-dv-empty">Calculating nutrients from diary servings\u2026</div>';
+    } else if (state.computation.groups.length === 0) {
+      bodyHtml = '<div class="sc-dv-empty">No nutrients are enabled. Open Preferences \u2192 Nutrients to choose which nutrients to display.</div>';
+    } else {
+      const columns = packNutrientCardsIntoColumns(state.computation.groups, columnCount);
+      const colsHtml = columns.map(
+        (col, idx) => `<div class="sc-dv-nutrient-col" data-dv-nutrient-col="${idx}">${col.map((group) => buildGroupCardHtml(group)).join("")}</div>`
+      ).join("");
+      bodyHtml = `<div class="sc-dv-nutrients-wrap" data-dv-nutrient-cols="${columns.length}">${colsHtml}</div>`;
+    }
+    const selectionBadgeHtml = selectionLabel ? `<span class="sc-dv-selection-badge">${escapeHtml(selectionLabel)}</span>` : "";
+    return `
+    <section class="sc-dv-section" aria-label="Nutrients">
+      <div class="sc-dv-toolbar">
+        <div class="sc-dv-section-heading">
+          <span>Nutrients</span>
+          ${selectionBadgeHtml}
+          ${hintText ? `<span class="sc-dv-count-hint">${escapeHtml(hintText)}</span>` : ""}
+        </div>
+        <div class="sc-dv-toolbar-controls">
+          <button
+            type="button"
+            class="sc-dv-btn sc-dv-btn-sm"
+            data-dv-action="open-nutrient-prefs"
+            title="Configure displayed nutrients, RDAs, and maximums"
+          >Configure</button>
+        </div>
+      </div>
+      ${bodyHtml}
+    </section>
+  `;
   }
 
   // extension-src/cronometer/svgIcons.ts
@@ -4573,6 +6300,5943 @@ ${clone.outerHTML}`;
     }
   };
 
+  // extension-src/cronometer/iconEngine.ts
+  var LUCIDE_COLOR_PRESETS = [
+    { label: "Green", light: "#16a34a", dark: "#4ade80" },
+    { label: "Forest Green", light: "#15803d", dark: "#4ade80" },
+    { label: "Blue", light: "#2563eb", dark: "#60a5fa" },
+    { label: "Navy Blue", light: "#1d4ed8", dark: "#93c5fd" },
+    { label: "Red", light: "#dc2626", dark: "#f87171" },
+    { label: "Crimson", light: "#b91c1c", dark: "#fca5a5" },
+    { label: "Amber", light: "#a16207", dark: "#facc15" },
+    { label: "Teal", light: "#0f766e", dark: "#2dd4bf" },
+    { label: "Orange", light: "#c2410c", dark: "#fb923c" },
+    { label: "Slate", light: "#475569", dark: "#cbd5e1" }
+  ];
+  var BUILTIN_LUCIDE_INNER_SVGS = {
+    apple: '<path d="M12 6.528V3a1 1 0 0 1 1-1" /><path d="M18.237 21A15 15 0 0 0 22 11a6 6 0 0 0-10-4.472A6 6 0 0 0 2 11a15.1 15.1 0 0 0 3.763 10 3 3 0 0 0 3.648.648 5.5 5.5 0 0 1 5.178 0A3 3 0 0 0 18.237 21" />',
+    "person-walking": '<path d="m17 21-1.774-4.119a2 2 0 0 0-.694-.85l-2.275-1.584a2 2 0 0 1-.74-2.317L13 8" /><path d="m6 21 2.429-1.62a2 2 0 0 0 .788-1.031l.442-1.325" /><path d="m7 12 1.16-2.32a2 2 0 0 1 1.046-.962l1.436-.575A2 2 0 0 1 11.385 8h2.174a2 2 0 0 1 1.897 1.367l.282.847a2 2 0 0 0 1.003 1.156L18 12" /><circle cx="14" cy="4" r="1" fill="currentColor" />',
+    "square-pen": '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" /><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />'
+  };
+  var DEFAULT_ENTRY_TYPE_ICONS = {
+    food: {
+      kind: "lucide",
+      value: "apple",
+      lightColor: "#16a34a",
+      darkColor: "#4ade80"
+    },
+    exercise: {
+      kind: "lucide",
+      value: "person-walking",
+      lightColor: "#15803d",
+      darkColor: "#4ade80"
+    },
+    note: {
+      kind: "lucide",
+      value: "square-pen",
+      lightColor: "#a16207",
+      darkColor: "#facc15"
+    }
+  };
+  var LUCIDE_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+  var SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i;
+  var SAFE_SVG_TAGS = /* @__PURE__ */ new Set([
+    "path",
+    "circle",
+    "rect",
+    "line",
+    "polyline",
+    "polygon",
+    "ellipse"
+  ]);
+  var SAFE_SVG_ATTRS = /* @__PURE__ */ new Set([
+    "d",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "x",
+    "y",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "width",
+    "height",
+    "points",
+    "fill"
+  ]);
+  function normalizeHex(value, fallback) {
+    if (typeof value !== "string") return fallback;
+    const trimmed = value.trim();
+    if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
+    const short = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
+    if (short) {
+      const [, r, g, b] = short;
+      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+    }
+    return fallback;
+  }
+  function isValidLucideIconName(name) {
+    return typeof name === "string" && name.length > 0 && name.length <= 80 && LUCIDE_NAME_RE.test(name);
+  }
+  function sanitizeIconUrl(raw) {
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 2e5) return null;
+    if (trimmed.toLowerCase().startsWith("data:")) {
+      return SAFE_DATA_IMAGE_RE.test(trimmed) ? trimmed : null;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "https:") return null;
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  }
+  function sanitizeLucideInnerSvg(rawSvg) {
+    if (typeof rawSvg !== "string") return null;
+    const stripped = rawSvg.replace(/<!--[\s\S]*?-->/g, "").trim();
+    const innerMatch = stripped.match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/i);
+    const body = (innerMatch ? innerMatch[1] : stripped).trim();
+    if (!body || /<script|on[a-z]+\s*=|javascript:|href\s*=/i.test(body)) {
+      return null;
+    }
+    const tagRegex = /<([a-z]+)\b([^>]*?)\s*\/?>/gi;
+    const sanitizedParts = [];
+    let match;
+    while ((match = tagRegex.exec(body)) !== null) {
+      const tag = match[1].toLowerCase();
+      if (!SAFE_SVG_TAGS.has(tag)) return null;
+      const rawAttrs = match[2];
+      const attrRegex = /([a-z][a-z0-9-]*)\s*=\s*"([^"]*)"/gi;
+      const cleanAttrs = [];
+      let attrMatch;
+      while ((attrMatch = attrRegex.exec(rawAttrs)) !== null) {
+        const attrName = attrMatch[1].toLowerCase();
+        const attrVal = attrMatch[2].trim();
+        if (!SAFE_SVG_ATTRS.has(attrName)) continue;
+        if (attrName === "fill") {
+          if (attrVal !== "none" && attrVal !== "currentColor") continue;
+        } else if (!/^[0-9a-zA-Z.,\s+\-]+$/.test(attrVal)) {
+          return null;
+        }
+        cleanAttrs.push(`${attrName}="${attrVal}"`);
+      }
+      if (cleanAttrs.length === 0) return null;
+      sanitizedParts.push(`<${tag} ${cleanAttrs.join(" ")} />`);
+    }
+    if (sanitizedParts.length === 0) return null;
+    return sanitizedParts.join("");
+  }
+  function validateIconRegexPattern(pattern) {
+    const trimmed = String(pattern ?? "").trim();
+    if (!trimmed) {
+      return { valid: false, error: "Regular expression pattern is required." };
+    }
+    if (trimmed.length > 500) {
+      return { valid: false, error: "Regular expression pattern must be 500 characters or fewer." };
+    }
+    try {
+      new RegExp(trimmed, "i");
+      return { valid: true, error: null };
+    } catch (err) {
+      return {
+        valid: false,
+        error: err instanceof Error ? err.message : "Invalid regular expression."
+      };
+    }
+  }
+  function escapeRegexLiteral(text) {
+    return String(text ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  function testIconRegexMatch(pattern, sampleName) {
+    const check = validateIconRegexPattern(pattern);
+    if (!check.valid) return false;
+    try {
+      return new RegExp(pattern.trim(), "i").test(sampleName);
+    } catch {
+      return false;
+    }
+  }
+  function createDefaultDayViewIcons() {
+    return {
+      defaults: {
+        food: { ...DEFAULT_ENTRY_TYPE_ICONS.food },
+        exercise: { ...DEFAULT_ENTRY_TYPE_ICONS.exercise },
+        note: { ...DEFAULT_ENTRY_TYPE_ICONS.note }
+      },
+      rules: []
+    };
+  }
+  function cloneDayViewIcons(icons) {
+    return {
+      defaults: {
+        food: { ...icons.defaults.food },
+        exercise: { ...icons.defaults.exercise },
+        note: { ...icons.defaults.note }
+      },
+      rules: icons.rules.map((rule) => ({
+        ...rule,
+        icon: { ...rule.icon }
+      }))
+    };
+  }
+  function normalizeIconSpec(raw, fallback) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { ...fallback };
+    }
+    const obj = raw;
+    const kind = obj.kind === "lucide" || obj.kind === "emoji" || obj.kind === "url" ? obj.kind : fallback.kind;
+    if (kind === "lucide") {
+      const rawName = typeof obj.value === "string" ? obj.value.trim().toLowerCase() : "";
+      const value = isValidLucideIconName(rawName) ? rawName : fallback.kind === "lucide" ? fallback.value : "apple";
+      const fallbackLight = fallback.lightColor ?? "#16a34a";
+      const fallbackDark = fallback.darkColor ?? "#4ade80";
+      return {
+        kind: "lucide",
+        value,
+        lightColor: normalizeHex(obj.lightColor, fallbackLight),
+        darkColor: normalizeHex(obj.darkColor, fallbackDark)
+      };
+    }
+    if (kind === "emoji") {
+      const rawEmoji = typeof obj.value === "string" ? obj.value.trim() : "";
+      if (!rawEmoji || rawEmoji.length > 32) {
+        return { ...fallback };
+      }
+      return { kind: "emoji", value: rawEmoji };
+    }
+    const safeUrl = sanitizeIconUrl(obj.value);
+    if (!safeUrl) {
+      return { ...fallback };
+    }
+    return { kind: "url", value: safeUrl };
+  }
+  function normalizeRuleTarget(raw) {
+    return raw === "food" || raw === "exercise" || raw === "note" || raw === "any" ? raw : "any";
+  }
+  function normalizeDayViewIcons(raw, fallback = createDefaultDayViewIcons()) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return cloneDayViewIcons(fallback);
+    }
+    const obj = raw;
+    const rawDefaults = obj.defaults && typeof obj.defaults === "object" && !Array.isArray(obj.defaults) ? obj.defaults : null;
+    const defaults = {
+      food: normalizeIconSpec(rawDefaults?.food, fallback.defaults.food),
+      exercise: normalizeIconSpec(rawDefaults?.exercise, fallback.defaults.exercise),
+      note: normalizeIconSpec(rawDefaults?.note, fallback.defaults.note)
+    };
+    let rules = fallback.rules.map((r) => ({ ...r, icon: { ...r.icon } }));
+    if (Array.isArray(obj.rules)) {
+      const seenIds = /* @__PURE__ */ new Set();
+      rules = [];
+      for (let i = 0; i < obj.rules.length; i++) {
+        const entry = obj.rules[i];
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        const rObj = entry;
+        const name = typeof rObj.name === "string" ? rObj.name.trim() : "";
+        const pattern = typeof rObj.pattern === "string" ? rObj.pattern.trim() : "";
+        if (!name || !validateIconRegexPattern(pattern).valid) continue;
+        const target = normalizeRuleTarget(rObj.target);
+        const fallbackIcon = target === "any" ? defaults.food : defaults[target];
+        const icon = normalizeIconSpec(rObj.icon, fallbackIcon);
+        let id = typeof rObj.id === "string" && rObj.id.trim() ? rObj.id.trim() : `icon-rule-${i + 1}`;
+        while (seenIds.has(id)) {
+          id = `${id}-${i + 1}`;
+        }
+        seenIds.add(id);
+        rules.push({
+          id,
+          name: name.slice(0, 120),
+          target,
+          pattern,
+          icon
+        });
+      }
+    }
+    return { defaults, rules };
+  }
+  function areIconSpecsEqual(a, b) {
+    return a.kind === b.kind && a.value === b.value && (a.lightColor ?? "") === (b.lightColor ?? "") && (a.darkColor ?? "") === (b.darkColor ?? "");
+  }
+  function areDayViewIconsEqual(a, b) {
+    if (!areIconSpecsEqual(a.defaults.food, b.defaults.food) || !areIconSpecsEqual(a.defaults.exercise, b.defaults.exercise) || !areIconSpecsEqual(a.defaults.note, b.defaults.note) || a.rules.length !== b.rules.length) {
+      return false;
+    }
+    for (let i = 0; i < a.rules.length; i++) {
+      const ra = a.rules[i];
+      const rb = b.rules[i];
+      if (ra.id !== rb.id || ra.name !== rb.name || ra.target !== rb.target || ra.pattern !== rb.pattern || !areIconSpecsEqual(ra.icon, rb.icon)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  function createIconRuleId() {
+    const rand = Math.random().toString(36).slice(2, 8);
+    return `rule-${Date.now().toString(36)}-${rand}`;
+  }
+  function resolveEntryIcon(entry, config) {
+    for (const rule of config.rules) {
+      if (rule.target !== "any" && rule.target !== entry.kind) {
+        continue;
+      }
+      try {
+        if (new RegExp(rule.pattern, "i").test(entry.name)) {
+          return rule.icon;
+        }
+      } catch {
+      }
+    }
+    return config.defaults[entry.kind];
+  }
+  function getLucideSpecColor(spec, theme) {
+    if (theme === "dark") {
+      return normalizeHex(spec.darkColor, normalizeHex(spec.lightColor, "#4ade80"));
+    }
+    return normalizeHex(spec.lightColor, "#16a34a");
+  }
+  function renderIconSpecHtml(spec, options) {
+    const size = options.size ?? 16;
+    const extraClass = options.className ? ` ${escapeHtml(options.className)}` : "";
+    if (spec.kind === "emoji") {
+      return `<span class="sc-entry-icon sc-entry-icon-emoji${extraClass}" style="width: ${size}px; height: ${size}px; font-size: ${Math.max(12, size - 1)}px; line-height: 1;" aria-hidden="true">${escapeHtml(spec.value)}</span>`;
+    }
+    if (spec.kind === "url") {
+      const safeUrl = sanitizeIconUrl(spec.value);
+      if (safeUrl) {
+        const fallbackHtml = options.fallbackSpec && options.fallbackSpec.kind !== "url" ? renderIconSpecHtml(options.fallbackSpec, {
+          ...options,
+          fallbackSpec: void 0
+        }) : "";
+        const encodedFallback = fallbackHtml ? escapeHtml(fallbackHtml) : "";
+        return `<span class="sc-entry-icon sc-entry-icon-url-wrap${extraClass}" style="width: ${size}px; height: ${size}px;" data-sc-icon-fallback-html="${encodedFallback}" aria-hidden="true"><img class="sc-entry-icon-img" src="${escapeHtml(safeUrl)}" width="${size}" height="${size}" alt="" referrerpolicy="no-referrer" loading="lazy" /></span>`;
+      }
+    }
+    const lucideName = spec.kind === "lucide" ? spec.value : "apple";
+    const color = getLucideSpecColor(spec, options.theme);
+    const resolvedInner = options.resolveLucideSvg(lucideName) ?? BUILTIN_LUCIDE_INNER_SVGS[lucideName] ?? BUILTIN_LUCIDE_INNER_SVGS.apple;
+    return `<span class="sc-entry-icon sc-entry-icon-lucide${extraClass}" style="width: ${size}px; height: ${size}px; color: ${escapeHtml(color)};" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${resolvedInner}</svg></span>`;
+  }
+
+  // extension-src/cronometer/preferencesSchema.ts
+  var UNIFIED_PREFERENCES_SCHEMA_VERSION = 1;
+  var DAY_VIEW_COLUMN_KEYS = [
+    "time",
+    "name",
+    "weight",
+    "weightType",
+    "calories",
+    "calorieType"
+  ];
+  var DAY_VIEW_COLUMN_BOUNDS = {
+    time: { min: 56, max: 200, defaultWidth: 82, label: "Time" },
+    name: { min: 160, max: 900, defaultWidth: 380, label: "Food Name" },
+    weight: { min: 64, max: 220, defaultWidth: 92, label: "Amount" },
+    weightType: { min: 72, max: 260, defaultWidth: 112, label: "Amount Unit" },
+    calories: { min: 68, max: 220, defaultWidth: 92, label: "Calories" },
+    calorieType: { min: 72, max: 240, defaultWidth: 112, label: "Calories Unit" }
+  };
+  var DEFAULT_DAY_VIEW_COLORS = {
+    light: {
+      groupHeaderBg: "#dcfce7",
+      noteRowBg: "#fef9c3",
+      exerciseRowBg: "#ecfdf5"
+    },
+    dark: {
+      groupHeaderBg: "#14532d",
+      noteRowBg: "#2e2611",
+      exerciseRowBg: "#052e16"
+    }
+  };
+  var LEGACY_DEFAULT_GROUP_HEADER_LIGHT = "#dbeafe";
+  var LEGACY_DEFAULT_EXERCISE_LIGHT = "#dcfce7";
+  var LEGACY_DEFAULT_GROUP_HEADER_DARK = "#172554";
+  var MIN_DAILY_CALORIE_TARGET_KCAL = 100;
+  var MAX_DAILY_CALORIE_TARGET_KCAL = 25e3;
+  var KNOWN_FOOD_SOURCES = [
+    {
+      key: "NCCDB",
+      label: "NCCDB",
+      description: "Nutrition Coordinating Center (full lab micronutrients)",
+      tier: "lab"
+    },
+    {
+      key: "USDA",
+      label: "USDA",
+      description: "USDA SR28 & Foundation Foods (full lab micronutrients)",
+      tier: "lab"
+    },
+    {
+      key: "CUSTOM",
+      label: "Custom Food",
+      description: "Your own custom foods",
+      tier: "lab"
+    },
+    {
+      key: "RECIPE",
+      label: "Recipe / Meal",
+      description: "Your custom recipes and meals",
+      tier: "lab"
+    },
+    {
+      key: "CNF",
+      label: "CNF",
+      description: "Canadian Nutrient File (national lab database)",
+      tier: "national"
+    },
+    {
+      key: "NUTTAB",
+      label: "NUTTAB",
+      description: "Australian Food Composition Database",
+      tier: "national"
+    },
+    {
+      key: "IFCT",
+      label: "IFCT",
+      description: "Indian Food Composition Tables",
+      tier: "national"
+    },
+    {
+      key: "CRDB",
+      label: "CRDB",
+      description: "Cronometer community / packaged entries (often label-only)",
+      tier: "branded"
+    },
+    {
+      key: "USDA_BRANDED",
+      label: "USDA Branded",
+      description: "USDA Branded Food Products (nutrition label only)",
+      tier: "branded"
+    },
+    {
+      key: "ESHA",
+      label: "ESHA",
+      description: "ESHA Research branded database (often macros only)",
+      tier: "branded"
+    },
+    {
+      key: "UPC",
+      label: "UPC / Barcode",
+      description: "Packaged barcode scans (nutrition label only)",
+      tier: "branded"
+    },
+    {
+      key: "OTHER",
+      label: "Other / Unknown",
+      description: "Any other or unlisted food database source",
+      tier: "branded"
+    }
+  ];
+  var LAB_CUSTOM_FOOD_SOURCES = [
+    "NCCDB",
+    "USDA",
+    "CUSTOM",
+    "RECIPE"
+  ];
+  var KNOWN_FOOD_SOURCE_MAP = new Map(
+    KNOWN_FOOD_SOURCES.map((entry) => [entry.key, entry])
+  );
+  var KNOWN_NON_OTHER_SOURCE_KEYS = new Set(
+    KNOWN_FOOD_SOURCES.filter((entry) => entry.key !== "OTHER").map((entry) => entry.key)
+  );
+  function getLabCustomExcludedFoodSources() {
+    const allowed = new Set(LAB_CUSTOM_FOOD_SOURCES);
+    return KNOWN_FOOD_SOURCES.map((s) => s.key).filter((key) => !allowed.has(key));
+  }
+  function normalizeFoodSourceKey(rawSource, flags) {
+    if (flags?.recipe || flags?.meal || flags?.recipeOrMeal) {
+      return "RECIPE";
+    }
+    const raw = typeof rawSource === "string" ? rawSource.trim() : "";
+    if (!raw) return "OTHER";
+    const upper = raw.toUpperCase().replace(/\s+/g, " ");
+    if (upper === "NCCDB" || upper === "NCC") return "NCCDB";
+    if (upper === "USDA" || upper === "USDA SR28" || upper === "SR28" || upper === "USDA FOUNDATION" || upper === "FOUNDATION") {
+      return "USDA";
+    }
+    if (upper === "USDA_BRANDED" || upper === "USDA BRANDED" || upper === "BRANDED" || upper === "BRANDED FOODS" || upper === "BFPD" || upper === "LI") {
+      return "USDA_BRANDED";
+    }
+    if (upper === "CUSTOM" || upper === "CUSTOM FOOD" || upper === "USER" || upper === "MY FOODS") {
+      return "CUSTOM";
+    }
+    if (upper === "RECIPE" || upper === "CUSTOM RECIPE" || upper === "MEAL") {
+      return "RECIPE";
+    }
+    if (upper === "CRDB" || upper === "COMMUNITY") return "CRDB";
+    if (upper === "CNF") return "CNF";
+    if (upper === "NUTTAB" || upper === "AUSNUT" || upper === "AFCD") return "NUTTAB";
+    if (upper === "IFCT") return "IFCT";
+    if (upper === "ESHA") return "ESHA";
+    if (upper === "UPC" || upper === "BARCODE") return "UPC";
+    if (upper === "OTHER" || upper === "UNKNOWN") return "OTHER";
+    return upper;
+  }
+  function getFoodSourceDisplayMeta(sourceKey) {
+    const known = KNOWN_FOOD_SOURCE_MAP.get(sourceKey);
+    if (known) {
+      return { key: known.key, label: known.label, tier: known.tier };
+    }
+    const clean = String(sourceKey || "").trim();
+    return {
+      key: clean || "OTHER",
+      label: clean || "Other",
+      tier: "branded"
+    };
+  }
+  function normalizeExcludedFoodSources(raw, fallback = []) {
+    if (!Array.isArray(raw)) {
+      return [...fallback];
+    }
+    const seen = /* @__PURE__ */ new Set();
+    const result = [];
+    for (const item of raw) {
+      if (typeof item !== "string" || !item.trim()) continue;
+      const key = normalizeFoodSourceKey(item);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(key);
+    }
+    return result;
+  }
+  function areExcludedFoodSourcesEqual(a, b) {
+    const setA = new Set(normalizeExcludedFoodSources(a));
+    const setB = new Set(normalizeExcludedFoodSources(b));
+    if (setA.size !== setB.size) return false;
+    for (const key of setA) {
+      if (!setB.has(key)) return false;
+    }
+    return true;
+  }
+  function isFoodSearchHitExcluded(hit, excludedSources) {
+    if (!excludedSources || excludedSources.length === 0) return false;
+    const excludedSet = new Set(normalizeExcludedFoodSources(excludedSources));
+    if (excludedSet.size === 0) return false;
+    const key = normalizeFoodSourceKey(hit.source, hit);
+    if (excludedSet.has(key)) return true;
+    if (excludedSet.has("OTHER") && !KNOWN_NON_OTHER_SOURCE_KEYS.has(key)) {
+      return true;
+    }
+    return false;
+  }
+  function clampInt(value, min, max, fallback) {
+    const num = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.max(min, Math.min(max, Math.trunc(num)));
+  }
+  function normalizeOptionalCalorieTarget(value, fallback = null) {
+    if (value === void 0) return fallback;
+    if (value === null) return null;
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      const parsed = Number.parseFloat(trimmed.replace(/,/g, ""));
+      if (!Number.isFinite(parsed) || parsed < MIN_DAILY_CALORIE_TARGET_KCAL || parsed > MAX_DAILY_CALORIE_TARGET_KCAL) {
+        return fallback;
+      }
+      return Math.round(parsed);
+    }
+    if (typeof value === "number") {
+      if (!Number.isFinite(value) || value < MIN_DAILY_CALORIE_TARGET_KCAL || value > MAX_DAILY_CALORIE_TARGET_KCAL) {
+        return fallback;
+      }
+      return Math.round(value);
+    }
+    return fallback;
+  }
+  function normalizeHexColor(value, fallback) {
+    if (typeof value !== "string") return fallback;
+    const trimmed = value.trim();
+    if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
+      return trimmed.toLowerCase();
+    }
+    const shortMatch = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
+    if (shortMatch) {
+      const [, r, g, b] = shortMatch;
+      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+    }
+    return fallback;
+  }
+  function createDefaultDayViewColors() {
+    return {
+      light: { ...DEFAULT_DAY_VIEW_COLORS.light },
+      dark: { ...DEFAULT_DAY_VIEW_COLORS.dark }
+    };
+  }
+  function createDefaultDayViewColumnWidths() {
+    return {
+      time: DAY_VIEW_COLUMN_BOUNDS.time.defaultWidth,
+      name: DAY_VIEW_COLUMN_BOUNDS.name.defaultWidth,
+      weight: DAY_VIEW_COLUMN_BOUNDS.weight.defaultWidth,
+      weightType: DAY_VIEW_COLUMN_BOUNDS.weightType.defaultWidth,
+      calories: DAY_VIEW_COLUMN_BOUNDS.calories.defaultWidth,
+      calorieType: DAY_VIEW_COLUMN_BOUNDS.calorieType.defaultWidth
+    };
+  }
+  function normalizeThemeColors(raw, fallback) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { ...fallback };
+    }
+    const obj = raw;
+    return {
+      groupHeaderBg: normalizeHexColor(obj.groupHeaderBg, fallback.groupHeaderBg),
+      noteRowBg: normalizeHexColor(obj.noteRowBg, fallback.noteRowBg),
+      exerciseRowBg: normalizeHexColor(obj.exerciseRowBg, fallback.exerciseRowBg)
+    };
+  }
+  function normalizeDayViewColors(raw, fallback = createDefaultDayViewColors()) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return {
+        light: { ...fallback.light },
+        dark: { ...fallback.dark }
+      };
+    }
+    const obj = raw;
+    const light = normalizeThemeColors(obj.light, fallback.light);
+    const dark = normalizeThemeColors(obj.dark, fallback.dark);
+    if (light.groupHeaderBg === LEGACY_DEFAULT_GROUP_HEADER_LIGHT) {
+      light.groupHeaderBg = DEFAULT_DAY_VIEW_COLORS.light.groupHeaderBg;
+      if (light.exerciseRowBg === LEGACY_DEFAULT_EXERCISE_LIGHT) {
+        light.exerciseRowBg = DEFAULT_DAY_VIEW_COLORS.light.exerciseRowBg;
+      }
+    }
+    if (dark.groupHeaderBg === LEGACY_DEFAULT_GROUP_HEADER_DARK) {
+      dark.groupHeaderBg = DEFAULT_DAY_VIEW_COLORS.dark.groupHeaderBg;
+    }
+    return { light, dark };
+  }
+  function clampDayViewColumnWidth(key, value, fallback = DAY_VIEW_COLUMN_BOUNDS[key].defaultWidth) {
+    const bounds = DAY_VIEW_COLUMN_BOUNDS[key];
+    return clampInt(value, bounds.min, bounds.max, fallback);
+  }
+  function normalizeDayViewColumnWidths(raw, fallback = createDefaultDayViewColumnWidths()) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { ...fallback };
+    }
+    const obj = raw;
+    return {
+      time: clampDayViewColumnWidth("time", obj.time, fallback.time),
+      name: clampDayViewColumnWidth("name", obj.name, fallback.name),
+      weight: clampDayViewColumnWidth("weight", obj.weight, fallback.weight),
+      weightType: clampDayViewColumnWidth("weightType", obj.weightType, fallback.weightType),
+      calories: clampDayViewColumnWidth("calories", obj.calories, fallback.calories),
+      calorieType: clampDayViewColumnWidth("calorieType", obj.calorieType, fallback.calorieType)
+    };
+  }
+  function areDayViewColumnWidthsDefault(widths) {
+    return DAY_VIEW_COLUMN_KEYS.every(
+      (key) => widths[key] === DAY_VIEW_COLUMN_BOUNDS[key].defaultWidth
+    );
+  }
+  function areDayViewColorsDefault(colors) {
+    return colors.light.groupHeaderBg === DEFAULT_DAY_VIEW_COLORS.light.groupHeaderBg && colors.light.noteRowBg === DEFAULT_DAY_VIEW_COLORS.light.noteRowBg && colors.light.exerciseRowBg === DEFAULT_DAY_VIEW_COLORS.light.exerciseRowBg && colors.dark.groupHeaderBg === DEFAULT_DAY_VIEW_COLORS.dark.groupHeaderBg && colors.dark.noteRowBg === DEFAULT_DAY_VIEW_COLORS.dark.noteRowBg && colors.dark.exerciseRowBg === DEFAULT_DAY_VIEW_COLORS.dark.exerciseRowBg;
+  }
+  function cloneUserPreferences(prefs) {
+    return {
+      ...prefs,
+      dayViewColors: {
+        light: { ...prefs.dayViewColors.light },
+        dark: { ...prefs.dayViewColors.dark }
+      },
+      dayViewColumnWidths: { ...prefs.dayViewColumnWidths },
+      dayViewIcons: cloneDayViewIcons(prefs.dayViewIcons),
+      dayViewNutrients: cloneDayViewNutrients(prefs.dayViewNutrients),
+      dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(prefs.dayViewNutrientGroupOrder),
+      excludedFoodSources: normalizeExcludedFoodSources(prefs.excludedFoodSources)
+    };
+  }
+  function createDefaultPreferences() {
+    return {
+      directMode: false,
+      directAutoRefresh: true,
+      onlyShowErrorMessages: false,
+      theme: "light",
+      useCloudDrive: false,
+      cloudDriveProvider: "",
+      cloudPrefsPath: DEFAULT_CLOUD_PREFS_PATH,
+      hideCookiePreferencesButton: true,
+      hideSupportButton: true,
+      calendarPinnedMode: "relativeYear",
+      calendarPinnedYearOffset: 1,
+      calendarPinnedFixedMonth: 1,
+      calendarPinnedFixedYear: 2030,
+      dayViewColors: createDefaultDayViewColors(),
+      dayViewColumnWidths: createDefaultDayViewColumnWidths(),
+      dayViewIcons: createDefaultDayViewIcons(),
+      dayViewNutrients: createDefaultDayViewNutrients(),
+      dayViewNutrientGroupOrder: createDefaultNutrientGroupOrder(),
+      googleSheetsExportFolderPath: "",
+      googleSheetsExportFolderId: "",
+      dailyCalorieTargetOverride: null,
+      excludedFoodSources: [],
+      overrideDiaryChevronToDayView: true
+    };
+  }
+  function normalizePreferences(raw, fallback = createDefaultPreferences()) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return cloneUserPreferences(fallback);
+    }
+    const obj = raw;
+    const rawPath = typeof obj.cloudPrefsPath === "string" ? obj.cloudPrefsPath.trim() : "";
+    return {
+      directMode: typeof obj.directMode === "boolean" ? obj.directMode : fallback.directMode,
+      directAutoRefresh: typeof obj.directAutoRefresh === "boolean" ? obj.directAutoRefresh : fallback.directAutoRefresh,
+      onlyShowErrorMessages: typeof obj.onlyShowErrorMessages === "boolean" ? obj.onlyShowErrorMessages : fallback.onlyShowErrorMessages,
+      theme: obj.theme === "dark" ? "dark" : obj.theme === "light" ? "light" : fallback.theme,
+      useCloudDrive: typeof obj.useCloudDrive === "boolean" ? obj.useCloudDrive : fallback.useCloudDrive,
+      cloudDriveProvider: isCloudDriveProvider(obj.cloudDriveProvider) ? obj.cloudDriveProvider : obj.cloudDriveProvider === "" ? "" : fallback.cloudDriveProvider,
+      cloudPrefsPath: rawPath || fallback.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH,
+      hideCookiePreferencesButton: typeof obj.hideCookiePreferencesButton === "boolean" ? obj.hideCookiePreferencesButton : fallback.hideCookiePreferencesButton,
+      hideSupportButton: typeof obj.hideSupportButton === "boolean" ? obj.hideSupportButton : fallback.hideSupportButton,
+      calendarPinnedMode: obj.calendarPinnedMode === "fixed" ? "fixed" : obj.calendarPinnedMode === "relativeYear" ? "relativeYear" : fallback.calendarPinnedMode,
+      calendarPinnedYearOffset: clampInt(
+        obj.calendarPinnedYearOffset,
+        1,
+        20,
+        fallback.calendarPinnedYearOffset
+      ),
+      calendarPinnedFixedMonth: clampInt(
+        obj.calendarPinnedFixedMonth,
+        1,
+        12,
+        fallback.calendarPinnedFixedMonth
+      ),
+      calendarPinnedFixedYear: clampInt(
+        obj.calendarPinnedFixedYear,
+        2020,
+        2099,
+        fallback.calendarPinnedFixedYear
+      ),
+      dayViewColors: normalizeDayViewColors(obj.dayViewColors, fallback.dayViewColors),
+      dayViewColumnWidths: normalizeDayViewColumnWidths(
+        obj.dayViewColumnWidths,
+        fallback.dayViewColumnWidths
+      ),
+      dayViewIcons: normalizeDayViewIcons(obj.dayViewIcons, fallback.dayViewIcons),
+      dayViewNutrients: normalizeDayViewNutrients(obj.dayViewNutrients, fallback.dayViewNutrients),
+      dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(
+        obj.dayViewNutrientGroupOrder,
+        fallback.dayViewNutrientGroupOrder
+      ),
+      googleSheetsExportFolderPath: (() => {
+        if (typeof obj.googleSheetsExportFolderPath !== "string") {
+          return fallback.googleSheetsExportFolderPath;
+        }
+        try {
+          return normalizeCloudFolderPath(obj.googleSheetsExportFolderPath);
+        } catch {
+          return fallback.googleSheetsExportFolderPath;
+        }
+      })(),
+      googleSheetsExportFolderId: (() => {
+        if (typeof obj.googleSheetsExportFolderId !== "string") {
+          return fallback.googleSheetsExportFolderId;
+        }
+        const trimmed = obj.googleSheetsExportFolderId.trim();
+        if (!trimmed) return "";
+        return isValidGoogleDriveFolderId(trimmed) ? trimmed : fallback.googleSheetsExportFolderId;
+      })(),
+      dailyCalorieTargetOverride: normalizeOptionalCalorieTarget(
+        obj.dailyCalorieTargetOverride,
+        fallback.dailyCalorieTargetOverride
+      ),
+      excludedFoodSources: normalizeExcludedFoodSources(
+        obj.excludedFoodSources,
+        fallback.excludedFoodSources
+      ),
+      overrideDiaryChevronToDayView: typeof obj.overrideDiaryChevronToDayView === "boolean" ? obj.overrideDiaryChevronToDayView : fallback.overrideDiaryChevronToDayView
+    };
+  }
+  function shouldDisplayToast(tone, onlyShowErrorMessages) {
+    if (!onlyShowErrorMessages) return true;
+    return tone === "error" || tone === "warning";
+  }
+  function buildUnifiedPreferencesExport(snapshot, exportedAt = (/* @__PURE__ */ new Date()).toISOString()) {
+    return {
+      schemaVersion: UNIFIED_PREFERENCES_SCHEMA_VERSION,
+      exportedAt,
+      preferences: normalizePreferences(snapshot.preferences),
+      apiProfiles: mergeStoredApiProfiles(snapshot.apiProfiles),
+      shortcodes: snapshot.shortcodes,
+      mappings: snapshot.mappings,
+      drinks: [...snapshot.drinks],
+      endings: [...snapshot.endings],
+      exclusions: [...snapshot.exclusions]
+    };
+  }
+  function parseUnifiedPreferencesImport(rawText, current) {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (err) {
+      throw new ValidationError(
+        `Invalid JSON file: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new ValidationError("Preferences JSON must be a top-level JSON object.");
+    }
+    const obj = parsed;
+    const importedSections = [];
+    let preferences = cloneUserPreferences(current.preferences);
+    let apiProfiles = current.apiProfiles;
+    let shortcodes = current.shortcodes;
+    let mappings = current.mappings;
+    let drinks = current.drinks;
+    let endings = current.endings;
+    let exclusions = current.exclusions;
+    if (obj.preferences !== void 0) {
+      if (!obj.preferences || typeof obj.preferences !== "object" || Array.isArray(obj.preferences)) {
+        throw new ValidationError('"preferences" must be a JSON object.', "preferences");
+      }
+      preferences = normalizePreferences(obj.preferences, current.preferences);
+      importedSections.push("preferences");
+    }
+    if (obj.apiProfiles !== void 0) {
+      if (!obj.apiProfiles || typeof obj.apiProfiles !== "object" || Array.isArray(obj.apiProfiles)) {
+        throw new ValidationError('"apiProfiles" must be a JSON object.', "apiProfiles");
+      }
+      apiProfiles = mergeStoredApiProfiles(obj.apiProfiles);
+      importedSections.push("apiProfiles");
+    }
+    if (obj.shortcodes !== void 0) {
+      shortcodes = validateShortcodesMap(obj.shortcodes);
+      importedSections.push("shortcodes");
+    }
+    if (obj.mappings !== void 0) {
+      mappings = validateStringMap(obj.mappings, "mappings");
+      importedSections.push("mappings");
+    }
+    if (obj.drinks !== void 0) {
+      drinks = validateStringArray(obj.drinks, "drinks");
+      importedSections.push("drinks");
+    }
+    if (obj.endings !== void 0) {
+      endings = validateStringArray(obj.endings, "endings", { preserveWhitespace: true });
+      importedSections.push("endings");
+    }
+    if (obj.exclusions !== void 0) {
+      exclusions = mergeUniqueExclusions(validateStringArray(obj.exclusions, "exclusions"));
+      importedSections.push("exclusions");
+    }
+    if (importedSections.length === 0) {
+      throw new ValidationError(
+        "JSON file did not contain any recognized preferences, apiProfiles, or config sections."
+      );
+    }
+    return {
+      snapshot: {
+        preferences,
+        apiProfiles,
+        shortcodes,
+        mappings,
+        drinks,
+        endings,
+        exclusions
+      },
+      importedSections
+    };
+  }
+
+  // extension-src/cronometer/workbenchShell.ts
+  var MENU_BAR_HEIGHT = 32;
+  var ACTIVITY_BAR_WIDTH = 48;
+  var TAB_BAR_HEIGHT = 36;
+  var STATUS_BAR_HEIGHT = 24;
+  var DEFAULT_WORKBENCH_SIDE_WIDTH = 340;
+  var PRIMARY_TAB_LABELS = {
+    log: "Log Food",
+    manage: "Manage",
+    spreadsheet: "Spreadsheet output",
+    calendar: "Calendar"
+  };
+  var MAIN_TAB_META = {
+    cronometer: { icon: "\u{1F34E}", label: "Cronometer" },
+    preferences: { icon: "\u2699\uFE0F", label: "Preferences" }
+  };
+  function toDayMainTabId(date) {
+    return `day:${toIsoDateKey(date)}`;
+  }
+  function parseDayMainTabId(tabId) {
+    if (!tabId || !tabId.startsWith("day:")) return null;
+    return parseIsoDateKey(tabId.slice(4));
+  }
+  var VALID_SHEET_SCOPES = /* @__PURE__ */ new Set([
+    "all",
+    ...NUTRIENT_GROUPS.map((g) => g.id)
+  ]);
+  function toNutrientSheetMainTabId(date, scope) {
+    return `sheet:${toIsoDateKey(date)}:${scope}`;
+  }
+  function parseNutrientSheetMainTabId(tabId) {
+    if (!tabId || !tabId.startsWith("sheet:")) return null;
+    const parts = tabId.slice(6).split(":");
+    if (parts.length !== 2) return null;
+    const [isoDate, rawScope] = parts;
+    const date = parseIsoDateKey(isoDate);
+    if (!date || !VALID_SHEET_SCOPES.has(rawScope)) return null;
+    return {
+      date,
+      isoDate,
+      scope: rawScope
+    };
+  }
+  function getMainTabMeta(tabId) {
+    if (tabId === "cronometer" || tabId === "preferences") {
+      return MAIN_TAB_META[tabId];
+    }
+    const parsedDay = parseDayMainTabId(tabId);
+    if (parsedDay) {
+      return { icon: "\u{1F4C5}", label: formatShortDisplayDate(parsedDay) };
+    }
+    const parsedSheet = parseNutrientSheetMainTabId(tabId);
+    if (parsedSheet) {
+      const scopeLabel = parsedSheet.scope === "all" ? "All Nutrients" : NUTRIENT_GROUPS.find((g) => g.id === parsedSheet.scope)?.label ?? parsedSheet.scope;
+      return {
+        icon: "\u{1F4CA}",
+        label: `${scopeLabel} \xB7 ${formatShortDisplayDate(parsedSheet.date)}`
+      };
+    }
+    return { icon: "\u{1F4C5}", label: tabId.replace(/^(day|sheet):/, "") };
+  }
+  var ACTIVITY_ICONS = {
+    log: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>',
+    manage: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>',
+    spreadsheet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><line x1="3" x2="21" y1="9" y2="9" /><line x1="3" x2="21" y1="15" y2="15" /><line x1="9" x2="9" y1="9" y2="21" /><line x1="15" x2="15" y1="9" y2="21" /></svg>',
+    calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>'
+  };
+  var LIGHT_CHROME = {
+    barBg: "#f8fafc",
+    barBorder: "#cbd5e1",
+    barText: "#0f172a",
+    barTextMuted: "#475569",
+    barHover: "#e2e8f0",
+    dropdownBg: "#ffffff",
+    dropdownBorder: "#cbd5e1",
+    dropdownShadow: "0 10px 25px rgba(15, 23, 42, 0.14)",
+    tabBarBg: "#f1f5f9",
+    tabActiveBg: "#ffffff",
+    tabActiveText: "#0f172a",
+    tabInactiveBg: "#e2e8f0",
+    canvasBg: "#f8fafc",
+    accentGreen: "#16a34a",
+    accentGreenTint: "rgba(22, 163, 74, 0.1)",
+    accentBlue: "#2563eb",
+    accentRed: "#dc2626"
+  };
+  var DARK_CHROME = {
+    barBg: "#0b1120",
+    barBorder: "#1e293b",
+    barText: "#e2e8f0",
+    barTextMuted: "#94a3b8",
+    barHover: "#1e293b",
+    dropdownBg: "#0f172a",
+    dropdownBorder: "#334155",
+    dropdownShadow: "0 10px 25px rgba(0, 0, 0, 0.45)",
+    tabBarBg: "#0f172a",
+    tabActiveBg: "#1e293b",
+    tabActiveText: "#f8fafc",
+    tabInactiveBg: "#0f172a",
+    canvasBg: "#0f172a",
+    accentGreen: "#4caf50",
+    accentGreenTint: "rgba(76, 175, 80, 0.1)",
+    accentBlue: "#3b82f6",
+    accentRed: "#ef4444"
+  };
+  function openMainTabState(openMainTabs, tabId) {
+    const nextTabs = openMainTabs.includes(tabId) ? [...openMainTabs] : [...openMainTabs, tabId];
+    return { openMainTabs: nextTabs, activeMainTab: tabId };
+  }
+  function closeMainTabState(openMainTabs, activeMainTab, tabIdToClose) {
+    const idx = openMainTabs.indexOf(tabIdToClose);
+    if (idx === -1) {
+      return { openMainTabs: [...openMainTabs], activeMainTab };
+    }
+    const nextTabs = openMainTabs.filter((t) => t !== tabIdToClose);
+    if (nextTabs.length === 0) {
+      return { openMainTabs: [], activeMainTab: null };
+    }
+    if (activeMainTab !== tabIdToClose) {
+      return { openMainTabs: nextTabs, activeMainTab };
+    }
+    const fallbackIndex = Math.min(idx, nextTabs.length - 1);
+    return { openMainTabs: nextTabs, activeMainTab: nextTabs[fallbackIndex] };
+  }
+  function clampWorkbenchSideWidth(width) {
+    const numeric = Number.isFinite(width) ? Math.round(width) : DEFAULT_WORKBENCH_SIDE_WIDTH;
+    return Math.max(180, Math.min(720, numeric));
+  }
+  function getWorkbenchLeftOffset(sideOpen, sideWidth) {
+    return ACTIVITY_BAR_WIDTH + (sideOpen ? clampWorkbenchSideWidth(sideWidth) : 0);
+  }
+  function isToggleViewShortcut(ev) {
+    return (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "k";
+  }
+  function buildSidebarThemeCss(theme) {
+    if (theme !== "light") return "";
+    return `
+    #cronometer-sc-sidebar[data-theme="light"] {
+      background-color: #ffffff !important;
+      color: #0f172a !important;
+      border-color: #cbd5e1 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-classic-header,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-workbench-panel-header,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-classic-footer,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-secondary-nav {
+      background-color: #f8fafc !important;
+      border-color: #cbd5e1 !important;
+      color: #334155 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-workbench-panel-title {
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-primary-nav-row {
+      background-color: #f8fafc !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] > div[style*="background-color: #0f172a"],
+    #cronometer-sc-sidebar[data-theme="light"] > div[style*="background-color: rgb(15, 23, 42)"] {
+      background-color: #f8fafc !important;
+      border-color: #cbd5e1 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] [id^="cronometer-sc-tab-"] {
+      background-color: #ffffff !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: #0f172a"],
+    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: rgb(15, 23, 42)"],
+    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: rgba(15,23,42"],
+    #cronometer-sc-sidebar[data-theme="light"] div[style*="background: rgba(15,23,42"],
+    #cronometer-sc-sidebar[data-theme="light"] div[style*="background: #0f172a"] {
+      background-color: #f8fafc !important;
+      border-color: #cbd5e1 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] input[type="text"],
+    #cronometer-sc-sidebar[data-theme="light"] input[type="number"],
+    #cronometer-sc-sidebar[data-theme="light"] textarea {
+      background-color: #ffffff !important;
+      color: #0f172a !important;
+      border-color: #cbd5e1 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-water-textarea,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-textarea {
+      background-color: transparent !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] label,
+    #cronometer-sc-sidebar[data-theme="light"] h4,
+    #cronometer-sc-sidebar[data-theme="light"] p,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-list-heading,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-folder-info {
+      color: #334155 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-folder-name {
+      color: #2563eb !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] code {
+      background-color: #e2e8f0 !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-active-automation {
+      background-color: #eff6ff !important;
+      border-color: #93c5fd !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-active-title {
+      color: #1d4ed8 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-step {
+      color: #1e40af !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-card {
+      background-color: #f8fafc !important;
+      border: 1px solid #cbd5e1 !important;
+      border-left: 3px solid #16a34a !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-code {
+      color: #15803d !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-qty {
+      color: #334155 !important;
+      font-weight: 500 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-name {
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-footer {
+      border-top-color: #cbd5e1 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .cronometer-sc-inject-btn {
+      color: #15803d !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-list-card {
+      background-color: #f8fafc !important;
+      border-color: #cbd5e1 !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-list-title {
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-list-sub {
+      color: #334155 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-list-pill {
+      background-color: #e2e8f0 !important;
+      color: #0f172a !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-empty,
+    #cronometer-sc-sidebar[data-theme="light"] .sc-list-empty {
+      color: #475569 !important;
+    }
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-folder-summary,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-copy-water,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-copy-summary,
+    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-path-cancel {
+      background-color: #f1f5f9 !important;
+      color: #0f172a !important;
+      border-color: #cbd5e1 !important;
+    }
+  `;
+  }
+  function buildPageOverlayHideCss(hideCookiePreferencesButton, hideSupportButton) {
+    const rules = [];
+    if (hideCookiePreferencesButton) {
+      rules.push(`
+      #CookiebotWidget,
+      .CookiebotWidget,
+      button.CookiebotWidget-logo,
+      button[aria-label="Open cookie settings widget"] {
+        display: none !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+    `);
+    }
+    if (hideSupportButton) {
+      rules.push(`
+      iframe#launcher,
+      iframe[id="launcher"],
+      iframe[data-product="web_widget"],
+      iframe[title*="Opens a widget" i],
+      iframe[title*="Button to launch messaging" i],
+      [class*="WidgetLauncherContainer"],
+      div:has(> div > button[data-testid="launcher"][aria-label="Support"]),
+      button[data-testid="launcher"][aria-label="Support"] {
+        display: none !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+    `);
+    }
+    return rules.join("");
+  }
+  function buildCronometerFixedChromeCss(insets) {
+    const right = Math.max(0, Math.round(insets.right));
+    const top = Math.max(0, Math.round(insets.top));
+    const bottom = Math.max(0, Math.round(insets.bottom));
+    const vert = top + bottom;
+    return `
+    .wrapper {
+      overflow-x: clip !important;
+      overflow-y: visible !important;
+    }
+    #sidebar {
+      position: relative !important;
+      overflow: visible !important;
+      flex-shrink: 0 !important;
+    }
+    #sidebar > .sidebar-content {
+      position: sticky !important;
+      top: ${top}px !important;
+      height: calc(100vh - ${vert}px) !important;
+      max-height: calc(100vh - ${vert}px) !important;
+      min-height: 0 !important;
+      overflow: hidden !important;
+      box-sizing: border-box !important;
+    }
+    #sidebar > .sidebar-content > div {
+      display: flex !important;
+      flex-direction: column !important;
+      align-items: stretch !important;
+      width: 100% !important;
+      height: 100% !important;
+      min-height: 0 !important;
+      box-sizing: border-box !important;
+    }
+    #sidebar .logo-container {
+      position: relative !important;
+      top: auto !important;
+      left: auto !important;
+      right: auto !important;
+      bottom: auto !important;
+      flex: 0 0 auto !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      gap: 8px !important;
+      width: 100% !important;
+      min-height: 56px !important;
+      margin: 0 !important;
+      padding: 8px 12px !important;
+      box-sizing: border-box !important;
+      z-index: 2 !important;
+    }
+    #sidebar .logo-container > div {
+      margin-right: auto !important;
+      min-width: 0 !important;
+    }
+    #sidebar .logo-container button.sidebar-toggle {
+      position: relative !important;
+      top: auto !important;
+      left: auto !important;
+      right: auto !important;
+      bottom: auto !important;
+      margin: 0 !important;
+      flex: 0 0 auto !important;
+    }
+    #sidebar .sidebar-link-container {
+      position: relative !important;
+      top: auto !important;
+      left: auto !important;
+      right: auto !important;
+      bottom: auto !important;
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      height: auto !important;
+      max-height: 100% !important;
+      width: 100% !important;
+      margin-top: 0 !important;
+      padding-top: 4px !important;
+      overflow-y: auto !important;
+      overflow-x: hidden !important;
+      box-sizing: border-box !important;
+    }
+    .sticky-xxl-top {
+      top: ${top + 16}px !important;
+    }
+    .coach-chat-shell {
+      bottom: ${bottom}px !important;
+      right: ${right}px !important;
+    }
+  `;
+  }
+  function buildCronometerModalViewportCss(insets) {
+    const left = Math.max(0, Math.round(insets.left));
+    const right = Math.max(0, Math.round(insets.right));
+    const top = Math.max(0, Math.round(insets.top));
+    const bottom = Math.max(0, Math.round(insets.bottom));
+    const horiz = left + right;
+    const vert = top + bottom;
+    return `
+    body > .gwt-PopupPanelGlass,
+    .gwt-PopupPanelGlass,
+    .modal-backdrop,
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
+    [role="dialog"].modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
+      left: ${left}px !important;
+      right: ${right}px !important;
+      top: ${top}px !important;
+      bottom: ${bottom}px !important;
+      width: calc(100vw - ${horiz}px) !important;
+      height: calc(100vh - ${vert}px) !important;
+      max-width: calc(100vw - ${horiz}px) !important;
+      max-height: calc(100vh - ${vert}px) !important;
+      box-sizing: border-box !important;
+    }
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
+    [role="dialog"].modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
+      overflow-y: auto !important;
+      overflow-x: hidden !important;
+      padding-bottom: 16px !important;
+    }
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-dialog {
+      max-width: calc(100vw - ${horiz + 24}px) !important;
+      box-sizing: border-box !important;
+    }
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-content {
+      max-height: calc(100vh - ${vert + 24}px) !important;
+      display: flex !important;
+      flex-direction: column !important;
+      overflow: hidden !important;
+    }
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-body {
+      overflow-y: auto !important;
+      min-height: 0 !important;
+    }
+    .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
+    body > [role="dialog"]:not(.modal):not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
+    body > [aria-modal="true"]:not(.modal):not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
+      position: fixed !important;
+      left: calc(${left}px + (100vw - ${horiz}px) / 2) !important;
+      top: calc(${top}px + (100vh - ${vert}px) / 2) !important;
+      right: auto !important;
+      bottom: auto !important;
+      transform: translate(-50%, -50%) !important;
+      margin: 0 !important;
+      max-width: calc(100vw - ${horiz + 20}px) !important;
+      max-height: calc(100vh - ${vert + 16}px) !important;
+      overflow-y: auto !important;
+      overflow-x: auto !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
+      display: flex !important;
+      flex-direction: column !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) > .popupContent {
+      display: flex !important;
+      flex-direction: column !important;
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      max-height: calc(100vh - ${vert + 16}px) !important;
+      overflow-y: auto !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) > .popupContent > .container {
+      display: flex !important;
+      flex-direction: column !important;
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      max-height: 100% !important;
+      overflow-y: auto !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .titlebar-container,
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .static-panel {
+      flex: 0 0 auto !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dynamic-add-exercise-container {
+      display: flex !important;
+      flex-direction: column !important;
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      max-height: calc(100vh - ${vert + 84}px) !important;
+      overflow-y: auto !important;
+      padding-bottom: 8px !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container {
+      flex: 1 1 auto !important;
+      min-height: 120px !important;
+      max-height: clamp(160px, calc(100vh - ${vert + 260}px), 520px) !important;
+      overflow: auto !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container .gwt-TabPanelBottom [style*="overflow: auto"] {
+      max-height: clamp(120px, calc(100vh - ${vert + 340}px), 420px) !important;
+    }
+    .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dialogContent,
+    .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dialogMiddleCenterInner {
+      max-width: calc(100vw - ${horiz + 36}px) !important;
+      box-sizing: border-box !important;
+    }
+  `;
+  }
+  function buildWorkbenchLayoutCss(state) {
+    const themeCss = buildSidebarThemeCss(state.theme);
+    const overlayCss = buildPageOverlayHideCss(
+      state.hideCookiePreferencesButton,
+      state.hideSupportButton
+    );
+    if (state.viewMode === "workbench") {
+      const leftOffset = getWorkbenchLeftOffset(state.workbenchSideOpen, state.workbenchSideWidth);
+      const topOffset = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT;
+      const bottomOffset = STATUS_BAR_HEIGHT;
+      const hidePageScroll = state.activeMainTab !== "cronometer";
+      const insets2 = {
+        left: leftOffset,
+        right: 0,
+        top: topOffset,
+        bottom: bottomOffset
+      };
+      const modalCss2 = buildCronometerModalViewportCss(insets2);
+      const fixedChromeCss2 = buildCronometerFixedChromeCss(insets2);
+      return `html { width: calc(100% - ${leftOffset}px) !important; margin-left: ${leftOffset}px !important; margin-right: 0px !important; margin-top: ${topOffset}px !important; padding-bottom: ${bottomOffset}px !important; min-height: calc(100vh - ${topOffset + bottomOffset}px) !important; box-sizing: border-box !important; ` + (hidePageScroll ? `overflow: hidden !important; ` : "") + `}body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + modalCss2 + themeCss + overlayCss;
+    }
+    const classicBottom = state.watchTarget ? STATUS_BAR_HEIGHT : 0;
+    if (state.classicOpen && state.classicPinned) {
+      const marginProp = state.classicPosition === "left" ? "margin-left" : "margin-right";
+      const clearProp = state.classicPosition === "left" ? "margin-right" : "margin-left";
+      const insets2 = {
+        left: state.classicPosition === "left" ? state.classicWidth : 0,
+        right: state.classicPosition === "right" ? state.classicWidth : 0,
+        top: MENU_BAR_HEIGHT,
+        bottom: classicBottom
+      };
+      const modalCss2 = buildCronometerModalViewportCss(insets2);
+      const fixedChromeCss2 = buildCronometerFixedChromeCss(insets2);
+      return `html { width: calc(100% - ${state.classicWidth}px) !important; ${marginProp}: ${state.classicWidth}px !important; ${clearProp}: 0px !important; margin-top: ${MENU_BAR_HEIGHT}px !important; padding-bottom: ${classicBottom}px !important; transition: width 0.3s, margin 0.3s; }body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + modalCss2 + themeCss + overlayCss;
+    }
+    const insets = {
+      left: 0,
+      right: 0,
+      top: MENU_BAR_HEIGHT,
+      bottom: classicBottom
+    };
+    const modalCss = buildCronometerModalViewportCss(insets);
+    const fixedChromeCss = buildCronometerFixedChromeCss(insets);
+    return `html { width: 100% !important; margin-left: 0px !important; margin-right: 0px !important; margin-top: ${MENU_BAR_HEIGHT}px !important; padding-bottom: ${classicBottom}px !important; transition: width 0.3s, margin 0.3s; }` + fixedChromeCss + modalCss + themeCss + overlayCss;
+  }
+  var CronometerWorkbenchShell = class {
+    constructor() {
+      this.callbacks = null;
+      this.menuBarEl = null;
+      this.editMenuBtn = null;
+      this.editDropdownEl = null;
+      this.addFoodItemEl = null;
+      this.selectTriggerEl = null;
+      this.selectSubmenuEl = null;
+      this.editFoodItemEl = null;
+      this.deleteFoodItemEl = null;
+      this.copyFoodItemEl = null;
+      this.pasteFoodItemEl = null;
+      this.pasteFoodLabelEl = null;
+      this.moveFoodGroupItemEl = null;
+      this.copyFoodToDateItemEl = null;
+      this.copyDayToDateItemEl = null;
+      this.inspectFoodItemEl = null;
+      this.defineIconItemEl = null;
+      this.tabsSubmenuEl = null;
+      this.closeActiveTabItemEl = null;
+      this.closeAllTabsItemEl = null;
+      this.viewMenuBtn = null;
+      this.viewDropdownEl = null;
+      this.cronometerPageCheckEl = null;
+      this.toolsMenuBtn = null;
+      this.toolsDropdownEl = null;
+      this.helpMenuBtn = null;
+      this.helpDropdownEl = null;
+      this.aboutModalEl = null;
+      this.watchSubmenuEl = null;
+      this.watchParentCheckEl = null;
+      this.themeHintEl = null;
+      this.stopWatchItemEl = null;
+      this.activityBarEl = null;
+      this.tabBarEl = null;
+      this.emptyCanvasEl = null;
+      this.statusBarEl = null;
+      this.openMenu = null;
+      this.isWatchSubmenuOpen = false;
+      this.isTabsSubmenuOpen = false;
+      this.isSelectSubmenuOpen = false;
+      this.isSelectMenuEnabled = false;
+      this.currentPalette = LIGHT_CHROME;
+      this.cleanups = [];
+    }
+    mount(callbacks) {
+      if (this.menuBarEl) return;
+      this.callbacks = callbacks;
+      this.createMenuBar();
+      this.createActivityBar();
+      this.createMainTabBar();
+      this.createEmptyCanvas();
+      this.createStatusBar();
+      const onKeyDown = (ev) => {
+        if (isToggleViewShortcut(ev)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeMenus();
+          this.callbacks?.onToggleView();
+          return;
+        }
+        if (ev.key === "Escape") {
+          if (this.aboutModalEl) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.closeAboutModal();
+            return;
+          }
+          if (this.openMenu) {
+            this.closeMenus();
+          }
+        }
+      };
+      const onDocumentClick = (ev) => {
+        if (!this.openMenu) return;
+        const target = ev.target;
+        if (target && this.menuBarEl?.contains(target)) return;
+        this.closeMenus();
+      };
+      window.addEventListener("keydown", onKeyDown, true);
+      document.addEventListener("mousedown", onDocumentClick);
+      this.cleanups.push(() => {
+        window.removeEventListener("keydown", onKeyDown, true);
+        document.removeEventListener("mousedown", onDocumentClick);
+      });
+    }
+    render(state) {
+      const isWorkbench = state.viewMode === "workbench";
+      const palette = state.theme === "light" ? LIGHT_CHROME : DARK_CHROME;
+      this.currentPalette = palette;
+      this.applyChromeTheme(palette, state);
+      if (this.activityBarEl) {
+        this.activityBarEl.style.display = isWorkbench ? "flex" : "none";
+        const tabs = ["log", "manage", "spreadsheet", "calendar"];
+        for (const tab of tabs) {
+          const btn = this.activityBarEl.querySelector(
+            `[data-wb-activity="${tab}"]`
+          );
+          if (!btn) continue;
+          const active = isWorkbench && state.workbenchSideOpen && state.activeTab === tab;
+          btn.style.color = active ? palette.accentGreen : palette.barTextMuted;
+          btn.style.borderLeft = active ? `2px solid ${palette.accentGreen}` : "2px solid transparent";
+          btn.style.backgroundColor = active ? palette.accentGreenTint : "transparent";
+          btn.setAttribute("aria-pressed", active ? "true" : "false");
+        }
+      }
+      const leftOffset = getWorkbenchLeftOffset(state.workbenchSideOpen, state.workbenchSideWidth);
+      if (this.tabBarEl) {
+        this.tabBarEl.style.display = isWorkbench ? "flex" : "none";
+        if (isWorkbench) {
+          this.tabBarEl.style.left = `${leftOffset}px`;
+          this.renderMainTabs(state, palette);
+        }
+      }
+      if (this.emptyCanvasEl) {
+        const showEmpty = isWorkbench && state.openMainTabs.length === 0;
+        this.emptyCanvasEl.style.display = showEmpty ? "flex" : "none";
+        if (showEmpty) {
+          this.emptyCanvasEl.style.left = `${leftOffset}px`;
+          this.emptyCanvasEl.style.backgroundColor = palette.canvasBg;
+          this.emptyCanvasEl.style.color = palette.barTextMuted;
+          const titleEl = this.emptyCanvasEl.querySelector("[data-wb-empty-title]");
+          if (titleEl) titleEl.style.color = palette.barText;
+          const secondaryBtn = this.emptyCanvasEl.querySelector(
+            "#cronometer-wb-empty-open-prefs"
+          );
+          if (secondaryBtn) {
+            secondaryBtn.style.backgroundColor = palette.barBg;
+            secondaryBtn.style.color = palette.barText;
+            secondaryBtn.style.border = `1px solid ${palette.barBorder}`;
+          }
+        }
+      }
+      if (this.statusBarEl) {
+        const hasSyncActivity = Boolean(state.syncStatus && state.syncStatus.state !== "idle");
+        const showStatusBar = isWorkbench || state.watchTarget !== null || hasSyncActivity;
+        this.statusBarEl.style.display = showStatusBar ? "flex" : "none";
+        this.renderStatusBarContent(state, palette);
+      }
+      const isDayTabActive = isWorkbench && parseDayMainTabId(state.activeMainTab) !== null;
+      this.isSelectMenuEnabled = isDayTabActive;
+      if (this.addFoodItemEl) {
+        this.addFoodItemEl.disabled = !isDayTabActive;
+        this.addFoodItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
+        this.addFoodItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
+      }
+      if (!isDayTabActive && this.isSelectSubmenuOpen) {
+        this.setSelectSubmenuOpen(false);
+      }
+      if (this.selectTriggerEl) {
+        this.selectTriggerEl.disabled = !isDayTabActive;
+        this.selectTriggerEl.style.opacity = isDayTabActive ? "1" : "0.45";
+        this.selectTriggerEl.style.cursor = isDayTabActive ? "pointer" : "default";
+      }
+      if (this.selectSubmenuEl) {
+        for (const item of Array.from(
+          this.selectSubmenuEl.querySelectorAll('[role="menuitem"]')
+        )) {
+          item.disabled = !isDayTabActive;
+          item.style.opacity = isDayTabActive ? "1" : "0.45";
+          item.style.cursor = isDayTabActive ? "pointer" : "default";
+        }
+      }
+      const selectedFoodCount = state.daySelectedFoodCount ?? (state.daySingleFoodSelected ? 1 : 0);
+      const hasSelectedFoods = isDayTabActive && selectedFoodCount > 0;
+      const clipboardCount = state.dayClipboardCount ?? 0;
+      const setMenuBtnEnabled = (el, enabled) => {
+        if (!el) return;
+        el.disabled = !enabled;
+        el.style.opacity = enabled ? "1" : "0.45";
+        el.style.cursor = enabled ? "pointer" : "default";
+      };
+      setMenuBtnEnabled(this.editFoodItemEl, isDayTabActive && Boolean(state.daySingleFoodSelected));
+      setMenuBtnEnabled(this.deleteFoodItemEl, hasSelectedFoods);
+      setMenuBtnEnabled(this.copyFoodItemEl, hasSelectedFoods);
+      setMenuBtnEnabled(this.pasteFoodItemEl, isDayTabActive && clipboardCount > 0);
+      if (this.pasteFoodLabelEl) {
+        this.pasteFoodLabelEl.textContent = clipboardCount > 0 ? `Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"}` : "Paste Food(s)";
+      }
+      if (this.pasteFoodItemEl) {
+        this.pasteFoodItemEl.title = clipboardCount > 0 && state.dayClipboardSummary ? `Paste ${state.dayClipboardSummary}` : "Copy food rows first to paste";
+      }
+      setMenuBtnEnabled(this.moveFoodGroupItemEl, hasSelectedFoods);
+      setMenuBtnEnabled(this.copyFoodToDateItemEl, hasSelectedFoods);
+      setMenuBtnEnabled(this.copyDayToDateItemEl, isDayTabActive && Boolean(state.dayHasFoods));
+      setMenuBtnEnabled(this.inspectFoodItemEl, isDayTabActive && Boolean(state.daySingleFoodSelected));
+      setMenuBtnEnabled(
+        this.defineIconItemEl,
+        isDayTabActive && (state.daySelectedRowCount ?? 0) === 1
+      );
+      if (this.closeActiveTabItemEl) {
+        const disabled = !isWorkbench || state.activeMainTab === null;
+        this.closeActiveTabItemEl.disabled = disabled;
+        this.closeActiveTabItemEl.style.opacity = disabled ? "0.45" : "1";
+        this.closeActiveTabItemEl.style.cursor = disabled ? "default" : "pointer";
+      }
+      if (this.closeAllTabsItemEl) {
+        const disabled = !isWorkbench || state.openMainTabs.length === 0;
+        this.closeAllTabsItemEl.disabled = disabled;
+        this.closeAllTabsItemEl.style.opacity = disabled ? "0.45" : "1";
+        this.closeAllTabsItemEl.style.cursor = disabled ? "default" : "pointer";
+      }
+      if (this.cronometerPageCheckEl) {
+        const isCronometerVisible = !isWorkbench || state.openMainTabs.includes("cronometer") && state.activeMainTab === "cronometer";
+        this.cronometerPageCheckEl.style.visibility = isCronometerVisible ? "visible" : "hidden";
+        this.cronometerPageCheckEl.style.color = palette.accentGreen;
+      }
+      if (this.viewDropdownEl) {
+        const tabs = ["log", "manage", "spreadsheet", "calendar"];
+        for (const tab of tabs) {
+          const check = this.viewDropdownEl.querySelector(
+            `[data-wb-menu-check="${tab}"]`
+          );
+          if (check) {
+            const isCurrent = isWorkbench && state.workbenchSideOpen && state.activeTab === tab || !isWorkbench && state.classicOpen && state.activeTab === tab;
+            check.style.visibility = isCurrent ? "visible" : "hidden";
+            check.style.color = palette.accentGreen;
+          }
+        }
+      }
+      if (this.themeHintEl) {
+        this.themeHintEl.textContent = state.theme === "light" ? "Light" : "Dark";
+      }
+      if (this.watchParentCheckEl) {
+        this.watchParentCheckEl.style.visibility = state.watchTarget ? "visible" : "hidden";
+        this.watchParentCheckEl.style.color = palette.accentBlue;
+      }
+      if (this.watchSubmenuEl) {
+        const targets = ["foodSearch", "foodData", "addServing", "dayData", "all"];
+        for (const target of targets) {
+          const check = this.watchSubmenuEl.querySelector(
+            `[data-wb-watch-check="${target}"]`
+          );
+          if (check) {
+            check.style.visibility = state.watchTarget === target ? "visible" : "hidden";
+            check.style.color = palette.accentBlue;
+          }
+        }
+      }
+      if (this.stopWatchItemEl) {
+        this.stopWatchItemEl.style.display = state.watchTarget ? "flex" : "none";
+      }
+    }
+    dispose() {
+      for (const fn of this.cleanups) fn();
+      this.cleanups.length = 0;
+      this.closeAboutModal();
+      this.menuBarEl?.remove();
+      this.activityBarEl?.remove();
+      this.tabBarEl?.remove();
+      this.emptyCanvasEl?.remove();
+      this.statusBarEl?.remove();
+      this.menuBarEl = null;
+      this.editMenuBtn = null;
+      this.editDropdownEl = null;
+      this.addFoodItemEl = null;
+      this.selectTriggerEl = null;
+      this.selectSubmenuEl = null;
+      this.editFoodItemEl = null;
+      this.deleteFoodItemEl = null;
+      this.copyFoodItemEl = null;
+      this.pasteFoodItemEl = null;
+      this.pasteFoodLabelEl = null;
+      this.moveFoodGroupItemEl = null;
+      this.copyFoodToDateItemEl = null;
+      this.copyDayToDateItemEl = null;
+      this.inspectFoodItemEl = null;
+      this.defineIconItemEl = null;
+      this.tabsSubmenuEl = null;
+      this.closeActiveTabItemEl = null;
+      this.closeAllTabsItemEl = null;
+      this.viewMenuBtn = null;
+      this.viewDropdownEl = null;
+      this.cronometerPageCheckEl = null;
+      this.toolsMenuBtn = null;
+      this.toolsDropdownEl = null;
+      this.helpMenuBtn = null;
+      this.helpDropdownEl = null;
+      this.watchSubmenuEl = null;
+      this.watchParentCheckEl = null;
+      this.themeHintEl = null;
+      this.stopWatchItemEl = null;
+      this.activityBarEl = null;
+      this.tabBarEl = null;
+      this.emptyCanvasEl = null;
+      this.statusBarEl = null;
+      this.callbacks = null;
+    }
+    renderMainTabs(state, palette) {
+      if (!this.tabBarEl) return;
+      this.tabBarEl.innerHTML = "";
+      for (const tabId of state.openMainTabs) {
+        const meta = getMainTabMeta(tabId);
+        const isActive = state.activeMainTab === tabId;
+        const tabEl = document.createElement("div");
+        tabEl.id = `cronometer-wb-tab-${tabId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+        tabEl.dataset.wbTabId = tabId;
+        tabEl.setAttribute("role", "tab");
+        tabEl.setAttribute("aria-selected", isActive ? "true" : "false");
+        Object.assign(tabEl.style, {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "8px",
+          padding: "0 8px 0 14px",
+          backgroundColor: isActive ? palette.tabActiveBg : palette.tabInactiveBg,
+          color: isActive ? palette.tabActiveText : palette.barTextMuted,
+          borderTop: isActive ? `2px solid ${palette.accentGreen}` : "2px solid transparent",
+          borderRight: `1px solid ${palette.barBorder}`,
+          fontSize: "12px",
+          fontWeight: isActive ? "600" : "500",
+          cursor: "pointer",
+          flexShrink: "0"
+        });
+        const labelWrap = document.createElement("span");
+        Object.assign(labelWrap.style, {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "6px"
+        });
+        const iconSpan = document.createElement("span");
+        iconSpan.textContent = meta.icon;
+        iconSpan.style.fontSize = "13px";
+        const titleSpan = document.createElement("span");
+        titleSpan.textContent = meta.label;
+        labelWrap.appendChild(iconSpan);
+        labelWrap.appendChild(titleSpan);
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.dataset.wbCloseTab = tabId;
+        closeBtn.title = `Close ${meta.label}`;
+        closeBtn.setAttribute("aria-label", `Close ${meta.label}`);
+        closeBtn.textContent = "\xD7";
+        Object.assign(closeBtn.style, {
+          width: "20px",
+          height: "20px",
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          background: "transparent",
+          border: "none",
+          borderRadius: "4px",
+          color: palette.barTextMuted,
+          fontSize: "15px",
+          lineHeight: "1",
+          cursor: "pointer",
+          padding: "0"
+        });
+        closeBtn.addEventListener("mouseenter", () => {
+          closeBtn.style.backgroundColor = palette.barHover;
+          closeBtn.style.color = palette.barText;
+        });
+        closeBtn.addEventListener("mouseleave", () => {
+          closeBtn.style.backgroundColor = "transparent";
+          closeBtn.style.color = palette.barTextMuted;
+        });
+        closeBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          this.callbacks?.onCloseMainTab(tabId);
+        });
+        tabEl.addEventListener("click", () => {
+          this.callbacks?.onSelectMainTab(tabId);
+        });
+        tabEl.appendChild(labelWrap);
+        tabEl.appendChild(closeBtn);
+        this.tabBarEl.appendChild(tabEl);
+      }
+    }
+    applyChromeTheme(palette, state) {
+      if (this.menuBarEl) {
+        this.menuBarEl.style.backgroundColor = palette.barBg;
+        this.menuBarEl.style.borderBottom = `1px solid ${palette.barBorder}`;
+        this.menuBarEl.style.color = palette.barText;
+      }
+      const menuButtons = [
+        [this.editMenuBtn, "edit"],
+        [this.viewMenuBtn, "view"],
+        [this.toolsMenuBtn, "tools"],
+        [this.helpMenuBtn, "help"]
+      ];
+      for (const [btn, id] of menuButtons) {
+        if (!btn) continue;
+        btn.style.color = palette.barText;
+        btn.style.backgroundColor = this.openMenu === id ? palette.barHover : "transparent";
+      }
+      for (const dropdown of [
+        this.editDropdownEl,
+        this.selectSubmenuEl,
+        this.tabsSubmenuEl,
+        this.viewDropdownEl,
+        this.toolsDropdownEl,
+        this.watchSubmenuEl,
+        this.helpDropdownEl
+      ]) {
+        if (!dropdown) continue;
+        dropdown.style.backgroundColor = palette.dropdownBg;
+        dropdown.style.border = `1px solid ${palette.dropdownBorder}`;
+        dropdown.style.boxShadow = palette.dropdownShadow;
+        for (const div of Array.from(dropdown.querySelectorAll("[data-wb-divider]"))) {
+          div.style.backgroundColor = palette.dropdownBorder;
+        }
+        for (const item of Array.from(
+          dropdown.querySelectorAll('[role="menuitem"]')
+        )) {
+          item.style.color = item.dataset.wbDanger === "true" ? palette.accentRed : palette.barText;
+        }
+        for (const hint of Array.from(dropdown.querySelectorAll("[data-wb-hint]"))) {
+          hint.style.color = palette.barTextMuted;
+        }
+      }
+      if (this.aboutModalEl) {
+        this.applyAboutModalTheme(palette);
+      }
+      if (this.activityBarEl) {
+        this.activityBarEl.style.backgroundColor = palette.barBg;
+        this.activityBarEl.style.borderRight = `1px solid ${palette.barBorder}`;
+      }
+      if (this.tabBarEl) {
+        this.tabBarEl.style.backgroundColor = palette.tabBarBg;
+        this.tabBarEl.style.borderBottom = `1px solid ${palette.barBorder}`;
+      }
+      if (this.statusBarEl) {
+        this.statusBarEl.style.backgroundColor = state.watchTarget ? palette.accentBlue : palette.barBg;
+        this.statusBarEl.style.borderTop = `1px solid ${state.watchTarget ? palette.accentBlue : palette.barBorder}`;
+        this.statusBarEl.style.color = state.watchTarget ? "#ffffff" : palette.barTextMuted;
+      }
+    }
+    renderStatusBarContent(state, palette) {
+      if (!this.statusBarEl) return;
+      this.statusBarEl.innerHTML = "";
+      const syncStatus = state.syncStatus;
+      const formatSyncText = (st) => {
+        if (!st || st.state === "idle") return "";
+        if (st.state === "syncing") {
+          const base = st.activeLabel || "Syncing with Cronometer\u2026";
+          return st.pendingCount > 1 ? `${base} (${st.pendingCount} queued)` : base;
+        }
+        if (st.state === "synced") {
+          return st.activeLabel || "Synced with Cronometer";
+        }
+        return st.lastError ? `Sync failed: ${st.lastError}` : "Sync failed \u2014 reloaded from Cronometer";
+      };
+      const syncText = formatSyncText(syncStatus);
+      const hasSyncNotice = Boolean(syncStatus && syncStatus.state !== "idle" && syncText);
+      const buildSyncBadge = (onDarkBlueBar) => {
+        if (!hasSyncNotice || !syncStatus) return null;
+        const wrap = document.createElement("div");
+        wrap.dataset.wbSyncIndicator = syncStatus.state;
+        Object.assign(wrap.style, {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "6px",
+          minWidth: "0",
+          maxWidth: onDarkBlueBar ? "340px" : "100%",
+          overflow: "hidden",
+          flexShrink: onDarkBlueBar ? "0" : "1"
+        });
+        const dot2 = document.createElement("span");
+        dot2.style.fontSize = "10px";
+        dot2.style.lineHeight = "1";
+        dot2.style.flexShrink = "0";
+        const msg = document.createElement("span");
+        msg.textContent = syncText;
+        Object.assign(msg.style, {
+          fontWeight: "500",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap"
+        });
+        if (syncStatus.state === "syncing") {
+          dot2.textContent = "\u25CF";
+          dot2.style.color = onDarkBlueBar ? "#bfdbfe" : palette.accentBlue;
+          msg.style.color = onDarkBlueBar ? "#ffffff" : palette.accentBlue;
+        } else if (syncStatus.state === "synced") {
+          dot2.textContent = "\u2713";
+          dot2.style.fontWeight = "700";
+          dot2.style.color = onDarkBlueBar ? "#86efac" : palette.accentGreen;
+          msg.style.color = onDarkBlueBar ? "#ffffff" : palette.accentGreen;
+        } else {
+          dot2.textContent = "\u25CF";
+          dot2.style.color = onDarkBlueBar ? "#fecaca" : palette.accentRed;
+          msg.style.color = onDarkBlueBar ? "#ffffff" : palette.accentRed;
+        }
+        wrap.appendChild(dot2);
+        wrap.appendChild(msg);
+        return wrap;
+      };
+      if (!state.watchTarget) {
+        const syncEl2 = buildSyncBadge(false);
+        if (syncEl2) {
+          this.statusBarEl.appendChild(syncEl2);
+        }
+        return;
+      }
+      const label = WATCH_TARGET_LABELS[state.watchTarget];
+      const hint = WATCH_TARGET_HINTS[state.watchTarget];
+      const countSuffix = state.watchTarget === "all" ? ` (${state.watchCaptureCount} captured)` : "";
+      const left = document.createElement("div");
+      Object.assign(left.style, {
+        display: "flex",
+        alignItems: "center",
+        gap: "8px",
+        minWidth: "0",
+        flex: "1",
+        overflow: "hidden"
+      });
+      const dot = document.createElement("span");
+      dot.textContent = "\u25CF";
+      dot.style.color = "#86efac";
+      dot.style.fontSize = "10px";
+      const text = document.createElement("span");
+      text.textContent = `Watching ${label}${countSuffix} \u2014 ${hint}`;
+      Object.assign(text.style, {
+        color: "#ffffff",
+        fontWeight: "500",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap"
+      });
+      left.appendChild(dot);
+      left.appendChild(text);
+      const actions = document.createElement("div");
+      Object.assign(actions.style, {
+        display: "flex",
+        alignItems: "center",
+        gap: "8px",
+        flexShrink: "0"
+      });
+      const syncEl = buildSyncBadge(true);
+      if (syncEl) {
+        actions.appendChild(syncEl);
+      }
+      const inspectBtn = document.createElement("button");
+      inspectBtn.type = "button";
+      inspectBtn.textContent = "Profiles";
+      Object.assign(inspectBtn.style, {
+        background: "rgba(255, 255, 255, 0.16)",
+        color: "#ffffff",
+        border: "1px solid rgba(255, 255, 255, 0.35)",
+        borderRadius: "3px",
+        padding: "1px 7px",
+        fontSize: "10px",
+        fontWeight: "600",
+        cursor: "pointer",
+        lineHeight: "1.3"
+      });
+      inspectBtn.addEventListener("click", () => this.callbacks?.onOpenApiProfiles());
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.textContent = "Stop";
+      Object.assign(stopBtn.style, {
+        background: palette.accentRed,
+        color: "#ffffff",
+        border: "none",
+        borderRadius: "3px",
+        padding: "2px 8px",
+        fontSize: "10px",
+        fontWeight: "600",
+        cursor: "pointer",
+        lineHeight: "1.3"
+      });
+      stopBtn.addEventListener("click", () => this.callbacks?.onStopWatch());
+      actions.appendChild(inspectBtn);
+      actions.appendChild(stopBtn);
+      this.statusBarEl.appendChild(left);
+      this.statusBarEl.appendChild(actions);
+    }
+    createMenuBar() {
+      const bar = document.createElement("div");
+      bar.id = "cronometer-wb-menubar";
+      Object.assign(bar.style, {
+        position: "fixed",
+        top: "0",
+        left: "0",
+        right: "0",
+        height: `${MENU_BAR_HEIGHT}px`,
+        backgroundColor: this.currentPalette.barBg,
+        borderBottom: `1px solid ${this.currentPalette.barBorder}`,
+        color: this.currentPalette.barText,
+        display: "flex",
+        alignItems: "center",
+        gap: "2px",
+        padding: "0 8px",
+        boxSizing: "border-box",
+        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+        fontSize: "12px",
+        zIndex: "1000002"
+      });
+      const editGroup = this.createTopMenu(
+        "edit",
+        "Edit",
+        "cronometer-wb-menu-edit",
+        "cronometer-wb-edit-dropdown"
+      );
+      editGroup.dropdown.appendChild(
+        this.createMenuItem({
+          id: "cronometer-wb-menu-preferences",
+          label: "Preferences",
+          onClick: () => {
+            this.closeMenus();
+            this.callbacks?.onOpenPreferences();
+          }
+        })
+      );
+      editGroup.dropdown.appendChild(this.createDivider());
+      const addFoodItem = this.createMenuItem({
+        id: "cronometer-wb-menu-add-food",
+        label: "Add Food\u2026",
+        hint: "A",
+        onClick: () => {
+          if (addFoodItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onOpenAddFood?.();
+        }
+      });
+      editGroup.dropdown.appendChild(addFoodItem);
+      editGroup.dropdown.appendChild(this.createDivider());
+      const selectWrapper = document.createElement("div");
+      selectWrapper.style.position = "relative";
+      const selectTrigger = this.createMenuItem({
+        id: "cronometer-wb-menu-select-trigger",
+        label: "Select",
+        hint: "\u25B8",
+        onClick: () => {
+          if (!this.isSelectMenuEnabled) return;
+          this.setTabsSubmenuOpen(false);
+          this.setSelectSubmenuOpen(!this.isSelectSubmenuOpen);
+        }
+      });
+      selectTrigger.setAttribute("aria-haspopup", "menu");
+      selectTrigger.setAttribute("aria-expanded", "false");
+      const selectSubmenu = this.createSubmenuContainer("cronometer-wb-select-submenu", "185px");
+      const selectItems = [
+        { id: "cronometer-wb-menu-select-all", label: "All", hint: "Ctrl+A", cmd: "all" },
+        { id: "cronometer-wb-menu-select-none", label: "None", hint: "Esc", cmd: "none" },
+        { id: "cronometer-wb-menu-select-invert", label: "Invert", cmd: "invert" },
+        { id: "cronometer-wb-menu-select-pattern", label: "By Pattern\u2026", cmd: "byPattern" }
+      ];
+      for (const def of selectItems) {
+        const item = this.createMenuItem({
+          id: def.id,
+          label: def.label,
+          hint: def.hint,
+          onClick: () => {
+            if (item.disabled || !this.isSelectMenuEnabled) return;
+            this.closeMenus();
+            this.callbacks?.onSelectCommand?.(def.cmd);
+          }
+        });
+        selectSubmenu.appendChild(item);
+      }
+      selectWrapper.addEventListener("mouseenter", () => {
+        if (!this.isSelectMenuEnabled) return;
+        this.setTabsSubmenuOpen(false);
+        this.setSelectSubmenuOpen(true);
+      });
+      selectWrapper.addEventListener("mouseleave", () => this.setSelectSubmenuOpen(false));
+      selectWrapper.appendChild(selectTrigger);
+      selectWrapper.appendChild(selectSubmenu);
+      editGroup.dropdown.appendChild(selectWrapper);
+      const editFoodItem = this.createMenuItem({
+        id: "cronometer-wb-menu-edit-food",
+        label: "Edit Serving\u2026",
+        hint: "Enter",
+        onClick: () => {
+          if (editFoodItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onEditSelectedFood?.();
+        }
+      });
+      editGroup.dropdown.appendChild(editFoodItem);
+      const deleteFoodItem = this.createMenuItem({
+        id: "cronometer-wb-menu-delete-food",
+        label: "Delete Serving(s)\u2026",
+        hint: "Del",
+        onClick: () => {
+          if (deleteFoodItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onDeleteSelectedFoods?.();
+        }
+      });
+      editGroup.dropdown.appendChild(deleteFoodItem);
+      editGroup.dropdown.appendChild(this.createDivider());
+      const copyFoodItem = this.createMenuItem({
+        id: "cronometer-wb-menu-copy-food",
+        label: "Copy Food(s)",
+        hint: "Ctrl+C",
+        onClick: () => {
+          if (copyFoodItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onCopySelectedFoods?.();
+        }
+      });
+      editGroup.dropdown.appendChild(copyFoodItem);
+      const pasteFoodItem = this.createMenuItem({
+        id: "cronometer-wb-menu-paste-food",
+        label: "Paste Food(s)",
+        hint: "Ctrl+V",
+        onClick: () => {
+          if (pasteFoodItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onPasteFoods?.();
+        }
+      });
+      const pasteFoodLabel = pasteFoodItem.querySelector("span");
+      editGroup.dropdown.appendChild(pasteFoodItem);
+      const moveFoodGroupItem = this.createMenuItem({
+        id: "cronometer-wb-menu-move-food-group",
+        label: "Move to Group\u2026",
+        onClick: () => {
+          if (moveFoodGroupItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onMoveSelectedFoodsToGroup?.();
+        }
+      });
+      editGroup.dropdown.appendChild(moveFoodGroupItem);
+      const copyFoodToDateItem = this.createMenuItem({
+        id: "cronometer-wb-menu-copy-food-date",
+        label: "Copy to Date / Group\u2026",
+        onClick: () => {
+          if (copyFoodToDateItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onCopySelectedFoodsToDate?.();
+        }
+      });
+      editGroup.dropdown.appendChild(copyFoodToDateItem);
+      const copyDayToDateItem = this.createMenuItem({
+        id: "cronometer-wb-menu-copy-day-date",
+        label: "Copy Entire Day to Date\u2026",
+        onClick: () => {
+          if (copyDayToDateItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onCopyEntireDayToDate?.();
+        }
+      });
+      editGroup.dropdown.appendChild(copyDayToDateItem);
+      editGroup.dropdown.appendChild(this.createDivider());
+      const inspectFoodItem = this.createMenuItem({
+        id: "cronometer-wb-menu-inspect-food",
+        label: "Inspect Nutrients",
+        onClick: () => {
+          if (inspectFoodItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onInspectSelectedFood?.();
+        }
+      });
+      editGroup.dropdown.appendChild(inspectFoodItem);
+      const defineIconItem = this.createMenuItem({
+        id: "cronometer-wb-menu-define-icon",
+        label: "Define Icon",
+        onClick: () => {
+          if (defineIconItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onDefineIconForSelectedRow?.();
+        }
+      });
+      editGroup.dropdown.appendChild(defineIconItem);
+      editGroup.dropdown.appendChild(this.createDivider());
+      const tabsWrapper = document.createElement("div");
+      tabsWrapper.style.position = "relative";
+      const tabsTrigger = this.createMenuItem({
+        id: "cronometer-wb-menu-tabs-trigger",
+        label: "Tabs",
+        hint: "\u25B8",
+        onClick: () => {
+          this.setSelectSubmenuOpen(false);
+          this.setTabsSubmenuOpen(!this.isTabsSubmenuOpen);
+        }
+      });
+      tabsTrigger.setAttribute("aria-haspopup", "menu");
+      tabsTrigger.setAttribute("aria-expanded", "false");
+      const tabsSubmenu = this.createSubmenuContainer("cronometer-wb-tabs-submenu", "175px");
+      const closeActiveItem = this.createMenuItem({
+        id: "cronometer-wb-menu-tabs-close",
+        label: "Close",
+        onClick: () => {
+          if (closeActiveItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onCloseActiveMainTab();
+        }
+      });
+      const closeAllItem = this.createMenuItem({
+        id: "cronometer-wb-menu-tabs-close-all",
+        label: "Close All",
+        onClick: () => {
+          if (closeAllItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onCloseAllMainTabs();
+        }
+      });
+      tabsSubmenu.appendChild(closeActiveItem);
+      tabsSubmenu.appendChild(closeAllItem);
+      tabsWrapper.addEventListener("mouseenter", () => {
+        this.setSelectSubmenuOpen(false);
+        this.setTabsSubmenuOpen(true);
+      });
+      tabsWrapper.addEventListener("mouseleave", () => this.setTabsSubmenuOpen(false));
+      tabsWrapper.appendChild(tabsTrigger);
+      tabsWrapper.appendChild(tabsSubmenu);
+      editGroup.dropdown.appendChild(tabsWrapper);
+      const viewGroup = this.createTopMenu(
+        "view",
+        "View",
+        "cronometer-wb-menu-view",
+        "cronometer-wb-view-dropdown"
+      );
+      viewGroup.dropdown.appendChild(
+        this.createMenuItem({
+          id: "cronometer-wb-menu-toggle-view",
+          label: "Toggle view",
+          hint: "Ctrl+Shift+K",
+          onClick: () => {
+            this.closeMenus();
+            this.callbacks?.onToggleView();
+          }
+        })
+      );
+      const themeItem = this.createMenuItem({
+        id: "cronometer-wb-menu-toggle-theme",
+        label: "Toggle Light/Dark mode",
+        hint: "Light",
+        onClick: () => {
+          this.closeMenus();
+          this.callbacks?.onToggleTheme();
+        }
+      });
+      this.themeHintEl = themeItem.querySelector("[data-wb-hint]");
+      viewGroup.dropdown.appendChild(themeItem);
+      viewGroup.dropdown.appendChild(this.createDivider());
+      const cronometerPageItem = this.createMenuItem({
+        id: "cronometer-wb-menu-cronometer-page",
+        label: "Cronometer Page",
+        checkAttr: ["data-wb-cronometer-check", "true"],
+        onClick: () => {
+          this.closeMenus();
+          this.callbacks?.onOpenCronometerPage();
+        }
+      });
+      this.cronometerPageCheckEl = cronometerPageItem.querySelector(
+        "[data-wb-cronometer-check]"
+      );
+      viewGroup.dropdown.appendChild(cronometerPageItem);
+      viewGroup.dropdown.appendChild(this.createDivider());
+      const tabs = ["log", "manage", "spreadsheet", "calendar"];
+      for (const tab of tabs) {
+        viewGroup.dropdown.appendChild(
+          this.createMenuItem({
+            label: PRIMARY_TAB_LABELS[tab],
+            checkAttr: ["data-wb-menu-check", tab],
+            onClick: () => {
+              this.closeMenus();
+              this.callbacks?.onSelectMenuTab(tab);
+            }
+          })
+        );
+      }
+      const toolsGroup = this.createTopMenu(
+        "tools",
+        "Tools",
+        "cronometer-wb-menu-tools",
+        "cronometer-wb-tools-dropdown"
+      );
+      const watchGroupWrapper = document.createElement("div");
+      watchGroupWrapper.style.position = "relative";
+      const watchTrigger = this.createMenuItem({
+        id: "cronometer-wb-menu-watch-trigger",
+        label: "Watch for...",
+        hint: "\u25B8",
+        checkAttr: ["data-wb-watch-parent", "true"],
+        onClick: () => {
+          this.setWatchSubmenuOpen(!this.isWatchSubmenuOpen);
+        }
+      });
+      watchTrigger.setAttribute("aria-haspopup", "menu");
+      watchTrigger.setAttribute("aria-expanded", "false");
+      this.watchParentCheckEl = watchTrigger.querySelector("[data-wb-watch-parent]");
+      if (this.watchParentCheckEl) {
+        this.watchParentCheckEl.textContent = "\u25CF";
+        this.watchParentCheckEl.style.fontSize = "9px";
+      }
+      const watchSubmenu = this.createSubmenuContainer("cronometer-wb-watch-submenu", "220px");
+      const watchTargets = ["foodSearch", "foodData", "addServing", "dayData", "all"];
+      for (const target of watchTargets) {
+        watchSubmenu.appendChild(
+          this.createMenuItem({
+            label: WATCH_TARGET_LABELS[target],
+            checkAttr: ["data-wb-watch-check", target],
+            onClick: () => {
+              this.closeMenus();
+              this.callbacks?.onStartWatch(target);
+            }
+          })
+        );
+      }
+      watchGroupWrapper.addEventListener("mouseenter", () => this.setWatchSubmenuOpen(true));
+      watchGroupWrapper.addEventListener("mouseleave", () => this.setWatchSubmenuOpen(false));
+      watchGroupWrapper.appendChild(watchTrigger);
+      watchGroupWrapper.appendChild(watchSubmenu);
+      toolsGroup.dropdown.appendChild(watchGroupWrapper);
+      const stopItem = this.createMenuItem({
+        id: "cronometer-wb-menu-stop-watch",
+        label: "Stop Watching",
+        danger: true,
+        onClick: () => {
+          this.closeMenus();
+          this.callbacks?.onStopWatch();
+        }
+      });
+      stopItem.style.display = "none";
+      this.stopWatchItemEl = stopItem;
+      toolsGroup.dropdown.appendChild(stopItem);
+      toolsGroup.dropdown.appendChild(this.createDivider());
+      toolsGroup.dropdown.appendChild(
+        this.createMenuItem({
+          id: "cronometer-wb-menu-api-profiles",
+          label: "API Profiles & Captures...",
+          onClick: () => {
+            this.closeMenus();
+            this.callbacks?.onOpenApiProfiles();
+          }
+        })
+      );
+      const helpGroup = this.createTopMenu(
+        "help",
+        "Help",
+        "cronometer-wb-menu-help",
+        "cronometer-wb-help-dropdown"
+      );
+      helpGroup.dropdown.appendChild(
+        this.createMenuItem({
+          id: "cronometer-wb-menu-about",
+          label: "About",
+          onClick: () => {
+            this.closeMenus();
+            this.openAboutModal();
+          }
+        })
+      );
+      bar.appendChild(editGroup.wrapper);
+      bar.appendChild(viewGroup.wrapper);
+      bar.appendChild(toolsGroup.wrapper);
+      bar.appendChild(helpGroup.wrapper);
+      document.body.appendChild(bar);
+      this.menuBarEl = bar;
+      this.editMenuBtn = editGroup.button;
+      this.editDropdownEl = editGroup.dropdown;
+      this.addFoodItemEl = addFoodItem;
+      this.selectTriggerEl = selectTrigger;
+      this.selectSubmenuEl = selectSubmenu;
+      this.editFoodItemEl = editFoodItem;
+      this.deleteFoodItemEl = deleteFoodItem;
+      this.copyFoodItemEl = copyFoodItem;
+      this.pasteFoodItemEl = pasteFoodItem;
+      this.pasteFoodLabelEl = pasteFoodLabel;
+      this.moveFoodGroupItemEl = moveFoodGroupItem;
+      this.copyFoodToDateItemEl = copyFoodToDateItem;
+      this.copyDayToDateItemEl = copyDayToDateItem;
+      this.inspectFoodItemEl = inspectFoodItem;
+      this.defineIconItemEl = defineIconItem;
+      this.tabsSubmenuEl = tabsSubmenu;
+      this.closeActiveTabItemEl = closeActiveItem;
+      this.closeAllTabsItemEl = closeAllItem;
+      this.viewMenuBtn = viewGroup.button;
+      this.viewDropdownEl = viewGroup.dropdown;
+      this.toolsMenuBtn = toolsGroup.button;
+      this.toolsDropdownEl = toolsGroup.dropdown;
+      this.helpMenuBtn = helpGroup.button;
+      this.helpDropdownEl = helpGroup.dropdown;
+      this.watchSubmenuEl = watchSubmenu;
+    }
+    createSubmenuContainer(id, minWidth) {
+      const submenu = document.createElement("div");
+      submenu.id = id;
+      submenu.setAttribute("role", "menu");
+      Object.assign(submenu.style, {
+        display: "none",
+        position: "absolute",
+        top: "-4px",
+        left: "100%",
+        minWidth,
+        backgroundColor: this.currentPalette.dropdownBg,
+        border: `1px solid ${this.currentPalette.dropdownBorder}`,
+        borderRadius: "6px",
+        boxShadow: this.currentPalette.dropdownShadow,
+        padding: "4px",
+        zIndex: "1000004"
+      });
+      return submenu;
+    }
+    createTopMenu(menuId, label, buttonId, dropdownId) {
+      const wrapper = document.createElement("div");
+      wrapper.style.position = "relative";
+      const button = document.createElement("button");
+      button.id = buttonId;
+      button.type = "button";
+      button.textContent = label;
+      button.setAttribute("aria-haspopup", "menu");
+      button.setAttribute("aria-expanded", "false");
+      Object.assign(button.style, {
+        background: "transparent",
+        border: "none",
+        color: this.currentPalette.barText,
+        fontSize: "12px",
+        fontWeight: "500",
+        padding: "4px 10px",
+        borderRadius: "4px",
+        cursor: "pointer",
+        lineHeight: "1.2"
+      });
+      button.addEventListener("mouseenter", () => {
+        if (this.openMenu && this.openMenu !== menuId) {
+          this.setOpenMenu(menuId);
+        } else if (this.openMenu !== menuId) {
+          button.style.backgroundColor = this.currentPalette.barHover;
+        }
+      });
+      button.addEventListener("mouseleave", () => {
+        if (this.openMenu !== menuId) {
+          button.style.backgroundColor = "transparent";
+        }
+      });
+      button.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this.setOpenMenu(this.openMenu === menuId ? null : menuId);
+      });
+      const dropdown = document.createElement("div");
+      dropdown.id = dropdownId;
+      dropdown.setAttribute("role", "menu");
+      Object.assign(dropdown.style, {
+        display: "none",
+        position: "absolute",
+        top: "calc(100% + 2px)",
+        left: "0",
+        minWidth: "245px",
+        backgroundColor: this.currentPalette.dropdownBg,
+        border: `1px solid ${this.currentPalette.dropdownBorder}`,
+        borderRadius: "6px",
+        boxShadow: this.currentPalette.dropdownShadow,
+        padding: "4px",
+        zIndex: "1000003"
+      });
+      wrapper.appendChild(button);
+      wrapper.appendChild(dropdown);
+      return { wrapper, button, dropdown };
+    }
+    createDivider() {
+      const divider = document.createElement("div");
+      divider.dataset.wbDivider = "true";
+      Object.assign(divider.style, {
+        height: "1px",
+        backgroundColor: this.currentPalette.dropdownBorder,
+        margin: "4px 6px"
+      });
+      return divider;
+    }
+    createMenuItem(opts) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.setAttribute("role", "menuitem");
+      if (opts.id) item.id = opts.id;
+      if (opts.danger) item.dataset.wbDanger = "true";
+      Object.assign(item.style, {
+        width: "100%",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "12px",
+        padding: "6px 10px",
+        backgroundColor: "transparent",
+        border: "none",
+        borderRadius: "4px",
+        color: opts.danger ? this.currentPalette.accentRed : this.currentPalette.barText,
+        fontSize: "12px",
+        cursor: "pointer",
+        textAlign: "left"
+      });
+      const left = document.createElement("span");
+      Object.assign(left.style, {
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "8px"
+      });
+      const check = document.createElement("span");
+      if (opts.checkAttr) {
+        check.setAttribute(opts.checkAttr[0], opts.checkAttr[1]);
+        check.textContent = "\u2713";
+      }
+      Object.assign(check.style, {
+        width: "12px",
+        display: "inline-block",
+        color: this.currentPalette.accentGreen,
+        fontWeight: "700",
+        visibility: "hidden"
+      });
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = opts.label;
+      left.appendChild(check);
+      left.appendChild(labelSpan);
+      item.appendChild(left);
+      if (opts.hint) {
+        const hintSpan = document.createElement("span");
+        hintSpan.dataset.wbHint = "true";
+        hintSpan.textContent = opts.hint;
+        Object.assign(hintSpan.style, {
+          fontSize: "11px",
+          color: this.currentPalette.barTextMuted,
+          fontFamily: "'JetBrains Mono', ui-monospace, monospace"
+        });
+        item.appendChild(hintSpan);
+      }
+      item.addEventListener("mouseenter", () => {
+        if (!item.disabled) {
+          item.style.backgroundColor = this.currentPalette.barHover;
+        }
+      });
+      item.addEventListener("mouseleave", () => {
+        item.style.backgroundColor = "transparent";
+      });
+      item.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        opts.onClick();
+      });
+      return item;
+    }
+    setSelectSubmenuOpen(open) {
+      const nextOpen = open && this.isSelectMenuEnabled;
+      this.isSelectSubmenuOpen = nextOpen;
+      if (this.selectSubmenuEl) {
+        this.selectSubmenuEl.style.display = nextOpen ? "block" : "none";
+      }
+      if (this.selectTriggerEl) {
+        this.selectTriggerEl.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+      }
+    }
+    setTabsSubmenuOpen(open) {
+      this.isTabsSubmenuOpen = open;
+      if (this.tabsSubmenuEl) {
+        this.tabsSubmenuEl.style.display = open ? "block" : "none";
+      }
+      const trigger = this.editDropdownEl?.querySelector(
+        "#cronometer-wb-menu-tabs-trigger"
+      );
+      if (trigger) {
+        trigger.setAttribute("aria-expanded", open ? "true" : "false");
+      }
+    }
+    setWatchSubmenuOpen(open) {
+      this.isWatchSubmenuOpen = open;
+      if (this.watchSubmenuEl) {
+        this.watchSubmenuEl.style.display = open ? "block" : "none";
+      }
+      const trigger = this.toolsDropdownEl?.querySelector(
+        "#cronometer-wb-menu-watch-trigger"
+      );
+      if (trigger) {
+        trigger.setAttribute("aria-expanded", open ? "true" : "false");
+      }
+    }
+    setOpenMenu(next) {
+      this.openMenu = next;
+      if (next !== "edit") {
+        this.setSelectSubmenuOpen(false);
+        this.setTabsSubmenuOpen(false);
+      }
+      if (next !== "tools") this.setWatchSubmenuOpen(false);
+      const toggle = (id, btn, dropdown) => {
+        const isOpen = this.openMenu === id;
+        if (dropdown) dropdown.style.display = isOpen ? "block" : "none";
+        if (btn) {
+          btn.style.backgroundColor = isOpen ? this.currentPalette.barHover : "transparent";
+          btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+        }
+      };
+      toggle("edit", this.editMenuBtn, this.editDropdownEl);
+      toggle("view", this.viewMenuBtn, this.viewDropdownEl);
+      toggle("tools", this.toolsMenuBtn, this.toolsDropdownEl);
+      toggle("help", this.helpMenuBtn, this.helpDropdownEl);
+    }
+    closeMenus() {
+      this.setOpenMenu(null);
+    }
+    openAboutModal() {
+      if (this.aboutModalEl) {
+        this.applyAboutModalTheme(this.currentPalette);
+        return;
+      }
+      const overlay = document.createElement("div");
+      overlay.id = "cronometer-wb-about-modal";
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-labelledby", "cronometer-wb-about-title");
+      Object.assign(overlay.style, {
+        position: "fixed",
+        inset: "0",
+        zIndex: "1000012",
+        backgroundColor: "rgba(15, 23, 42, 0.56)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "20px",
+        boxSizing: "border-box",
+        fontFamily: "'Inter', system-ui, -apple-system, sans-serif"
+      });
+      const card = document.createElement("div");
+      card.dataset.wbAboutCard = "true";
+      Object.assign(card.style, {
+        width: "min(420px, 94vw)",
+        borderRadius: "10px",
+        padding: "20px 22px",
+        boxSizing: "border-box",
+        display: "flex",
+        flexDirection: "column",
+        gap: "12px"
+      });
+      const header = document.createElement("div");
+      Object.assign(header.style, {
+        display: "flex",
+        alignItems: "flex-start",
+        justifyContent: "space-between",
+        gap: "12px"
+      });
+      const titleWrap = document.createElement("div");
+      const title = document.createElement("h2");
+      title.id = "cronometer-wb-about-title";
+      title.dataset.wbAboutTitle = "true";
+      title.textContent = APP_NAME;
+      Object.assign(title.style, {
+        margin: "0",
+        fontSize: "16px",
+        fontWeight: "700",
+        lineHeight: "1.3"
+      });
+      const versionLine = document.createElement("div");
+      versionLine.dataset.wbAboutVersion = "true";
+      versionLine.textContent = `Version ${APP_VERSION} (Manifest ${MANIFEST_VERSION})`;
+      Object.assign(versionLine.style, {
+        marginTop: "4px",
+        fontSize: "13px",
+        fontWeight: "600",
+        fontFamily: "'JetBrains Mono', ui-monospace, monospace"
+      });
+      titleWrap.appendChild(title);
+      titleWrap.appendChild(versionLine);
+      const closeIconBtn = document.createElement("button");
+      closeIconBtn.type = "button";
+      closeIconBtn.dataset.wbAboutClose = "true";
+      closeIconBtn.setAttribute("aria-label", "Close About dialog");
+      closeIconBtn.textContent = "\xD7";
+      Object.assign(closeIconBtn.style, {
+        width: "28px",
+        height: "28px",
+        borderRadius: "6px",
+        fontSize: "17px",
+        lineHeight: "1",
+        cursor: "pointer",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        flexShrink: "0"
+      });
+      closeIconBtn.addEventListener("click", () => this.closeAboutModal());
+      header.appendChild(titleWrap);
+      header.appendChild(closeIconBtn);
+      const divider = document.createElement("div");
+      divider.dataset.wbAboutDivider = "true";
+      divider.style.height = "1px";
+      const meta = document.createElement("div");
+      meta.dataset.wbAboutMeta = "true";
+      meta.textContent = APP_LICENSE_SUMMARY;
+      Object.assign(meta.style, {
+        fontSize: "12px",
+        lineHeight: "1.5"
+      });
+      const footer = document.createElement("div");
+      Object.assign(footer.style, {
+        display: "flex",
+        justifyContent: "flex-end",
+        marginTop: "4px"
+      });
+      const okBtn = document.createElement("button");
+      okBtn.type = "button";
+      okBtn.textContent = "Close";
+      Object.assign(okBtn.style, {
+        backgroundColor: "#2563eb",
+        color: "#ffffff",
+        border: "none",
+        borderRadius: "6px",
+        padding: "6px 14px",
+        fontSize: "12px",
+        fontWeight: "600",
+        cursor: "pointer"
+      });
+      okBtn.addEventListener("click", () => this.closeAboutModal());
+      footer.appendChild(okBtn);
+      card.appendChild(header);
+      card.appendChild(divider);
+      card.appendChild(meta);
+      card.appendChild(footer);
+      overlay.appendChild(card);
+      overlay.addEventListener("mousedown", (ev) => {
+        if (ev.target === overlay) {
+          this.closeAboutModal();
+        }
+      });
+      document.body.appendChild(overlay);
+      this.aboutModalEl = overlay;
+      this.applyAboutModalTheme(this.currentPalette);
+      okBtn.focus();
+    }
+    applyAboutModalTheme(palette) {
+      if (!this.aboutModalEl) return;
+      const card = this.aboutModalEl.querySelector("[data-wb-about-card]");
+      if (card) {
+        card.style.backgroundColor = palette.dropdownBg;
+        card.style.color = palette.barText;
+        card.style.border = `1px solid ${palette.dropdownBorder}`;
+        card.style.boxShadow = palette.dropdownShadow;
+      }
+      const title = this.aboutModalEl.querySelector("[data-wb-about-title]");
+      if (title) title.style.color = palette.barText;
+      const version = this.aboutModalEl.querySelector("[data-wb-about-version]");
+      if (version) version.style.color = palette.accentBlue;
+      const divider = this.aboutModalEl.querySelector("[data-wb-about-divider]");
+      if (divider) divider.style.backgroundColor = palette.dropdownBorder;
+      const meta = this.aboutModalEl.querySelector("[data-wb-about-meta]");
+      if (meta) meta.style.color = palette.barTextMuted;
+      const closeBtn = this.aboutModalEl.querySelector("[data-wb-about-close]");
+      if (closeBtn) {
+        closeBtn.style.backgroundColor = palette.barBg;
+        closeBtn.style.color = palette.barText;
+        closeBtn.style.border = `1px solid ${palette.dropdownBorder}`;
+      }
+    }
+    closeAboutModal() {
+      if (!this.aboutModalEl) return;
+      this.aboutModalEl.remove();
+      this.aboutModalEl = null;
+    }
+    createActivityBar() {
+      const bar = document.createElement("div");
+      bar.id = "cronometer-wb-activitybar";
+      Object.assign(bar.style, {
+        position: "fixed",
+        top: `${MENU_BAR_HEIGHT}px`,
+        bottom: `${STATUS_BAR_HEIGHT}px`,
+        left: "0",
+        width: `${ACTIVITY_BAR_WIDTH}px`,
+        backgroundColor: this.currentPalette.barBg,
+        borderRight: `1px solid ${this.currentPalette.barBorder}`,
+        display: "none",
+        flexDirection: "column",
+        alignItems: "center",
+        paddingTop: "6px",
+        gap: "4px",
+        boxSizing: "border-box",
+        zIndex: "1000000"
+      });
+      const tabs = ["log", "manage", "spreadsheet", "calendar"];
+      for (const tab of tabs) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.wbActivity = tab;
+        btn.title = PRIMARY_TAB_LABELS[tab];
+        btn.setAttribute("aria-label", PRIMARY_TAB_LABELS[tab]);
+        btn.innerHTML = ACTIVITY_ICONS[tab];
+        Object.assign(btn.style, {
+          width: "100%",
+          height: "44px",
+          background: "transparent",
+          border: "none",
+          borderLeft: "2px solid transparent",
+          color: this.currentPalette.barTextMuted,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          cursor: "pointer",
+          padding: "0",
+          transition: "color 0.15s, background-color 0.15s"
+        });
+        btn.addEventListener("mouseenter", () => {
+          if (btn.getAttribute("aria-pressed") !== "true") {
+            btn.style.color = this.currentPalette.barText;
+          }
+        });
+        btn.addEventListener("mouseleave", () => {
+          if (btn.getAttribute("aria-pressed") !== "true") {
+            btn.style.color = this.currentPalette.barTextMuted;
+          }
+        });
+        btn.addEventListener("click", () => {
+          this.callbacks?.onClickActivityTab(tab);
+        });
+        bar.appendChild(btn);
+      }
+      document.body.appendChild(bar);
+      this.activityBarEl = bar;
+    }
+    createMainTabBar() {
+      const bar = document.createElement("div");
+      bar.id = "cronometer-wb-tabbar";
+      bar.setAttribute("role", "tablist");
+      Object.assign(bar.style, {
+        position: "fixed",
+        top: `${MENU_BAR_HEIGHT}px`,
+        left: `${ACTIVITY_BAR_WIDTH + DEFAULT_WORKBENCH_SIDE_WIDTH}px`,
+        right: "0",
+        height: `${TAB_BAR_HEIGHT}px`,
+        backgroundColor: this.currentPalette.tabBarBg,
+        borderBottom: `1px solid ${this.currentPalette.barBorder}`,
+        display: "none",
+        alignItems: "stretch",
+        overflowX: "auto",
+        boxSizing: "border-box",
+        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+        zIndex: "999999"
+      });
+      document.body.appendChild(bar);
+      this.tabBarEl = bar;
+    }
+    createEmptyCanvas() {
+      const canvas = document.createElement("div");
+      canvas.id = "cronometer-wb-empty-canvas";
+      Object.assign(canvas.style, {
+        position: "fixed",
+        top: `${MENU_BAR_HEIGHT + TAB_BAR_HEIGHT}px`,
+        left: `${ACTIVITY_BAR_WIDTH + DEFAULT_WORKBENCH_SIDE_WIDTH}px`,
+        right: "0",
+        bottom: `${STATUS_BAR_HEIGHT}px`,
+        backgroundColor: this.currentPalette.canvasBg,
+        color: this.currentPalette.barTextMuted,
+        display: "none",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: "12px",
+        padding: "24px",
+        boxSizing: "border-box",
+        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+        zIndex: "999997"
+      });
+      canvas.innerHTML = `
+      <div data-wb-empty-title style="font-size: 15px; font-weight: 600; color: ${this.currentPalette.barText};">No tabs open</div>
+      <div style="font-size: 12px; text-align: center; max-width: 340px; line-height: 1.5;">
+        Use <strong>View &rarr; Cronometer Page</strong> or <strong>Edit &rarr; Preferences</strong> to open a tab in the main panel.
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px;">
+        <button id="cronometer-wb-empty-open-cronometer" type="button" style="background: #16a34a; color: #ffffff; border: none; border-radius: 6px; padding: 7px 14px; font-size: 12px; font-weight: 600; cursor: pointer;">Open Cronometer Page</button>
+        <button id="cronometer-wb-empty-open-prefs" type="button" style="background: ${this.currentPalette.barBg}; color: ${this.currentPalette.barText}; border: 1px solid ${this.currentPalette.barBorder}; border-radius: 6px; padding: 7px 14px; font-size: 12px; font-weight: 600; cursor: pointer;">Open Preferences</button>
+      </div>
+    `;
+      canvas.querySelector("#cronometer-wb-empty-open-cronometer")?.addEventListener("click", () => this.callbacks?.onOpenCronometerPage());
+      canvas.querySelector("#cronometer-wb-empty-open-prefs")?.addEventListener("click", () => this.callbacks?.onOpenPreferences());
+      document.body.appendChild(canvas);
+      this.emptyCanvasEl = canvas;
+    }
+    createStatusBar() {
+      const bar = document.createElement("div");
+      bar.id = "cronometer-wb-statusbar";
+      Object.assign(bar.style, {
+        position: "fixed",
+        bottom: "0",
+        left: "0",
+        right: "0",
+        height: `${STATUS_BAR_HEIGHT}px`,
+        backgroundColor: this.currentPalette.barBg,
+        borderTop: `1px solid ${this.currentPalette.barBorder}`,
+        color: this.currentPalette.barTextMuted,
+        display: "none",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "10px",
+        padding: "0 12px",
+        boxSizing: "border-box",
+        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+        fontSize: "11px",
+        zIndex: "1000001"
+      });
+      document.body.appendChild(bar);
+      this.statusBarEl = bar;
+    }
+  };
+
+  // extension-src/cronometer/dayView.ts
+  var DAY_VIEW_STYLE_ID = "cronometer-sc-dayview-style";
+  var FULL_WEEKDAYS_SUN_FIRST = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday"
+  ];
+  var DEFAULT_MACROS = {
+    fatPercent: "0%",
+    carbsPercent: "0%",
+    proteinPercent: "0%",
+    saturatedFat: "0g"
+  };
+  function computeTotalTableWidth(widths) {
+    return DAY_VIEW_COLUMN_KEYS.reduce((sum, key) => sum + widths[key], 0);
+  }
+  function formatFullDisplayDate(d) {
+    const dowIdx = new Date(Date.UTC(d.year, d.month - 1, d.day)).getUTCDay();
+    const dow = FULL_WEEKDAYS_SUN_FIRST[dowIdx];
+    const monthName = MONTH_NAMES[d.month - 1] ?? "January";
+    return `${dow}, ${d.day} ${monthName} ${d.year}`;
+  }
+  function formatCompactMetric(value) {
+    if (!Number.isFinite(value)) return "0";
+    const rounded = Math.round(value * 10) / 10;
+    return new Intl.NumberFormat("en-GB", {
+      maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1,
+      minimumFractionDigits: 0
+    }).format(rounded);
+  }
+  function getEntryKind(item) {
+    return item.kind ?? "food";
+  }
+  function computeDayViewSummary(params) {
+    const { items, drinks, mappings, endings } = params;
+    const macros = {
+      fatPercent: params.macros?.fatPercent || DEFAULT_MACROS.fatPercent,
+      carbsPercent: params.macros?.carbsPercent || DEFAULT_MACROS.carbsPercent,
+      proteinPercent: params.macros?.proteinPercent || DEFAULT_MACROS.proteinPercent,
+      saturatedFat: params.macros?.saturatedFat || DEFAULT_MACROS.saturatedFat
+    };
+    const normalizedDrinks = new Set(drinks.map((d) => d.trim().toLowerCase()));
+    let foodCount = 0;
+    let exerciseCount = 0;
+    let noteCount = 0;
+    let excludedDrinkCount = 0;
+    let hasGramEquivalentWeight = false;
+    const diaryRows = [];
+    for (const item of items) {
+      const kind = getEntryKind(item);
+      if (kind === "note") {
+        noteCount += 1;
+        continue;
+      }
+      if (kind === "exercise") {
+        exerciseCount += 1;
+        diaryRows.push({
+          meal: item.meal,
+          time: item.time,
+          type: "exercise",
+          name: item.name,
+          value: item.weight ?? 0,
+          unit: item.weightType,
+          calories: item.calories ?? 0
+        });
+        continue;
+      }
+      foodCount += 1;
+      const normalizedName = normalizeFoodName(item.name, mappings, endings);
+      const rawUnit = item.weightType.trim();
+      const unitLower = rawUnit.toLowerCase();
+      const summaryUnit = unitLower === "l" ? "L" : unitLower === "g" ? "g" : unitLower === "ml" ? "ml" : rawUnit;
+      const isDrink = normalizedDrinks.has(normalizedName.trim().toLowerCase());
+      const isWeightUnit = summaryUnit === "g" || summaryUnit === "ml" || summaryUnit === "L";
+      if (isDrink && isWeightUnit) {
+        excludedDrinkCount += 1;
+      } else if (!isDrink && isWeightUnit && item.weight !== null) {
+        hasGramEquivalentWeight = true;
+      }
+      diaryRows.push({
+        meal: item.meal,
+        time: item.time,
+        type: "food",
+        name: normalizedName,
+        value: item.weight ?? 0,
+        unit: summaryUnit,
+        calories: item.calories ?? 0
+      });
+    }
+    const summary = buildDiarySummary(diaryRows, drinks, macros);
+    const kcalPerG = summary.weightEaten > 0 ? (summary.caloriesEaten / summary.weightEaten).toFixed(1) : "0.0";
+    const firstUnit = items.find((entry) => Boolean(entry.calorieType))?.calorieType;
+    const calorieTargetKcal = typeof params.calorieTargetKcal === "number" && Number.isFinite(params.calorieTargetKcal) && params.calorieTargetKcal > 0 ? Math.round(params.calorieTargetKcal) : null;
+    const calorieTargetPercent = calorieTargetKcal !== null ? Math.round(summary.netCalories / calorieTargetKcal * 100) : null;
+    return {
+      foodCount,
+      exerciseCount,
+      noteCount,
+      excludedDrinkCount,
+      weightEaten: summary.weightEaten,
+      hasGramEquivalentWeight,
+      caloriesEaten: summary.caloriesEaten,
+      kcalPerG,
+      totalExercise: summary.totalExercise,
+      netCalories: summary.netCalories,
+      calorieTargetKcal,
+      calorieTargetPercent,
+      macros,
+      calorieType: params.calorieType || firstUnit || "kcal"
+    };
+  }
+  function filterDayFoodItems(items, query) {
+    const needle = String(query || "").trim().toLowerCase();
+    if (!needle) return [...items];
+    return items.filter(
+      (item) => item.name.toLowerCase().includes(needle) || item.meal.toLowerCase().includes(needle) || item.weightType.toLowerCase().includes(needle) || item.time.toLowerCase().includes(needle) || getEntryKind(item).includes(needle)
+    );
+  }
+  function buildDayViewCss() {
+    return `
+    #cronometer-wb-day-view {
+      --dv-surface: #ffffff;
+      --dv-panel: #f8fafc;
+      --dv-row-hover: #f1f5f9;
+      --dv-row-selected-bg: #dbeafe;
+      --dv-row-selected-hover-bg: #bfdbfe;
+      --dv-group-bg: #dcfce7;
+      --dv-note-bg: #fef9c3;
+      --dv-exercise-bg: #ecfdf5;
+      --dv-note-badge-border: #ca8a04;
+      --dv-note-badge-text: #854d0e;
+      --dv-border: #e2e8f0;
+      --dv-border-strong: #cbd5e1;
+      --dv-text: #0f172a;
+      --dv-text-strong: #000000;
+      --dv-muted: #475569;
+      --dv-blue: #2563eb;
+      --dv-blue-tint: #eff6ff;
+      --dv-blue-border: #bfdbfe;
+      --dv-green: #16a34a;
+      --dv-green-tint: #f0fdf4;
+      --dv-green-border: #86efac;
+      --dv-red: #dc2626;
+      --dv-red-tint: #fef2f2;
+      --dv-red-border: #fecaca;
+      background-color: var(--dv-surface);
+      color: var(--dv-text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      user-select: text;
+    }
+
+    #cronometer-wb-day-view:focus {
+      outline: none;
+    }
+
+    #cronometer-wb-day-view[data-theme="dark"] {
+      --dv-surface: #0f172a;
+      --dv-panel: #0b1120;
+      --dv-row-hover: #1e293b;
+      --dv-row-selected-bg: #1e3a5f;
+      --dv-row-selected-hover-bg: #1d4ed8;
+      --dv-group-bg: #14532d;
+      --dv-note-bg: #2e2611;
+      --dv-exercise-bg: #052e16;
+      --dv-note-badge-border: #a16207;
+      --dv-note-badge-text: #fde047;
+      --dv-border: #1e293b;
+      --dv-border-strong: #334155;
+      --dv-text: #e2e8f0;
+      --dv-text-strong: #f8fafc;
+      --dv-muted: #94a3b8;
+      --dv-blue: #60a5fa;
+      --dv-blue-tint: #172554;
+      --dv-blue-border: #1d4ed8;
+      --dv-green: #4ade80;
+      --dv-green-tint: #052e16;
+      --dv-green-border: #166534;
+      --dv-red: #f87171;
+      --dv-red-tint: #450a0a;
+      --dv-red-border: #991b1b;
+    }
+
+    .sc-dv-header {
+      background-color: var(--dv-panel);
+      border-bottom: 1px solid var(--dv-border-strong);
+      padding: 12px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .sc-dv-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-dv-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--dv-text-strong);
+      line-height: 1.3;
+    }
+
+    .sc-dv-today-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      background-color: var(--dv-green-tint);
+      border: 1px solid var(--dv-green-border);
+      color: var(--dv-green);
+    }
+
+    .sc-dv-note-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      font-weight: 500;
+      background-color: var(--dv-blue-tint);
+      border: 1px solid var(--dv-blue-border);
+      color: var(--dv-blue);
+    }
+
+    .sc-dv-subtitle {
+      margin-top: 3px;
+      font-size: 12px;
+      color: var(--dv-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-dv-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-dv-btn {
+      background-color: var(--dv-surface);
+      color: var(--dv-text);
+      border: 1px solid var(--dv-border-strong);
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      line-height: 1.25;
+      transition: background-color 0.14s ease, border-color 0.14s ease;
+    }
+
+    .sc-dv-btn:hover:not(:disabled) {
+      background-color: var(--dv-row-hover);
+    }
+
+    .sc-dv-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .sc-dv-btn-sm {
+      padding: 4px 9px;
+      font-size: 11.5px;
+    }
+
+    .sc-dv-btn-primary {
+      background-color: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff;
+    }
+
+    .sc-dv-btn-primary:hover:not(:disabled) {
+      background-color: #1d4ed8;
+      border-color: #1d4ed8;
+    }
+
+    .sc-dv-btn-add {
+      background-color: #16a34a;
+      border-color: #16a34a;
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-dv-btn-add:hover:not(:disabled) {
+      background-color: #15803d;
+      border-color: #15803d;
+    }
+
+    .sc-dv-body {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 16px 20px 28px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-height: 0;
+    }
+
+    .sc-dv-section {
+      flex-shrink: 0;
+      width: 100%;
+      min-width: 0;
+      overflow: hidden;
+      box-sizing: border-box;
+      border: 1px solid var(--dv-border-strong);
+      border-radius: 8px;
+      background-color: var(--dv-surface);
+    }
+
+    .sc-dv-toolbar {
+      background-color: var(--dv-panel);
+      border-bottom: 1px solid var(--dv-border);
+      border-radius: 7px 7px 0 0;
+      padding: 8px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .sc-dv-toolbar-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-dv-section-heading {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--dv-text-strong);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-dv-count-hint {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--dv-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-dv-filter-input {
+      background-color: var(--dv-surface);
+      color: var(--dv-text-strong);
+      border: 1px solid var(--dv-border-strong);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 12px;
+      width: 210px;
+      max-width: 100%;
+      box-sizing: border-box;
+      outline: none;
+    }
+
+    .sc-dv-filter-input:focus {
+      border-color: var(--dv-blue);
+    }
+
+    .sc-dv-banner {
+      padding: 9px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      line-height: 1.45;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .sc-dv-banner-info {
+      background-color: var(--dv-blue-tint);
+      border: 1px solid var(--dv-blue-border);
+      color: var(--dv-blue);
+    }
+
+    .sc-dv-banner-warn {
+      background-color: var(--dv-red-tint);
+      border: 1px solid var(--dv-red-border);
+      color: var(--dv-red);
+    }
+
+    .sc-dv-table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      overflow-y: visible;
+    }
+
+    .sc-dv-table {
+      width: 100%;
+      table-layout: fixed;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      line-height: 1.4;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-dv-col-filler {
+      width: auto;
+    }
+
+    .sc-dv-filler-cell {
+      padding: 0 !important;
+    }
+
+    .sc-dv-table thead th {
+      position: relative;
+      background-color: var(--dv-panel);
+      color: var(--dv-muted);
+      font-weight: 600;
+      font-size: 11.5px;
+      text-align: left;
+      padding: 7px 14px 7px 12px;
+      border-bottom: 1px solid var(--dv-border-strong);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      box-sizing: border-box;
+    }
+
+    .sc-dv-table thead th.sc-dv-num {
+      text-align: right;
+    }
+
+    .sc-dv-col-resizer {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 7px;
+      cursor: col-resize;
+      z-index: 3;
+    }
+
+    .sc-dv-col-resizer::after {
+      content: '';
+      position: absolute;
+      top: 5px;
+      bottom: 5px;
+      right: 1px;
+      width: 1px;
+      background-color: var(--dv-border-strong);
+      opacity: 0.65;
+      transition: background-color 0.12s ease, opacity 0.12s ease, width 0.12s ease;
+    }
+
+    .sc-dv-col-resizer:hover::after,
+    .sc-dv-col-resizer.is-resizing::after {
+      background-color: var(--dv-blue);
+      opacity: 1;
+      width: 2px;
+    }
+
+    .sc-dv-sort-btn {
+      background: transparent;
+      border: none;
+      padding: 0;
+      margin: 0;
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sc-dv-sort-btn:hover {
+      color: var(--dv-blue);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row {
+      border-bottom: 1px solid var(--dv-border);
+      cursor: pointer;
+      transition: background-color 0.1s ease;
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row:hover {
+      background-color: var(--dv-row-hover);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-note-row {
+      background-color: var(--dv-note-bg);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-note-row:hover {
+      filter: brightness(0.97);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-exercise-row {
+      background-color: var(--dv-exercise-bg);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-exercise-row:hover {
+      filter: brightness(0.97);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-selected {
+      background-color: var(--dv-row-selected-bg);
+      filter: none;
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-selected:hover {
+      background-color: var(--dv-row-selected-hover-bg);
+      filter: none;
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-selected td:first-child {
+      box-shadow: inset 3px 0 0 var(--dv-blue);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-food-row.is-cursor {
+      outline: 1px dashed var(--dv-blue);
+      outline-offset: -1px;
+    }
+
+    .sc-dv-table tbody td {
+      padding: 6px 12px;
+      color: var(--dv-text);
+      vertical-align: middle;
+      box-sizing: border-box;
+    }
+
+    .sc-dv-col-time {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--dv-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+    }
+
+    .sc-dv-col-name {
+      color: var(--dv-text-strong);
+      font-weight: 500;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .sc-dv-name-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      max-width: 100%;
+    }
+
+    .sc-dv-name-text-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .sc-entry-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .sc-entry-icon-img {
+      display: block;
+      object-fit: contain;
+      border-radius: 3px;
+    }
+
+    .sc-dv-kind-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1.35;
+      flex-shrink: 0;
+    }
+
+    .sc-dv-kind-note {
+      background-color: var(--dv-surface);
+      border: 1px solid var(--dv-note-badge-border);
+      color: var(--dv-note-badge-text);
+    }
+
+    .sc-dv-kind-exercise {
+      background-color: var(--dv-surface);
+      border: 1px solid var(--dv-green-border);
+      color: var(--dv-green);
+    }
+
+    .sc-dv-col-num {
+      text-align: right;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-weight: 500;
+    }
+
+    .sc-dv-cal-exercise {
+      color: var(--dv-green);
+      font-weight: 600;
+    }
+
+    .sc-dv-col-unit {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--dv-muted);
+    }
+
+    .sc-dv-group-row {
+      cursor: pointer;
+    }
+
+    .sc-dv-group-row td {
+      background-color: var(--dv-group-bg);
+      border-top: 1px solid var(--dv-border-strong);
+      border-bottom: 1px solid var(--dv-border);
+      padding: 5px 12px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--dv-text-strong);
+      transition: filter 0.1s ease;
+    }
+
+    .sc-dv-group-row:hover td {
+      filter: brightness(0.96);
+    }
+
+    .sc-dv-group-row.is-group-selected td:first-child {
+      box-shadow: inset 3px 0 0 var(--dv-blue);
+    }
+
+    .sc-dv-group-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .sc-dv-group-meta {
+      font-weight: 500;
+      color: var(--dv-muted);
+    }
+
+    .sc-dv-selection-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .sc-dv-selection-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      background-color: var(--dv-blue-tint);
+      border: 1px solid var(--dv-blue-border);
+      color: var(--dv-blue);
+      white-space: nowrap;
+    }
+
+    #cronometer-dv-pattern-modal {
+      --dvp-surface: #ffffff;
+      --dvp-panel: #f8fafc;
+      --dvp-border: #cbd5e1;
+      --dvp-text: #0f172a;
+      --dvp-muted: #475569;
+      --dvp-blue: #2563eb;
+      --dvp-blue-hover: #1d4ed8;
+      position: fixed;
+      inset: 0;
+      z-index: 1000011;
+      background-color: rgba(15, 23, 42, 0.56);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+    }
+
+    #cronometer-dv-pattern-modal[data-theme="dark"] {
+      --dvp-surface: #0f172a;
+      --dvp-panel: #0b1120;
+      --dvp-border: #334155;
+      --dvp-text: #f1f5f9;
+      --dvp-muted: #94a3b8;
+      --dvp-blue: #3b82f6;
+      --dvp-blue-hover: #2563eb;
+      background-color: rgba(2, 6, 23, 0.74);
+    }
+
+    .sc-dvp-dialog {
+      width: min(440px, 94vw);
+      background-color: var(--dvp-surface);
+      color: var(--dvp-text);
+      border: 1px solid var(--dvp-border);
+      border-radius: 10px;
+      box-shadow: 0 20px 44px rgba(0, 0, 0, 0.34);
+      padding: 18px 20px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sc-dvp-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--dvp-text);
+    }
+
+    .sc-dvp-hint {
+      font-size: 11.5px;
+      color: var(--dvp-muted);
+      line-height: 1.45;
+    }
+
+    .sc-dvp-input {
+      width: 100%;
+      box-sizing: border-box;
+      background-color: var(--dvp-panel);
+      color: var(--dvp-text);
+      border: 1px solid var(--dvp-border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 13px;
+      outline: none;
+    }
+
+    .sc-dvp-input:focus {
+      border-color: var(--dvp-blue);
+    }
+
+    .sc-dvp-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--dvp-text);
+      cursor: pointer;
+    }
+
+    .sc-dvp-preview {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--dvp-blue);
+    }
+
+    .sc-dvp-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .sc-dvp-btn {
+      background-color: var(--dvp-panel);
+      color: var(--dvp-text);
+      border: 1px solid var(--dvp-border);
+      border-radius: 6px;
+      padding: 6px 13px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .sc-dvp-btn-primary {
+      background-color: var(--dvp-blue);
+      border-color: var(--dvp-blue);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-dvp-btn-primary:hover {
+      background-color: var(--dvp-blue-hover);
+    }
+
+    .sc-dv-table tfoot td {
+      background-color: var(--dv-panel);
+      border-top: 1px solid var(--dv-border-strong);
+      padding: 8px 12px;
+      font-weight: 600;
+      color: var(--dv-text-strong);
+      white-space: nowrap;
+    }
+
+    .sc-dv-table tfoot tr.sc-dv-foot-sub td {
+      border-top: 1px solid var(--dv-border);
+      padding: 6px 12px;
+      font-weight: 500;
+      color: var(--dv-muted);
+    }
+
+    .sc-dv-table tfoot tr:last-child td:first-child {
+      border-bottom-left-radius: 7px;
+    }
+
+    .sc-dv-table tfoot tr:last-child td:last-child {
+      border-bottom-right-radius: 7px;
+    }
+
+    .sc-dv-empty {
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--dv-muted);
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+
+    .sc-dv-summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      padding: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-dv-summary-card {
+      background-color: var(--dv-panel);
+      border: 1px solid var(--dv-border);
+      border-radius: 6px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .sc-dv-summary-card-accent {
+      background-color: var(--dv-blue-tint);
+      border-color: var(--dv-blue-border);
+    }
+
+    .sc-dv-summary-label {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--dv-muted);
+      line-height: 1.3;
+    }
+
+    .sc-dv-summary-value {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--dv-text-strong);
+      line-height: 1.3;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sc-dv-summary-value-blue {
+      color: var(--dv-blue);
+    }
+
+    .sc-dv-summary-value-green {
+      color: var(--dv-green);
+    }
+
+    .sc-dv-summary-value-red {
+      color: var(--dv-red);
+    }
+
+    .sc-dv-summary-sub {
+      font-size: 10.5px;
+      color: var(--dv-muted);
+      line-height: 1.3;
+    }
+
+    #cronometer-wb-dv-context-menu {
+      position: fixed;
+      z-index: 1000013;
+      min-width: 196px;
+      max-width: 280px;
+      padding: 5px;
+      border-radius: 7px;
+      background-color: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
+      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12.5px;
+      box-sizing: border-box;
+    }
+
+    #cronometer-wb-dv-context-menu[data-theme="dark"] {
+      background-color: #1e293b;
+      border-color: #334155;
+      color: #f1f5f9;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-header {
+      padding: 4px 8px 6px;
+      margin-bottom: 4px;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 11px;
+      font-weight: 600;
+      color: #64748b;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #cronometer-wb-dv-context-menu[data-theme="dark"] .sc-dv-ctx-header {
+      border-bottom-color: #334155;
+      color: #94a3b8;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 6px 8px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: inherit;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:hover,
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:focus-visible {
+      background-color: #2563eb;
+      color: #ffffff;
+      outline: none;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item.sc-dv-ctx-danger {
+      color: #dc2626;
+    }
+
+    #cronometer-wb-dv-context-menu[data-theme="dark"] .sc-dv-ctx-item.sc-dv-ctx-danger {
+      color: #f87171;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item.sc-dv-ctx-danger:hover,
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item.sc-dv-ctx-danger:focus-visible {
+      background-color: #dc2626;
+      color: #ffffff;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-sep {
+      height: 1px;
+      margin: 4px 2px;
+      background-color: #e2e8f0;
+    }
+
+    #cronometer-wb-dv-context-menu[data-theme="dark"] .sc-dv-ctx-sep {
+      background-color: #334155;
+    }
+
+    .sc-dv-macro-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+      margin-top: 2px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--dv-text-strong);
+    }
+
+    .sc-dv-macro-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+
+    .sc-dv-macro-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .sc-dv-macro-dot-fat {
+      background-color: var(--dv-red);
+    }
+
+    .sc-dv-macro-dot-carbs {
+      background-color: var(--dv-blue);
+    }
+
+    .sc-dv-macro-dot-protein {
+      background-color: var(--dv-green);
+    }
+    .sc-dv-food-row[draggable="true"] {
+      cursor: grab;
+    }
+    .sc-dv-food-row.is-dragging {
+      opacity: 0.45;
+    }
+    .sc-dv-food-row.is-drop-before td {
+      box-shadow: inset 0 2px 0 0 var(--dv-blue);
+    }
+    .sc-dv-food-row.is-drop-after td {
+      box-shadow: inset 0 -2px 0 0 var(--dv-blue);
+    }
+    .sc-dv-group-row.is-drop-target td {
+      box-shadow: inset 0 0 0 2px var(--dv-blue);
+      background-color: rgba(37, 99, 235, 0.14) !important;
+    }
+    .sc-dv-ctx-item:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .sc-dv-ctx-shortcut {
+      margin-left: 16px;
+      font-size: 11px;
+      opacity: 0.65;
+      flex-shrink: 0;
+    }
+    ${buildDayViewNutrientsCss()}
+  `;
+  }
+  var CronometerDayView = class {
+    constructor() {
+      this.callbacks = null;
+      this.containerEl = null;
+      this.styleEl = null;
+      this.resizeObserver = null;
+      this.keydownHandler = null;
+      this.patternModalEl = null;
+      this.contextMenuEl = null;
+      this.contextMenuCleanup = null;
+      this.lastState = null;
+      this.activeIsoDate = null;
+      this.filterQuery = "";
+      this.sortKey = null;
+      this.sortDir = "asc";
+      this.lastPatternQuery = "";
+      this.activeResizeCleanup = null;
+      this.scrollPositions = /* @__PURE__ */ new Map();
+      this.selectionByIso = /* @__PURE__ */ new Map();
+      this.selectedGroupByIso = /* @__PURE__ */ new Map();
+      this.lastNutrientColumnCount = 3;
+      this.lastReportedSelectionCount = -1;
+      this.lastReportedSingleFoodSelected = false;
+      this.lastReportedSelectedFoodCount = -1;
+      this.scrollRestoring = false;
+      this.restoreScrollRafId = null;
+      this.mountedShellIso = null;
+      this.lastBannersHtml = "";
+      this.draggedRowIndices = null;
+    }
+    mount(callbacks) {
+      this.callbacks = callbacks;
+      this.ensureStyles();
+      if (this.containerEl) return;
+      const container = document.createElement("div");
+      container.id = "cronometer-wb-day-view";
+      container.tabIndex = -1;
+      Object.assign(container.style, {
+        position: "fixed",
+        top: `${MENU_BAR_HEIGHT + TAB_BAR_HEIGHT}px`,
+        left: "0px",
+        right: "0px",
+        bottom: `${STATUS_BAR_HEIGHT}px`,
+        display: "none",
+        flexDirection: "column",
+        boxSizing: "border-box",
+        zIndex: "999998",
+        overflow: "hidden"
+      });
+      document.body.appendChild(container);
+      this.containerEl = container;
+      if (typeof ResizeObserver !== "undefined") {
+        this.resizeObserver = new ResizeObserver(() => {
+          this.handleContainerResize();
+        });
+        this.resizeObserver.observe(container);
+      }
+      this.keydownHandler = (ev) => {
+        this.handleWindowKeyDown(ev);
+      };
+      window.addEventListener("keydown", this.keydownHandler, true);
+    }
+    render(state) {
+      this.captureCurrentScroll();
+      this.lastState = state;
+      if (!this.containerEl) return;
+      this.ensureStyles();
+      this.containerEl.dataset.theme = state.theme;
+      const themeColors = state.colors[state.theme];
+      this.containerEl.style.setProperty("--dv-group-bg", themeColors.groupHeaderBg);
+      this.containerEl.style.setProperty("--dv-note-bg", themeColors.noteRowBg);
+      this.containerEl.style.setProperty("--dv-exercise-bg", themeColors.exerciseRowBg);
+      this.containerEl.style.left = `${state.leftOffset}px`;
+      this.containerEl.style.display = state.visible && state.date ? "flex" : "none";
+      if (!state.visible || !state.date) {
+        this.clearActiveResize();
+        this.closePatternModal();
+        this.closeContextMenu();
+        this.notifySelectionChange(0, false, 0);
+        return;
+      }
+      const nextIso = toIsoDateKey(state.date);
+      if (this.activeIsoDate !== nextIso) {
+        this.activeIsoDate = nextIso;
+        this.filterQuery = "";
+        this.sortKey = null;
+        this.sortDir = "asc";
+        this.closePatternModal();
+        this.closeContextMenu();
+      }
+      if (this.patternModalEl) {
+        this.patternModalEl.dataset.theme = state.theme;
+      }
+      if (this.contextMenuEl) {
+        this.contextMenuEl.dataset.theme = state.theme;
+      }
+      this.renderDom(state);
+    }
+    getSingleSelectedEntryName() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size !== 1) return null;
+      const [onlyId] = Array.from(selection.selectedIds);
+      const idx = Number.parseInt(onlyId, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
+      return state.snapshot.foods[idx].name || null;
+    }
+    getSingleSelectedFoodRow() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size !== 1) return null;
+      const [onlyId] = Array.from(selection.selectedIds);
+      const idx = Number.parseInt(onlyId, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
+      const item = state.snapshot.foods[idx];
+      if (getEntryKind(item) !== "food") return null;
+      return { isoDate: this.activeIsoDate, rowIndex: idx, item };
+    }
+    getSelectedFoodRowIndices() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size === 0) return null;
+      const indices = [];
+      for (const id of selection.selectedIds) {
+        const idx = Number.parseInt(id, 10);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
+        if (getEntryKind(state.snapshot.foods[idx]) === "food") {
+          indices.push(idx);
+        }
+      }
+      if (indices.length === 0) return null;
+      indices.sort((a, b) => a - b);
+      return { isoDate: this.activeIsoDate, rowIndices: indices };
+    }
+    getPreferredAddFoodGroupName() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const explicitEmptyGroup = this.selectedGroupByIso.get(this.activeIsoDate);
+      if (explicitEmptyGroup && explicitEmptyGroup.trim()) {
+        return explicitEmptyGroup.trim();
+      }
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size === 0) return null;
+      const groupNames = /* @__PURE__ */ new Set();
+      let firstLabel = null;
+      for (const id of selection.selectedIds) {
+        const idx = Number.parseInt(id, 10);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
+        const meal = state.snapshot.foods[idx].meal.trim() || "Uncategorized";
+        groupNames.add(meal.toLowerCase());
+        if (firstLabel === null) firstLabel = meal;
+      }
+      if (groupNames.size === 1 && firstLabel) {
+        return firstLabel;
+      }
+      if (selection.cursorId && selection.selectedIds.has(selection.cursorId)) {
+        const cursorIdx = Number.parseInt(selection.cursorId, 10);
+        if (Number.isInteger(cursorIdx) && cursorIdx >= 0 && cursorIdx < state.snapshot.foods.length) {
+          return state.snapshot.foods[cursorIdx].meal.trim() || "Uncategorized";
+        }
+      }
+      return null;
+    }
+    runSelectCommand(cmd) {
+      const state = this.lastState;
+      if (!state?.visible || !state.date || !state.snapshot || !this.activeIsoDate) return;
+      const isoDate = this.activeIsoDate;
+      const visibleItems = this.getVisibleIndexedItems(state.snapshot);
+      const visibleIds = visibleItems.map((entry) => entry.id);
+      const current = this.getSelectionState(isoDate, state.snapshot);
+      if (cmd === "all") {
+        this.selectedGroupByIso.delete(isoDate);
+        this.selectionByIso.set(isoDate, selectAllRows(visibleIds));
+        this.rerenderSelectionDependentSections();
+      } else if (cmd === "none") {
+        this.selectedGroupByIso.delete(isoDate);
+        this.selectionByIso.set(isoDate, createEmptyRowSelection());
+        this.rerenderSelectionDependentSections();
+      } else if (cmd === "invert") {
+        this.selectedGroupByIso.delete(isoDate);
+        this.selectionByIso.set(isoDate, invertRowSelection(current, visibleIds));
+        this.rerenderSelectionDependentSections();
+      } else if (cmd === "byPattern") {
+        this.openPatternModal();
+      }
+    }
+    clearTabState(isoDate) {
+      this.scrollPositions.delete(isoDate);
+      this.selectionByIso.delete(isoDate);
+      this.selectedGroupByIso.delete(isoDate);
+      if (this.mountedShellIso === isoDate) {
+        this.mountedShellIso = null;
+        this.lastBannersHtml = "";
+      }
+      if (this.activeIsoDate === isoDate) {
+        this.activeIsoDate = null;
+        this.closePatternModal();
+        this.closeContextMenu();
+        this.notifySelectionChange(0, false, 0);
+      }
+    }
+    clearAllTabStates() {
+      this.scrollPositions.clear();
+      this.selectionByIso.clear();
+      this.selectedGroupByIso.clear();
+      this.activeIsoDate = null;
+      this.mountedShellIso = null;
+      this.lastBannersHtml = "";
+      this.closePatternModal();
+      this.closeContextMenu();
+      this.notifySelectionChange(0, false, 0);
+    }
+    dispose() {
+      this.cancelPendingScrollRestore();
+      this.clearActiveResize();
+      this.closePatternModal();
+      this.closeContextMenu();
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
+      this.resizeObserver?.disconnect();
+      this.resizeObserver = null;
+      this.scrollPositions.clear();
+      this.selectionByIso.clear();
+      this.selectedGroupByIso.clear();
+      this.containerEl?.remove();
+      this.styleEl?.remove();
+      this.containerEl = null;
+      this.styleEl = null;
+      this.callbacks = null;
+      this.lastState = null;
+      this.activeIsoDate = null;
+      this.mountedShellIso = null;
+      this.lastBannersHtml = "";
+      this.lastReportedSelectionCount = -1;
+      this.lastReportedSingleFoodSelected = false;
+      this.lastReportedSelectedFoodCount = -1;
+    }
+    notifySelectionChange(count, singleFoodSelected, selectedFoodCount = 0) {
+      if (this.lastReportedSelectionCount === count && this.lastReportedSingleFoodSelected === singleFoodSelected && this.lastReportedSelectedFoodCount === selectedFoodCount) {
+        return;
+      }
+      this.lastReportedSelectionCount = count;
+      this.lastReportedSingleFoodSelected = singleFoodSelected;
+      this.lastReportedSelectedFoodCount = selectedFoodCount;
+      this.callbacks?.onSelectionChange?.(count, singleFoodSelected, selectedFoodCount);
+    }
+    clearActiveResize() {
+      if (this.activeResizeCleanup) {
+        this.activeResizeCleanup();
+        this.activeResizeCleanup = null;
+      }
+    }
+    ensureStyles() {
+      if (this.styleEl && document.head.contains(this.styleEl)) return;
+      const existing = document.getElementById(DAY_VIEW_STYLE_ID);
+      if (existing) {
+        this.styleEl = existing;
+        return;
+      }
+      const style = document.createElement("style");
+      style.id = DAY_VIEW_STYLE_ID;
+      style.textContent = buildDayViewCss();
+      document.head.appendChild(style);
+      this.styleEl = style;
+    }
+    getSelectionState(isoDate, snapshot) {
+      const existing = this.selectionByIso.get(isoDate) ?? createEmptyRowSelection();
+      if (!snapshot) return createEmptyRowSelection();
+      const validIds = new Set(snapshot.foods.map((_, idx) => String(idx)));
+      const pruned = pruneRowSelection(existing, validIds);
+      this.selectionByIso.set(isoDate, pruned);
+      return pruned;
+    }
+    getVisibleIndexedItems(snapshot) {
+      const needle = String(this.filterQuery || "").trim().toLowerCase();
+      const indexed = [];
+      for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
+        const item = snapshot.foods[idx];
+        if (needle && !item.name.toLowerCase().includes(needle) && !item.meal.toLowerCase().includes(needle) && !item.weightType.toLowerCase().includes(needle) && !item.time.toLowerCase().includes(needle) && !getEntryKind(item).includes(needle)) {
+          continue;
+        }
+        indexed.push({ id: String(idx), originalIndex: idx, item });
+      }
+      if (!this.sortKey) return indexed;
+      const sortKey = this.sortKey;
+      const factor = this.sortDir === "asc" ? 1 : -1;
+      return [...indexed].sort((aWrap, bWrap) => {
+        const a = aWrap.item;
+        const b = bWrap.item;
+        let cmp = 0;
+        if (sortKey === "time") {
+          if (!a.time && !b.time) {
+            cmp = 0;
+          } else if (!a.time) {
+            return 1;
+          } else if (!b.time) {
+            return -1;
+          } else {
+            cmp = a.time.localeCompare(b.time);
+          }
+        } else if (sortKey === "name") {
+          cmp = a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
+        } else if (sortKey === "weight") {
+          if (a.weight === null && b.weight === null) {
+            cmp = 0;
+          } else if (a.weight === null) {
+            return 1;
+          } else if (b.weight === null) {
+            return -1;
+          } else {
+            cmp = a.weight - b.weight;
+          }
+        } else if (sortKey === "calories") {
+          if (a.calories === null && b.calories === null) {
+            cmp = 0;
+          } else if (a.calories === null) {
+            return 1;
+          } else if (b.calories === null) {
+            return -1;
+          } else {
+            cmp = a.calories - b.calories;
+          }
+        }
+        if (cmp === 0) {
+          return a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
+        }
+        return cmp * factor;
+      });
+    }
+    resolveSelectionScope(state) {
+      const snapshot = state.snapshot;
+      const isoDate = state.date ? toIsoDateKey(state.date) : this.activeIsoDate;
+      if (!snapshot || !isoDate) {
+        return {
+          active: false,
+          selectedCount: 0,
+          selectedFoodCount: 0,
+          selectedItems: [],
+          matchedServings: [],
+          selectionLabel: null,
+          macros: snapshot?.macros ?? DEFAULT_MACROS,
+          nutrientsState: state.nutrientsState
+        };
+      }
+      const selection = this.getSelectionState(isoDate, snapshot);
+      if (selection.selectedIds.size === 0) {
+        return {
+          active: false,
+          selectedCount: 0,
+          selectedFoodCount: 0,
+          selectedItems: [],
+          matchedServings: [],
+          selectionLabel: null,
+          macros: snapshot.macros ?? DEFAULT_MACROS,
+          nutrientsState: state.nutrientsState
+        };
+      }
+      const selectedIndices = /* @__PURE__ */ new Set();
+      const selectedItems = [];
+      let selectedFoodCount = 0;
+      for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
+        if (selection.selectedIds.has(String(idx))) {
+          selectedIndices.add(idx);
+          const item = snapshot.foods[idx];
+          selectedItems.push(item);
+          if (getEntryKind(item) === "food") {
+            selectedFoodCount += 1;
+          }
+        }
+      }
+      const allFoods = selectedFoodCount === selectedItems.length;
+      const unitNoun = allFoods ? selectedItems.length === 1 ? "food" : "foods" : selectedItems.length === 1 ? "item" : "items";
+      const selectionLabel = `Selection \xB7 ${selectedItems.length} ${unitNoun}`;
+      const servings = state.servings ?? [];
+      const profilesById = state.profilesById ?? /* @__PURE__ */ new Map();
+      const matchedServings = matchSelectedFoodRowsToServings(
+        snapshot.foods,
+        selectedIndices,
+        servings,
+        profilesById
+      );
+      const macros = selectedFoodCount === 0 ? DEFAULT_MACROS : matchedServings.length > 0 && profilesById.size > 0 ? computeMacrosFromServings(matchedServings, profilesById) ?? DEFAULT_MACROS : DEFAULT_MACROS;
+      let nutrientsState = state.nutrientsState;
+      if (state.nutrientPrefs && (state.nutrientsState?.computation || servings.length > 0 || selectedFoodCount === 0)) {
+        const scopedComputation = computeDayNutrientSummary(
+          matchedServings,
+          profilesById,
+          state.nutrientPrefs,
+          state.groupOrder
+        );
+        nutrientsState = {
+          loading: Boolean(state.nutrientsState?.loading),
+          fetchingCount: state.nutrientsState?.fetchingCount,
+          computation: scopedComputation,
+          error: state.nutrientsState?.error,
+          servingsUnavailable: selectedFoodCount > 0 ? state.nutrientsState?.servingsUnavailable : false
+        };
+      }
+      return {
+        active: true,
+        selectedCount: selectedItems.length,
+        selectedFoodCount,
+        selectedItems,
+        matchedServings,
+        selectionLabel,
+        macros,
+        nutrientsState
+      };
+    }
+    buildSelectionToolbarHtml(state) {
+      const snapshot = state.snapshot;
+      if (!snapshot || !this.activeIsoDate) return "";
+      const selection = this.getSelectionState(this.activeIsoDate, snapshot);
+      const count = selection.selectedIds.size;
+      if (count === 0) return "";
+      return `
+      <span class="sc-dv-selection-bar">
+        <span class="sc-dv-selection-badge">${count} of ${snapshot.foods.length} selected</span>
+        <button
+          type="button"
+          class="sc-dv-btn sc-dv-btn-sm"
+          data-dv-action="clear-selection"
+          title="Clear row selection (Esc)"
+        >Clear</button>
+      </span>
+    `;
+    }
+    renderDom(state) {
+      if (!this.containerEl || !state.date) return;
+      const date = state.date;
+      const isoDate = toIsoDateKey(date);
+      const snapshot = state.snapshot;
+      const isToday = isSameCalendarDate(date, fromLocalJsDate());
+      const scope = this.resolveSelectionScope(state);
+      const totalEntryCount = snapshot?.foods.length ?? 0;
+      const subtitleText = state.loading ? snapshot ? `Syncing ${formatShortDisplayDate(date)} with Cronometer\u2026 (showing cached ${totalEntryCount} ${totalEntryCount === 1 ? "entry" : "entries"})` : `Syncing ${formatShortDisplayDate(date)} with Cronometer\u2026` : snapshot ? this.formatSnapshotSummary(state, snapshot) : `Ready to load ${formatShortDisplayDate(date)}.`;
+      const loadingBannerHtml = state.loading ? `<div class="sc-dv-banner sc-dv-banner-info"><span>Syncing underlying Cronometer Diary to ${escapeHtml(formatShortDisplayDate(date))}\u2026</span></div>` : "";
+      const warningBannerHtml = snapshot?.syncWarning ? `<div class="sc-dv-banner sc-dv-banner-warn"><span>${escapeHtml(snapshot.syncWarning)}</span><button type="button" class="sc-dv-btn" data-dv-action="open-cronometer">Open Cronometer Page</button></div>` : "";
+      const bannersHtml = `${loadingBannerHtml}${warningBannerHtml}`;
+      const isDefaultWidths = areDayViewColumnWidthsDefault(state.columnWidths);
+      const nutrientGroupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
+      const nutrientColumnCount = computeNutrientMasonryColumnCount(
+        this.getAvailableNutrientsWidth(state),
+        nutrientGroupsCount
+      );
+      this.lastNutrientColumnCount = nutrientColumnCount;
+      const existingBody = this.mountedShellIso === isoDate ? this.containerEl.querySelector("[data-dv-body]") : null;
+      if (existingBody) {
+        this.clearActiveResize();
+        const subtitleEl = this.containerEl.querySelector("[data-dv-subtitle]");
+        if (subtitleEl) subtitleEl.textContent = subtitleText;
+        const refreshBtn = this.containerEl.querySelector(
+          '[data-dv-action="refresh"]'
+        );
+        if (refreshBtn) refreshBtn.disabled = state.loading;
+        const resetWidthsBtn = this.containerEl.querySelector(
+          '[data-dv-action="reset-widths"]'
+        );
+        if (resetWidthsBtn) resetWidthsBtn.disabled = isDefaultWidths;
+        const bannersEl = this.containerEl.querySelector("[data-dv-banners]");
+        if (bannersEl && bannersHtml !== this.lastBannersHtml) {
+          bannersEl.innerHTML = bannersHtml;
+          this.lastBannersHtml = bannersHtml;
+          const openCronoBtn = bannersEl.querySelector(
+            '[data-dv-action="open-cronometer"]'
+          );
+          openCronoBtn?.addEventListener("click", () => {
+            this.callbacks?.onOpenCronometerPage();
+          });
+        }
+        const countHint = this.containerEl.querySelector("[data-dv-count-hint]");
+        if (countHint) countHint.textContent = this.formatCountHint(snapshot);
+        const selectionToolbar = this.containerEl.querySelector(
+          "[data-dv-selection-toolbar]"
+        );
+        if (selectionToolbar) {
+          selectionToolbar.innerHTML = this.buildSelectionToolbarHtml(state);
+          this.bindSelectionToolbarEvents();
+        }
+        const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
+        if (tableWrap) {
+          const prevLeft = tableWrap.scrollLeft;
+          tableWrap.innerHTML = this.buildFoodsTableHtml(state, scope);
+          this.bindTableEvents();
+          const savedLeft = this.scrollPositions.get(isoDate)?.tableScrollLeft ?? prevLeft;
+          tableWrap.scrollLeft = savedLeft;
+        }
+        const summaryWrap = this.containerEl.querySelector("[data-dv-summary-wrap]");
+        if (summaryWrap) {
+          summaryWrap.innerHTML = this.buildSummarySectionHtml(state, scope);
+        }
+        const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
+        if (nutrientsWrap) {
+          nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
+            scope.nutrientsState,
+            Boolean(snapshot && snapshot.foodCount > 0),
+            nutrientColumnCount,
+            scope.selectionLabel
+          );
+          this.bindNutrientEvents(isoDate);
+        }
+        const saved = this.scrollPositions.get(isoDate);
+        if (saved && saved.bodyScrollTop > 0 && Math.abs(existingBody.scrollTop - saved.bodyScrollTop) > 2) {
+          this.restoreScroll(isoDate);
+        }
+        this.notifySelectionChange(
+          scope.selectedCount,
+          scope.selectedCount === 1 && scope.selectedFoodCount === 1,
+          scope.selectedFoodCount
+        );
+        return;
+      }
+      this.clearActiveResize();
+      this.mountedShellIso = isoDate;
+      this.lastBannersHtml = bannersHtml;
+      this.containerEl.innerHTML = `
+      <header class="sc-dv-header">
+        <div>
+          <div class="sc-dv-title-row">
+            <h2 class="sc-dv-title">${escapeHtml(formatFullDisplayDate(date))}</h2>
+            ${isToday ? '<span class="sc-dv-today-badge">Today</span>' : ""}
+          </div>
+          <div class="sc-dv-subtitle" data-dv-subtitle>${escapeHtml(subtitleText)}</div>
+        </div>
+        <div class="sc-dv-actions">
+          <button type="button" class="sc-dv-btn sc-dv-btn-add" data-dv-action="add-food" title="Add Food to ${escapeHtml(formatShortDisplayDate(date))} (A)">+ Add Food</button>
+          <button type="button" class="sc-dv-btn" data-dv-action="refresh" ${state.loading ? "disabled" : ""}>Refresh</button>
+          <button type="button" class="sc-dv-btn sc-dv-btn-primary" data-dv-action="open-cronometer">Cronometer Page</button>
+          <button type="button" class="sc-dv-btn" data-dv-action="close" title="Close ${escapeHtml(formatShortDisplayDate(date))}">Close</button>
+        </div>
+      </header>
+
+      <div class="sc-dv-body" data-dv-body>
+        <div data-dv-banners style="display: contents;">${bannersHtml}</div>
+
+        <section class="sc-dv-section" aria-label="Diary">
+          <div class="sc-dv-toolbar">
+            <div class="sc-dv-section-heading">
+              <span>Diary</span>
+              <span class="sc-dv-count-hint" data-dv-count-hint>${escapeHtml(this.formatCountHint(snapshot))}</span>
+              <span data-dv-selection-toolbar>${this.buildSelectionToolbarHtml(state)}</span>
+            </div>
+            <div class="sc-dv-toolbar-controls">
+              <button
+                type="button"
+                class="sc-dv-btn sc-dv-btn-sm"
+                data-dv-action="reset-widths"
+                title="Reset all column widths to defaults"
+                ${isDefaultWidths ? "disabled" : ""}
+              >Reset widths</button>
+              <input
+                type="text"
+                class="sc-dv-filter-input"
+                data-dv-filter
+                placeholder="Filter diary\u2026"
+                aria-label="Filter diary"
+                value="${escapeHtml(this.filterQuery)}"
+              />
+            </div>
+          </div>
+          <div class="sc-dv-table-wrap" data-dv-table-wrap>
+            ${this.buildFoodsTableHtml(state, scope)}
+          </div>
+        </section>
+
+        <div data-dv-summary-wrap>
+          ${this.buildSummarySectionHtml(state, scope)}
+        </div>
+
+        <div data-dv-nutrients-wrap>
+          ${buildDayViewNutrientsSectionHtml(
+        scope.nutrientsState,
+        Boolean(snapshot && snapshot.foodCount > 0),
+        nutrientColumnCount,
+        scope.selectionLabel
+      )}
+        </div>
+      </div>
+    `;
+      this.bindHeaderEvents(date, isoDate);
+      this.bindSelectionToolbarEvents();
+      this.bindNutrientEvents(isoDate);
+      this.bindTableEvents();
+      this.bindScrollTracking(isoDate);
+      this.restoreScroll(isoDate);
+      this.notifySelectionChange(
+        scope.selectedCount,
+        scope.selectedCount === 1 && scope.selectedFoodCount === 1,
+        scope.selectedFoodCount
+      );
+    }
+    formatCountHint(snapshot) {
+      if (!snapshot) return "0 items";
+      const total = snapshot.foods.length;
+      const shown = filterDayFoodItems(snapshot.foods, this.filterQuery).length;
+      if (this.filterQuery.trim().length > 0) {
+        return `${shown} of ${total}`;
+      }
+      const parts = [];
+      if (snapshot.foodCount > 0 || snapshot.exerciseCount === 0 && snapshot.noteCount === 0) {
+        parts.push(`${snapshot.foodCount} ${snapshot.foodCount === 1 ? "food" : "foods"}`);
+      }
+      if (snapshot.exerciseCount > 0) {
+        parts.push(`${snapshot.exerciseCount} exercise`);
+      }
+      if (snapshot.noteCount > 0) {
+        parts.push(`${snapshot.noteCount} ${snapshot.noteCount === 1 ? "note" : "notes"}`);
+      }
+      return parts.join(" \xB7 ");
+    }
+    formatSnapshotSummary(state, snapshot) {
+      const summary = computeDayViewSummary({
+        items: snapshot.foods,
+        drinks: state.drinks,
+        mappings: state.mappings,
+        endings: state.endings,
+        macros: snapshot.macros,
+        calorieType: snapshot.calorieType
+      });
+      const parts = [];
+      if (snapshot.foodCount > 0 || snapshot.exerciseCount === 0 && snapshot.noteCount === 0) {
+        parts.push(`${snapshot.foodCount} ${snapshot.foodCount === 1 ? "food" : "foods"}`);
+      }
+      if (snapshot.exerciseCount > 0) {
+        parts.push(`${snapshot.exerciseCount} exercise`);
+      }
+      if (snapshot.noteCount > 0) {
+        parts.push(`${snapshot.noteCount} ${snapshot.noteCount === 1 ? "note" : "notes"}`);
+      }
+      if (summary.hasGramEquivalentWeight) {
+        parts.push(`${formatCompactMetric(Math.round(summary.weightEaten))} g`);
+      }
+      if (summary.exerciseCount > 0) {
+        parts.push(`${formatCompactMetric(Math.round(summary.caloriesEaten))} ${summary.calorieType} food`);
+        parts.push(`${formatCompactMetric(Math.round(summary.totalExercise))} ${summary.calorieType} exercise`);
+        parts.push(`${formatCompactMetric(Math.round(summary.netCalories))} ${summary.calorieType} net`);
+      } else if (summary.foodCount > 0) {
+        parts.push(`${formatCompactMetric(Math.round(summary.caloriesEaten))} ${summary.calorieType}`);
+      }
+      return parts.join(" \xB7 ");
+    }
+    buildColResizerHandle(colKey) {
+      return `<span class="sc-dv-col-resizer" data-dv-col-resize="${colKey}" title="Drag to resize column \xB7 Double-click to reset width" aria-hidden="true"></span>`;
+    }
+    buildSortHeader(key, label, isNumeric = false) {
+      const arrow = this.sortKey === key ? this.sortDir === "asc" ? " \u25B2" : " \u25BC" : "";
+      const thClass = isNumeric ? ' class="sc-dv-num"' : "";
+      return `<th${thClass}><button type="button" class="sc-dv-sort-btn" data-dv-sort="${key}">${escapeHtml(label)}${arrow}</button>${this.buildColResizerHandle(key)}</th>`;
+    }
+    buildPlainHeader(colKey, label) {
+      return `<th><span>${escapeHtml(label)}</span>${this.buildColResizerHandle(colKey)}</th>`;
+    }
+    resolveOrderedGroupNames(snapshot, knownGroups) {
+      const baseSource = snapshot.groups && snapshot.groups.length > 0 ? snapshot.groups : knownGroups && knownGroups.length > 0 ? knownGroups : [];
+      const ordered = [];
+      const seen = /* @__PURE__ */ new Set();
+      const addLabel = (raw) => {
+        const label = raw.replace(/\s+/g, " ").trim();
+        if (!label) return;
+        const key = label.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        ordered.push(label);
+      };
+      for (const grp of baseSource) {
+        addLabel(grp);
+      }
+      for (const item of snapshot.foods) {
+        if (item.meal.trim()) {
+          addLabel(item.meal);
+        }
+      }
+      const hasUncategorizedItem = snapshot.foods.some((item) => !item.meal.trim());
+      if (ordered.length > 0 && hasUncategorizedItem && !seen.has("uncategorized")) {
+        ordered.unshift("Uncategorized");
+      }
+      return ordered;
+    }
+    buildFoodsTableHtml(state, scope = this.resolveSelectionScope(state)) {
+      const snapshot = state.snapshot;
+      if (!snapshot) {
+        return state.loading ? '<div class="sc-dv-empty">Loading diary from Cronometer\u2026</div>' : '<div class="sc-dv-empty">No diary data loaded yet. Click Refresh to read from Cronometer.</div>';
+      }
+      const orderedGroups = this.resolveOrderedGroupNames(snapshot, state.knownGroups);
+      const filterNeedle = this.filterQuery.trim().toLowerCase();
+      const isFiltered = filterNeedle.length > 0;
+      const indexedRows = this.getVisibleIndexedItems(snapshot);
+      if (snapshot.foods.length === 0 && (orderedGroups.length === 0 || this.sortKey !== null)) {
+        const label = state.date ? formatShortDisplayDate(state.date) : snapshot.isoDate;
+        return `<div class="sc-dv-empty">No diary entries logged for ${escapeHtml(label)}.</div>`;
+      }
+      const matchingEmptyGroups = isFiltered && this.sortKey === null ? orderedGroups.filter((name) => name.toLowerCase().includes(filterNeedle)) : [];
+      if (indexedRows.length === 0 && isFiltered && matchingEmptyGroups.length === 0) {
+        return `<div class="sc-dv-empty">No diary entries match \u201C${escapeHtml(this.filterQuery)}\u201D.</div>`;
+      }
+      const isoDate = state.date ? toIsoDateKey(state.date) : this.activeIsoDate;
+      const selection = isoDate ? this.getSelectionState(isoDate, snapshot) : createEmptyRowSelection();
+      const selectedEmptyGroup = isoDate ? this.selectedGroupByIso.get(isoDate) ?? null : null;
+      const showGroupDividers = this.sortKey === null && orderedGroups.length > 0;
+      const bodyChunks = [];
+      if (showGroupDividers) {
+        const entriesByGroupKey = /* @__PURE__ */ new Map();
+        const groupTotals = /* @__PURE__ */ new Map();
+        for (const entry of indexedRows) {
+          const { item, id } = entry;
+          const label = item.meal.trim() || "Uncategorized";
+          const normKey = label.toLowerCase();
+          const list = entriesByGroupKey.get(normKey) ?? [];
+          list.push(entry);
+          entriesByGroupKey.set(normKey, list);
+          const kind = getEntryKind(item);
+          const prev = groupTotals.get(normKey) ?? {
+            count: 0,
+            foodCount: 0,
+            exerciseCount: 0,
+            foodCalories: 0,
+            exerciseCalories: 0,
+            unit: item.calorieType || snapshot.calorieType,
+            rowIds: []
+          };
+          prev.count += 1;
+          prev.rowIds.push(id);
+          if (item.calorieType && !prev.unit) prev.unit = item.calorieType;
+          if (kind === "food" && item.calories !== null) {
+            prev.foodCount += 1;
+            prev.foodCalories += item.name.toLowerCase().startsWith("negative adj") ? -item.calories : item.calories;
+          } else if (kind === "exercise" && item.calories !== null) {
+            prev.exerciseCount += 1;
+            prev.exerciseCalories += item.calories;
+          }
+          groupTotals.set(normKey, prev);
+        }
+        for (const mealKey of orderedGroups) {
+          const normKey = mealKey.toLowerCase();
+          const groupEntries = entriesByGroupKey.get(normKey) ?? [];
+          if (isFiltered && groupEntries.length === 0 && !normKey.includes(filterNeedle)) {
+            continue;
+          }
+          const meta = groupTotals.get(normKey);
+          const groupRowIds = meta?.rowIds ?? [];
+          const isGroupSelected = groupRowIds.length > 0 ? groupRowIds.every((rowId) => selection.selectedIds.has(rowId)) : Boolean(selectedEmptyGroup && selectedEmptyGroup.toLowerCase() === normKey);
+          const metaParts = [];
+          if (meta && meta.count > 0) {
+            metaParts.push(`${meta.count} ${meta.count === 1 ? "item" : "items"}`);
+            if (meta.foodCount > 0) {
+              metaParts.push(`${formatCompactMetric(meta.foodCalories)} ${meta.unit}`);
+            }
+            if (meta.exerciseCount > 0) {
+              metaParts.push(`${formatCompactMetric(meta.exerciseCalories)} ${meta.unit} exercise`);
+            }
+          } else {
+            metaParts.push("0 items");
+          }
+          const titleHint = groupRowIds.length > 0 ? "Click to select/unselect group \xB7 Shift+click to add \xB7 Right-click to add food" : "Click to select group \xB7 Right-click to add food";
+          bodyChunks.push(`
+          <tr
+            class="sc-dv-group-row${isGroupSelected ? " is-group-selected" : ""}"
+            data-dv-group-row="${escapeHtml(mealKey)}"
+            data-dv-group-ids="${escapeHtml(groupRowIds.join(","))}"
+            title="${titleHint}"
+          >
+            <td colspan="6">
+              <div class="sc-dv-group-inner">
+                <span>${escapeHtml(mealKey)}</span>
+                <span class="sc-dv-group-meta">${escapeHtml(metaParts.join(" \xB7 "))}</span>
+              </div>
+            </td>
+            <td class="sc-dv-filler-cell"></td>
+          </tr>
+        `);
+          for (const entry of groupEntries) {
+            bodyChunks.push(this.buildFoodRowHtml(entry, state, selection));
+          }
+        }
+      } else {
+        for (const entry of indexedRows) {
+          bodyChunks.push(this.buildFoodRowHtml(entry, state, selection));
+        }
+      }
+      const footerItems = scope.active ? scope.selectedItems : indexedRows.map((entry) => entry.item);
+      const visibleSummary = computeDayViewSummary({
+        items: footerItems,
+        drinks: state.drinks,
+        mappings: state.mappings,
+        endings: state.endings,
+        macros: scope.active ? scope.macros : snapshot.macros,
+        calorieType: snapshot.calorieType
+      });
+      const foodRowLabel = scope.active ? visibleSummary.exerciseCount > 0 ? `Selected food total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})` : `Selected (${scope.selectedCount} ${scope.selectedCount === 1 ? "item" : "items"})` : visibleSummary.exerciseCount > 0 ? `Food total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})` : isFiltered ? `Showing ${indexedRows.length} of ${snapshot.foods.length}` : `Total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})`;
+      const exerciseFooterHtml = visibleSummary.exerciseCount > 0 ? `
+          <tr class="sc-dv-foot-sub">
+            <td colspan="2">${scope.active ? "Selected exercise" : "Exercise"} (${visibleSummary.exerciseCount} ${visibleSummary.exerciseCount === 1 ? "entry" : "entries"})</td>
+            <td class="sc-dv-col-num">\u2014</td>
+            <td class="sc-dv-col-unit"></td>
+            <td class="sc-dv-col-num sc-dv-cal-exercise">${escapeHtml(formatCompactMetric(visibleSummary.totalExercise === 0 ? 0 : -visibleSummary.totalExercise))}</td>
+            <td class="sc-dv-col-unit">${escapeHtml(visibleSummary.calorieType)}</td>
+            <td class="sc-dv-filler-cell"></td>
+          </tr>
+          <tr>
+            <td colspan="2">${scope.active ? "Selected net calories" : "Net calories"}</td>
+            <td class="sc-dv-col-num"></td>
+            <td class="sc-dv-col-unit"></td>
+            <td class="sc-dv-col-num">${escapeHtml(formatCompactMetric(visibleSummary.netCalories))}</td>
+            <td class="sc-dv-col-unit">${escapeHtml(visibleSummary.calorieType)}</td>
+            <td class="sc-dv-filler-cell"></td>
+          </tr>
+        ` : "";
+      const colgroupHtml = DAY_VIEW_COLUMN_KEYS.map(
+        (key) => `<col data-dv-col="${key}" style="width: ${state.columnWidths[key]}px;" />`
+      ).join("");
+      const totalColsWidth = computeTotalTableWidth(state.columnWidths);
+      return `
+      <table class="sc-dv-table" data-dv-table style="min-width: ${totalColsWidth}px;">
+        <colgroup>
+          ${colgroupHtml}
+          <col class="sc-dv-col-filler" />
+        </colgroup>
+        <thead>
+          <tr>
+            ${this.buildSortHeader("time", DAY_VIEW_COLUMN_BOUNDS.time.label)}
+            ${this.buildSortHeader("name", DAY_VIEW_COLUMN_BOUNDS.name.label)}
+            ${this.buildSortHeader("weight", DAY_VIEW_COLUMN_BOUNDS.weight.label, true)}
+            ${this.buildPlainHeader("weightType", DAY_VIEW_COLUMN_BOUNDS.weightType.label)}
+            ${this.buildSortHeader("calories", DAY_VIEW_COLUMN_BOUNDS.calories.label, true)}
+            ${this.buildPlainHeader("calorieType", DAY_VIEW_COLUMN_BOUNDS.calorieType.label)}
+            <th class="sc-dv-filler-cell" aria-hidden="true"></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${bodyChunks.join("")}
+        </tbody>
+        <tfoot>
+          <tr${visibleSummary.exerciseCount > 0 ? ' class="sc-dv-foot-sub"' : ""}>
+            <td colspan="2">${escapeHtml(foodRowLabel)}</td>
+            <td class="sc-dv-col-num">${visibleSummary.hasGramEquivalentWeight ? escapeHtml(formatCompactMetric(visibleSummary.weightEaten)) : "\u2014"}</td>
+            <td class="sc-dv-col-unit">${visibleSummary.hasGramEquivalentWeight ? "g" : ""}</td>
+            <td class="sc-dv-col-num">${escapeHtml(formatCompactMetric(visibleSummary.caloriesEaten))}</td>
+            <td class="sc-dv-col-unit">${escapeHtml(visibleSummary.calorieType)}</td>
+            <td class="sc-dv-filler-cell"></td>
+          </tr>
+          ${exerciseFooterHtml}
+        </tfoot>
+      </table>
+    `;
+    }
+    buildSummarySectionHtml(state, scope = this.resolveSelectionScope(state)) {
+      const snapshot = state.snapshot;
+      if (!snapshot || snapshot.foods.length === 0) {
+        return "";
+      }
+      const isFiltered = !scope.active && this.filterQuery.trim().length > 0;
+      const summaryItems = scope.active ? scope.selectedItems : filterDayFoodItems(snapshot.foods, this.filterQuery);
+      const summary = computeDayViewSummary({
+        items: summaryItems,
+        drinks: state.drinks,
+        mappings: state.mappings,
+        endings: state.endings,
+        macros: scope.active ? scope.macros : snapshot.macros,
+        calorieType: snapshot.calorieType,
+        calorieTargetKcal: state.calorieTargetKcal ?? snapshot.calorieTargetKcal ?? null
+      });
+      const drinkNote = summary.excludedDrinkCount > 0 ? `Excludes ${summary.excludedDrinkCount} ${summary.excludedDrinkCount === 1 ? "drink" : "drinks"}` : "Drinks excluded per settings";
+      const fullDaySubHtml = isFiltered ? '<div class="sc-dv-summary-sub">Full day</div>' : "";
+      const selectionBadgeHtml = scope.selectionLabel ? `<span class="sc-dv-selection-badge">${escapeHtml(scope.selectionLabel)}</span>` : "";
+      const summaryHintHtml = isFiltered ? '<span class="sc-dv-count-hint">Filtered entries \xB7 macros &amp; saturated fat reflect full day</span>' : "";
+      const targetPercentText = summary.calorieTargetPercent !== null ? `${summary.calorieTargetPercent}%` : "\u2014";
+      const targetPercentClass = summary.calorieTargetPercent === null ? "" : summary.calorieTargetPercent > 100 ? " sc-dv-summary-value-red" : summary.calorieTargetPercent >= 85 ? " sc-dv-summary-value-green" : " sc-dv-summary-value-blue";
+      const targetSubText = summary.calorieTargetKcal !== null ? `of ${formatCompactMetric(summary.calorieTargetKcal)} kcal${state.calorieTargetIsOverride ? " (override)" : ""}` : "No target detected";
+      return `
+      <section class="sc-dv-section" aria-label="Day Summary">
+        <div class="sc-dv-toolbar">
+          <div class="sc-dv-section-heading">
+            <span>Summary</span>
+            ${selectionBadgeHtml}
+            ${summaryHintHtml}
+          </div>
+        </div>
+        <div class="sc-dv-summary-grid">
+          <div class="sc-dv-summary-card">
+            <div class="sc-dv-summary-label">Weight eaten</div>
+            <div class="sc-dv-summary-value">${escapeHtml(formatCompactMetric(Math.round(summary.weightEaten)))} g</div>
+            <div class="sc-dv-summary-sub">${escapeHtml(drinkNote)}</div>
+          </div>
+          <div class="sc-dv-summary-card">
+            <div class="sc-dv-summary-label">Calories eaten</div>
+            <div class="sc-dv-summary-value">${escapeHtml(formatCompactMetric(Math.round(summary.caloriesEaten)))} ${escapeHtml(summary.calorieType)}</div>
+            <div class="sc-dv-summary-sub">${summary.foodCount} ${summary.foodCount === 1 ? "food" : "foods"}</div>
+          </div>
+          <div class="sc-dv-summary-card sc-dv-summary-card-accent">
+            <div class="sc-dv-summary-label">kcal/g</div>
+            <div class="sc-dv-summary-value sc-dv-summary-value-blue">${escapeHtml(summary.kcalPerG)}</div>
+            <div class="sc-dv-summary-sub">Energy density</div>
+          </div>
+          <div class="sc-dv-summary-card">
+            <div class="sc-dv-summary-label">Total exercise</div>
+            <div class="sc-dv-summary-value${summary.totalExercise > 0 ? " sc-dv-summary-value-green" : ""}">${escapeHtml(formatCompactMetric(Math.round(summary.totalExercise)))} ${escapeHtml(summary.calorieType)}</div>
+            <div class="sc-dv-summary-sub">${summary.exerciseCount} ${summary.exerciseCount === 1 ? "entry" : "entries"}</div>
+          </div>
+          <div class="sc-dv-summary-card">
+            <div class="sc-dv-summary-label">Net calories</div>
+            <div class="sc-dv-summary-value">${escapeHtml(formatCompactMetric(Math.round(summary.netCalories)))} ${escapeHtml(summary.calorieType)}</div>
+            <div class="sc-dv-summary-sub">Eaten minus exercise</div>
+          </div>
+          <div class="sc-dv-summary-card">
+            <div class="sc-dv-summary-label">Calorie target</div>
+            <div class="sc-dv-summary-value${targetPercentClass}">${escapeHtml(targetPercentText)}</div>
+            <div class="sc-dv-summary-sub">${escapeHtml(targetSubText)}</div>
+          </div>
+          <div class="sc-dv-summary-card">
+            <div class="sc-dv-summary-label">Saturated fat</div>
+            <div class="sc-dv-summary-value">${escapeHtml(summary.macros.saturatedFat)}</div>
+            ${fullDaySubHtml}
+          </div>
+          <div class="sc-dv-summary-card">
+            <div class="sc-dv-summary-label">Macronutrient ratios</div>
+            <div class="sc-dv-macro-row">
+              <span class="sc-dv-macro-item"><span class="sc-dv-macro-dot sc-dv-macro-dot-fat"></span>Fat ${escapeHtml(summary.macros.fatPercent)}</span>
+              <span class="sc-dv-macro-item"><span class="sc-dv-macro-dot sc-dv-macro-dot-carbs"></span>Carbs ${escapeHtml(summary.macros.carbsPercent)}</span>
+              <span class="sc-dv-macro-item"><span class="sc-dv-macro-dot sc-dv-macro-dot-protein"></span>Protein ${escapeHtml(summary.macros.proteinPercent)}</span>
+            </div>
+            ${fullDaySubHtml}
+          </div>
+        </div>
+      </section>
+    `;
+    }
+    buildFoodRowHtml(entry, state, selection) {
+      const { id, item } = entry;
+      const isSelected = selection.selectedIds.has(id);
+      const isCursor = selection.cursorId === id && selection.selectedIds.size > 0;
+      const stateClasses = `${isSelected ? " is-selected" : ""}${isCursor ? " is-cursor" : ""}`;
+      const rowAttrs = `data-dv-row-id="${escapeHtml(id)}" aria-selected="${isSelected ? "true" : "false"}"`;
+      const kind = getEntryKind(item);
+      const resolvedIcon = resolveEntryIcon({ kind, name: item.name }, state.icons);
+      const fallbackIcon = state.icons.defaults[kind];
+      const iconHtml = renderIconSpecHtml(resolvedIcon, {
+        theme: state.theme,
+        size: 16,
+        resolveLucideSvg: state.resolveLucideSvg,
+        fallbackSpec: fallbackIcon
+      });
+      if (kind === "note") {
+        return `
+        <tr class="sc-dv-food-row sc-dv-note-row${stateClasses}" ${rowAttrs}>
+          <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
+          <td class="sc-dv-col-name">
+            <span class="sc-dv-name-wrap">
+              ${iconHtml}
+              <span class="sc-dv-name-text-group">
+                <span class="sc-dv-kind-badge sc-dv-kind-note">Note</span>
+                <span>${escapeHtml(item.name)}</span>
+              </span>
+            </span>
+          </td>
+          <td class="sc-dv-col-num"></td>
+          <td class="sc-dv-col-unit"></td>
+          <td class="sc-dv-col-num"></td>
+          <td class="sc-dv-col-unit"></td>
+          <td class="sc-dv-filler-cell"></td>
+        </tr>
+      `;
+      }
+      if (kind === "exercise") {
+        return `
+        <tr class="sc-dv-food-row sc-dv-exercise-row${stateClasses}" ${rowAttrs}>
+          <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
+          <td class="sc-dv-col-name">
+            <span class="sc-dv-name-wrap">
+              ${iconHtml}
+              <span class="sc-dv-name-text-group">
+                <span class="sc-dv-kind-badge sc-dv-kind-exercise">Exercise</span>
+                <span>${escapeHtml(item.name)}</span>
+              </span>
+            </span>
+          </td>
+          <td class="sc-dv-col-num">${item.weight !== null ? escapeHtml(formatCompactMetric(item.weight)) : "\u2014"}</td>
+          <td class="sc-dv-col-unit">${escapeHtml(item.weightType || "")}</td>
+          <td class="sc-dv-col-num sc-dv-cal-exercise">${item.calories !== null ? escapeHtml(formatCompactMetric(item.calories)) : "\u2014"}</td>
+          <td class="sc-dv-col-unit">${escapeHtml(item.calorieType || "kcal")}</td>
+          <td class="sc-dv-filler-cell"></td>
+        </tr>
+      `;
+      }
+      const canDragFood = this.sortKey === null && !this.filterQuery.trim();
+      const dragAttrs = canDragFood ? ` draggable="true" data-dv-row-group="${escapeHtml(item.meal.trim())}"` : ` data-dv-row-group="${escapeHtml(item.meal.trim())}"`;
+      return `
+      <tr class="sc-dv-food-row${stateClasses}" ${rowAttrs}${dragAttrs}>
+        <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
+        <td class="sc-dv-col-name">
+          <span class="sc-dv-name-wrap">
+            ${iconHtml}
+            <span>${escapeHtml(item.name)}</span>
+          </span>
+        </td>
+        <td class="sc-dv-col-num">${item.weight !== null ? escapeHtml(formatCompactMetric(item.weight)) : "\u2014"}</td>
+        <td class="sc-dv-col-unit">${escapeHtml(item.weightType || "\u2014")}</td>
+        <td class="sc-dv-col-num">${item.calories !== null ? escapeHtml(formatCompactMetric(item.calories)) : "\u2014"}</td>
+        <td class="sc-dv-col-unit">${escapeHtml(item.calorieType || "kcal")}</td>
+        <td class="sc-dv-filler-cell"></td>
+      </tr>
+    `;
+    }
+    bindHeaderEvents(date, isoDate) {
+      if (!this.containerEl) return;
+      for (const btn of Array.from(
+        this.containerEl.querySelectorAll("[data-dv-action]")
+      )) {
+        btn.addEventListener("click", () => {
+          const action = btn.dataset.dvAction;
+          if (action === "add-food") {
+            this.callbacks?.onOpenAddFood?.(date);
+          } else if (action === "refresh") {
+            this.callbacks?.onRefresh(date);
+          } else if (action === "open-cronometer") {
+            this.callbacks?.onOpenCronometerPage();
+          } else if (action === "close") {
+            this.callbacks?.onCloseTab(isoDate);
+          } else if (action === "reset-widths") {
+            this.callbacks?.onColumnWidthsChange(createDefaultDayViewColumnWidths());
+          }
+        });
+      }
+      const filterInput = this.containerEl.querySelector("[data-dv-filter]");
+      if (filterInput) {
+        filterInput.addEventListener("input", () => {
+          this.filterQuery = filterInput.value;
+          this.rerenderTableOnly();
+        });
+      }
+    }
+    bindSelectionToolbarEvents() {
+      if (!this.containerEl) return;
+      const clearBtn = this.containerEl.querySelector(
+        '[data-dv-action="clear-selection"]'
+      );
+      if (clearBtn && !clearBtn.dataset.dvBound) {
+        clearBtn.dataset.dvBound = "1";
+        clearBtn.addEventListener("click", () => {
+          this.runSelectCommand("none");
+        });
+      }
+    }
+    bindNutrientEvents(isoDate) {
+      if (!this.containerEl) return;
+      const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
+      if (!nutrientsWrap) return;
+      const configBtn = nutrientsWrap.querySelector(
+        '[data-dv-action="open-nutrient-prefs"]'
+      );
+      if (configBtn && !configBtn.dataset.dvBound) {
+        configBtn.dataset.dvBound = "1";
+        configBtn.addEventListener("click", () => {
+          this.callbacks?.onOpenNutrientPreferences?.();
+        });
+      }
+      const getSelectionContext = () => {
+        if (!this.lastState) return void 0;
+        const scope = this.resolveSelectionScope(this.lastState);
+        if (!scope.active || !scope.selectionLabel) return void 0;
+        return {
+          servings: scope.matchedServings,
+          label: scope.selectionLabel
+        };
+      };
+      for (const btn of Array.from(
+        nutrientsWrap.querySelectorAll("[data-dv-nutrient-breakdown-group]")
+      )) {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const groupId = btn.dataset.dvNutrientBreakdownGroup;
+          if (!groupId) return;
+          this.callbacks?.onOpenNutrientBreakdown?.(
+            isoDate,
+            groupId,
+            void 0,
+            getSelectionContext()
+          );
+        });
+      }
+      for (const rowEl of Array.from(
+        nutrientsWrap.querySelectorAll("tr[data-dv-nutrient-row]")
+      )) {
+        rowEl.addEventListener("click", () => {
+          const nutrientKey = rowEl.dataset.dvNutrientRow;
+          const groupId = rowEl.dataset.dvNutrientRowGroup;
+          if (!groupId || !nutrientKey) return;
+          this.callbacks?.onOpenNutrientBreakdown?.(
+            isoDate,
+            groupId,
+            nutrientKey,
+            getSelectionContext()
+          );
+        });
+      }
+    }
+    bindTableEvents() {
+      if (!this.containerEl) return;
+      for (const btn of Array.from(
+        this.containerEl.querySelectorAll("[data-dv-sort]")
+      )) {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.dvSort;
+          if (!key) return;
+          if (this.sortKey !== key) {
+            this.sortKey = key;
+            this.sortDir = "asc";
+          } else if (this.sortDir === "asc") {
+            this.sortDir = "desc";
+          } else {
+            this.sortKey = null;
+            this.sortDir = "asc";
+          }
+          this.rerenderTableOnly();
+        });
+      }
+      for (const rowEl of Array.from(
+        this.containerEl.querySelectorAll("tr[data-dv-row-id]")
+      )) {
+        rowEl.addEventListener("mousedown", (ev) => {
+          if (ev.shiftKey) {
+            ev.preventDefault();
+          }
+        });
+        rowEl.addEventListener("click", (ev) => {
+          if (ev.button !== 0) return;
+          const selObj = typeof window !== "undefined" ? window.getSelection() : null;
+          if (!ev.shiftKey && !ev.ctrlKey && !ev.metaKey && selObj && selObj.toString().length > 0) {
+            return;
+          }
+          const rowId = rowEl.dataset.dvRowId;
+          if (!rowId || !this.lastState?.snapshot || !this.activeIsoDate) return;
+          const visibleIds = this.getVisibleIndexedItems(this.lastState.snapshot).map((e) => e.id);
+          const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+          const next = applyRowClickSelection(current, visibleIds, rowId, {
+            shiftKey: ev.shiftKey,
+            ctrlOrMetaKey: ev.ctrlKey || ev.metaKey
+          });
+          this.containerEl?.focus({ preventScroll: true });
+          this.selectedGroupByIso.delete(this.activeIsoDate);
+          this.selectionByIso.set(this.activeIsoDate, next);
+          this.rerenderSelectionDependentSections();
+        });
+        rowEl.addEventListener("dblclick", (ev) => {
+          if (ev.button !== 0 || !this.lastState?.snapshot || !this.activeIsoDate) return;
+          const rowId = rowEl.dataset.dvRowId;
+          if (!rowId) return;
+          const idx = Number.parseInt(rowId, 10);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) return;
+          const entry = this.lastState.snapshot.foods[idx];
+          if (getEntryKind(entry) !== "food") return;
+          if (this.callbacks?.onEditFoodRow) {
+            this.callbacks.onEditFoodRow(this.activeIsoDate, idx);
+          } else {
+            this.callbacks?.onInspectFoodRow?.(this.activeIsoDate, idx);
+          }
+        });
+        rowEl.addEventListener("contextmenu", (ev) => {
+          const highlighted = typeof window !== "undefined" ? window.getSelection()?.toString().trim() : "";
+          if (highlighted) return;
+          const rowId = rowEl.dataset.dvRowId;
+          if (!rowId || !this.lastState?.snapshot || !this.activeIsoDate) return;
+          const idx = Number.parseInt(rowId, 10);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) return;
+          const entry = this.lastState.snapshot.foods[idx];
+          if (!entry?.name) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.openContextMenu(ev.clientX, ev.clientY, this.activeIsoDate, entry, idx);
+        });
+        if (rowEl.draggable) {
+          rowEl.addEventListener("dragstart", (ev) => {
+            if (!this.lastState?.snapshot || !this.activeIsoDate) return;
+            const rowId = rowEl.dataset.dvRowId;
+            const idx = rowId ? Number.parseInt(rowId, 10) : -1;
+            if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) {
+              return;
+            }
+            const selected = this.getSelectedFoodRowIndices();
+            const indices = selected && selected.isoDate === this.activeIsoDate && selected.rowIndices.includes(idx) ? selected.rowIndices : [idx];
+            this.draggedRowIndices = indices;
+            rowEl.classList.add("is-dragging");
+            if (ev.dataTransfer) {
+              ev.dataTransfer.effectAllowed = "move";
+              ev.dataTransfer.setData("text/plain", indices.join(","));
+            }
+          });
+          rowEl.addEventListener("dragend", () => {
+            this.draggedRowIndices = null;
+            this.clearDropIndicators();
+          });
+          rowEl.addEventListener("dragover", (ev) => {
+            if (!this.draggedRowIndices || this.draggedRowIndices.length === 0) return;
+            const rowId = rowEl.dataset.dvRowId;
+            const idx = rowId ? Number.parseInt(rowId, 10) : -1;
+            if (!Number.isInteger(idx) || this.draggedRowIndices.includes(idx)) return;
+            ev.preventDefault();
+            if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+            const rect = rowEl.getBoundingClientRect();
+            const isBefore = ev.clientY < rect.top + rect.height / 2;
+            this.clearDropIndicators(rowEl);
+            rowEl.classList.toggle("is-drop-before", isBefore);
+            rowEl.classList.toggle("is-drop-after", !isBefore);
+          });
+          rowEl.addEventListener("dragleave", () => {
+            rowEl.classList.remove("is-drop-before", "is-drop-after");
+          });
+          rowEl.addEventListener("drop", (ev) => {
+            if (!this.draggedRowIndices || this.draggedRowIndices.length === 0 || !this.activeIsoDate) {
+              return;
+            }
+            const rowId = rowEl.dataset.dvRowId;
+            const targetIdx = rowId ? Number.parseInt(rowId, 10) : -1;
+            const targetGroupName = (rowEl.dataset.dvRowGroup || "").trim();
+            const dragged = [...this.draggedRowIndices];
+            const rect = rowEl.getBoundingClientRect();
+            const pos = ev.clientY < rect.top + rect.height / 2 ? "before" : "after";
+            this.draggedRowIndices = null;
+            this.clearDropIndicators();
+            if (!Number.isInteger(targetIdx) || dragged.includes(targetIdx)) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.callbacks?.onReorderOrMoveFoodRows?.(
+              this.activeIsoDate,
+              dragged,
+              targetGroupName,
+              targetIdx,
+              pos
+            );
+          });
+        }
+      }
+      for (const groupEl of Array.from(
+        this.containerEl.querySelectorAll("tr[data-dv-group-row]")
+      )) {
+        groupEl.addEventListener("mousedown", (ev) => {
+          if (ev.shiftKey) {
+            ev.preventDefault();
+          }
+        });
+        groupEl.addEventListener("click", (ev) => {
+          if (ev.button !== 0 || !this.lastState?.snapshot || !this.activeIsoDate) return;
+          this.containerEl?.focus({ preventScroll: true });
+          const mealName = (groupEl.dataset.dvGroupRow || "").trim();
+          const rawIds = groupEl.dataset.dvGroupIds || "";
+          const groupRowIds = rawIds ? rawIds.split(",").filter(Boolean) : [];
+          if (groupRowIds.length === 0) {
+            const prevSelected = this.selectedGroupByIso.get(this.activeIsoDate) ?? null;
+            const isSame = Boolean(
+              prevSelected && mealName && prevSelected.toLowerCase() === mealName.toLowerCase()
+            );
+            if (isSame && !ev.shiftKey) {
+              this.selectedGroupByIso.delete(this.activeIsoDate);
+            } else if (mealName) {
+              this.selectedGroupByIso.set(this.activeIsoDate, mealName);
+            }
+            if (!ev.shiftKey) {
+              this.selectionByIso.set(this.activeIsoDate, createEmptyRowSelection());
+            }
+            this.rerenderSelectionDependentSections();
+            return;
+          }
+          this.selectedGroupByIso.delete(this.activeIsoDate);
+          const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+          const next = applyGroupHeadingClickSelection(current, groupRowIds, {
+            shiftKey: ev.shiftKey
+          });
+          this.selectionByIso.set(this.activeIsoDate, next);
+          this.rerenderSelectionDependentSections();
+        });
+        groupEl.addEventListener("contextmenu", (ev) => {
+          const highlighted = typeof window !== "undefined" ? window.getSelection()?.toString().trim() : "";
+          if (highlighted) return;
+          if (!this.lastState?.date) return;
+          const mealName = (groupEl.dataset.dvGroupRow || "").trim();
+          if (!mealName) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.openGroupContextMenu(ev.clientX, ev.clientY, this.lastState.date, mealName);
+        });
+        groupEl.addEventListener("dragover", (ev) => {
+          if (!this.draggedRowIndices || this.draggedRowIndices.length === 0) return;
+          ev.preventDefault();
+          if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+          this.clearDropIndicators(groupEl);
+          groupEl.classList.add("is-drop-target");
+        });
+        groupEl.addEventListener("dragleave", () => {
+          groupEl.classList.remove("is-drop-target");
+        });
+        groupEl.addEventListener("drop", (ev) => {
+          if (!this.draggedRowIndices || this.draggedRowIndices.length === 0 || !this.activeIsoDate) {
+            return;
+          }
+          const mealName = (groupEl.dataset.dvGroupRow || "").trim();
+          const dragged = [...this.draggedRowIndices];
+          this.draggedRowIndices = null;
+          this.clearDropIndicators();
+          if (!mealName) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.callbacks?.onReorderOrMoveFoodRows?.(
+            this.activeIsoDate,
+            dragged,
+            mealName,
+            null,
+            "end"
+          );
+        });
+      }
+      for (const img of Array.from(
+        this.containerEl.querySelectorAll("img.sc-entry-icon-img")
+      )) {
+        img.addEventListener("error", () => {
+          const wrap = img.closest("[data-sc-icon-fallback-html]");
+          const fallbackHtml = wrap?.dataset.scIconFallbackHtml;
+          if (wrap && fallbackHtml) {
+            wrap.innerHTML = fallbackHtml;
+          }
+        });
+      }
+      for (const handle of Array.from(
+        this.containerEl.querySelectorAll("[data-dv-col-resize]")
+      )) {
+        const colKey = handle.dataset.dvColResize;
+        if (!colKey || !DAY_VIEW_COLUMN_BOUNDS[colKey]) continue;
+        handle.addEventListener("dblclick", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!this.lastState) return;
+          const nextWidths = {
+            ...this.lastState.columnWidths,
+            [colKey]: DAY_VIEW_COLUMN_BOUNDS[colKey].defaultWidth
+          };
+          this.callbacks?.onColumnWidthsChange(nextWidths);
+        });
+        handle.addEventListener("mousedown", (ev) => {
+          if (ev.button !== 0 || !this.lastState || !this.containerEl) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.clearActiveResize();
+          const colEl = this.containerEl.querySelector(
+            `col[data-dv-col="${colKey}"]`
+          );
+          const tableEl = this.containerEl.querySelector("[data-dv-table]");
+          const startX = ev.clientX;
+          const startWidth = this.lastState.columnWidths[colKey];
+          const workingWidths = { ...this.lastState.columnWidths };
+          handle.classList.add("is-resizing");
+          document.body.style.cursor = "col-resize";
+          const onMove = (moveEv) => {
+            const nextWidth = clampDayViewColumnWidth(
+              colKey,
+              startWidth + (moveEv.clientX - startX),
+              startWidth
+            );
+            workingWidths[colKey] = nextWidth;
+            if (colEl) {
+              colEl.style.width = `${nextWidth}px`;
+            }
+            if (tableEl) {
+              tableEl.style.minWidth = `${computeTotalTableWidth(workingWidths)}px`;
+            }
+          };
+          const cleanup = () => {
+            document.removeEventListener("mousemove", onMove);
+            document.removeEventListener("mouseup", onUp);
+            handle.classList.remove("is-resizing");
+            document.body.style.cursor = "";
+          };
+          const onUp = () => {
+            cleanup();
+            if (this.activeResizeCleanup === cleanup) {
+              this.activeResizeCleanup = null;
+            }
+            if (workingWidths[colKey] !== startWidth) {
+              this.callbacks?.onColumnWidthsChange(workingWidths);
+            }
+          };
+          this.activeResizeCleanup = cleanup;
+          document.addEventListener("mousemove", onMove);
+          document.addEventListener("mouseup", onUp);
+        });
+      }
+    }
+    handleWindowKeyDown(ev) {
+      if (this.contextMenuEl) {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeContextMenu();
+        }
+        return;
+      }
+      if (this.patternModalEl) {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closePatternModal();
+        }
+        return;
+      }
+      if (!this.lastState?.visible || !this.lastState.date || !this.lastState.snapshot || !this.activeIsoDate) {
+        return;
+      }
+      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal") || document.getElementById("cronometer-sc-day-add-food-modal") || document.getElementById("cronometer-sc-day-edit-food-modal") || document.getElementById("cronometer-sc-day-delete-confirm-modal") || document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) || document.getElementById("cronometer-sc-day-food-inspector-modal")) {
+        return;
+      }
+      const activeEl = document.activeElement;
+      if (this.isVisibleExtensionInput(activeEl)) {
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "a") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.runSelectCommand("all");
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "c") {
+        const highlighted = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+        if (!highlighted) {
+          const selectedFoods = this.getSelectedFoodRowIndices();
+          if (selectedFoods && selectedFoods.rowIndices.length > 0 && this.callbacks?.onCopyFoodRows) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.callbacks.onCopyFoodRows(selectedFoods.isoDate, selectedFoods.rowIndices);
+            return;
+          }
+        }
+      }
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "v") {
+        const clipboardCount = this.lastState.clipboardCount ?? 0;
+        if (clipboardCount > 0 && this.callbacks?.onPasteFoodClipboard) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const preferredGroup = this.getPreferredAddFoodGroupName() ?? void 0;
+          this.callbacks.onPasteFoodClipboard(this.activeIsoDate, preferredGroup);
+          return;
+        }
+      }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "a") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.callbacks?.onOpenAddFood?.(this.lastState.date);
+        return;
+      }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key === "Enter") {
+        const singleFood = this.getSingleSelectedFoodRow();
+        if (singleFood && this.callbacks?.onEditFoodRow) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.callbacks.onEditFoodRow(singleFood.isoDate, singleFood.rowIndex);
+          return;
+        }
+      }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === "Delete" || ev.key === "Backspace")) {
+        const selectedFoods = this.getSelectedFoodRowIndices();
+        if (selectedFoods && selectedFoods.rowIndices.length > 0 && this.callbacks?.onDeleteFoodRows) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.callbacks.onDeleteFoodRows(selectedFoods.isoDate, selectedFoods.rowIndices);
+          return;
+        }
+      }
+      if (ev.key === "Escape") {
+        const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+        const hasEmptyGroup = Boolean(this.selectedGroupByIso.get(this.activeIsoDate));
+        if (current.selectedIds.size > 0 || hasEmptyGroup) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.runSelectCommand("none");
+        }
+        return;
+      }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key === "ArrowDown" || ev.key === "ArrowUp" || ev.key === "Home" || ev.key === "End")) {
+        const visibleIds = this.getVisibleIndexedItems(this.lastState.snapshot).map((e) => e.id);
+        if (visibleIds.length === 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.selectedGroupByIso.delete(this.activeIsoDate);
+        const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
+        const direction = ev.key === "ArrowDown" ? "down" : ev.key === "ArrowUp" ? "up" : ev.key === "Home" ? "home" : "end";
+        const next = applyArrowKeySelection(current, visibleIds, direction, {
+          shiftKey: ev.shiftKey
+        });
+        this.selectionByIso.set(this.activeIsoDate, next);
+        this.rerenderSelectionDependentSections({ skipScrollRestore: true });
+        if (next.cursorId && this.containerEl) {
+          const cursorRow = this.containerEl.querySelector(
+            `tr[data-dv-row-id="${CSS.escape(next.cursorId)}"]`
+          );
+          cursorRow?.scrollIntoView({ block: "nearest" });
+          const bodyEl = this.containerEl.querySelector("[data-dv-body]");
+          const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
+          if (bodyEl) {
+            this.scrollPositions.set(this.activeIsoDate, {
+              bodyScrollTop: bodyEl.scrollTop,
+              tableScrollLeft: tableWrap?.scrollLeft ?? 0
+            });
+          }
+        }
+      }
+    }
+    /**
+     * Returns true only when `activeEl` is an editable control belonging to our visible
+     * extension UI (such as the Day View filter box, sidebar forms, or extension modals).
+     * Hidden Cronometer GWT inputs sitting behind the Day View overlay must NOT block keyboard navigation.
+     */
+    isVisibleExtensionInput(activeEl) {
+      if (!activeEl) return false;
+      const isEditable = activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.tagName === "SELECT" || activeEl.isContentEditable;
+      if (!isEditable) return false;
+      return Boolean(
+        activeEl.closest(
+          '#cronometer-wb-day-view, #cronometer-sc-sidebar, #cronometer-wb-menubar, [id^="cronometer-sc-"], [id^="cronometer-wb-"], [id^="cronometer-dv-"]'
+        )
+      );
+    }
+    openPatternModal() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return;
+      this.closePatternModal();
+      const isoDate = this.activeIsoDate;
+      const snapshot = state.snapshot;
+      const visibleItems = this.getVisibleIndexedItems(snapshot);
+      const overlay = document.createElement("div");
+      overlay.id = "cronometer-dv-pattern-modal";
+      overlay.dataset.theme = state.theme;
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-labelledby", "cronometer-dv-pattern-title");
+      overlay.innerHTML = `
+      <div class="sc-dvp-dialog">
+        <h3 id="cronometer-dv-pattern-title" class="sc-dvp-title">Select rows by pattern</h3>
+        <div class="sc-dvp-hint">
+          Case-insensitive match against food name, meal group, or time. Use <code>*</code> (any characters) or <code>?</code> (single character), or enter plain text to match anywhere.
+        </div>
+        <input
+          type="text"
+          class="sc-dvp-input"
+          data-dvp-input
+          placeholder="e.g. *oat*, breakfast, or protein"
+          value="${escapeHtml(this.lastPatternQuery)}"
+        />
+        <label class="sc-dvp-check">
+          <input type="checkbox" data-dvp-additive />
+          <span>Add to current selection</span>
+        </label>
+        <div class="sc-dvp-preview" data-dvp-preview></div>
+        <div class="sc-dvp-footer">
+          <button type="button" class="sc-dvp-btn" data-dvp-action="cancel">Cancel</button>
+          <button type="button" class="sc-dvp-btn sc-dvp-btn-primary" data-dvp-action="apply">Select</button>
+        </div>
+      </div>
+    `;
+      const inputEl = overlay.querySelector("[data-dvp-input]");
+      const additiveEl = overlay.querySelector("[data-dvp-additive]");
+      const previewEl = overlay.querySelector("[data-dvp-preview]");
+      const updatePreview = () => {
+        const pattern = inputEl?.value ?? "";
+        if (!previewEl) return;
+        if (!pattern.trim()) {
+          previewEl.textContent = `Enter a pattern to match from ${visibleItems.length} visible ${visibleItems.length === 1 ? "item" : "items"}.`;
+          return;
+        }
+        const matchCount = visibleItems.filter(
+          (entry) => itemMatchesSelectionPattern(entry.item, pattern)
+        ).length;
+        previewEl.textContent = `Matches ${matchCount} of ${visibleItems.length} visible ${visibleItems.length === 1 ? "item" : "items"}`;
+      };
+      const applyPattern = () => {
+        const pattern = inputEl?.value ?? "";
+        this.lastPatternQuery = pattern;
+        const additive = Boolean(additiveEl?.checked);
+        const current = this.getSelectionState(isoDate, snapshot);
+        const { nextState } = selectRowsByPattern(current, visibleItems, pattern, { additive });
+        this.selectionByIso.set(isoDate, nextState);
+        this.closePatternModal();
+        this.rerenderSelectionDependentSections();
+      };
+      inputEl?.addEventListener("input", updatePreview);
+      inputEl?.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          applyPattern();
+        }
+      });
+      overlay.querySelector('[data-dvp-action="cancel"]')?.addEventListener("click", () => this.closePatternModal());
+      overlay.querySelector('[data-dvp-action="apply"]')?.addEventListener("click", applyPattern);
+      overlay.addEventListener("mousedown", (ev) => {
+        if (ev.target === overlay) {
+          this.closePatternModal();
+        }
+      });
+      document.body.appendChild(overlay);
+      this.patternModalEl = overlay;
+      updatePreview();
+      inputEl?.focus();
+      inputEl?.select();
+    }
+    closePatternModal() {
+      if (!this.patternModalEl) return;
+      this.patternModalEl.remove();
+      this.patternModalEl = null;
+    }
+    openContextMenu(clientX, clientY, isoDate, entry, rowIndex) {
+      this.closeContextMenu();
+      const theme = this.lastState?.theme ?? "light";
+      const activeDate = this.lastState?.date ?? null;
+      const isFood = getEntryKind(entry) === "food";
+      const groupLabel = entry.meal.trim();
+      const menu = document.createElement("div");
+      menu.id = "cronometer-wb-dv-context-menu";
+      menu.dataset.theme = theme;
+      menu.setAttribute("role", "menu");
+      menu.style.left = `${clientX}px`;
+      menu.style.top = `${clientY}px`;
+      const selectedFoods = this.getSelectedFoodRowIndices();
+      const activeFoodIndices = isFood && selectedFoods && selectedFoods.isoDate === isoDate && selectedFoods.rowIndices.length > 1 && selectedFoods.rowIndices.includes(rowIndex) ? selectedFoods.rowIndices : isFood ? [rowIndex] : [];
+      const multiCount = activeFoodIndices.length;
+      const clipboardCount = this.lastState?.clipboardCount ?? 0;
+      const editBtnHtml = isFood ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-serving">
+          <span>Edit Serving\u2026</span>
+          <span class="sc-dv-ctx-shortcut">Enter</span>
+        </button>
+      ` : "";
+      const inspectBtnHtml = isFood ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="inspect-nutrients">
+          <span>Inspect Nutrients</span>
+        </button>
+      ` : "";
+      const transferActionsHtml = isFood ? `
+        <div class="sc-dv-ctx-sep"></div>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-food">
+          <span>${multiCount > 1 ? `Copy ${multiCount} Selected Foods` : "Copy Food"}</span>
+          <span class="sc-dv-ctx-shortcut">Ctrl+C</span>
+        </button>
+        ${clipboardCount > 0 ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food">
+          <span>${groupLabel ? `Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"} into ${escapeHtml(groupLabel)}` : `Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"}`}</span>
+          <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
+        </button>
+            ` : ""}
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="move-group">
+          <span>${multiCount > 1 ? `Move ${multiCount} Selected to Group\u2026` : "Move to Group\u2026"}</span>
+        </button>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-to-date">
+          <span>${multiCount > 1 ? `Copy ${multiCount} Selected to Date\u2026` : "Copy to Date / Group\u2026"}</span>
+        </button>
+      ` : clipboardCount > 0 ? `
+        <div class="sc-dv-ctx-sep"></div>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food">
+          <span>${groupLabel ? `Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"} into ${escapeHtml(groupLabel)}` : `Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"}`}</span>
+          <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
+        </button>
+        ` : "";
+      const deleteBtnHtml = activeFoodIndices.length > 0 ? `
+        <button type="button" class="sc-dv-ctx-item sc-dv-ctx-danger" role="menuitem" data-dv-ctx-action="delete-serving">
+          <span>${activeFoodIndices.length > 1 ? `Delete ${activeFoodIndices.length} Selected Servings\u2026` : "Delete Serving\u2026"}</span>
+          <span class="sc-dv-ctx-shortcut">Del</span>
+        </button>
+      ` : "";
+      const addFoodHtml = activeDate ? `
+        <div class="sc-dv-ctx-sep"></div>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food">
+          <span>${groupLabel ? `Add Food to ${escapeHtml(groupLabel)}\u2026` : "Add Food\u2026"}</span>
+        </button>
+      ` : "";
+      menu.innerHTML = `
+      <div class="sc-dv-ctx-header" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</div>
+      ${editBtnHtml}
+      ${inspectBtnHtml}
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="define-icon">
+        <span>Define Icon</span>
+      </button>
+      ${transferActionsHtml}
+      ${addFoodHtml}
+      ${deleteBtnHtml ? `<div class="sc-dv-ctx-sep"></div>${deleteBtnHtml}` : ""}
+    `;
+      const bindAction = (action, fn) => {
+        const btn = menu.querySelector(`[data-dv-ctx-action="${action}"]`);
+        btn?.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeContextMenu();
+          fn();
+        });
+      };
+      bindAction("edit-serving", () => this.callbacks?.onEditFoodRow?.(isoDate, rowIndex));
+      bindAction("inspect-nutrients", () => this.callbacks?.onInspectFoodRow?.(isoDate, rowIndex));
+      bindAction("define-icon", () => this.callbacks?.onDefineIcon?.(entry.name));
+      bindAction("copy-food", () => {
+        if (activeFoodIndices.length > 0) {
+          this.callbacks?.onCopyFoodRows?.(isoDate, activeFoodIndices, groupLabel || void 0);
+        }
+      });
+      bindAction("paste-food", () => {
+        this.callbacks?.onPasteFoodClipboard?.(isoDate, groupLabel || void 0);
+      });
+      bindAction("move-group", () => {
+        if (activeFoodIndices.length > 0) {
+          this.callbacks?.onMoveFoodRowsToGroup?.(isoDate, activeFoodIndices);
+        }
+      });
+      bindAction("copy-to-date", () => {
+        if (activeFoodIndices.length > 0) {
+          this.callbacks?.onCopyFoodRowsToDate?.(
+            isoDate,
+            "selection",
+            activeFoodIndices,
+            groupLabel || void 0
+          );
+        }
+      });
+      bindAction("add-food", () => {
+        if (activeDate) {
+          this.callbacks?.onOpenAddFood?.(activeDate, groupLabel || void 0);
+        }
+      });
+      bindAction("delete-serving", () => {
+        if (activeFoodIndices.length > 0) {
+          this.callbacks?.onDeleteFoodRows?.(isoDate, activeFoodIndices);
+        }
+      });
+      this.mountContextMenu(menu, clientX, clientY);
+    }
+    openGroupContextMenu(clientX, clientY, date, groupName) {
+      this.closeContextMenu();
+      const theme = this.lastState?.theme ?? "light";
+      const isoDate = toIsoDateKey(date);
+      const snapshot = this.lastState?.snapshot ?? null;
+      const clipboardCount = this.lastState?.clipboardCount ?? 0;
+      const groupFoodIndices = [];
+      if (snapshot) {
+        for (let i = 0; i < snapshot.foods.length; i++) {
+          const entry = snapshot.foods[i];
+          if (getEntryKind(entry) === "food" && entry.meal.trim().toLowerCase() === groupName.trim().toLowerCase()) {
+            groupFoodIndices.push(i);
+          }
+        }
+      }
+      const menu = document.createElement("div");
+      menu.id = "cronometer-wb-dv-context-menu";
+      menu.dataset.theme = theme;
+      menu.setAttribute("role", "menu");
+      menu.style.left = `${clientX}px`;
+      menu.style.top = `${clientY}px`;
+      const hasGroupFoods = groupFoodIndices.length > 0;
+      const pasteHtml = clipboardCount > 0 ? `
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food-group">
+        <span>Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"} into ${escapeHtml(groupName)}</span>
+        <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
+      </button>
+    ` : "";
+      menu.innerHTML = `
+      <div class="sc-dv-ctx-header" title="${escapeHtml(groupName)}">${escapeHtml(groupName)}</div>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food-group">
+        <span>Add Food to ${escapeHtml(groupName)}\u2026</span>
+      </button>
+      ${pasteHtml}
+      <div class="sc-dv-ctx-sep"></div>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-group-foods" ${hasGroupFoods ? "" : "disabled"}>
+        <span>Copy All Foods in ${escapeHtml(groupName)}${hasGroupFoods ? ` (${groupFoodIndices.length})` : ""}</span>
+      </button>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-group-to-date" ${hasGroupFoods ? "" : "disabled"}>
+        <span>Copy ${escapeHtml(groupName)} to Date\u2026</span>
+      </button>
+    `;
+      const bindGroupAction = (action, fn) => {
+        const btn = menu.querySelector(`[data-dv-ctx-action="${action}"]`);
+        btn?.addEventListener("click", (ev) => {
+          if (btn.disabled) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.closeContextMenu();
+          fn();
+        });
+      };
+      bindGroupAction("add-food-group", () => {
+        this.callbacks?.onOpenAddFood?.(date, groupName);
+      });
+      bindGroupAction("paste-food-group", () => {
+        this.callbacks?.onPasteFoodClipboard?.(isoDate, groupName);
+      });
+      bindGroupAction("copy-group-foods", () => {
+        if (groupFoodIndices.length > 0) {
+          this.callbacks?.onCopyFoodRows?.(isoDate, groupFoodIndices, groupName);
+        }
+      });
+      bindGroupAction("copy-group-to-date", () => {
+        if (groupFoodIndices.length > 0) {
+          this.callbacks?.onCopyFoodRowsToDate?.(isoDate, "group", groupFoodIndices, groupName);
+        }
+      });
+      this.mountContextMenu(menu, clientX, clientY);
+    }
+    clearDropIndicators(exceptEl) {
+      if (!this.containerEl) return;
+      for (const el of Array.from(
+        this.containerEl.querySelectorAll(
+          ".is-drop-before, .is-drop-after, .is-drop-target, .is-dragging"
+        )
+      )) {
+        if (exceptEl && el === exceptEl) continue;
+        if (this.draggedRowIndices === null) {
+          el.classList.remove("is-dragging");
+        }
+        el.classList.remove("is-drop-before", "is-drop-after", "is-drop-target");
+      }
+    }
+    mountContextMenu(menu, clientX, clientY) {
+      document.body.appendChild(menu);
+      this.contextMenuEl = menu;
+      const rect = menu.getBoundingClientRect();
+      const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+      const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+      menu.style.left = `${Math.max(8, Math.min(clientX, maxLeft))}px`;
+      menu.style.top = `${Math.max(8, Math.min(clientY, maxTop))}px`;
+      const onOutsideMouseDown = (ev) => {
+        if (this.contextMenuEl && !this.contextMenuEl.contains(ev.target)) {
+          this.closeContextMenu();
+        }
+      };
+      const onScrollOrResize = () => {
+        this.closeContextMenu();
+      };
+      document.addEventListener("mousedown", onOutsideMouseDown, true);
+      document.addEventListener("scroll", onScrollOrResize, true);
+      window.addEventListener("resize", onScrollOrResize);
+      this.contextMenuCleanup = () => {
+        document.removeEventListener("mousedown", onOutsideMouseDown, true);
+        document.removeEventListener("scroll", onScrollOrResize, true);
+        window.removeEventListener("resize", onScrollOrResize);
+      };
+    }
+    closeContextMenu() {
+      if (this.contextMenuCleanup) {
+        this.contextMenuCleanup();
+        this.contextMenuCleanup = null;
+      }
+      if (this.contextMenuEl) {
+        this.contextMenuEl.remove();
+        this.contextMenuEl = null;
+      }
+    }
+    rerenderSelectionDependentSections(options = {}) {
+      if (!this.containerEl || !this.lastState) return;
+      this.captureCurrentScroll();
+      this.clearActiveResize();
+      this.closeContextMenu();
+      const state = this.lastState;
+      const scope = this.resolveSelectionScope(state);
+      const selectionToolbar = this.containerEl.querySelector(
+        "[data-dv-selection-toolbar]"
+      );
+      if (selectionToolbar) {
+        selectionToolbar.innerHTML = this.buildSelectionToolbarHtml(state);
+        this.bindSelectionToolbarEvents();
+      }
+      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
+      if (tableWrap) {
+        tableWrap.innerHTML = this.buildFoodsTableHtml(state, scope);
+        this.bindTableEvents();
+        if (this.activeIsoDate) {
+          const saved = this.scrollPositions.get(this.activeIsoDate);
+          if (saved) {
+            tableWrap.scrollLeft = saved.tableScrollLeft;
+          }
+        }
+      }
+      const countHint = this.containerEl.querySelector("[data-dv-count-hint]");
+      if (countHint) {
+        countHint.textContent = this.formatCountHint(state.snapshot);
+      }
+      const summaryWrap = this.containerEl.querySelector("[data-dv-summary-wrap]");
+      if (summaryWrap) {
+        summaryWrap.innerHTML = this.buildSummarySectionHtml(state, scope);
+      }
+      const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
+      if (nutrientsWrap && this.activeIsoDate) {
+        const groupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
+        const cols = computeNutrientMasonryColumnCount(
+          this.getAvailableNutrientsWidth(state),
+          groupsCount
+        );
+        this.lastNutrientColumnCount = cols;
+        nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
+          scope.nutrientsState,
+          Boolean(state.snapshot && state.snapshot.foodCount > 0),
+          cols,
+          scope.selectionLabel
+        );
+        this.bindNutrientEvents(this.activeIsoDate);
+      }
+      if (this.activeIsoDate && !options.skipScrollRestore) {
+        this.restoreScroll(this.activeIsoDate);
+      }
+      this.notifySelectionChange(
+        scope.selectedCount,
+        scope.selectedCount === 1 && scope.selectedFoodCount === 1,
+        scope.selectedFoodCount
+      );
+    }
+    rerenderTableOnly() {
+      this.rerenderSelectionDependentSections();
+    }
+    getAvailableNutrientsWidth(state) {
+      const measured = this.containerEl?.clientWidth ?? 0;
+      const viewportFallback = typeof window !== "undefined" ? Math.max(0, window.innerWidth - state.leftOffset) : 0;
+      const containerWidth = measured > 0 ? measured : viewportFallback;
+      return Math.max(0, containerWidth - 58);
+    }
+    handleContainerResize() {
+      if (!this.containerEl || this.containerEl.style.display === "none" || !this.lastState?.visible) {
+        return;
+      }
+      const scope = this.resolveSelectionScope(this.lastState);
+      const groupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
+      if (groupsCount <= 1) return;
+      const nextCols = computeNutrientMasonryColumnCount(
+        this.getAvailableNutrientsWidth(this.lastState),
+        groupsCount
+      );
+      if (nextCols === this.lastNutrientColumnCount) return;
+      this.lastNutrientColumnCount = nextCols;
+      const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
+      if (!nutrientsWrap) return;
+      this.captureCurrentScroll();
+      nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
+        scope.nutrientsState,
+        Boolean(this.lastState.snapshot && this.lastState.snapshot.foodCount > 0),
+        nextCols,
+        scope.selectionLabel
+      );
+      if (this.activeIsoDate) {
+        this.bindNutrientEvents(this.activeIsoDate);
+        this.restoreScroll(this.activeIsoDate);
+      }
+    }
+    captureCurrentScroll() {
+      if (!this.containerEl || this.containerEl.style.display === "none" || !this.activeIsoDate) {
+        return;
+      }
+      const bodyEl = this.containerEl.querySelector("[data-dv-body]");
+      if (!bodyEl) return;
+      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
+      const saved = this.scrollPositions.get(this.activeIsoDate);
+      const shouldCapture = shouldCaptureDayViewScroll({
+        isRestoring: this.scrollRestoring,
+        isLoading: Boolean(this.lastState?.loading),
+        currentScrollTop: bodyEl.scrollTop,
+        savedScrollTop: saved?.bodyScrollTop ?? 0,
+        scrollHeight: bodyEl.scrollHeight,
+        clientHeight: bodyEl.clientHeight,
+        currentFoodRowCount: this.lastState?.snapshot?.foods.length ?? 0
+      });
+      if (!shouldCapture) return;
+      this.scrollPositions.set(this.activeIsoDate, {
+        bodyScrollTop: bodyEl.scrollTop,
+        tableScrollLeft: tableWrap?.scrollLeft ?? 0
+      });
+    }
+    bindScrollTracking(isoDate) {
+      if (!this.containerEl) return;
+      const bodyEl = this.containerEl.querySelector("[data-dv-body]");
+      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
+      const save = () => {
+        if (this.activeIsoDate !== isoDate || !bodyEl) return;
+        const saved = this.scrollPositions.get(isoDate);
+        const shouldCapture = shouldCaptureDayViewScroll({
+          isRestoring: this.scrollRestoring,
+          isLoading: Boolean(this.lastState?.loading),
+          currentScrollTop: bodyEl.scrollTop,
+          savedScrollTop: saved?.bodyScrollTop ?? 0,
+          scrollHeight: bodyEl.scrollHeight,
+          clientHeight: bodyEl.clientHeight,
+          currentFoodRowCount: this.lastState?.snapshot?.foods.length ?? 0
+        });
+        if (!shouldCapture) return;
+        this.scrollPositions.set(isoDate, {
+          bodyScrollTop: bodyEl.scrollTop,
+          tableScrollLeft: tableWrap?.scrollLeft ?? 0
+        });
+      };
+      bodyEl?.addEventListener("scroll", save, { passive: true });
+      tableWrap?.addEventListener("scroll", save, { passive: true });
+    }
+    cancelPendingScrollRestore() {
+      if (this.restoreScrollRafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(this.restoreScrollRafId);
+      }
+      this.restoreScrollRafId = null;
+      this.scrollRestoring = false;
+    }
+    restoreScroll(isoDate) {
+      if (!this.containerEl) return;
+      const saved = this.scrollPositions.get(isoDate);
+      if (!saved) return;
+      const bodyEl = this.containerEl.querySelector("[data-dv-body]");
+      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
+      this.cancelPendingScrollRestore();
+      this.scrollRestoring = true;
+      const apply = () => {
+        if (this.activeIsoDate !== isoDate) return;
+        if (bodyEl) {
+          bodyEl.scrollTop = saved.bodyScrollTop;
+        }
+        if (tableWrap) {
+          tableWrap.scrollLeft = saved.tableScrollLeft;
+        }
+      };
+      apply();
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        this.restoreScrollRafId = window.requestAnimationFrame(() => {
+          this.restoreScrollRafId = null;
+          apply();
+          this.scrollRestoring = false;
+        });
+      } else {
+        this.scrollRestoring = false;
+      }
+    }
+  };
+
   // extension-src/cronometer/listRenderers.ts
   function extractLastTokenPrefix(inputVal) {
     if (!inputVal || inputVal.endsWith(" ")) return "";
@@ -4914,6 +12578,12 @@ ${clone.outerHTML}`;
   function computeFoodServingGrams(measure, quantity) {
     if (!Number.isFinite(quantity) || quantity <= 0) return 0;
     return Math.round(quantity * getMeasureGramsPerUnit(measure) * 1e4) / 1e4;
+  }
+  function computeDisplayQuantityFromBaseGrams(measure, baseGrams) {
+    if (!Number.isFinite(baseGrams) || baseGrams <= 0) return 0;
+    const gramsPerUnit = getMeasureGramsPerUnit(measure);
+    if (!Number.isFinite(gramsPerUnit) || gramsPerUnit <= 0) return 0;
+    return Math.round(baseGrams / gramsPerUnit * 1e4) / 1e4;
   }
   function computeFoodServingPreview(profile, measure, quantity, calorieTargetKcal) {
     const grams = computeFoodServingGrams(measure, quantity);
@@ -5337,6 +13007,142 @@ ${clone.outerHTML}`;
       };
     }
     /**
+     * Updates an existing diary food serving via Cronometer's GWT-RPC `editServing`,
+     * preserving `servingId`, `translationId`, and `shortVal` while applying updated
+     * quantity, unit/measure, meal group, order, and time.
+     */
+    async editFoodServing(params) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
+        throw new ValidationError("Quantity must be a positive number.", "quantity");
+      }
+      const baseGrams = computeFoodServingGrams(params.measure, params.quantity);
+      if (!Number.isFinite(baseGrams) || baseGrams <= 0) {
+        throw new ValidationError("Calculated serving amount must be positive.", "quantity");
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildEditServingPayload({
+        authToken,
+        userId,
+        servingId: params.servingId,
+        foodId: params.foodId,
+        measureId: params.measureId,
+        quantity: baseGrams,
+        day: params.date.day,
+        month: params.date.month,
+        year: params.date.year,
+        hour: params.hour,
+        minute: params.minute,
+        second: params.second ?? 0,
+        group: params.group,
+        order: params.order,
+        translationId: params.translationId ?? 0,
+        shortVal: params.shortVal,
+        flag1: params.flag1,
+        flag2: params.flag2,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        servingType: this.context.servingType || addProfile.servingType,
+        dayType: this.context.dayType || addProfile.dayType,
+        timeType: this.context.timeType || addProfile.timeType,
+        shortType: this.context.shortType
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer editServing failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+      return {
+        foodName: params.foodName,
+        foodId: params.foodId,
+        measureId: params.measureId,
+        quantity: baseGrams,
+        group: params.group,
+        order: params.order
+      };
+    }
+    /**
+     * Deletes an existing diary food serving via Cronometer's GWT-RPC `removeServing`.
+     */
+    async removeFoodServing(servingId) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildRemoveServingPayload({
+        authToken,
+        userId,
+        servingId,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer removeServing failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+    }
+    /**
      * Fetches `/api/v3/food/{foodId}` and extracts a compact per-100 nutrient profile
      * for persistent IndexedDB caching. Returns null on non-OK responses so a single
      * missing/retired food never breaks the rest of the day's nutrient summary.
@@ -5503,835 +13309,6 @@ ${clone.outerHTML}`;
       this.foodDetailsCache.clear();
     }
   };
-
-  // extension-src/cronometer/iconEngine.ts
-  var LUCIDE_COLOR_PRESETS = [
-    { label: "Green", light: "#16a34a", dark: "#4ade80" },
-    { label: "Forest Green", light: "#15803d", dark: "#4ade80" },
-    { label: "Blue", light: "#2563eb", dark: "#60a5fa" },
-    { label: "Navy Blue", light: "#1d4ed8", dark: "#93c5fd" },
-    { label: "Red", light: "#dc2626", dark: "#f87171" },
-    { label: "Crimson", light: "#b91c1c", dark: "#fca5a5" },
-    { label: "Amber", light: "#a16207", dark: "#facc15" },
-    { label: "Teal", light: "#0f766e", dark: "#2dd4bf" },
-    { label: "Orange", light: "#c2410c", dark: "#fb923c" },
-    { label: "Slate", light: "#475569", dark: "#cbd5e1" }
-  ];
-  var BUILTIN_LUCIDE_INNER_SVGS = {
-    apple: '<path d="M12 6.528V3a1 1 0 0 1 1-1" /><path d="M18.237 21A15 15 0 0 0 22 11a6 6 0 0 0-10-4.472A6 6 0 0 0 2 11a15.1 15.1 0 0 0 3.763 10 3 3 0 0 0 3.648.648 5.5 5.5 0 0 1 5.178 0A3 3 0 0 0 18.237 21" />',
-    "person-walking": '<path d="m17 21-1.774-4.119a2 2 0 0 0-.694-.85l-2.275-1.584a2 2 0 0 1-.74-2.317L13 8" /><path d="m6 21 2.429-1.62a2 2 0 0 0 .788-1.031l.442-1.325" /><path d="m7 12 1.16-2.32a2 2 0 0 1 1.046-.962l1.436-.575A2 2 0 0 1 11.385 8h2.174a2 2 0 0 1 1.897 1.367l.282.847a2 2 0 0 0 1.003 1.156L18 12" /><circle cx="14" cy="4" r="1" fill="currentColor" />',
-    "square-pen": '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" /><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />'
-  };
-  var DEFAULT_ENTRY_TYPE_ICONS = {
-    food: {
-      kind: "lucide",
-      value: "apple",
-      lightColor: "#16a34a",
-      darkColor: "#4ade80"
-    },
-    exercise: {
-      kind: "lucide",
-      value: "person-walking",
-      lightColor: "#15803d",
-      darkColor: "#4ade80"
-    },
-    note: {
-      kind: "lucide",
-      value: "square-pen",
-      lightColor: "#a16207",
-      darkColor: "#facc15"
-    }
-  };
-  var LUCIDE_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-  var SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i;
-  var SAFE_SVG_TAGS = /* @__PURE__ */ new Set([
-    "path",
-    "circle",
-    "rect",
-    "line",
-    "polyline",
-    "polygon",
-    "ellipse"
-  ]);
-  var SAFE_SVG_ATTRS = /* @__PURE__ */ new Set([
-    "d",
-    "cx",
-    "cy",
-    "r",
-    "rx",
-    "ry",
-    "x",
-    "y",
-    "x1",
-    "y1",
-    "x2",
-    "y2",
-    "width",
-    "height",
-    "points",
-    "fill"
-  ]);
-  function normalizeHex(value, fallback) {
-    if (typeof value !== "string") return fallback;
-    const trimmed = value.trim();
-    if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
-    const short = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
-    if (short) {
-      const [, r, g, b] = short;
-      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
-    }
-    return fallback;
-  }
-  function isValidLucideIconName(name) {
-    return typeof name === "string" && name.length > 0 && name.length <= 80 && LUCIDE_NAME_RE.test(name);
-  }
-  function sanitizeIconUrl(raw) {
-    if (typeof raw !== "string") return null;
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.length > 2e5) return null;
-    if (trimmed.toLowerCase().startsWith("data:")) {
-      return SAFE_DATA_IMAGE_RE.test(trimmed) ? trimmed : null;
-    }
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol !== "https:") return null;
-      return parsed.toString();
-    } catch {
-      return null;
-    }
-  }
-  function sanitizeLucideInnerSvg(rawSvg) {
-    if (typeof rawSvg !== "string") return null;
-    const stripped = rawSvg.replace(/<!--[\s\S]*?-->/g, "").trim();
-    const innerMatch = stripped.match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/i);
-    const body = (innerMatch ? innerMatch[1] : stripped).trim();
-    if (!body || /<script|on[a-z]+\s*=|javascript:|href\s*=/i.test(body)) {
-      return null;
-    }
-    const tagRegex = /<([a-z]+)\b([^>]*?)\s*\/?>/gi;
-    const sanitizedParts = [];
-    let match;
-    while ((match = tagRegex.exec(body)) !== null) {
-      const tag = match[1].toLowerCase();
-      if (!SAFE_SVG_TAGS.has(tag)) return null;
-      const rawAttrs = match[2];
-      const attrRegex = /([a-z][a-z0-9-]*)\s*=\s*"([^"]*)"/gi;
-      const cleanAttrs = [];
-      let attrMatch;
-      while ((attrMatch = attrRegex.exec(rawAttrs)) !== null) {
-        const attrName = attrMatch[1].toLowerCase();
-        const attrVal = attrMatch[2].trim();
-        if (!SAFE_SVG_ATTRS.has(attrName)) continue;
-        if (attrName === "fill") {
-          if (attrVal !== "none" && attrVal !== "currentColor") continue;
-        } else if (!/^[0-9a-zA-Z.,\s+\-]+$/.test(attrVal)) {
-          return null;
-        }
-        cleanAttrs.push(`${attrName}="${attrVal}"`);
-      }
-      if (cleanAttrs.length === 0) return null;
-      sanitizedParts.push(`<${tag} ${cleanAttrs.join(" ")} />`);
-    }
-    if (sanitizedParts.length === 0) return null;
-    return sanitizedParts.join("");
-  }
-  function validateIconRegexPattern(pattern) {
-    const trimmed = String(pattern ?? "").trim();
-    if (!trimmed) {
-      return { valid: false, error: "Regular expression pattern is required." };
-    }
-    if (trimmed.length > 500) {
-      return { valid: false, error: "Regular expression pattern must be 500 characters or fewer." };
-    }
-    try {
-      new RegExp(trimmed, "i");
-      return { valid: true, error: null };
-    } catch (err) {
-      return {
-        valid: false,
-        error: err instanceof Error ? err.message : "Invalid regular expression."
-      };
-    }
-  }
-  function escapeRegexLiteral(text) {
-    return String(text ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-  function testIconRegexMatch(pattern, sampleName) {
-    const check = validateIconRegexPattern(pattern);
-    if (!check.valid) return false;
-    try {
-      return new RegExp(pattern.trim(), "i").test(sampleName);
-    } catch {
-      return false;
-    }
-  }
-  function createDefaultDayViewIcons() {
-    return {
-      defaults: {
-        food: { ...DEFAULT_ENTRY_TYPE_ICONS.food },
-        exercise: { ...DEFAULT_ENTRY_TYPE_ICONS.exercise },
-        note: { ...DEFAULT_ENTRY_TYPE_ICONS.note }
-      },
-      rules: []
-    };
-  }
-  function cloneDayViewIcons(icons) {
-    return {
-      defaults: {
-        food: { ...icons.defaults.food },
-        exercise: { ...icons.defaults.exercise },
-        note: { ...icons.defaults.note }
-      },
-      rules: icons.rules.map((rule) => ({
-        ...rule,
-        icon: { ...rule.icon }
-      }))
-    };
-  }
-  function normalizeIconSpec(raw, fallback) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return { ...fallback };
-    }
-    const obj = raw;
-    const kind = obj.kind === "lucide" || obj.kind === "emoji" || obj.kind === "url" ? obj.kind : fallback.kind;
-    if (kind === "lucide") {
-      const rawName = typeof obj.value === "string" ? obj.value.trim().toLowerCase() : "";
-      const value = isValidLucideIconName(rawName) ? rawName : fallback.kind === "lucide" ? fallback.value : "apple";
-      const fallbackLight = fallback.lightColor ?? "#16a34a";
-      const fallbackDark = fallback.darkColor ?? "#4ade80";
-      return {
-        kind: "lucide",
-        value,
-        lightColor: normalizeHex(obj.lightColor, fallbackLight),
-        darkColor: normalizeHex(obj.darkColor, fallbackDark)
-      };
-    }
-    if (kind === "emoji") {
-      const rawEmoji = typeof obj.value === "string" ? obj.value.trim() : "";
-      if (!rawEmoji || rawEmoji.length > 32) {
-        return { ...fallback };
-      }
-      return { kind: "emoji", value: rawEmoji };
-    }
-    const safeUrl = sanitizeIconUrl(obj.value);
-    if (!safeUrl) {
-      return { ...fallback };
-    }
-    return { kind: "url", value: safeUrl };
-  }
-  function normalizeRuleTarget(raw) {
-    return raw === "food" || raw === "exercise" || raw === "note" || raw === "any" ? raw : "any";
-  }
-  function normalizeDayViewIcons(raw, fallback = createDefaultDayViewIcons()) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return cloneDayViewIcons(fallback);
-    }
-    const obj = raw;
-    const rawDefaults = obj.defaults && typeof obj.defaults === "object" && !Array.isArray(obj.defaults) ? obj.defaults : null;
-    const defaults = {
-      food: normalizeIconSpec(rawDefaults?.food, fallback.defaults.food),
-      exercise: normalizeIconSpec(rawDefaults?.exercise, fallback.defaults.exercise),
-      note: normalizeIconSpec(rawDefaults?.note, fallback.defaults.note)
-    };
-    let rules = fallback.rules.map((r) => ({ ...r, icon: { ...r.icon } }));
-    if (Array.isArray(obj.rules)) {
-      const seenIds = /* @__PURE__ */ new Set();
-      rules = [];
-      for (let i = 0; i < obj.rules.length; i++) {
-        const entry = obj.rules[i];
-        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-        const rObj = entry;
-        const name = typeof rObj.name === "string" ? rObj.name.trim() : "";
-        const pattern = typeof rObj.pattern === "string" ? rObj.pattern.trim() : "";
-        if (!name || !validateIconRegexPattern(pattern).valid) continue;
-        const target = normalizeRuleTarget(rObj.target);
-        const fallbackIcon = target === "any" ? defaults.food : defaults[target];
-        const icon = normalizeIconSpec(rObj.icon, fallbackIcon);
-        let id = typeof rObj.id === "string" && rObj.id.trim() ? rObj.id.trim() : `icon-rule-${i + 1}`;
-        while (seenIds.has(id)) {
-          id = `${id}-${i + 1}`;
-        }
-        seenIds.add(id);
-        rules.push({
-          id,
-          name: name.slice(0, 120),
-          target,
-          pattern,
-          icon
-        });
-      }
-    }
-    return { defaults, rules };
-  }
-  function areIconSpecsEqual(a, b) {
-    return a.kind === b.kind && a.value === b.value && (a.lightColor ?? "") === (b.lightColor ?? "") && (a.darkColor ?? "") === (b.darkColor ?? "");
-  }
-  function areDayViewIconsEqual(a, b) {
-    if (!areIconSpecsEqual(a.defaults.food, b.defaults.food) || !areIconSpecsEqual(a.defaults.exercise, b.defaults.exercise) || !areIconSpecsEqual(a.defaults.note, b.defaults.note) || a.rules.length !== b.rules.length) {
-      return false;
-    }
-    for (let i = 0; i < a.rules.length; i++) {
-      const ra = a.rules[i];
-      const rb = b.rules[i];
-      if (ra.id !== rb.id || ra.name !== rb.name || ra.target !== rb.target || ra.pattern !== rb.pattern || !areIconSpecsEqual(ra.icon, rb.icon)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  function createIconRuleId() {
-    const rand = Math.random().toString(36).slice(2, 8);
-    return `rule-${Date.now().toString(36)}-${rand}`;
-  }
-  function resolveEntryIcon(entry, config) {
-    for (const rule of config.rules) {
-      if (rule.target !== "any" && rule.target !== entry.kind) {
-        continue;
-      }
-      try {
-        if (new RegExp(rule.pattern, "i").test(entry.name)) {
-          return rule.icon;
-        }
-      } catch {
-      }
-    }
-    return config.defaults[entry.kind];
-  }
-  function getLucideSpecColor(spec, theme) {
-    if (theme === "dark") {
-      return normalizeHex(spec.darkColor, normalizeHex(spec.lightColor, "#4ade80"));
-    }
-    return normalizeHex(spec.lightColor, "#16a34a");
-  }
-  function renderIconSpecHtml(spec, options) {
-    const size = options.size ?? 16;
-    const extraClass = options.className ? ` ${escapeHtml(options.className)}` : "";
-    if (spec.kind === "emoji") {
-      return `<span class="sc-entry-icon sc-entry-icon-emoji${extraClass}" style="width: ${size}px; height: ${size}px; font-size: ${Math.max(12, size - 1)}px; line-height: 1;" aria-hidden="true">${escapeHtml(spec.value)}</span>`;
-    }
-    if (spec.kind === "url") {
-      const safeUrl = sanitizeIconUrl(spec.value);
-      if (safeUrl) {
-        const fallbackHtml = options.fallbackSpec && options.fallbackSpec.kind !== "url" ? renderIconSpecHtml(options.fallbackSpec, {
-          ...options,
-          fallbackSpec: void 0
-        }) : "";
-        const encodedFallback = fallbackHtml ? escapeHtml(fallbackHtml) : "";
-        return `<span class="sc-entry-icon sc-entry-icon-url-wrap${extraClass}" style="width: ${size}px; height: ${size}px;" data-sc-icon-fallback-html="${encodedFallback}" aria-hidden="true"><img class="sc-entry-icon-img" src="${escapeHtml(safeUrl)}" width="${size}" height="${size}" alt="" referrerpolicy="no-referrer" loading="lazy" /></span>`;
-      }
-    }
-    const lucideName = spec.kind === "lucide" ? spec.value : "apple";
-    const color = getLucideSpecColor(spec, options.theme);
-    const resolvedInner = options.resolveLucideSvg(lucideName) ?? BUILTIN_LUCIDE_INNER_SVGS[lucideName] ?? BUILTIN_LUCIDE_INNER_SVGS.apple;
-    return `<span class="sc-entry-icon sc-entry-icon-lucide${extraClass}" style="width: ${size}px; height: ${size}px; color: ${escapeHtml(color)};" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${resolvedInner}</svg></span>`;
-  }
-
-  // extension-src/cronometer/preferencesSchema.ts
-  var UNIFIED_PREFERENCES_SCHEMA_VERSION = 1;
-  var DAY_VIEW_COLUMN_KEYS = [
-    "time",
-    "name",
-    "weight",
-    "weightType",
-    "calories",
-    "calorieType"
-  ];
-  var DAY_VIEW_COLUMN_BOUNDS = {
-    time: { min: 56, max: 200, defaultWidth: 82, label: "Time" },
-    name: { min: 160, max: 900, defaultWidth: 380, label: "Food Name" },
-    weight: { min: 64, max: 220, defaultWidth: 92, label: "Amount" },
-    weightType: { min: 72, max: 260, defaultWidth: 112, label: "Amount Unit" },
-    calories: { min: 68, max: 220, defaultWidth: 92, label: "Calories" },
-    calorieType: { min: 72, max: 240, defaultWidth: 112, label: "Calories Unit" }
-  };
-  var DEFAULT_DAY_VIEW_COLORS = {
-    light: {
-      groupHeaderBg: "#dbeafe",
-      noteRowBg: "#fef9c3",
-      exerciseRowBg: "#dcfce7"
-    },
-    dark: {
-      groupHeaderBg: "#172554",
-      noteRowBg: "#2e2611",
-      exerciseRowBg: "#052e16"
-    }
-  };
-  var MIN_DAILY_CALORIE_TARGET_KCAL = 100;
-  var MAX_DAILY_CALORIE_TARGET_KCAL = 25e3;
-  var KNOWN_FOOD_SOURCES = [
-    {
-      key: "NCCDB",
-      label: "NCCDB",
-      description: "Nutrition Coordinating Center (full lab micronutrients)",
-      tier: "lab"
-    },
-    {
-      key: "USDA",
-      label: "USDA",
-      description: "USDA SR28 & Foundation Foods (full lab micronutrients)",
-      tier: "lab"
-    },
-    {
-      key: "CUSTOM",
-      label: "Custom Food",
-      description: "Your own custom foods",
-      tier: "lab"
-    },
-    {
-      key: "RECIPE",
-      label: "Recipe / Meal",
-      description: "Your custom recipes and meals",
-      tier: "lab"
-    },
-    {
-      key: "CNF",
-      label: "CNF",
-      description: "Canadian Nutrient File (national lab database)",
-      tier: "national"
-    },
-    {
-      key: "NUTTAB",
-      label: "NUTTAB",
-      description: "Australian Food Composition Database",
-      tier: "national"
-    },
-    {
-      key: "IFCT",
-      label: "IFCT",
-      description: "Indian Food Composition Tables",
-      tier: "national"
-    },
-    {
-      key: "CRDB",
-      label: "CRDB",
-      description: "Cronometer community / packaged entries (often label-only)",
-      tier: "branded"
-    },
-    {
-      key: "USDA_BRANDED",
-      label: "USDA Branded",
-      description: "USDA Branded Food Products (nutrition label only)",
-      tier: "branded"
-    },
-    {
-      key: "ESHA",
-      label: "ESHA",
-      description: "ESHA Research branded database (often macros only)",
-      tier: "branded"
-    },
-    {
-      key: "UPC",
-      label: "UPC / Barcode",
-      description: "Packaged barcode scans (nutrition label only)",
-      tier: "branded"
-    },
-    {
-      key: "OTHER",
-      label: "Other / Unknown",
-      description: "Any other or unlisted food database source",
-      tier: "branded"
-    }
-  ];
-  var LAB_CUSTOM_FOOD_SOURCES = [
-    "NCCDB",
-    "USDA",
-    "CUSTOM",
-    "RECIPE"
-  ];
-  var KNOWN_FOOD_SOURCE_MAP = new Map(
-    KNOWN_FOOD_SOURCES.map((entry) => [entry.key, entry])
-  );
-  var KNOWN_NON_OTHER_SOURCE_KEYS = new Set(
-    KNOWN_FOOD_SOURCES.filter((entry) => entry.key !== "OTHER").map((entry) => entry.key)
-  );
-  function getLabCustomExcludedFoodSources() {
-    const allowed = new Set(LAB_CUSTOM_FOOD_SOURCES);
-    return KNOWN_FOOD_SOURCES.map((s) => s.key).filter((key) => !allowed.has(key));
-  }
-  function normalizeFoodSourceKey(rawSource, flags) {
-    if (flags?.recipe || flags?.meal || flags?.recipeOrMeal) {
-      return "RECIPE";
-    }
-    const raw = typeof rawSource === "string" ? rawSource.trim() : "";
-    if (!raw) return "OTHER";
-    const upper = raw.toUpperCase().replace(/\s+/g, " ");
-    if (upper === "NCCDB" || upper === "NCC") return "NCCDB";
-    if (upper === "USDA" || upper === "USDA SR28" || upper === "SR28" || upper === "USDA FOUNDATION" || upper === "FOUNDATION") {
-      return "USDA";
-    }
-    if (upper === "USDA_BRANDED" || upper === "USDA BRANDED" || upper === "BRANDED" || upper === "BRANDED FOODS" || upper === "BFPD" || upper === "LI") {
-      return "USDA_BRANDED";
-    }
-    if (upper === "CUSTOM" || upper === "CUSTOM FOOD" || upper === "USER" || upper === "MY FOODS") {
-      return "CUSTOM";
-    }
-    if (upper === "RECIPE" || upper === "CUSTOM RECIPE" || upper === "MEAL") {
-      return "RECIPE";
-    }
-    if (upper === "CRDB" || upper === "COMMUNITY") return "CRDB";
-    if (upper === "CNF") return "CNF";
-    if (upper === "NUTTAB" || upper === "AUSNUT" || upper === "AFCD") return "NUTTAB";
-    if (upper === "IFCT") return "IFCT";
-    if (upper === "ESHA") return "ESHA";
-    if (upper === "UPC" || upper === "BARCODE") return "UPC";
-    if (upper === "OTHER" || upper === "UNKNOWN") return "OTHER";
-    return upper;
-  }
-  function getFoodSourceDisplayMeta(sourceKey) {
-    const known = KNOWN_FOOD_SOURCE_MAP.get(sourceKey);
-    if (known) {
-      return { key: known.key, label: known.label, tier: known.tier };
-    }
-    const clean = String(sourceKey || "").trim();
-    return {
-      key: clean || "OTHER",
-      label: clean || "Other",
-      tier: "branded"
-    };
-  }
-  function normalizeExcludedFoodSources(raw, fallback = []) {
-    if (!Array.isArray(raw)) {
-      return [...fallback];
-    }
-    const seen = /* @__PURE__ */ new Set();
-    const result = [];
-    for (const item of raw) {
-      if (typeof item !== "string" || !item.trim()) continue;
-      const key = normalizeFoodSourceKey(item);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      result.push(key);
-    }
-    return result;
-  }
-  function areExcludedFoodSourcesEqual(a, b) {
-    const setA = new Set(normalizeExcludedFoodSources(a));
-    const setB = new Set(normalizeExcludedFoodSources(b));
-    if (setA.size !== setB.size) return false;
-    for (const key of setA) {
-      if (!setB.has(key)) return false;
-    }
-    return true;
-  }
-  function isFoodSearchHitExcluded(hit, excludedSources) {
-    if (!excludedSources || excludedSources.length === 0) return false;
-    const excludedSet = new Set(normalizeExcludedFoodSources(excludedSources));
-    if (excludedSet.size === 0) return false;
-    const key = normalizeFoodSourceKey(hit.source, hit);
-    if (excludedSet.has(key)) return true;
-    if (excludedSet.has("OTHER") && !KNOWN_NON_OTHER_SOURCE_KEYS.has(key)) {
-      return true;
-    }
-    return false;
-  }
-  function clampInt(value, min, max, fallback) {
-    const num = typeof value === "number" ? value : Number(value);
-    if (!Number.isFinite(num)) return fallback;
-    return Math.max(min, Math.min(max, Math.trunc(num)));
-  }
-  function normalizeOptionalCalorieTarget(value, fallback = null) {
-    if (value === void 0) return fallback;
-    if (value === null) return null;
-    if (typeof value === "string") {
-      const trimmed = value.trim();
-      if (!trimmed) return null;
-      const parsed = Number.parseFloat(trimmed.replace(/,/g, ""));
-      if (!Number.isFinite(parsed) || parsed < MIN_DAILY_CALORIE_TARGET_KCAL || parsed > MAX_DAILY_CALORIE_TARGET_KCAL) {
-        return fallback;
-      }
-      return Math.round(parsed);
-    }
-    if (typeof value === "number") {
-      if (!Number.isFinite(value) || value < MIN_DAILY_CALORIE_TARGET_KCAL || value > MAX_DAILY_CALORIE_TARGET_KCAL) {
-        return fallback;
-      }
-      return Math.round(value);
-    }
-    return fallback;
-  }
-  function normalizeHexColor(value, fallback) {
-    if (typeof value !== "string") return fallback;
-    const trimmed = value.trim();
-    if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
-      return trimmed.toLowerCase();
-    }
-    const shortMatch = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
-    if (shortMatch) {
-      const [, r, g, b] = shortMatch;
-      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
-    }
-    return fallback;
-  }
-  function createDefaultDayViewColors() {
-    return {
-      light: { ...DEFAULT_DAY_VIEW_COLORS.light },
-      dark: { ...DEFAULT_DAY_VIEW_COLORS.dark }
-    };
-  }
-  function createDefaultDayViewColumnWidths() {
-    return {
-      time: DAY_VIEW_COLUMN_BOUNDS.time.defaultWidth,
-      name: DAY_VIEW_COLUMN_BOUNDS.name.defaultWidth,
-      weight: DAY_VIEW_COLUMN_BOUNDS.weight.defaultWidth,
-      weightType: DAY_VIEW_COLUMN_BOUNDS.weightType.defaultWidth,
-      calories: DAY_VIEW_COLUMN_BOUNDS.calories.defaultWidth,
-      calorieType: DAY_VIEW_COLUMN_BOUNDS.calorieType.defaultWidth
-    };
-  }
-  function normalizeThemeColors(raw, fallback) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return { ...fallback };
-    }
-    const obj = raw;
-    return {
-      groupHeaderBg: normalizeHexColor(obj.groupHeaderBg, fallback.groupHeaderBg),
-      noteRowBg: normalizeHexColor(obj.noteRowBg, fallback.noteRowBg),
-      exerciseRowBg: normalizeHexColor(obj.exerciseRowBg, fallback.exerciseRowBg)
-    };
-  }
-  function normalizeDayViewColors(raw, fallback = createDefaultDayViewColors()) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return {
-        light: { ...fallback.light },
-        dark: { ...fallback.dark }
-      };
-    }
-    const obj = raw;
-    return {
-      light: normalizeThemeColors(obj.light, fallback.light),
-      dark: normalizeThemeColors(obj.dark, fallback.dark)
-    };
-  }
-  function clampDayViewColumnWidth(key, value, fallback = DAY_VIEW_COLUMN_BOUNDS[key].defaultWidth) {
-    const bounds = DAY_VIEW_COLUMN_BOUNDS[key];
-    return clampInt(value, bounds.min, bounds.max, fallback);
-  }
-  function normalizeDayViewColumnWidths(raw, fallback = createDefaultDayViewColumnWidths()) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return { ...fallback };
-    }
-    const obj = raw;
-    return {
-      time: clampDayViewColumnWidth("time", obj.time, fallback.time),
-      name: clampDayViewColumnWidth("name", obj.name, fallback.name),
-      weight: clampDayViewColumnWidth("weight", obj.weight, fallback.weight),
-      weightType: clampDayViewColumnWidth("weightType", obj.weightType, fallback.weightType),
-      calories: clampDayViewColumnWidth("calories", obj.calories, fallback.calories),
-      calorieType: clampDayViewColumnWidth("calorieType", obj.calorieType, fallback.calorieType)
-    };
-  }
-  function areDayViewColumnWidthsDefault(widths) {
-    return DAY_VIEW_COLUMN_KEYS.every(
-      (key) => widths[key] === DAY_VIEW_COLUMN_BOUNDS[key].defaultWidth
-    );
-  }
-  function areDayViewColorsDefault(colors) {
-    return colors.light.groupHeaderBg === DEFAULT_DAY_VIEW_COLORS.light.groupHeaderBg && colors.light.noteRowBg === DEFAULT_DAY_VIEW_COLORS.light.noteRowBg && colors.light.exerciseRowBg === DEFAULT_DAY_VIEW_COLORS.light.exerciseRowBg && colors.dark.groupHeaderBg === DEFAULT_DAY_VIEW_COLORS.dark.groupHeaderBg && colors.dark.noteRowBg === DEFAULT_DAY_VIEW_COLORS.dark.noteRowBg && colors.dark.exerciseRowBg === DEFAULT_DAY_VIEW_COLORS.dark.exerciseRowBg;
-  }
-  function cloneUserPreferences(prefs) {
-    return {
-      ...prefs,
-      dayViewColors: {
-        light: { ...prefs.dayViewColors.light },
-        dark: { ...prefs.dayViewColors.dark }
-      },
-      dayViewColumnWidths: { ...prefs.dayViewColumnWidths },
-      dayViewIcons: cloneDayViewIcons(prefs.dayViewIcons),
-      dayViewNutrients: cloneDayViewNutrients(prefs.dayViewNutrients),
-      dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(prefs.dayViewNutrientGroupOrder),
-      excludedFoodSources: normalizeExcludedFoodSources(prefs.excludedFoodSources)
-    };
-  }
-  function createDefaultPreferences() {
-    return {
-      directMode: false,
-      directAutoRefresh: true,
-      onlyShowErrorMessages: false,
-      theme: "light",
-      useCloudDrive: false,
-      cloudDriveProvider: "",
-      cloudPrefsPath: DEFAULT_CLOUD_PREFS_PATH,
-      hideCookiePreferencesButton: true,
-      hideSupportButton: true,
-      calendarPinnedMode: "relativeYear",
-      calendarPinnedYearOffset: 1,
-      calendarPinnedFixedMonth: 1,
-      calendarPinnedFixedYear: 2030,
-      dayViewColors: createDefaultDayViewColors(),
-      dayViewColumnWidths: createDefaultDayViewColumnWidths(),
-      dayViewIcons: createDefaultDayViewIcons(),
-      dayViewNutrients: createDefaultDayViewNutrients(),
-      dayViewNutrientGroupOrder: createDefaultNutrientGroupOrder(),
-      googleSheetsExportFolderPath: "",
-      googleSheetsExportFolderId: "",
-      dailyCalorieTargetOverride: null,
-      excludedFoodSources: []
-    };
-  }
-  function normalizePreferences(raw, fallback = createDefaultPreferences()) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return cloneUserPreferences(fallback);
-    }
-    const obj = raw;
-    const rawPath = typeof obj.cloudPrefsPath === "string" ? obj.cloudPrefsPath.trim() : "";
-    return {
-      directMode: typeof obj.directMode === "boolean" ? obj.directMode : fallback.directMode,
-      directAutoRefresh: typeof obj.directAutoRefresh === "boolean" ? obj.directAutoRefresh : fallback.directAutoRefresh,
-      onlyShowErrorMessages: typeof obj.onlyShowErrorMessages === "boolean" ? obj.onlyShowErrorMessages : fallback.onlyShowErrorMessages,
-      theme: obj.theme === "dark" ? "dark" : obj.theme === "light" ? "light" : fallback.theme,
-      useCloudDrive: typeof obj.useCloudDrive === "boolean" ? obj.useCloudDrive : fallback.useCloudDrive,
-      cloudDriveProvider: isCloudDriveProvider(obj.cloudDriveProvider) ? obj.cloudDriveProvider : obj.cloudDriveProvider === "" ? "" : fallback.cloudDriveProvider,
-      cloudPrefsPath: rawPath || fallback.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH,
-      hideCookiePreferencesButton: typeof obj.hideCookiePreferencesButton === "boolean" ? obj.hideCookiePreferencesButton : fallback.hideCookiePreferencesButton,
-      hideSupportButton: typeof obj.hideSupportButton === "boolean" ? obj.hideSupportButton : fallback.hideSupportButton,
-      calendarPinnedMode: obj.calendarPinnedMode === "fixed" ? "fixed" : obj.calendarPinnedMode === "relativeYear" ? "relativeYear" : fallback.calendarPinnedMode,
-      calendarPinnedYearOffset: clampInt(
-        obj.calendarPinnedYearOffset,
-        1,
-        20,
-        fallback.calendarPinnedYearOffset
-      ),
-      calendarPinnedFixedMonth: clampInt(
-        obj.calendarPinnedFixedMonth,
-        1,
-        12,
-        fallback.calendarPinnedFixedMonth
-      ),
-      calendarPinnedFixedYear: clampInt(
-        obj.calendarPinnedFixedYear,
-        2020,
-        2099,
-        fallback.calendarPinnedFixedYear
-      ),
-      dayViewColors: normalizeDayViewColors(obj.dayViewColors, fallback.dayViewColors),
-      dayViewColumnWidths: normalizeDayViewColumnWidths(
-        obj.dayViewColumnWidths,
-        fallback.dayViewColumnWidths
-      ),
-      dayViewIcons: normalizeDayViewIcons(obj.dayViewIcons, fallback.dayViewIcons),
-      dayViewNutrients: normalizeDayViewNutrients(obj.dayViewNutrients, fallback.dayViewNutrients),
-      dayViewNutrientGroupOrder: normalizeNutrientGroupOrder(
-        obj.dayViewNutrientGroupOrder,
-        fallback.dayViewNutrientGroupOrder
-      ),
-      googleSheetsExportFolderPath: (() => {
-        if (typeof obj.googleSheetsExportFolderPath !== "string") {
-          return fallback.googleSheetsExportFolderPath;
-        }
-        try {
-          return normalizeCloudFolderPath(obj.googleSheetsExportFolderPath);
-        } catch {
-          return fallback.googleSheetsExportFolderPath;
-        }
-      })(),
-      googleSheetsExportFolderId: (() => {
-        if (typeof obj.googleSheetsExportFolderId !== "string") {
-          return fallback.googleSheetsExportFolderId;
-        }
-        const trimmed = obj.googleSheetsExportFolderId.trim();
-        if (!trimmed) return "";
-        return isValidGoogleDriveFolderId(trimmed) ? trimmed : fallback.googleSheetsExportFolderId;
-      })(),
-      dailyCalorieTargetOverride: normalizeOptionalCalorieTarget(
-        obj.dailyCalorieTargetOverride,
-        fallback.dailyCalorieTargetOverride
-      ),
-      excludedFoodSources: normalizeExcludedFoodSources(
-        obj.excludedFoodSources,
-        fallback.excludedFoodSources
-      )
-    };
-  }
-  function shouldDisplayToast(tone, onlyShowErrorMessages) {
-    if (!onlyShowErrorMessages) return true;
-    return tone === "error" || tone === "warning";
-  }
-  function buildUnifiedPreferencesExport(snapshot, exportedAt = (/* @__PURE__ */ new Date()).toISOString()) {
-    return {
-      schemaVersion: UNIFIED_PREFERENCES_SCHEMA_VERSION,
-      exportedAt,
-      preferences: normalizePreferences(snapshot.preferences),
-      apiProfiles: mergeStoredApiProfiles(snapshot.apiProfiles),
-      shortcodes: snapshot.shortcodes,
-      mappings: snapshot.mappings,
-      drinks: [...snapshot.drinks],
-      endings: [...snapshot.endings],
-      exclusions: [...snapshot.exclusions]
-    };
-  }
-  function parseUnifiedPreferencesImport(rawText, current) {
-    let parsed;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch (err) {
-      throw new ValidationError(
-        `Invalid JSON file: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new ValidationError("Preferences JSON must be a top-level JSON object.");
-    }
-    const obj = parsed;
-    const importedSections = [];
-    let preferences = cloneUserPreferences(current.preferences);
-    let apiProfiles = current.apiProfiles;
-    let shortcodes = current.shortcodes;
-    let mappings = current.mappings;
-    let drinks = current.drinks;
-    let endings = current.endings;
-    let exclusions = current.exclusions;
-    if (obj.preferences !== void 0) {
-      if (!obj.preferences || typeof obj.preferences !== "object" || Array.isArray(obj.preferences)) {
-        throw new ValidationError('"preferences" must be a JSON object.', "preferences");
-      }
-      preferences = normalizePreferences(obj.preferences, current.preferences);
-      importedSections.push("preferences");
-    }
-    if (obj.apiProfiles !== void 0) {
-      if (!obj.apiProfiles || typeof obj.apiProfiles !== "object" || Array.isArray(obj.apiProfiles)) {
-        throw new ValidationError('"apiProfiles" must be a JSON object.', "apiProfiles");
-      }
-      apiProfiles = mergeStoredApiProfiles(obj.apiProfiles);
-      importedSections.push("apiProfiles");
-    }
-    if (obj.shortcodes !== void 0) {
-      shortcodes = validateShortcodesMap(obj.shortcodes);
-      importedSections.push("shortcodes");
-    }
-    if (obj.mappings !== void 0) {
-      mappings = validateStringMap(obj.mappings, "mappings");
-      importedSections.push("mappings");
-    }
-    if (obj.drinks !== void 0) {
-      drinks = validateStringArray(obj.drinks, "drinks");
-      importedSections.push("drinks");
-    }
-    if (obj.endings !== void 0) {
-      endings = validateStringArray(obj.endings, "endings", { preserveWhitespace: true });
-      importedSections.push("endings");
-    }
-    if (obj.exclusions !== void 0) {
-      exclusions = mergeUniqueExclusions(validateStringArray(obj.exclusions, "exclusions"));
-      importedSections.push("exclusions");
-    }
-    if (importedSections.length === 0) {
-      throw new ValidationError(
-        "JSON file did not contain any recognized preferences, apiProfiles, or config sections."
-      );
-    }
-    return {
-      snapshot: {
-        preferences,
-        apiProfiles,
-        shortcodes,
-        mappings,
-        drinks,
-        endings,
-        exclusions
-      },
-      importedSections
-    };
-  }
 
   // extension-src/cronometer/shortcodeEngine.ts
   function parseShortcodeCommands(text, shortcodes) {
@@ -6902,1846 +13879,6 @@ ${clone.outerHTML}`;
   `;
   }
 
-  // extension-src/cronometer/workbenchShell.ts
-  var MENU_BAR_HEIGHT = 32;
-  var ACTIVITY_BAR_WIDTH = 48;
-  var TAB_BAR_HEIGHT = 36;
-  var STATUS_BAR_HEIGHT = 24;
-  var DEFAULT_WORKBENCH_SIDE_WIDTH = 340;
-  var PRIMARY_TAB_LABELS = {
-    log: "Log Food",
-    manage: "Manage",
-    spreadsheet: "Spreadsheet output",
-    calendar: "Calendar"
-  };
-  var MAIN_TAB_META = {
-    cronometer: { icon: "\u{1F34E}", label: "Cronometer" },
-    preferences: { icon: "\u2699\uFE0F", label: "Preferences" }
-  };
-  function toDayMainTabId(date) {
-    return `day:${toIsoDateKey(date)}`;
-  }
-  function parseDayMainTabId(tabId) {
-    if (!tabId || !tabId.startsWith("day:")) return null;
-    return parseIsoDateKey(tabId.slice(4));
-  }
-  var VALID_SHEET_SCOPES = /* @__PURE__ */ new Set([
-    "all",
-    ...NUTRIENT_GROUPS.map((g) => g.id)
-  ]);
-  function toNutrientSheetMainTabId(date, scope) {
-    return `sheet:${toIsoDateKey(date)}:${scope}`;
-  }
-  function parseNutrientSheetMainTabId(tabId) {
-    if (!tabId || !tabId.startsWith("sheet:")) return null;
-    const parts = tabId.slice(6).split(":");
-    if (parts.length !== 2) return null;
-    const [isoDate, rawScope] = parts;
-    const date = parseIsoDateKey(isoDate);
-    if (!date || !VALID_SHEET_SCOPES.has(rawScope)) return null;
-    return {
-      date,
-      isoDate,
-      scope: rawScope
-    };
-  }
-  function getMainTabMeta(tabId) {
-    if (tabId === "cronometer" || tabId === "preferences") {
-      return MAIN_TAB_META[tabId];
-    }
-    const parsedDay = parseDayMainTabId(tabId);
-    if (parsedDay) {
-      return { icon: "\u{1F4C5}", label: formatShortDisplayDate(parsedDay) };
-    }
-    const parsedSheet = parseNutrientSheetMainTabId(tabId);
-    if (parsedSheet) {
-      const scopeLabel = parsedSheet.scope === "all" ? "All Nutrients" : NUTRIENT_GROUPS.find((g) => g.id === parsedSheet.scope)?.label ?? parsedSheet.scope;
-      return {
-        icon: "\u{1F4CA}",
-        label: `${scopeLabel} \xB7 ${formatShortDisplayDate(parsedSheet.date)}`
-      };
-    }
-    return { icon: "\u{1F4C5}", label: tabId.replace(/^(day|sheet):/, "") };
-  }
-  var ACTIVITY_ICONS = {
-    log: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>',
-    manage: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>',
-    spreadsheet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><line x1="3" x2="21" y1="9" y2="9" /><line x1="3" x2="21" y1="15" y2="15" /><line x1="9" x2="9" y1="9" y2="21" /><line x1="15" x2="15" y1="9" y2="21" /></svg>',
-    calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>'
-  };
-  var LIGHT_CHROME = {
-    barBg: "#f8fafc",
-    barBorder: "#cbd5e1",
-    barText: "#0f172a",
-    barTextMuted: "#475569",
-    barHover: "#e2e8f0",
-    dropdownBg: "#ffffff",
-    dropdownBorder: "#cbd5e1",
-    dropdownShadow: "0 10px 25px rgba(15, 23, 42, 0.14)",
-    tabBarBg: "#f1f5f9",
-    tabActiveBg: "#ffffff",
-    tabActiveText: "#0f172a",
-    tabInactiveBg: "#e2e8f0",
-    canvasBg: "#f8fafc",
-    accentGreen: "#16a34a",
-    accentGreenTint: "rgba(22, 163, 74, 0.1)",
-    accentBlue: "#2563eb",
-    accentRed: "#dc2626"
-  };
-  var DARK_CHROME = {
-    barBg: "#0b1120",
-    barBorder: "#1e293b",
-    barText: "#e2e8f0",
-    barTextMuted: "#94a3b8",
-    barHover: "#1e293b",
-    dropdownBg: "#0f172a",
-    dropdownBorder: "#334155",
-    dropdownShadow: "0 10px 25px rgba(0, 0, 0, 0.45)",
-    tabBarBg: "#0f172a",
-    tabActiveBg: "#1e293b",
-    tabActiveText: "#f8fafc",
-    tabInactiveBg: "#0f172a",
-    canvasBg: "#0f172a",
-    accentGreen: "#4caf50",
-    accentGreenTint: "rgba(76, 175, 80, 0.1)",
-    accentBlue: "#3b82f6",
-    accentRed: "#ef4444"
-  };
-  function openMainTabState(openMainTabs, tabId) {
-    const nextTabs = openMainTabs.includes(tabId) ? [...openMainTabs] : [...openMainTabs, tabId];
-    return { openMainTabs: nextTabs, activeMainTab: tabId };
-  }
-  function closeMainTabState(openMainTabs, activeMainTab, tabIdToClose) {
-    const idx = openMainTabs.indexOf(tabIdToClose);
-    if (idx === -1) {
-      return { openMainTabs: [...openMainTabs], activeMainTab };
-    }
-    const nextTabs = openMainTabs.filter((t) => t !== tabIdToClose);
-    if (nextTabs.length === 0) {
-      return { openMainTabs: [], activeMainTab: null };
-    }
-    if (activeMainTab !== tabIdToClose) {
-      return { openMainTabs: nextTabs, activeMainTab };
-    }
-    const fallbackIndex = Math.min(idx, nextTabs.length - 1);
-    return { openMainTabs: nextTabs, activeMainTab: nextTabs[fallbackIndex] };
-  }
-  function clampWorkbenchSideWidth(width) {
-    const numeric = Number.isFinite(width) ? Math.round(width) : DEFAULT_WORKBENCH_SIDE_WIDTH;
-    return Math.max(180, Math.min(720, numeric));
-  }
-  function getWorkbenchLeftOffset(sideOpen, sideWidth) {
-    return ACTIVITY_BAR_WIDTH + (sideOpen ? clampWorkbenchSideWidth(sideWidth) : 0);
-  }
-  function isToggleViewShortcut(ev) {
-    return (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "k";
-  }
-  function buildSidebarThemeCss(theme) {
-    if (theme !== "light") return "";
-    return `
-    #cronometer-sc-sidebar[data-theme="light"] {
-      background-color: #ffffff !important;
-      color: #0f172a !important;
-      border-color: #cbd5e1 !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-classic-header,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-workbench-panel-header,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-classic-footer,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-secondary-nav {
-      background-color: #f8fafc !important;
-      border-color: #cbd5e1 !important;
-      color: #334155 !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-workbench-panel-title {
-      color: #0f172a !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-primary-nav-row {
-      background-color: #f8fafc !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] > div[style*="background-color: #0f172a"],
-    #cronometer-sc-sidebar[data-theme="light"] > div[style*="background-color: rgb(15, 23, 42)"] {
-      background-color: #f8fafc !important;
-      border-color: #cbd5e1 !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] [id^="cronometer-sc-tab-"] {
-      background-color: #ffffff !important;
-      color: #0f172a !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: #0f172a"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: rgb(15, 23, 42)"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: rgba(15,23,42"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background: rgba(15,23,42"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background: #0f172a"] {
-      background-color: #f8fafc !important;
-      border-color: #cbd5e1 !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] input[type="text"],
-    #cronometer-sc-sidebar[data-theme="light"] input[type="number"],
-    #cronometer-sc-sidebar[data-theme="light"] textarea {
-      background-color: #ffffff !important;
-      color: #0f172a !important;
-      border-color: #cbd5e1 !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-water-textarea,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-textarea {
-      background-color: transparent !important;
-      color: #0f172a !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] label,
-    #cronometer-sc-sidebar[data-theme="light"] h4,
-    #cronometer-sc-sidebar[data-theme="light"] p,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-list-heading,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-folder-info {
-      color: #334155 !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-folder-name {
-      color: #2563eb !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] code {
-      background-color: #e2e8f0 !important;
-      color: #0f172a !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-active-automation {
-      background-color: #eff6ff !important;
-      border-color: #93c5fd !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-active-title {
-      color: #1d4ed8 !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-step {
-      color: #1e40af !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-card {
-      background-color: #f8fafc !important;
-      border: 1px solid #cbd5e1 !important;
-      border-left: 3px solid #16a34a !important;
-      color: #0f172a !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-code {
-      color: #15803d !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-qty {
-      color: #334155 !important;
-      font-weight: 500 !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-name {
-      color: #0f172a !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-footer {
-      border-top-color: #cbd5e1 !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] .cronometer-sc-inject-btn {
-      color: #15803d !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-card {
-      background-color: #f8fafc !important;
-      border-color: #cbd5e1 !important;
-      color: #0f172a !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-title {
-      color: #0f172a !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-sub {
-      color: #334155 !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-pill {
-      background-color: #e2e8f0 !important;
-      color: #0f172a !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-empty,
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-empty {
-      color: #475569 !important;
-    }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-folder-summary,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-copy-water,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-copy-summary,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-path-cancel {
-      background-color: #f1f5f9 !important;
-      color: #0f172a !important;
-      border-color: #cbd5e1 !important;
-    }
-  `;
-  }
-  function buildPageOverlayHideCss(hideCookiePreferencesButton, hideSupportButton) {
-    const rules = [];
-    if (hideCookiePreferencesButton) {
-      rules.push(`
-      #CookiebotWidget,
-      .CookiebotWidget,
-      button.CookiebotWidget-logo,
-      button[aria-label="Open cookie settings widget"] {
-        display: none !important;
-        visibility: hidden !important;
-        pointer-events: none !important;
-      }
-    `);
-    }
-    if (hideSupportButton) {
-      rules.push(`
-      iframe#launcher,
-      iframe[id="launcher"],
-      iframe[data-product="web_widget"],
-      iframe[title*="Opens a widget" i],
-      iframe[title*="Button to launch messaging" i],
-      [class*="WidgetLauncherContainer"],
-      div:has(> div > button[data-testid="launcher"][aria-label="Support"]),
-      button[data-testid="launcher"][aria-label="Support"] {
-        display: none !important;
-        visibility: hidden !important;
-        pointer-events: none !important;
-      }
-    `);
-    }
-    return rules.join("");
-  }
-  function buildCronometerFixedChromeCss(insets) {
-    const right = Math.max(0, Math.round(insets.right));
-    const top = Math.max(0, Math.round(insets.top));
-    const bottom = Math.max(0, Math.round(insets.bottom));
-    const vert = top + bottom;
-    return `
-    .wrapper {
-      overflow-x: clip !important;
-      overflow-y: visible !important;
-    }
-    #sidebar {
-      position: relative !important;
-      overflow: visible !important;
-      flex-shrink: 0 !important;
-    }
-    #sidebar > .sidebar-content {
-      position: sticky !important;
-      top: ${top}px !important;
-      height: calc(100vh - ${vert}px) !important;
-      max-height: calc(100vh - ${vert}px) !important;
-      min-height: 0 !important;
-      overflow: hidden !important;
-      box-sizing: border-box !important;
-    }
-    #sidebar > .sidebar-content > div {
-      display: flex !important;
-      flex-direction: column !important;
-      align-items: stretch !important;
-      width: 100% !important;
-      height: 100% !important;
-      min-height: 0 !important;
-      box-sizing: border-box !important;
-    }
-    #sidebar .logo-container {
-      position: relative !important;
-      top: auto !important;
-      left: auto !important;
-      right: auto !important;
-      bottom: auto !important;
-      flex: 0 0 auto !important;
-      display: flex !important;
-      align-items: center !important;
-      justify-content: center !important;
-      gap: 8px !important;
-      width: 100% !important;
-      min-height: 56px !important;
-      margin: 0 !important;
-      padding: 8px 12px !important;
-      box-sizing: border-box !important;
-      z-index: 2 !important;
-    }
-    #sidebar .logo-container > div {
-      margin-right: auto !important;
-      min-width: 0 !important;
-    }
-    #sidebar .logo-container button.sidebar-toggle {
-      position: relative !important;
-      top: auto !important;
-      left: auto !important;
-      right: auto !important;
-      bottom: auto !important;
-      margin: 0 !important;
-      flex: 0 0 auto !important;
-    }
-    #sidebar .sidebar-link-container {
-      position: relative !important;
-      top: auto !important;
-      left: auto !important;
-      right: auto !important;
-      bottom: auto !important;
-      flex: 1 1 auto !important;
-      min-height: 0 !important;
-      height: auto !important;
-      max-height: 100% !important;
-      width: 100% !important;
-      margin-top: 0 !important;
-      padding-top: 4px !important;
-      overflow-y: auto !important;
-      overflow-x: hidden !important;
-      box-sizing: border-box !important;
-    }
-    .sticky-xxl-top {
-      top: ${top + 16}px !important;
-    }
-    .coach-chat-shell {
-      bottom: ${bottom}px !important;
-      right: ${right}px !important;
-    }
-  `;
-  }
-  function buildCronometerModalViewportCss(insets) {
-    const left = Math.max(0, Math.round(insets.left));
-    const right = Math.max(0, Math.round(insets.right));
-    const top = Math.max(0, Math.round(insets.top));
-    const bottom = Math.max(0, Math.round(insets.bottom));
-    const horiz = left + right;
-    const vert = top + bottom;
-    return `
-    body > .gwt-PopupPanelGlass,
-    .gwt-PopupPanelGlass,
-    .modal-backdrop,
-    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
-    [role="dialog"].modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
-      left: ${left}px !important;
-      right: ${right}px !important;
-      top: ${top}px !important;
-      bottom: ${bottom}px !important;
-      width: calc(100vw - ${horiz}px) !important;
-      height: calc(100vh - ${vert}px) !important;
-      max-width: calc(100vw - ${horiz}px) !important;
-      max-height: calc(100vh - ${vert}px) !important;
-      box-sizing: border-box !important;
-    }
-    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
-    [role="dialog"].modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
-      overflow-y: auto !important;
-      overflow-x: hidden !important;
-      padding-bottom: 16px !important;
-    }
-    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-dialog {
-      max-width: calc(100vw - ${horiz + 24}px) !important;
-      box-sizing: border-box !important;
-    }
-    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-content {
-      max-height: calc(100vh - ${vert + 24}px) !important;
-      display: flex !important;
-      flex-direction: column !important;
-      overflow: hidden !important;
-    }
-    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-body {
-      overflow-y: auto !important;
-      min-height: 0 !important;
-    }
-    .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
-    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
-    body > [role="dialog"]:not(.modal):not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
-    body > [aria-modal="true"]:not(.modal):not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
-      position: fixed !important;
-      left: calc(${left}px + (100vw - ${horiz}px) / 2) !important;
-      top: calc(${top}px + (100vh - ${vert}px) / 2) !important;
-      right: auto !important;
-      bottom: auto !important;
-      transform: translate(-50%, -50%) !important;
-      margin: 0 !important;
-      max-width: calc(100vw - ${horiz + 20}px) !important;
-      max-height: calc(100vh - ${vert + 16}px) !important;
-      overflow-y: auto !important;
-      overflow-x: auto !important;
-      box-sizing: border-box !important;
-    }
-    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) {
-      display: flex !important;
-      flex-direction: column !important;
-    }
-    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) > .popupContent {
-      display: flex !important;
-      flex-direction: column !important;
-      flex: 1 1 auto !important;
-      min-height: 0 !important;
-      max-height: calc(100vh - ${vert + 16}px) !important;
-      overflow-y: auto !important;
-      box-sizing: border-box !important;
-    }
-    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) > .popupContent > .container {
-      display: flex !important;
-      flex-direction: column !important;
-      flex: 1 1 auto !important;
-      min-height: 0 !important;
-      max-height: 100% !important;
-      overflow-y: auto !important;
-      box-sizing: border-box !important;
-    }
-    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .titlebar-container,
-    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .static-panel {
-      flex: 0 0 auto !important;
-    }
-    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dynamic-add-exercise-container {
-      display: flex !important;
-      flex-direction: column !important;
-      flex: 1 1 auto !important;
-      min-height: 0 !important;
-      max-height: calc(100vh - ${vert + 84}px) !important;
-      overflow-y: auto !important;
-      padding-bottom: 8px !important;
-      box-sizing: border-box !important;
-    }
-    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container {
-      flex: 1 1 auto !important;
-      min-height: 120px !important;
-      max-height: clamp(160px, calc(100vh - ${vert + 260}px), 520px) !important;
-      overflow: auto !important;
-    }
-    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container .gwt-TabPanelBottom [style*="overflow: auto"] {
-      max-height: clamp(120px, calc(100vh - ${vert + 340}px), 420px) !important;
-    }
-    .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dialogContent,
-    .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dialogMiddleCenterInner {
-      max-width: calc(100vw - ${horiz + 36}px) !important;
-      box-sizing: border-box !important;
-    }
-  `;
-  }
-  function buildWorkbenchLayoutCss(state) {
-    const themeCss = buildSidebarThemeCss(state.theme);
-    const overlayCss = buildPageOverlayHideCss(
-      state.hideCookiePreferencesButton,
-      state.hideSupportButton
-    );
-    if (state.viewMode === "workbench") {
-      const leftOffset = getWorkbenchLeftOffset(state.workbenchSideOpen, state.workbenchSideWidth);
-      const topOffset = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT;
-      const bottomOffset = STATUS_BAR_HEIGHT;
-      const hidePageScroll = state.activeMainTab !== "cronometer";
-      const insets2 = {
-        left: leftOffset,
-        right: 0,
-        top: topOffset,
-        bottom: bottomOffset
-      };
-      const modalCss2 = buildCronometerModalViewportCss(insets2);
-      const fixedChromeCss2 = buildCronometerFixedChromeCss(insets2);
-      return `html { width: calc(100% - ${leftOffset}px) !important; margin-left: ${leftOffset}px !important; margin-right: 0px !important; margin-top: ${topOffset}px !important; padding-bottom: ${bottomOffset}px !important; min-height: calc(100vh - ${topOffset + bottomOffset}px) !important; box-sizing: border-box !important; ` + (hidePageScroll ? `overflow: hidden !important; ` : "") + `}body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + modalCss2 + themeCss + overlayCss;
-    }
-    const classicBottom = state.watchTarget ? STATUS_BAR_HEIGHT : 0;
-    if (state.classicOpen && state.classicPinned) {
-      const marginProp = state.classicPosition === "left" ? "margin-left" : "margin-right";
-      const clearProp = state.classicPosition === "left" ? "margin-right" : "margin-left";
-      const insets2 = {
-        left: state.classicPosition === "left" ? state.classicWidth : 0,
-        right: state.classicPosition === "right" ? state.classicWidth : 0,
-        top: MENU_BAR_HEIGHT,
-        bottom: classicBottom
-      };
-      const modalCss2 = buildCronometerModalViewportCss(insets2);
-      const fixedChromeCss2 = buildCronometerFixedChromeCss(insets2);
-      return `html { width: calc(100% - ${state.classicWidth}px) !important; ${marginProp}: ${state.classicWidth}px !important; ${clearProp}: 0px !important; margin-top: ${MENU_BAR_HEIGHT}px !important; padding-bottom: ${classicBottom}px !important; transition: width 0.3s, margin 0.3s; }body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + modalCss2 + themeCss + overlayCss;
-    }
-    const insets = {
-      left: 0,
-      right: 0,
-      top: MENU_BAR_HEIGHT,
-      bottom: classicBottom
-    };
-    const modalCss = buildCronometerModalViewportCss(insets);
-    const fixedChromeCss = buildCronometerFixedChromeCss(insets);
-    return `html { width: 100% !important; margin-left: 0px !important; margin-right: 0px !important; margin-top: ${MENU_BAR_HEIGHT}px !important; padding-bottom: ${classicBottom}px !important; transition: width 0.3s, margin 0.3s; }` + fixedChromeCss + modalCss + themeCss + overlayCss;
-  }
-  var CronometerWorkbenchShell = class {
-    constructor() {
-      this.callbacks = null;
-      this.menuBarEl = null;
-      this.editMenuBtn = null;
-      this.editDropdownEl = null;
-      this.addFoodItemEl = null;
-      this.selectTriggerEl = null;
-      this.selectSubmenuEl = null;
-      this.inspectFoodItemEl = null;
-      this.defineIconItemEl = null;
-      this.tabsSubmenuEl = null;
-      this.closeActiveTabItemEl = null;
-      this.closeAllTabsItemEl = null;
-      this.viewMenuBtn = null;
-      this.viewDropdownEl = null;
-      this.cronometerPageCheckEl = null;
-      this.toolsMenuBtn = null;
-      this.toolsDropdownEl = null;
-      this.helpMenuBtn = null;
-      this.helpDropdownEl = null;
-      this.aboutModalEl = null;
-      this.watchSubmenuEl = null;
-      this.watchParentCheckEl = null;
-      this.themeHintEl = null;
-      this.stopWatchItemEl = null;
-      this.activityBarEl = null;
-      this.tabBarEl = null;
-      this.emptyCanvasEl = null;
-      this.statusBarEl = null;
-      this.openMenu = null;
-      this.isWatchSubmenuOpen = false;
-      this.isTabsSubmenuOpen = false;
-      this.isSelectSubmenuOpen = false;
-      this.isSelectMenuEnabled = false;
-      this.currentPalette = LIGHT_CHROME;
-      this.cleanups = [];
-    }
-    mount(callbacks) {
-      if (this.menuBarEl) return;
-      this.callbacks = callbacks;
-      this.createMenuBar();
-      this.createActivityBar();
-      this.createMainTabBar();
-      this.createEmptyCanvas();
-      this.createStatusBar();
-      const onKeyDown = (ev) => {
-        if (isToggleViewShortcut(ev)) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.closeMenus();
-          this.callbacks?.onToggleView();
-          return;
-        }
-        if (ev.key === "Escape") {
-          if (this.aboutModalEl) {
-            ev.preventDefault();
-            ev.stopPropagation();
-            this.closeAboutModal();
-            return;
-          }
-          if (this.openMenu) {
-            this.closeMenus();
-          }
-        }
-      };
-      const onDocumentClick = (ev) => {
-        if (!this.openMenu) return;
-        const target = ev.target;
-        if (target && this.menuBarEl?.contains(target)) return;
-        this.closeMenus();
-      };
-      window.addEventListener("keydown", onKeyDown, true);
-      document.addEventListener("mousedown", onDocumentClick);
-      this.cleanups.push(() => {
-        window.removeEventListener("keydown", onKeyDown, true);
-        document.removeEventListener("mousedown", onDocumentClick);
-      });
-    }
-    render(state) {
-      const isWorkbench = state.viewMode === "workbench";
-      const palette = state.theme === "light" ? LIGHT_CHROME : DARK_CHROME;
-      this.currentPalette = palette;
-      this.applyChromeTheme(palette, state);
-      if (this.activityBarEl) {
-        this.activityBarEl.style.display = isWorkbench ? "flex" : "none";
-        const tabs = ["log", "manage", "spreadsheet", "calendar"];
-        for (const tab of tabs) {
-          const btn = this.activityBarEl.querySelector(
-            `[data-wb-activity="${tab}"]`
-          );
-          if (!btn) continue;
-          const active = isWorkbench && state.workbenchSideOpen && state.activeTab === tab;
-          btn.style.color = active ? palette.accentGreen : palette.barTextMuted;
-          btn.style.borderLeft = active ? `2px solid ${palette.accentGreen}` : "2px solid transparent";
-          btn.style.backgroundColor = active ? palette.accentGreenTint : "transparent";
-          btn.setAttribute("aria-pressed", active ? "true" : "false");
-        }
-      }
-      const leftOffset = getWorkbenchLeftOffset(state.workbenchSideOpen, state.workbenchSideWidth);
-      if (this.tabBarEl) {
-        this.tabBarEl.style.display = isWorkbench ? "flex" : "none";
-        if (isWorkbench) {
-          this.tabBarEl.style.left = `${leftOffset}px`;
-          this.renderMainTabs(state, palette);
-        }
-      }
-      if (this.emptyCanvasEl) {
-        const showEmpty = isWorkbench && state.openMainTabs.length === 0;
-        this.emptyCanvasEl.style.display = showEmpty ? "flex" : "none";
-        if (showEmpty) {
-          this.emptyCanvasEl.style.left = `${leftOffset}px`;
-          this.emptyCanvasEl.style.backgroundColor = palette.canvasBg;
-          this.emptyCanvasEl.style.color = palette.barTextMuted;
-          const titleEl = this.emptyCanvasEl.querySelector("[data-wb-empty-title]");
-          if (titleEl) titleEl.style.color = palette.barText;
-          const secondaryBtn = this.emptyCanvasEl.querySelector(
-            "#cronometer-wb-empty-open-prefs"
-          );
-          if (secondaryBtn) {
-            secondaryBtn.style.backgroundColor = palette.barBg;
-            secondaryBtn.style.color = palette.barText;
-            secondaryBtn.style.border = `1px solid ${palette.barBorder}`;
-          }
-        }
-      }
-      if (this.statusBarEl) {
-        const showStatusBar = isWorkbench || state.watchTarget !== null;
-        this.statusBarEl.style.display = showStatusBar ? "flex" : "none";
-        this.renderStatusBarContent(state, palette);
-      }
-      const isDayTabActive = isWorkbench && parseDayMainTabId(state.activeMainTab) !== null;
-      this.isSelectMenuEnabled = isDayTabActive;
-      if (this.addFoodItemEl) {
-        this.addFoodItemEl.disabled = !isDayTabActive;
-        this.addFoodItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
-        this.addFoodItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
-      }
-      if (!isDayTabActive && this.isSelectSubmenuOpen) {
-        this.setSelectSubmenuOpen(false);
-      }
-      if (this.selectTriggerEl) {
-        this.selectTriggerEl.disabled = !isDayTabActive;
-        this.selectTriggerEl.style.opacity = isDayTabActive ? "1" : "0.45";
-        this.selectTriggerEl.style.cursor = isDayTabActive ? "pointer" : "default";
-      }
-      if (this.selectSubmenuEl) {
-        for (const item of Array.from(
-          this.selectSubmenuEl.querySelectorAll('[role="menuitem"]')
-        )) {
-          item.disabled = !isDayTabActive;
-          item.style.opacity = isDayTabActive ? "1" : "0.45";
-          item.style.cursor = isDayTabActive ? "pointer" : "default";
-        }
-      }
-      if (this.inspectFoodItemEl) {
-        const canInspectFood = isDayTabActive && Boolean(state.daySingleFoodSelected);
-        this.inspectFoodItemEl.disabled = !canInspectFood;
-        this.inspectFoodItemEl.style.opacity = canInspectFood ? "1" : "0.45";
-        this.inspectFoodItemEl.style.cursor = canInspectFood ? "pointer" : "default";
-      }
-      if (this.defineIconItemEl) {
-        const canDefineIcon = isDayTabActive && (state.daySelectedRowCount ?? 0) === 1;
-        this.defineIconItemEl.disabled = !canDefineIcon;
-        this.defineIconItemEl.style.opacity = canDefineIcon ? "1" : "0.45";
-        this.defineIconItemEl.style.cursor = canDefineIcon ? "pointer" : "default";
-      }
-      if (this.closeActiveTabItemEl) {
-        const disabled = !isWorkbench || state.activeMainTab === null;
-        this.closeActiveTabItemEl.disabled = disabled;
-        this.closeActiveTabItemEl.style.opacity = disabled ? "0.45" : "1";
-        this.closeActiveTabItemEl.style.cursor = disabled ? "default" : "pointer";
-      }
-      if (this.closeAllTabsItemEl) {
-        const disabled = !isWorkbench || state.openMainTabs.length === 0;
-        this.closeAllTabsItemEl.disabled = disabled;
-        this.closeAllTabsItemEl.style.opacity = disabled ? "0.45" : "1";
-        this.closeAllTabsItemEl.style.cursor = disabled ? "default" : "pointer";
-      }
-      if (this.cronometerPageCheckEl) {
-        const isCronometerVisible = !isWorkbench || state.openMainTabs.includes("cronometer") && state.activeMainTab === "cronometer";
-        this.cronometerPageCheckEl.style.visibility = isCronometerVisible ? "visible" : "hidden";
-        this.cronometerPageCheckEl.style.color = palette.accentGreen;
-      }
-      if (this.viewDropdownEl) {
-        const tabs = ["log", "manage", "spreadsheet", "calendar"];
-        for (const tab of tabs) {
-          const check = this.viewDropdownEl.querySelector(
-            `[data-wb-menu-check="${tab}"]`
-          );
-          if (check) {
-            const isCurrent = isWorkbench && state.workbenchSideOpen && state.activeTab === tab || !isWorkbench && state.classicOpen && state.activeTab === tab;
-            check.style.visibility = isCurrent ? "visible" : "hidden";
-            check.style.color = palette.accentGreen;
-          }
-        }
-      }
-      if (this.themeHintEl) {
-        this.themeHintEl.textContent = state.theme === "light" ? "Light" : "Dark";
-      }
-      if (this.watchParentCheckEl) {
-        this.watchParentCheckEl.style.visibility = state.watchTarget ? "visible" : "hidden";
-        this.watchParentCheckEl.style.color = palette.accentBlue;
-      }
-      if (this.watchSubmenuEl) {
-        const targets = ["foodSearch", "foodData", "addServing", "dayData", "all"];
-        for (const target of targets) {
-          const check = this.watchSubmenuEl.querySelector(
-            `[data-wb-watch-check="${target}"]`
-          );
-          if (check) {
-            check.style.visibility = state.watchTarget === target ? "visible" : "hidden";
-            check.style.color = palette.accentBlue;
-          }
-        }
-      }
-      if (this.stopWatchItemEl) {
-        this.stopWatchItemEl.style.display = state.watchTarget ? "flex" : "none";
-      }
-    }
-    dispose() {
-      for (const fn of this.cleanups) fn();
-      this.cleanups.length = 0;
-      this.closeAboutModal();
-      this.menuBarEl?.remove();
-      this.activityBarEl?.remove();
-      this.tabBarEl?.remove();
-      this.emptyCanvasEl?.remove();
-      this.statusBarEl?.remove();
-      this.menuBarEl = null;
-      this.editMenuBtn = null;
-      this.editDropdownEl = null;
-      this.addFoodItemEl = null;
-      this.selectTriggerEl = null;
-      this.selectSubmenuEl = null;
-      this.inspectFoodItemEl = null;
-      this.defineIconItemEl = null;
-      this.tabsSubmenuEl = null;
-      this.closeActiveTabItemEl = null;
-      this.closeAllTabsItemEl = null;
-      this.viewMenuBtn = null;
-      this.viewDropdownEl = null;
-      this.cronometerPageCheckEl = null;
-      this.toolsMenuBtn = null;
-      this.toolsDropdownEl = null;
-      this.helpMenuBtn = null;
-      this.helpDropdownEl = null;
-      this.watchSubmenuEl = null;
-      this.watchParentCheckEl = null;
-      this.themeHintEl = null;
-      this.stopWatchItemEl = null;
-      this.activityBarEl = null;
-      this.tabBarEl = null;
-      this.emptyCanvasEl = null;
-      this.statusBarEl = null;
-      this.callbacks = null;
-    }
-    renderMainTabs(state, palette) {
-      if (!this.tabBarEl) return;
-      this.tabBarEl.innerHTML = "";
-      for (const tabId of state.openMainTabs) {
-        const meta = getMainTabMeta(tabId);
-        const isActive = state.activeMainTab === tabId;
-        const tabEl = document.createElement("div");
-        tabEl.id = `cronometer-wb-tab-${tabId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
-        tabEl.dataset.wbTabId = tabId;
-        tabEl.setAttribute("role", "tab");
-        tabEl.setAttribute("aria-selected", isActive ? "true" : "false");
-        Object.assign(tabEl.style, {
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "8px",
-          padding: "0 8px 0 14px",
-          backgroundColor: isActive ? palette.tabActiveBg : palette.tabInactiveBg,
-          color: isActive ? palette.tabActiveText : palette.barTextMuted,
-          borderTop: isActive ? `2px solid ${palette.accentGreen}` : "2px solid transparent",
-          borderRight: `1px solid ${palette.barBorder}`,
-          fontSize: "12px",
-          fontWeight: isActive ? "600" : "500",
-          cursor: "pointer",
-          flexShrink: "0"
-        });
-        const labelWrap = document.createElement("span");
-        Object.assign(labelWrap.style, {
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "6px"
-        });
-        const iconSpan = document.createElement("span");
-        iconSpan.textContent = meta.icon;
-        iconSpan.style.fontSize = "13px";
-        const titleSpan = document.createElement("span");
-        titleSpan.textContent = meta.label;
-        labelWrap.appendChild(iconSpan);
-        labelWrap.appendChild(titleSpan);
-        const closeBtn = document.createElement("button");
-        closeBtn.type = "button";
-        closeBtn.dataset.wbCloseTab = tabId;
-        closeBtn.title = `Close ${meta.label}`;
-        closeBtn.setAttribute("aria-label", `Close ${meta.label}`);
-        closeBtn.textContent = "\xD7";
-        Object.assign(closeBtn.style, {
-          width: "20px",
-          height: "20px",
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          background: "transparent",
-          border: "none",
-          borderRadius: "4px",
-          color: palette.barTextMuted,
-          fontSize: "15px",
-          lineHeight: "1",
-          cursor: "pointer",
-          padding: "0"
-        });
-        closeBtn.addEventListener("mouseenter", () => {
-          closeBtn.style.backgroundColor = palette.barHover;
-          closeBtn.style.color = palette.barText;
-        });
-        closeBtn.addEventListener("mouseleave", () => {
-          closeBtn.style.backgroundColor = "transparent";
-          closeBtn.style.color = palette.barTextMuted;
-        });
-        closeBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          this.callbacks?.onCloseMainTab(tabId);
-        });
-        tabEl.addEventListener("click", () => {
-          this.callbacks?.onSelectMainTab(tabId);
-        });
-        tabEl.appendChild(labelWrap);
-        tabEl.appendChild(closeBtn);
-        this.tabBarEl.appendChild(tabEl);
-      }
-    }
-    applyChromeTheme(palette, state) {
-      if (this.menuBarEl) {
-        this.menuBarEl.style.backgroundColor = palette.barBg;
-        this.menuBarEl.style.borderBottom = `1px solid ${palette.barBorder}`;
-        this.menuBarEl.style.color = palette.barText;
-      }
-      const menuButtons = [
-        [this.editMenuBtn, "edit"],
-        [this.viewMenuBtn, "view"],
-        [this.toolsMenuBtn, "tools"],
-        [this.helpMenuBtn, "help"]
-      ];
-      for (const [btn, id] of menuButtons) {
-        if (!btn) continue;
-        btn.style.color = palette.barText;
-        btn.style.backgroundColor = this.openMenu === id ? palette.barHover : "transparent";
-      }
-      for (const dropdown of [
-        this.editDropdownEl,
-        this.selectSubmenuEl,
-        this.tabsSubmenuEl,
-        this.viewDropdownEl,
-        this.toolsDropdownEl,
-        this.watchSubmenuEl,
-        this.helpDropdownEl
-      ]) {
-        if (!dropdown) continue;
-        dropdown.style.backgroundColor = palette.dropdownBg;
-        dropdown.style.border = `1px solid ${palette.dropdownBorder}`;
-        dropdown.style.boxShadow = palette.dropdownShadow;
-        for (const div of Array.from(dropdown.querySelectorAll("[data-wb-divider]"))) {
-          div.style.backgroundColor = palette.dropdownBorder;
-        }
-        for (const item of Array.from(
-          dropdown.querySelectorAll('[role="menuitem"]')
-        )) {
-          item.style.color = item.dataset.wbDanger === "true" ? palette.accentRed : palette.barText;
-        }
-        for (const hint of Array.from(dropdown.querySelectorAll("[data-wb-hint]"))) {
-          hint.style.color = palette.barTextMuted;
-        }
-      }
-      if (this.aboutModalEl) {
-        this.applyAboutModalTheme(palette);
-      }
-      if (this.activityBarEl) {
-        this.activityBarEl.style.backgroundColor = palette.barBg;
-        this.activityBarEl.style.borderRight = `1px solid ${palette.barBorder}`;
-      }
-      if (this.tabBarEl) {
-        this.tabBarEl.style.backgroundColor = palette.tabBarBg;
-        this.tabBarEl.style.borderBottom = `1px solid ${palette.barBorder}`;
-      }
-      if (this.statusBarEl) {
-        this.statusBarEl.style.backgroundColor = state.watchTarget ? palette.accentBlue : palette.barBg;
-        this.statusBarEl.style.borderTop = `1px solid ${state.watchTarget ? palette.accentBlue : palette.barBorder}`;
-        this.statusBarEl.style.color = state.watchTarget ? "#ffffff" : palette.barTextMuted;
-      }
-    }
-    renderStatusBarContent(state, palette) {
-      if (!this.statusBarEl) return;
-      if (!state.watchTarget) {
-        this.statusBarEl.innerHTML = "";
-        return;
-      }
-      const label = WATCH_TARGET_LABELS[state.watchTarget];
-      const hint = WATCH_TARGET_HINTS[state.watchTarget];
-      const countSuffix = state.watchTarget === "all" ? ` (${state.watchCaptureCount} captured)` : "";
-      this.statusBarEl.innerHTML = "";
-      const left = document.createElement("div");
-      Object.assign(left.style, {
-        display: "flex",
-        alignItems: "center",
-        gap: "8px",
-        minWidth: "0",
-        flex: "1",
-        overflow: "hidden"
-      });
-      const dot = document.createElement("span");
-      dot.textContent = "\u25CF";
-      dot.style.color = "#86efac";
-      dot.style.fontSize = "10px";
-      const text = document.createElement("span");
-      text.textContent = `Watching ${label}${countSuffix} \u2014 ${hint}`;
-      Object.assign(text.style, {
-        color: "#ffffff",
-        fontWeight: "500",
-        overflow: "hidden",
-        textOverflow: "ellipsis",
-        whiteSpace: "nowrap"
-      });
-      left.appendChild(dot);
-      left.appendChild(text);
-      const actions = document.createElement("div");
-      Object.assign(actions.style, {
-        display: "flex",
-        alignItems: "center",
-        gap: "6px",
-        flexShrink: "0"
-      });
-      const inspectBtn = document.createElement("button");
-      inspectBtn.type = "button";
-      inspectBtn.textContent = "Profiles";
-      Object.assign(inspectBtn.style, {
-        background: "rgba(255, 255, 255, 0.16)",
-        color: "#ffffff",
-        border: "1px solid rgba(255, 255, 255, 0.35)",
-        borderRadius: "3px",
-        padding: "1px 7px",
-        fontSize: "10px",
-        fontWeight: "600",
-        cursor: "pointer",
-        lineHeight: "1.3"
-      });
-      inspectBtn.addEventListener("click", () => this.callbacks?.onOpenApiProfiles());
-      const stopBtn = document.createElement("button");
-      stopBtn.type = "button";
-      stopBtn.textContent = "Stop";
-      Object.assign(stopBtn.style, {
-        background: palette.accentRed,
-        color: "#ffffff",
-        border: "none",
-        borderRadius: "3px",
-        padding: "2px 8px",
-        fontSize: "10px",
-        fontWeight: "600",
-        cursor: "pointer",
-        lineHeight: "1.3"
-      });
-      stopBtn.addEventListener("click", () => this.callbacks?.onStopWatch());
-      actions.appendChild(inspectBtn);
-      actions.appendChild(stopBtn);
-      this.statusBarEl.appendChild(left);
-      this.statusBarEl.appendChild(actions);
-    }
-    createMenuBar() {
-      const bar = document.createElement("div");
-      bar.id = "cronometer-wb-menubar";
-      Object.assign(bar.style, {
-        position: "fixed",
-        top: "0",
-        left: "0",
-        right: "0",
-        height: `${MENU_BAR_HEIGHT}px`,
-        backgroundColor: this.currentPalette.barBg,
-        borderBottom: `1px solid ${this.currentPalette.barBorder}`,
-        color: this.currentPalette.barText,
-        display: "flex",
-        alignItems: "center",
-        gap: "2px",
-        padding: "0 8px",
-        boxSizing: "border-box",
-        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
-        fontSize: "12px",
-        zIndex: "1000002"
-      });
-      const editGroup = this.createTopMenu(
-        "edit",
-        "Edit",
-        "cronometer-wb-menu-edit",
-        "cronometer-wb-edit-dropdown"
-      );
-      editGroup.dropdown.appendChild(
-        this.createMenuItem({
-          id: "cronometer-wb-menu-preferences",
-          label: "Preferences",
-          onClick: () => {
-            this.closeMenus();
-            this.callbacks?.onOpenPreferences();
-          }
-        })
-      );
-      editGroup.dropdown.appendChild(this.createDivider());
-      const addFoodItem = this.createMenuItem({
-        id: "cronometer-wb-menu-add-food",
-        label: "Add Food\u2026",
-        hint: "A",
-        onClick: () => {
-          if (addFoodItem.disabled) return;
-          this.closeMenus();
-          this.callbacks?.onOpenAddFood?.();
-        }
-      });
-      editGroup.dropdown.appendChild(addFoodItem);
-      editGroup.dropdown.appendChild(this.createDivider());
-      const selectWrapper = document.createElement("div");
-      selectWrapper.style.position = "relative";
-      const selectTrigger = this.createMenuItem({
-        id: "cronometer-wb-menu-select-trigger",
-        label: "Select",
-        hint: "\u25B8",
-        onClick: () => {
-          if (!this.isSelectMenuEnabled) return;
-          this.setTabsSubmenuOpen(false);
-          this.setSelectSubmenuOpen(!this.isSelectSubmenuOpen);
-        }
-      });
-      selectTrigger.setAttribute("aria-haspopup", "menu");
-      selectTrigger.setAttribute("aria-expanded", "false");
-      const selectSubmenu = this.createSubmenuContainer("cronometer-wb-select-submenu", "185px");
-      const selectItems = [
-        { id: "cronometer-wb-menu-select-all", label: "All", hint: "Ctrl+A", cmd: "all" },
-        { id: "cronometer-wb-menu-select-none", label: "None", hint: "Esc", cmd: "none" },
-        { id: "cronometer-wb-menu-select-invert", label: "Invert", cmd: "invert" },
-        { id: "cronometer-wb-menu-select-pattern", label: "By Pattern\u2026", cmd: "byPattern" }
-      ];
-      for (const def of selectItems) {
-        const item = this.createMenuItem({
-          id: def.id,
-          label: def.label,
-          hint: def.hint,
-          onClick: () => {
-            if (item.disabled || !this.isSelectMenuEnabled) return;
-            this.closeMenus();
-            this.callbacks?.onSelectCommand?.(def.cmd);
-          }
-        });
-        selectSubmenu.appendChild(item);
-      }
-      selectWrapper.addEventListener("mouseenter", () => {
-        if (!this.isSelectMenuEnabled) return;
-        this.setTabsSubmenuOpen(false);
-        this.setSelectSubmenuOpen(true);
-      });
-      selectWrapper.addEventListener("mouseleave", () => this.setSelectSubmenuOpen(false));
-      selectWrapper.appendChild(selectTrigger);
-      selectWrapper.appendChild(selectSubmenu);
-      editGroup.dropdown.appendChild(selectWrapper);
-      const inspectFoodItem = this.createMenuItem({
-        id: "cronometer-wb-menu-inspect-food",
-        label: "Inspect Nutrients",
-        onClick: () => {
-          if (inspectFoodItem.disabled) return;
-          this.closeMenus();
-          this.callbacks?.onInspectSelectedFood?.();
-        }
-      });
-      editGroup.dropdown.appendChild(inspectFoodItem);
-      const defineIconItem = this.createMenuItem({
-        id: "cronometer-wb-menu-define-icon",
-        label: "Define Icon",
-        onClick: () => {
-          if (defineIconItem.disabled) return;
-          this.closeMenus();
-          this.callbacks?.onDefineIconForSelectedRow?.();
-        }
-      });
-      editGroup.dropdown.appendChild(defineIconItem);
-      editGroup.dropdown.appendChild(this.createDivider());
-      const tabsWrapper = document.createElement("div");
-      tabsWrapper.style.position = "relative";
-      const tabsTrigger = this.createMenuItem({
-        id: "cronometer-wb-menu-tabs-trigger",
-        label: "Tabs",
-        hint: "\u25B8",
-        onClick: () => {
-          this.setSelectSubmenuOpen(false);
-          this.setTabsSubmenuOpen(!this.isTabsSubmenuOpen);
-        }
-      });
-      tabsTrigger.setAttribute("aria-haspopup", "menu");
-      tabsTrigger.setAttribute("aria-expanded", "false");
-      const tabsSubmenu = this.createSubmenuContainer("cronometer-wb-tabs-submenu", "175px");
-      const closeActiveItem = this.createMenuItem({
-        id: "cronometer-wb-menu-tabs-close",
-        label: "Close",
-        onClick: () => {
-          if (closeActiveItem.disabled) return;
-          this.closeMenus();
-          this.callbacks?.onCloseActiveMainTab();
-        }
-      });
-      const closeAllItem = this.createMenuItem({
-        id: "cronometer-wb-menu-tabs-close-all",
-        label: "Close All",
-        onClick: () => {
-          if (closeAllItem.disabled) return;
-          this.closeMenus();
-          this.callbacks?.onCloseAllMainTabs();
-        }
-      });
-      tabsSubmenu.appendChild(closeActiveItem);
-      tabsSubmenu.appendChild(closeAllItem);
-      tabsWrapper.addEventListener("mouseenter", () => {
-        this.setSelectSubmenuOpen(false);
-        this.setTabsSubmenuOpen(true);
-      });
-      tabsWrapper.addEventListener("mouseleave", () => this.setTabsSubmenuOpen(false));
-      tabsWrapper.appendChild(tabsTrigger);
-      tabsWrapper.appendChild(tabsSubmenu);
-      editGroup.dropdown.appendChild(tabsWrapper);
-      const viewGroup = this.createTopMenu(
-        "view",
-        "View",
-        "cronometer-wb-menu-view",
-        "cronometer-wb-view-dropdown"
-      );
-      viewGroup.dropdown.appendChild(
-        this.createMenuItem({
-          id: "cronometer-wb-menu-toggle-view",
-          label: "Toggle view",
-          hint: "Ctrl+Shift+K",
-          onClick: () => {
-            this.closeMenus();
-            this.callbacks?.onToggleView();
-          }
-        })
-      );
-      const themeItem = this.createMenuItem({
-        id: "cronometer-wb-menu-toggle-theme",
-        label: "Toggle Light/Dark mode",
-        hint: "Light",
-        onClick: () => {
-          this.closeMenus();
-          this.callbacks?.onToggleTheme();
-        }
-      });
-      this.themeHintEl = themeItem.querySelector("[data-wb-hint]");
-      viewGroup.dropdown.appendChild(themeItem);
-      viewGroup.dropdown.appendChild(this.createDivider());
-      const cronometerPageItem = this.createMenuItem({
-        id: "cronometer-wb-menu-cronometer-page",
-        label: "Cronometer Page",
-        checkAttr: ["data-wb-cronometer-check", "true"],
-        onClick: () => {
-          this.closeMenus();
-          this.callbacks?.onOpenCronometerPage();
-        }
-      });
-      this.cronometerPageCheckEl = cronometerPageItem.querySelector(
-        "[data-wb-cronometer-check]"
-      );
-      viewGroup.dropdown.appendChild(cronometerPageItem);
-      viewGroup.dropdown.appendChild(this.createDivider());
-      const tabs = ["log", "manage", "spreadsheet", "calendar"];
-      for (const tab of tabs) {
-        viewGroup.dropdown.appendChild(
-          this.createMenuItem({
-            label: PRIMARY_TAB_LABELS[tab],
-            checkAttr: ["data-wb-menu-check", tab],
-            onClick: () => {
-              this.closeMenus();
-              this.callbacks?.onSelectMenuTab(tab);
-            }
-          })
-        );
-      }
-      const toolsGroup = this.createTopMenu(
-        "tools",
-        "Tools",
-        "cronometer-wb-menu-tools",
-        "cronometer-wb-tools-dropdown"
-      );
-      const watchGroupWrapper = document.createElement("div");
-      watchGroupWrapper.style.position = "relative";
-      const watchTrigger = this.createMenuItem({
-        id: "cronometer-wb-menu-watch-trigger",
-        label: "Watch for...",
-        hint: "\u25B8",
-        checkAttr: ["data-wb-watch-parent", "true"],
-        onClick: () => {
-          this.setWatchSubmenuOpen(!this.isWatchSubmenuOpen);
-        }
-      });
-      watchTrigger.setAttribute("aria-haspopup", "menu");
-      watchTrigger.setAttribute("aria-expanded", "false");
-      this.watchParentCheckEl = watchTrigger.querySelector("[data-wb-watch-parent]");
-      if (this.watchParentCheckEl) {
-        this.watchParentCheckEl.textContent = "\u25CF";
-        this.watchParentCheckEl.style.fontSize = "9px";
-      }
-      const watchSubmenu = this.createSubmenuContainer("cronometer-wb-watch-submenu", "220px");
-      const watchTargets = ["foodSearch", "foodData", "addServing", "dayData", "all"];
-      for (const target of watchTargets) {
-        watchSubmenu.appendChild(
-          this.createMenuItem({
-            label: WATCH_TARGET_LABELS[target],
-            checkAttr: ["data-wb-watch-check", target],
-            onClick: () => {
-              this.closeMenus();
-              this.callbacks?.onStartWatch(target);
-            }
-          })
-        );
-      }
-      watchGroupWrapper.addEventListener("mouseenter", () => this.setWatchSubmenuOpen(true));
-      watchGroupWrapper.addEventListener("mouseleave", () => this.setWatchSubmenuOpen(false));
-      watchGroupWrapper.appendChild(watchTrigger);
-      watchGroupWrapper.appendChild(watchSubmenu);
-      toolsGroup.dropdown.appendChild(watchGroupWrapper);
-      const stopItem = this.createMenuItem({
-        id: "cronometer-wb-menu-stop-watch",
-        label: "Stop Watching",
-        danger: true,
-        onClick: () => {
-          this.closeMenus();
-          this.callbacks?.onStopWatch();
-        }
-      });
-      stopItem.style.display = "none";
-      this.stopWatchItemEl = stopItem;
-      toolsGroup.dropdown.appendChild(stopItem);
-      toolsGroup.dropdown.appendChild(this.createDivider());
-      toolsGroup.dropdown.appendChild(
-        this.createMenuItem({
-          id: "cronometer-wb-menu-api-profiles",
-          label: "API Profiles & Captures...",
-          onClick: () => {
-            this.closeMenus();
-            this.callbacks?.onOpenApiProfiles();
-          }
-        })
-      );
-      const helpGroup = this.createTopMenu(
-        "help",
-        "Help",
-        "cronometer-wb-menu-help",
-        "cronometer-wb-help-dropdown"
-      );
-      helpGroup.dropdown.appendChild(
-        this.createMenuItem({
-          id: "cronometer-wb-menu-about",
-          label: "About",
-          onClick: () => {
-            this.closeMenus();
-            this.openAboutModal();
-          }
-        })
-      );
-      bar.appendChild(editGroup.wrapper);
-      bar.appendChild(viewGroup.wrapper);
-      bar.appendChild(toolsGroup.wrapper);
-      bar.appendChild(helpGroup.wrapper);
-      document.body.appendChild(bar);
-      this.menuBarEl = bar;
-      this.editMenuBtn = editGroup.button;
-      this.editDropdownEl = editGroup.dropdown;
-      this.addFoodItemEl = addFoodItem;
-      this.selectTriggerEl = selectTrigger;
-      this.selectSubmenuEl = selectSubmenu;
-      this.inspectFoodItemEl = inspectFoodItem;
-      this.defineIconItemEl = defineIconItem;
-      this.tabsSubmenuEl = tabsSubmenu;
-      this.closeActiveTabItemEl = closeActiveItem;
-      this.closeAllTabsItemEl = closeAllItem;
-      this.viewMenuBtn = viewGroup.button;
-      this.viewDropdownEl = viewGroup.dropdown;
-      this.toolsMenuBtn = toolsGroup.button;
-      this.toolsDropdownEl = toolsGroup.dropdown;
-      this.helpMenuBtn = helpGroup.button;
-      this.helpDropdownEl = helpGroup.dropdown;
-      this.watchSubmenuEl = watchSubmenu;
-    }
-    createSubmenuContainer(id, minWidth) {
-      const submenu = document.createElement("div");
-      submenu.id = id;
-      submenu.setAttribute("role", "menu");
-      Object.assign(submenu.style, {
-        display: "none",
-        position: "absolute",
-        top: "-4px",
-        left: "100%",
-        minWidth,
-        backgroundColor: this.currentPalette.dropdownBg,
-        border: `1px solid ${this.currentPalette.dropdownBorder}`,
-        borderRadius: "6px",
-        boxShadow: this.currentPalette.dropdownShadow,
-        padding: "4px",
-        zIndex: "1000004"
-      });
-      return submenu;
-    }
-    createTopMenu(menuId, label, buttonId, dropdownId) {
-      const wrapper = document.createElement("div");
-      wrapper.style.position = "relative";
-      const button = document.createElement("button");
-      button.id = buttonId;
-      button.type = "button";
-      button.textContent = label;
-      button.setAttribute("aria-haspopup", "menu");
-      button.setAttribute("aria-expanded", "false");
-      Object.assign(button.style, {
-        background: "transparent",
-        border: "none",
-        color: this.currentPalette.barText,
-        fontSize: "12px",
-        fontWeight: "500",
-        padding: "4px 10px",
-        borderRadius: "4px",
-        cursor: "pointer",
-        lineHeight: "1.2"
-      });
-      button.addEventListener("mouseenter", () => {
-        if (this.openMenu && this.openMenu !== menuId) {
-          this.setOpenMenu(menuId);
-        } else if (this.openMenu !== menuId) {
-          button.style.backgroundColor = this.currentPalette.barHover;
-        }
-      });
-      button.addEventListener("mouseleave", () => {
-        if (this.openMenu !== menuId) {
-          button.style.backgroundColor = "transparent";
-        }
-      });
-      button.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        this.setOpenMenu(this.openMenu === menuId ? null : menuId);
-      });
-      const dropdown = document.createElement("div");
-      dropdown.id = dropdownId;
-      dropdown.setAttribute("role", "menu");
-      Object.assign(dropdown.style, {
-        display: "none",
-        position: "absolute",
-        top: "calc(100% + 2px)",
-        left: "0",
-        minWidth: "245px",
-        backgroundColor: this.currentPalette.dropdownBg,
-        border: `1px solid ${this.currentPalette.dropdownBorder}`,
-        borderRadius: "6px",
-        boxShadow: this.currentPalette.dropdownShadow,
-        padding: "4px",
-        zIndex: "1000003"
-      });
-      wrapper.appendChild(button);
-      wrapper.appendChild(dropdown);
-      return { wrapper, button, dropdown };
-    }
-    createDivider() {
-      const divider = document.createElement("div");
-      divider.dataset.wbDivider = "true";
-      Object.assign(divider.style, {
-        height: "1px",
-        backgroundColor: this.currentPalette.dropdownBorder,
-        margin: "4px 6px"
-      });
-      return divider;
-    }
-    createMenuItem(opts) {
-      const item = document.createElement("button");
-      item.type = "button";
-      item.setAttribute("role", "menuitem");
-      if (opts.id) item.id = opts.id;
-      if (opts.danger) item.dataset.wbDanger = "true";
-      Object.assign(item.style, {
-        width: "100%",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: "12px",
-        padding: "6px 10px",
-        backgroundColor: "transparent",
-        border: "none",
-        borderRadius: "4px",
-        color: opts.danger ? this.currentPalette.accentRed : this.currentPalette.barText,
-        fontSize: "12px",
-        cursor: "pointer",
-        textAlign: "left"
-      });
-      const left = document.createElement("span");
-      Object.assign(left.style, {
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "8px"
-      });
-      const check = document.createElement("span");
-      if (opts.checkAttr) {
-        check.setAttribute(opts.checkAttr[0], opts.checkAttr[1]);
-        check.textContent = "\u2713";
-      }
-      Object.assign(check.style, {
-        width: "12px",
-        display: "inline-block",
-        color: this.currentPalette.accentGreen,
-        fontWeight: "700",
-        visibility: "hidden"
-      });
-      const labelSpan = document.createElement("span");
-      labelSpan.textContent = opts.label;
-      left.appendChild(check);
-      left.appendChild(labelSpan);
-      item.appendChild(left);
-      if (opts.hint) {
-        const hintSpan = document.createElement("span");
-        hintSpan.dataset.wbHint = "true";
-        hintSpan.textContent = opts.hint;
-        Object.assign(hintSpan.style, {
-          fontSize: "11px",
-          color: this.currentPalette.barTextMuted,
-          fontFamily: "'JetBrains Mono', ui-monospace, monospace"
-        });
-        item.appendChild(hintSpan);
-      }
-      item.addEventListener("mouseenter", () => {
-        if (!item.disabled) {
-          item.style.backgroundColor = this.currentPalette.barHover;
-        }
-      });
-      item.addEventListener("mouseleave", () => {
-        item.style.backgroundColor = "transparent";
-      });
-      item.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        opts.onClick();
-      });
-      return item;
-    }
-    setSelectSubmenuOpen(open) {
-      const nextOpen = open && this.isSelectMenuEnabled;
-      this.isSelectSubmenuOpen = nextOpen;
-      if (this.selectSubmenuEl) {
-        this.selectSubmenuEl.style.display = nextOpen ? "block" : "none";
-      }
-      if (this.selectTriggerEl) {
-        this.selectTriggerEl.setAttribute("aria-expanded", nextOpen ? "true" : "false");
-      }
-    }
-    setTabsSubmenuOpen(open) {
-      this.isTabsSubmenuOpen = open;
-      if (this.tabsSubmenuEl) {
-        this.tabsSubmenuEl.style.display = open ? "block" : "none";
-      }
-      const trigger = this.editDropdownEl?.querySelector(
-        "#cronometer-wb-menu-tabs-trigger"
-      );
-      if (trigger) {
-        trigger.setAttribute("aria-expanded", open ? "true" : "false");
-      }
-    }
-    setWatchSubmenuOpen(open) {
-      this.isWatchSubmenuOpen = open;
-      if (this.watchSubmenuEl) {
-        this.watchSubmenuEl.style.display = open ? "block" : "none";
-      }
-      const trigger = this.toolsDropdownEl?.querySelector(
-        "#cronometer-wb-menu-watch-trigger"
-      );
-      if (trigger) {
-        trigger.setAttribute("aria-expanded", open ? "true" : "false");
-      }
-    }
-    setOpenMenu(next) {
-      this.openMenu = next;
-      if (next !== "edit") {
-        this.setSelectSubmenuOpen(false);
-        this.setTabsSubmenuOpen(false);
-      }
-      if (next !== "tools") this.setWatchSubmenuOpen(false);
-      const toggle = (id, btn, dropdown) => {
-        const isOpen = this.openMenu === id;
-        if (dropdown) dropdown.style.display = isOpen ? "block" : "none";
-        if (btn) {
-          btn.style.backgroundColor = isOpen ? this.currentPalette.barHover : "transparent";
-          btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
-        }
-      };
-      toggle("edit", this.editMenuBtn, this.editDropdownEl);
-      toggle("view", this.viewMenuBtn, this.viewDropdownEl);
-      toggle("tools", this.toolsMenuBtn, this.toolsDropdownEl);
-      toggle("help", this.helpMenuBtn, this.helpDropdownEl);
-    }
-    closeMenus() {
-      this.setOpenMenu(null);
-    }
-    openAboutModal() {
-      if (this.aboutModalEl) {
-        this.applyAboutModalTheme(this.currentPalette);
-        return;
-      }
-      const overlay = document.createElement("div");
-      overlay.id = "cronometer-wb-about-modal";
-      overlay.setAttribute("role", "dialog");
-      overlay.setAttribute("aria-modal", "true");
-      overlay.setAttribute("aria-labelledby", "cronometer-wb-about-title");
-      Object.assign(overlay.style, {
-        position: "fixed",
-        inset: "0",
-        zIndex: "1000012",
-        backgroundColor: "rgba(15, 23, 42, 0.56)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: "20px",
-        boxSizing: "border-box",
-        fontFamily: "'Inter', system-ui, -apple-system, sans-serif"
-      });
-      const card = document.createElement("div");
-      card.dataset.wbAboutCard = "true";
-      Object.assign(card.style, {
-        width: "min(420px, 94vw)",
-        borderRadius: "10px",
-        padding: "20px 22px",
-        boxSizing: "border-box",
-        display: "flex",
-        flexDirection: "column",
-        gap: "12px"
-      });
-      const header = document.createElement("div");
-      Object.assign(header.style, {
-        display: "flex",
-        alignItems: "flex-start",
-        justifyContent: "space-between",
-        gap: "12px"
-      });
-      const titleWrap = document.createElement("div");
-      const title = document.createElement("h2");
-      title.id = "cronometer-wb-about-title";
-      title.dataset.wbAboutTitle = "true";
-      title.textContent = APP_NAME;
-      Object.assign(title.style, {
-        margin: "0",
-        fontSize: "16px",
-        fontWeight: "700",
-        lineHeight: "1.3"
-      });
-      const versionLine = document.createElement("div");
-      versionLine.dataset.wbAboutVersion = "true";
-      versionLine.textContent = `Version ${APP_VERSION} (Manifest ${MANIFEST_VERSION})`;
-      Object.assign(versionLine.style, {
-        marginTop: "4px",
-        fontSize: "13px",
-        fontWeight: "600",
-        fontFamily: "'JetBrains Mono', ui-monospace, monospace"
-      });
-      titleWrap.appendChild(title);
-      titleWrap.appendChild(versionLine);
-      const closeIconBtn = document.createElement("button");
-      closeIconBtn.type = "button";
-      closeIconBtn.dataset.wbAboutClose = "true";
-      closeIconBtn.setAttribute("aria-label", "Close About dialog");
-      closeIconBtn.textContent = "\xD7";
-      Object.assign(closeIconBtn.style, {
-        width: "28px",
-        height: "28px",
-        borderRadius: "6px",
-        fontSize: "17px",
-        lineHeight: "1",
-        cursor: "pointer",
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        flexShrink: "0"
-      });
-      closeIconBtn.addEventListener("click", () => this.closeAboutModal());
-      header.appendChild(titleWrap);
-      header.appendChild(closeIconBtn);
-      const divider = document.createElement("div");
-      divider.dataset.wbAboutDivider = "true";
-      divider.style.height = "1px";
-      const meta = document.createElement("div");
-      meta.dataset.wbAboutMeta = "true";
-      meta.textContent = APP_LICENSE_SUMMARY;
-      Object.assign(meta.style, {
-        fontSize: "12px",
-        lineHeight: "1.5"
-      });
-      const footer = document.createElement("div");
-      Object.assign(footer.style, {
-        display: "flex",
-        justifyContent: "flex-end",
-        marginTop: "4px"
-      });
-      const okBtn = document.createElement("button");
-      okBtn.type = "button";
-      okBtn.textContent = "Close";
-      Object.assign(okBtn.style, {
-        backgroundColor: "#2563eb",
-        color: "#ffffff",
-        border: "none",
-        borderRadius: "6px",
-        padding: "6px 14px",
-        fontSize: "12px",
-        fontWeight: "600",
-        cursor: "pointer"
-      });
-      okBtn.addEventListener("click", () => this.closeAboutModal());
-      footer.appendChild(okBtn);
-      card.appendChild(header);
-      card.appendChild(divider);
-      card.appendChild(meta);
-      card.appendChild(footer);
-      overlay.appendChild(card);
-      overlay.addEventListener("mousedown", (ev) => {
-        if (ev.target === overlay) {
-          this.closeAboutModal();
-        }
-      });
-      document.body.appendChild(overlay);
-      this.aboutModalEl = overlay;
-      this.applyAboutModalTheme(this.currentPalette);
-      okBtn.focus();
-    }
-    applyAboutModalTheme(palette) {
-      if (!this.aboutModalEl) return;
-      const card = this.aboutModalEl.querySelector("[data-wb-about-card]");
-      if (card) {
-        card.style.backgroundColor = palette.dropdownBg;
-        card.style.color = palette.barText;
-        card.style.border = `1px solid ${palette.dropdownBorder}`;
-        card.style.boxShadow = palette.dropdownShadow;
-      }
-      const title = this.aboutModalEl.querySelector("[data-wb-about-title]");
-      if (title) title.style.color = palette.barText;
-      const version = this.aboutModalEl.querySelector("[data-wb-about-version]");
-      if (version) version.style.color = palette.accentBlue;
-      const divider = this.aboutModalEl.querySelector("[data-wb-about-divider]");
-      if (divider) divider.style.backgroundColor = palette.dropdownBorder;
-      const meta = this.aboutModalEl.querySelector("[data-wb-about-meta]");
-      if (meta) meta.style.color = palette.barTextMuted;
-      const closeBtn = this.aboutModalEl.querySelector("[data-wb-about-close]");
-      if (closeBtn) {
-        closeBtn.style.backgroundColor = palette.barBg;
-        closeBtn.style.color = palette.barText;
-        closeBtn.style.border = `1px solid ${palette.dropdownBorder}`;
-      }
-    }
-    closeAboutModal() {
-      if (!this.aboutModalEl) return;
-      this.aboutModalEl.remove();
-      this.aboutModalEl = null;
-    }
-    createActivityBar() {
-      const bar = document.createElement("div");
-      bar.id = "cronometer-wb-activitybar";
-      Object.assign(bar.style, {
-        position: "fixed",
-        top: `${MENU_BAR_HEIGHT}px`,
-        bottom: `${STATUS_BAR_HEIGHT}px`,
-        left: "0",
-        width: `${ACTIVITY_BAR_WIDTH}px`,
-        backgroundColor: this.currentPalette.barBg,
-        borderRight: `1px solid ${this.currentPalette.barBorder}`,
-        display: "none",
-        flexDirection: "column",
-        alignItems: "center",
-        paddingTop: "6px",
-        gap: "4px",
-        boxSizing: "border-box",
-        zIndex: "1000000"
-      });
-      const tabs = ["log", "manage", "spreadsheet", "calendar"];
-      for (const tab of tabs) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.dataset.wbActivity = tab;
-        btn.title = PRIMARY_TAB_LABELS[tab];
-        btn.setAttribute("aria-label", PRIMARY_TAB_LABELS[tab]);
-        btn.innerHTML = ACTIVITY_ICONS[tab];
-        Object.assign(btn.style, {
-          width: "100%",
-          height: "44px",
-          background: "transparent",
-          border: "none",
-          borderLeft: "2px solid transparent",
-          color: this.currentPalette.barTextMuted,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          cursor: "pointer",
-          padding: "0",
-          transition: "color 0.15s, background-color 0.15s"
-        });
-        btn.addEventListener("mouseenter", () => {
-          if (btn.getAttribute("aria-pressed") !== "true") {
-            btn.style.color = this.currentPalette.barText;
-          }
-        });
-        btn.addEventListener("mouseleave", () => {
-          if (btn.getAttribute("aria-pressed") !== "true") {
-            btn.style.color = this.currentPalette.barTextMuted;
-          }
-        });
-        btn.addEventListener("click", () => {
-          this.callbacks?.onClickActivityTab(tab);
-        });
-        bar.appendChild(btn);
-      }
-      document.body.appendChild(bar);
-      this.activityBarEl = bar;
-    }
-    createMainTabBar() {
-      const bar = document.createElement("div");
-      bar.id = "cronometer-wb-tabbar";
-      bar.setAttribute("role", "tablist");
-      Object.assign(bar.style, {
-        position: "fixed",
-        top: `${MENU_BAR_HEIGHT}px`,
-        left: `${ACTIVITY_BAR_WIDTH + DEFAULT_WORKBENCH_SIDE_WIDTH}px`,
-        right: "0",
-        height: `${TAB_BAR_HEIGHT}px`,
-        backgroundColor: this.currentPalette.tabBarBg,
-        borderBottom: `1px solid ${this.currentPalette.barBorder}`,
-        display: "none",
-        alignItems: "stretch",
-        overflowX: "auto",
-        boxSizing: "border-box",
-        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
-        zIndex: "999999"
-      });
-      document.body.appendChild(bar);
-      this.tabBarEl = bar;
-    }
-    createEmptyCanvas() {
-      const canvas = document.createElement("div");
-      canvas.id = "cronometer-wb-empty-canvas";
-      Object.assign(canvas.style, {
-        position: "fixed",
-        top: `${MENU_BAR_HEIGHT + TAB_BAR_HEIGHT}px`,
-        left: `${ACTIVITY_BAR_WIDTH + DEFAULT_WORKBENCH_SIDE_WIDTH}px`,
-        right: "0",
-        bottom: `${STATUS_BAR_HEIGHT}px`,
-        backgroundColor: this.currentPalette.canvasBg,
-        color: this.currentPalette.barTextMuted,
-        display: "none",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: "12px",
-        padding: "24px",
-        boxSizing: "border-box",
-        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
-        zIndex: "999997"
-      });
-      canvas.innerHTML = `
-      <div data-wb-empty-title style="font-size: 15px; font-weight: 600; color: ${this.currentPalette.barText};">No tabs open</div>
-      <div style="font-size: 12px; text-align: center; max-width: 340px; line-height: 1.5;">
-        Use <strong>View &rarr; Cronometer Page</strong> or <strong>Edit &rarr; Preferences</strong> to open a tab in the main panel.
-      </div>
-      <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px;">
-        <button id="cronometer-wb-empty-open-cronometer" type="button" style="background: #16a34a; color: #ffffff; border: none; border-radius: 6px; padding: 7px 14px; font-size: 12px; font-weight: 600; cursor: pointer;">Open Cronometer Page</button>
-        <button id="cronometer-wb-empty-open-prefs" type="button" style="background: ${this.currentPalette.barBg}; color: ${this.currentPalette.barText}; border: 1px solid ${this.currentPalette.barBorder}; border-radius: 6px; padding: 7px 14px; font-size: 12px; font-weight: 600; cursor: pointer;">Open Preferences</button>
-      </div>
-    `;
-      canvas.querySelector("#cronometer-wb-empty-open-cronometer")?.addEventListener("click", () => this.callbacks?.onOpenCronometerPage());
-      canvas.querySelector("#cronometer-wb-empty-open-prefs")?.addEventListener("click", () => this.callbacks?.onOpenPreferences());
-      document.body.appendChild(canvas);
-      this.emptyCanvasEl = canvas;
-    }
-    createStatusBar() {
-      const bar = document.createElement("div");
-      bar.id = "cronometer-wb-statusbar";
-      Object.assign(bar.style, {
-        position: "fixed",
-        bottom: "0",
-        left: "0",
-        right: "0",
-        height: `${STATUS_BAR_HEIGHT}px`,
-        backgroundColor: this.currentPalette.barBg,
-        borderTop: `1px solid ${this.currentPalette.barBorder}`,
-        color: this.currentPalette.barTextMuted,
-        display: "none",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: "10px",
-        padding: "0 12px",
-        boxSizing: "border-box",
-        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
-        fontSize: "11px",
-        zIndex: "1000001"
-      });
-      document.body.appendChild(bar);
-      this.statusBarEl = bar;
-    }
-  };
-
   // extension-src/cronometer/cronometerSidebar.ts
   var SUMMARY_FOLDER_KEY = "cronometer_summary_folder";
   var SNIFFER_SOURCE2 = "cronometer-sc-sniffer";
@@ -8755,6 +13892,17 @@ ${clone.outerHTML}`;
       return "";
     }
     return trimmed.replace(/^[a-zA-Z]:[/\\][Dd]ownloads[/\\]/, "");
+  }
+  function findCronometerDiaryTopBarChevron(target) {
+    if (!target || typeof Element === "undefined") return null;
+    const startEl = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+    if (!startEl) return null;
+    const chevron = startEl.closest("i.icon-chevron-down.jungle-green.cursor-pointer");
+    if (!chevron) return null;
+    if (chevron.closest('[id^="cronometer-sc-"], [id^="cronometer-wb-"]') || chevron.closest('.modal, .gwt-DialogBox, .pretty-dialog, [role="dialog"]') || chevron.closest("tr.diary-row, div.diary-row, .crono-table tbody")) {
+      return null;
+    }
+    return chevron;
   }
   var CronometerSidebarController = class {
     constructor(deps) {
@@ -8791,9 +13939,11 @@ ${clone.outerHTML}`;
       this.dailyCalorieTargetOverride = null;
       this.detectedCalorieTargetKcal = null;
       this.excludedFoodSources = [];
+      this.overrideDiaryChevronToDayView = true;
       this.knownDiaryGroups = [];
       this.daySelectedRowCount = 0;
       this.daySingleFoodSelected = false;
+      this.daySelectedFoodCount = 0;
       this.foodInspectorSeq = 0;
       this.useCloudDriveExplicit = null;
       this.cloudDriveProvider = "";
@@ -8824,7 +13974,15 @@ ${clone.outerHTML}`;
       this.sheetScopedSelections = /* @__PURE__ */ new Map();
       this.nutrientCacheCount = 0;
       this.dayLoadingIso = null;
+      this.dayBouncingIso = null;
       this.daySyncSeq = 0;
+      this.foodClipboard = null;
+      this.syncStatus = {
+        state: "idle",
+        pendingCount: 0,
+        activeLabel: "",
+        lastError: null
+      };
       this.editingShortcodeKey = null;
       this.pendingDeleteShortcode = null;
       this.editingMappingKey = null;
@@ -8910,13 +14068,41 @@ ${clone.outerHTML}`;
         onInspectFoodRow: (isoDate, rowIndex) => {
           void this.openFoodInspectorForRow(isoDate, rowIndex);
         },
+        onEditFoodRow: (isoDate, rowIndex) => {
+          void this.openEditFoodForRow(isoDate, rowIndex);
+        },
+        onDeleteFoodRows: (isoDate, rowIndices) => {
+          void this.requestDeleteFoodRows(isoDate, rowIndices);
+        },
+        onCopyFoodRows: (isoDate, rowIndices, sourceGroupName) => {
+          void this.copyFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName);
+        },
+        onPasteFoodClipboard: (isoDate, targetGroupName) => {
+          void this.pasteFoodClipboard(isoDate, targetGroupName);
+        },
+        onMoveFoodRowsToGroup: (isoDate, rowIndices) => {
+          void this.openMoveFoodRowsModal(isoDate, rowIndices);
+        },
+        onCopyFoodRowsToDate: (isoDate, scope, rowIndices, groupName) => {
+          void this.openCopyFoodsToDateModal(isoDate, scope, rowIndices, groupName);
+        },
+        onReorderOrMoveFoodRows: (isoDate, draggedRowIndices, targetGroupName, targetRowIndex, pos) => {
+          void this.reorderOrMoveFoodRows(
+            isoDate,
+            draggedRowIndices,
+            targetGroupName,
+            targetRowIndex,
+            pos
+          );
+        },
         onDefineIcon: (entryName) => {
           this.openDefineIconForEntry(entryName);
         },
-        onSelectionChange: (selectedCount, singleFoodSelected) => {
-          if (this.daySelectedRowCount !== selectedCount || this.daySingleFoodSelected !== singleFoodSelected) {
+        onSelectionChange: (selectedCount, singleFoodSelected, selectedFoodCount = 0) => {
+          if (this.daySelectedRowCount !== selectedCount || this.daySingleFoodSelected !== singleFoodSelected || this.daySelectedFoodCount !== selectedFoodCount) {
             this.daySelectedRowCount = selectedCount;
             this.daySingleFoodSelected = singleFoodSelected;
+            this.daySelectedFoodCount = selectedFoodCount;
             this.deps.workbenchShell.render(this.getLayoutState());
           }
         }
@@ -8946,6 +14132,47 @@ ${clone.outerHTML}`;
           }
         },
         onSelectCommand: (cmd) => this.deps.dayView.runSelectCommand?.(cmd),
+        onEditSelectedFood: () => {
+          const selected = this.deps.dayView.getSingleSelectedFoodRow?.();
+          if (selected) {
+            void this.openEditFoodForRow(selected.isoDate, selected.rowIndex);
+          }
+        },
+        onDeleteSelectedFoods: () => {
+          const selected = this.deps.dayView.getSelectedFoodRowIndices?.();
+          if (selected && selected.rowIndices.length > 0) {
+            void this.requestDeleteFoodRows(selected.isoDate, selected.rowIndices);
+          }
+        },
+        onCopySelectedFoods: () => {
+          const selected = this.deps.dayView.getSelectedFoodRowIndices?.();
+          if (selected && selected.rowIndices.length > 0) {
+            void this.copyFoodRowsToClipboard(selected.isoDate, selected.rowIndices);
+          }
+        },
+        onPasteFoods: () => {
+          const activeDay = parseDayMainTabId(this.activeMainTab);
+          if (!activeDay) return;
+          const preferredGroup = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? void 0;
+          void this.pasteFoodClipboard(toIsoDateKey(activeDay), preferredGroup);
+        },
+        onMoveSelectedFoodsToGroup: () => {
+          const selected = this.deps.dayView.getSelectedFoodRowIndices?.();
+          if (selected && selected.rowIndices.length > 0) {
+            void this.openMoveFoodRowsModal(selected.isoDate, selected.rowIndices);
+          }
+        },
+        onCopySelectedFoodsToDate: () => {
+          const selected = this.deps.dayView.getSelectedFoodRowIndices?.();
+          if (selected && selected.rowIndices.length > 0) {
+            void this.openCopyFoodsToDateModal(selected.isoDate, "selection", selected.rowIndices);
+          }
+        },
+        onCopyEntireDayToDate: () => {
+          const activeDay = parseDayMainTabId(this.activeMainTab);
+          if (!activeDay) return;
+          void this.openCopyFoodsToDateModal(toIsoDateKey(activeDay), "day");
+        },
         onInspectSelectedFood: () => {
           const selected = this.deps.dayView.getSingleSelectedFoodRow?.();
           if (selected) {
@@ -8962,6 +14189,28 @@ ${clone.outerHTML}`;
         onStopWatch: () => this.stopApiWatch(true),
         onOpenApiProfiles: () => this.openPreferencesTab("apiProfiles")
       });
+      const onDiaryChevronClick = (ev) => {
+        if (!this.overrideDiaryChevronToDayView || ev.button !== 0) return;
+        const chevron = findCronometerDiaryTopBarChevron(ev.target);
+        if (!chevron) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+        const targetDate = this.deps.daySync.getCurrentPageDate() ?? parseYyyyMmDdParts(getCronometerPageDateStr());
+        void this.openDayTab(targetDate);
+      };
+      const onDiaryChevronHover = (ev) => {
+        const chevron = findCronometerDiaryTopBarChevron(ev.target);
+        if (!chevron) return;
+        this.syncDiaryChevronTooltip(chevron);
+      };
+      document.addEventListener("click", onDiaryChevronClick, true);
+      document.addEventListener("mouseover", onDiaryChevronHover, true);
+      this.cleanups.push(() => {
+        document.removeEventListener("click", onDiaryChevronClick, true);
+        document.removeEventListener("mouseover", onDiaryChevronHover, true);
+        this.restoreAllDiaryChevronTooltips();
+      });
       const onSnifferTrace = (event) => {
         if (event.source !== window || event.origin !== window.location.origin) return;
         const data = event.data;
@@ -8971,6 +14220,23 @@ ${clone.outerHTML}`;
       };
       window.addEventListener("message", onSnifferTrace);
       this.cleanups.push(() => window.removeEventListener("message", onSnifferTrace));
+      this.deps.syncQueue.setCallbacks({
+        onStatusChange: (status) => {
+          this.syncStatus = status;
+          this.deps.workbenchShell.render(this.getLayoutState());
+        },
+        onIdleReconcile: async (touchedDates) => {
+          await this.reconcileDatesAfterQueueDrain(touchedDates);
+        },
+        onTaskError: (isoDate, label, error) => {
+          const msg = error instanceof Error ? error.message : String(error);
+          this.showToast(`Sync failed (${label}): ${msg}`, "error", 4200);
+          const parsed = parseIsoDateKey(isoDate);
+          if (parsed) {
+            void this.syncAndLoadDayTab(parsed, { forceFetchDayInfo: true });
+          }
+        }
+      });
       const refreshActiveDayViewFromDom = () => {
         if (this.viewMode !== "workbench") return null;
         const activeDay = parseDayMainTabId(this.activeMainTab);
@@ -8978,6 +14244,9 @@ ${clone.outerHTML}`;
         const pageDate = this.deps.daySync.getCurrentPageDate();
         if (pageDate && !isSameCalendarDate(pageDate, activeDay)) return null;
         const targetIso = toIsoDateKey(activeDay);
+        if (this.dayBouncingIso === targetIso || this.deps.syncQueue.hasPendingWork(targetIso)) {
+          return null;
+        }
         const fresh = this.deps.daySync.readCurrentPageDay(activeDay);
         const existing = this.daySnapshots.get(targetIso);
         if (this.dayLoadingIso === targetIso && fresh.foods.length === 0 && fresh.notes.length === 0 && existing && existing.foods.length > 0) {
@@ -9001,9 +14270,11 @@ ${clone.outerHTML}`;
           if (!activeDay) return;
           if (loadedDate && !isSameCalendarDate(loadedDate, activeDay)) return;
           const targetIso = toIsoDateKey(activeDay);
+          if (this.deps.syncQueue.hasPendingWork(targetIso)) return;
           this.schedule(() => {
             const stillActive = parseDayMainTabId(this.activeMainTab);
             if (!stillActive || toIsoDateKey(stillActive) !== targetIso) return;
+            if (this.deps.syncQueue.hasPendingWork(targetIso)) return;
             refreshActiveDayViewFromDom();
             if (this.dayLoadingIso === targetIso) {
               this.dayLoadingIso = null;
@@ -9152,6 +14423,10 @@ ${clone.outerHTML}`;
               []
             );
           }
+          if (changes.sc_override_diary_chevron !== void 0) {
+            this.overrideDiaryChevronToDayView = Boolean(changes.sc_override_diary_chevron.newValue);
+            this.syncAllDiaryChevronTooltips();
+          }
           if (changes.sc_known_diary_groups !== void 0) {
             this.knownDiaryGroups = this.normalizeKnownGroupList(
               changes.sc_known_diary_groups.newValue
@@ -9218,10 +14493,14 @@ ${clone.outerHTML}`;
       this.deps.calendarPanel.dispose();
       this.deps.dayView.dispose();
       this.deps.dayAddFoodModal.dispose();
+      this.deps.dayEditFoodModal.dispose();
+      this.deps.dayDeleteConfirmModal.dispose();
+      this.deps.dayTransferFoodModal.dispose();
       this.deps.dayFoodInspectorModal.dispose();
       this.deps.nutrientBreakdownModal.dispose();
       this.deps.nutrientSpreadsheetView.dispose();
       this.deps.daySync.dispose();
+      this.deps.syncQueue.dispose();
       this.deps.foodNutrientCache.dispose();
       this.deps.iconCatalog.dispose();
       this.deps.storage.dispose();
@@ -9279,6 +14558,7 @@ ${clone.outerHTML}`;
         "sc_daily_calorie_target_override",
         "sc_detected_calorie_target_kcal",
         "sc_excluded_food_sources",
+        "sc_override_diary_chevron",
         "sc_known_diary_groups",
         "sc_use_cloud_drive",
         "sc_cloud_drive_provider",
@@ -9341,6 +14621,8 @@ ${clone.outerHTML}`;
         null
       );
       this.excludedFoodSources = normalizeExcludedFoodSources(data.sc_excluded_food_sources, []);
+      this.overrideDiaryChevronToDayView = data.sc_override_diary_chevron !== void 0 ? Boolean(data.sc_override_diary_chevron) : true;
+      this.syncAllDiaryChevronTooltips();
       this.knownDiaryGroups = this.normalizeKnownGroupList(data.sc_known_diary_groups);
       this.captureKnownDiaryGroups(scrapeDomMealGroupNames(document), false);
       this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document), false);
@@ -9619,8 +14901,47 @@ ${clone.outerHTML}`;
       void this.deps.storage.set({ sc_theme: this.theme });
       this.deps.preferencesView.resetDraft(this.getCurrentUserPreferences());
       this.deps.dayAddFoodModal.setTheme(this.theme);
+      this.deps.dayEditFoodModal.setTheme(this.theme);
+      this.deps.dayDeleteConfirmModal.setTheme(this.theme);
+      this.deps.dayTransferFoodModal.setTheme(this.theme);
       this.deps.dayFoodInspectorModal.setTheme(this.theme);
       this.updatePinnedUI();
+    }
+    syncDiaryChevronTooltip(chevron) {
+      if (this.overrideDiaryChevronToDayView) {
+        if (chevron.dataset.scOrigTitle === void 0) {
+          chevron.dataset.scOrigTitle = chevron.getAttribute("title") ?? "";
+        }
+        chevron.title = "Open in Day View tab";
+      } else if (chevron.dataset.scOrigTitle !== void 0) {
+        const orig = chevron.dataset.scOrigTitle;
+        if (orig) {
+          chevron.setAttribute("title", orig);
+        } else {
+          chevron.removeAttribute("title");
+        }
+        delete chevron.dataset.scOrigTitle;
+      }
+    }
+    syncAllDiaryChevronTooltips() {
+      for (const el of Array.from(
+        document.querySelectorAll("i.icon-chevron-down.jungle-green.cursor-pointer")
+      )) {
+        if (findCronometerDiaryTopBarChevron(el)) {
+          this.syncDiaryChevronTooltip(el);
+        }
+      }
+    }
+    restoreAllDiaryChevronTooltips() {
+      for (const el of Array.from(document.querySelectorAll("[data-sc-orig-title]"))) {
+        const orig = el.dataset.scOrigTitle ?? "";
+        if (orig) {
+          el.setAttribute("title", orig);
+        } else {
+          el.removeAttribute("title");
+        }
+        delete el.dataset.scOrigTitle;
+      }
     }
     getLocalExtensionOrigin() {
       const id = getChromeApi()?.runtime?.id;
@@ -9663,7 +14984,8 @@ ${clone.outerHTML}`;
         googleSheetsExportFolderPath: this.googleSheetsExportFolderPath,
         googleSheetsExportFolderId: this.googleSheetsExportFolderId,
         dailyCalorieTargetOverride: this.dailyCalorieTargetOverride,
-        excludedFoodSources: normalizeExcludedFoodSources(this.excludedFoodSources, [])
+        excludedFoodSources: normalizeExcludedFoodSources(this.excludedFoodSources, []),
+        overrideDiaryChevronToDayView: this.overrideDiaryChevronToDayView
       };
     }
     normalizeKnownGroupList(raw) {
@@ -9795,6 +15117,7 @@ ${clone.outerHTML}`;
         if (seq === this.daySyncSeq) {
           this.dayLoadingIso = null;
           this.renderDayView();
+          this.deps.workbenchShell.render(this.getLayoutState());
           void this.loadDayNutrients(date, { forceFetchDayInfo: options.forceFetchDayInfo });
         }
       }
@@ -9844,6 +15167,151 @@ ${clone.outerHTML}`;
         onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req)
       });
     }
+    formatOptimisticTime(hour, minute) {
+      if (hour === null || minute === null || !Number.isFinite(hour) || !Number.isFinite(minute)) {
+        return "";
+      }
+      return `${String(Math.max(0, Math.min(23, Math.trunc(hour)))).padStart(2, "0")}:${String(
+        Math.max(0, Math.min(59, Math.trunc(minute)))
+      ).padStart(2, "0")}`;
+    }
+    parseAmountLabelParts(label, fallbackQuantity) {
+      const trimmed = String(label || "").trim();
+      const match = trimmed.match(/^(-?\d+(?:[.,]\d+)?)\s*(.*)$/);
+      if (match) {
+        const num = Number.parseFloat(match[1].replace(/,/g, ""));
+        if (Number.isFinite(num)) {
+          return { weight: num, weightType: match[2].trim() || "g" };
+        }
+      }
+      return {
+        weight: Number.isFinite(fallbackQuantity) ? fallbackQuantity : null,
+        weightType: "g"
+      };
+    }
+    buildEmptyDaySnapshot(isoDate) {
+      return {
+        isoDate,
+        date: parseIsoDateKey(isoDate) ?? fromLocalJsDate(/* @__PURE__ */ new Date()),
+        groups: [...this.knownDiaryGroups],
+        foods: [],
+        notes: [],
+        foodCount: 0,
+        exerciseCount: 0,
+        noteCount: 0,
+        totalWeightGrams: 0,
+        hasGramEquivalentWeight: false,
+        totalCalories: 0,
+        exerciseCalories: 0,
+        netCalories: 0,
+        calorieType: "kcal",
+        calorieTargetKcal: this.detectedCalorieTargetKcal,
+        macros: {
+          fatPercent: "0%",
+          carbsPercent: "0%",
+          proteinPercent: "0%",
+          saturatedFat: "0g"
+        },
+        syncedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+      };
+    }
+    /**
+     * Commits an optimistic Day View snapshot + servings update immediately in memory,
+     * recalculates macros and all 87 nutrients synchronously, and updates the UI (<5 ms).
+     */
+    commitOptimisticDayState(isoDate, nextSnapshot, nextServings, extraProfiles) {
+      this.deps.daySync.setCapturedServings(isoDate, nextServings);
+      let profiles = this.dayNutrientProfiles.get(isoDate);
+      if (!profiles) {
+        profiles = /* @__PURE__ */ new Map();
+        this.dayNutrientProfiles.set(isoDate, profiles);
+      }
+      if (extraProfiles) {
+        for (const p of extraProfiles) {
+          if (p) {
+            profiles.set(p.foodId, p);
+          }
+        }
+      }
+      const recomputedMacros = computeMacrosFromServings(nextServings, profiles);
+      const snapshotWithMacros = recomputedMacros ? { ...nextSnapshot, macros: recomputedMacros } : nextSnapshot;
+      this.daySnapshots.set(isoDate, snapshotWithMacros);
+      const computation = computeDayNutrientSummary(
+        nextServings,
+        profiles,
+        this.dayViewNutrients,
+        this.dayViewNutrientGroupOrder
+      );
+      this.dayNutrientsMap.set(isoDate, {
+        loading: false,
+        computation
+      });
+      this.renderDayView();
+      this.renderNutrientSpreadsheetView();
+      this.deps.workbenchShell.render(this.getLayoutState());
+    }
+    /** Replaces a temporary `__pending_*` serving ID in the cached servings array once Cronometer confirms the real ID. */
+    replaceTempServingIdInCache(isoDate, tempServingId, realServingId) {
+      const current = this.deps.daySync.getCapturedServings(isoDate);
+      if (!current) return;
+      let changed = false;
+      const next = current.map((s) => {
+        if (s.servingId === tempServingId) {
+          changed = true;
+          return { ...s, servingId: realServingId };
+        }
+        return s;
+      });
+      if (changed) {
+        this.deps.daySync.setCapturedServings(isoDate, next);
+      }
+    }
+    /**
+     * Coalesced background reconciliation executed once the `DaySyncQueue` drains:
+     * refreshes Cronometer's live diary silently (at most once per touched date) and
+     * reconciles authoritative servings + nutrients without flashing loading banners or resetting scroll.
+     */
+    async reconcileDatesAfterQueueDrain(touchedDates) {
+      const liveParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+      for (const date of touchedDates) {
+        const iso = toIsoDateKey(date);
+        if (this.deps.syncQueue.hasPendingWork(iso)) continue;
+        const onSamePageDate = liveParts.year === date.year && liveParts.month === date.month && liveParts.day === date.day;
+        if (onSamePageDate) {
+          this.dayBouncingIso = iso;
+          try {
+            await this.deps.directClient.triggerDateBounceRefresh();
+            await new Promise((resolve) => window.setTimeout(resolve, 260));
+          } finally {
+            if (this.dayBouncingIso === iso) {
+              this.dayBouncingIso = null;
+            }
+          }
+        }
+        if (this.deps.syncQueue.hasPendingWork(iso)) continue;
+        const fetchedServings = await this.deps.directClient.fetchDayInfoServings(date);
+        if (this.deps.syncQueue.hasPendingWork(iso)) continue;
+        if (fetchedServings !== null) {
+          this.deps.daySync.setCapturedServings(iso, fetchedServings);
+        }
+        if (onSamePageDate) {
+          const freshDom = this.deps.daySync.readCurrentPageDay(date);
+          const currentSnap = this.daySnapshots.get(iso);
+          const expectedFoods = fetchedServings ? fetchedServings.length : currentSnap?.foodCount ?? 0;
+          if (freshDom.foodCount >= expectedFoods || expectedFoods === 0) {
+            this.daySnapshots.set(iso, freshDom);
+            this.captureKnownDiaryGroups(freshDom.groups, false);
+            this.captureDetectedCalorieTarget(freshDom.calorieTargetKcal, false);
+          }
+        }
+        const activeDay = parseDayMainTabId(this.activeMainTab);
+        const activeSheet = parseNutrientSheetMainTabId(this.activeMainTab);
+        const isVisibleIso = activeDay && toIsoDateKey(activeDay) === iso || activeSheet && activeSheet.isoDate === iso;
+        if (isVisibleIso || this.daySnapshots.has(iso)) {
+          await this.loadDayNutrients(date, { forceFetchDayInfo: false });
+        }
+      }
+    }
     openAddFoodModal(date, explicitGroupName) {
       const iso = toIsoDateKey(date);
       const snapshot = this.daySnapshots.get(iso) ?? null;
@@ -9860,6 +15328,7 @@ ${clone.outerHTML}`;
       );
       const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
       const lastGroup = this.deps.directClient.getContext().lastGroup;
+      const loadedProfiles = /* @__PURE__ */ new Map();
       const findGroupIndexByName = (name) => {
         const normalized = (name ?? "").trim().toLowerCase();
         if (!normalized) return null;
@@ -9879,6 +15348,7 @@ ${clone.outerHTML}`;
         loadFoodDetail: async (foodId) => {
           const bundle = await this.deps.directClient.fetchFoodDetailBundle(foodId);
           if (bundle?.nutrientProfile) {
+            loadedProfiles.set(foodId, bundle.nutrientProfile);
             void this.deps.foodNutrientCache.putMany([bundle.nutrientProfile]).then(() => {
               void this.refreshNutrientCacheCount();
             });
@@ -9886,32 +15356,893 @@ ${clone.outerHTML}`;
           return bundle;
         },
         onSubmit: async (payload) => {
-          await this.deps.directClient.addFoodServing({
-            date,
+          const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
+          const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
+          const profile = loadedProfiles.get(payload.foodId) ?? this.dayNutrientProfiles.get(iso)?.get(payload.foodId) ?? null;
+          const baseGrams = computeFoodServingGrams(payload.measure, payload.quantity);
+          const effectiveGrams = baseGrams > 0 ? baseGrams : payload.quantity;
+          const preview = computeFoodServingPreview(
+            profile,
+            payload.measure,
+            payload.quantity,
+            effectiveTarget.targetKcal
+          );
+          const groupLabel = mealGroups.find((g) => g.index === payload.group)?.label ?? "";
+          const timeStr = this.formatOptimisticTime(payload.hour, payload.minute);
+          const tempServingId = createPendingServingId();
+          const optimisticItem = {
+            kind: "food",
+            time: timeStr,
+            meal: groupLabel,
+            name: payload.foodName,
+            weight: payload.quantity,
+            weightType: payload.unitLabel,
+            calories: profile ? Math.round(preview.calories * 10) / 10 : null,
+            calorieType: currentSnapshot.calorieType || "kcal"
+          };
+          const optimisticServing = {
+            servingId: tempServingId,
             foodId: payload.foodId,
-            foodName: payload.foodName,
-            measure: payload.measure,
             measureId: payload.measureId,
-            quantity: payload.quantity,
-            hour: payload.hour,
-            minute: payload.minute,
-            second: payload.second,
+            quantity: effectiveGrams,
             group: payload.group,
             order: payload.order,
+            time: timeStr,
+            seconds: payload.second,
             translationId: payload.translationId
+          };
+          const knownRealIdsBeforeAdd = new Set(
+            currentServings.map((s) => s.servingId).filter((id) => Boolean(id) && !isPendingServingId(id))
+          );
+          const next = applyOptimisticAddFood(
+            currentSnapshot,
+            currentServings,
+            optimisticItem,
+            optimisticServing
+          );
+          this.commitOptimisticDayState(iso, next.snapshot, next.servings, [profile]);
+          this.deps.syncQueue.enqueue({
+            isoDate: iso,
+            label: `Adding ${payload.foodName}\u2026`,
+            run: async (ctx) => {
+              await this.deps.directClient.addFoodServing({
+                date,
+                foodId: payload.foodId,
+                foodName: payload.foodName,
+                measure: payload.measure,
+                measureId: payload.measureId,
+                quantity: payload.quantity,
+                hour: payload.hour,
+                minute: payload.minute,
+                second: payload.second,
+                group: payload.group,
+                order: payload.order,
+                translationId: payload.translationId
+              });
+              const serverServings = await this.deps.directClient.fetchDayInfoServings(date);
+              if (serverServings) {
+                const realId = matchReconciledServerServingId(
+                  serverServings,
+                  knownRealIdsBeforeAdd,
+                  {
+                    foodId: payload.foodId,
+                    measureId: payload.measureId,
+                    group: payload.group,
+                    quantity: effectiveGrams
+                  }
+                );
+                if (realId) {
+                  ctx.registerReconciledServingId(tempServingId, realId);
+                  this.replaceTempServingIdInCache(iso, tempServingId, realId);
+                }
+              }
+            }
           });
-          const liveParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-          const onSamePageDate = liveParts.year === date.year && liveParts.month === date.month && liveParts.day === date.day;
-          if (onSamePageDate) {
-            await this.deps.directClient.triggerDateBounceRefresh();
-            await new Promise((resolve) => window.setTimeout(resolve, 260));
-          }
-          void this.syncAndLoadDayTab(date, { forceFetchDayInfo: true });
           this.showToast(
             `Added ${payload.quantity} ${payload.unitLabel} ${payload.foodName}.`,
             "success",
+            2400
+          );
+        }
+      });
+    }
+    async ensureServingsAndProfilesForIso(isoDate, date) {
+      let servings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
+      if (servings.length === 0) {
+        const fetched = await this.deps.directClient.fetchDayInfoServings(date);
+        if (fetched && fetched.length > 0) {
+          this.deps.daySync.setCapturedServings(isoDate, fetched);
+          servings = fetched;
+        }
+      }
+      let profilesById = this.dayNutrientProfiles.get(isoDate) ?? /* @__PURE__ */ new Map();
+      const uniqueFoodIds = Array.from(
+        new Set(servings.map((s) => s.foodId).filter((id) => Number.isInteger(id) && id > 0))
+      );
+      if (uniqueFoodIds.length > 0 && profilesById.size === 0) {
+        profilesById = await this.deps.foodNutrientCache.getMany(uniqueFoodIds);
+      }
+      return { servings, profilesById };
+    }
+    async openEditFoodForRow(isoDate, rowIndex) {
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.daySnapshots.get(isoDate);
+      if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
+      const item = snapshot.foods[rowIndex];
+      if ((item.kind ?? "food") !== "food") return;
+      const { servings, profilesById } = await this.ensureServingsAndProfilesForIso(isoDate, date);
+      const matchedServing = matchSelectedFoodRowsToServings(snapshot.foods, /* @__PURE__ */ new Set([rowIndex]), servings, profilesById)[0] ?? null;
+      if (!matchedServing) {
+        this.showToast(
+          "Could not locate this serving ID in Cronometer. Try clicking Refresh first.",
+          "error",
+          3600
+        );
+        return;
+      }
+      const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
+      const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+      this.captureKnownDiaryGroups(domGroupNames, false);
+      const mealGroups = buildDayMealGroupOptions(
+        snapshot,
+        servings,
+        domGroupNames,
+        this.knownDiaryGroups
+      );
+      const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
+      const loadedProfiles = /* @__PURE__ */ new Map();
+      this.deps.dayEditFoodModal.open({
+        date,
+        theme: this.theme,
+        item,
+        serving: matchedServing,
+        mealGroups,
+        calorieTargetKcal: effectiveTarget.targetKcal,
+        loadFoodDetail: async (foodId) => {
+          const bundle = await this.deps.directClient.fetchFoodDetailBundle(foodId);
+          if (bundle?.nutrientProfile) {
+            loadedProfiles.set(foodId, bundle.nutrientProfile);
+            void this.deps.foodNutrientCache.putMany([bundle.nutrientProfile]).then(() => {
+              void this.refreshNutrientCacheCount();
+            });
+          }
+          return bundle;
+        },
+        onInspectNutrients: () => {
+          void this.openFoodInspectorForRow(isoDate, rowIndex);
+        },
+        onRequestDelete: () => {
+          void this.requestDeleteFoodRows(isoDate, [rowIndex]);
+        },
+        onSubmit: async (payload) => {
+          const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
+          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
+          const profile = loadedProfiles.get(payload.foodId) ?? this.dayNutrientProfiles.get(isoDate)?.get(payload.foodId) ?? profilesById.get(payload.foodId) ?? null;
+          const baseGrams = computeFoodServingGrams(payload.measure, payload.quantity);
+          const effectiveGrams = baseGrams > 0 ? baseGrams : payload.quantity;
+          const preview = computeFoodServingPreview(
+            profile,
+            payload.measure,
+            payload.quantity,
+            effectiveTarget.targetKcal
+          );
+          const groupLabel = mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
+          const timeStr = this.formatOptimisticTime(payload.hour, payload.minute);
+          const scaledCalories = profile ? Math.round(preview.calories * 10) / 10 : item.calories !== null && matchedServing.quantity > 0 ? Math.round(item.calories * (effectiveGrams / matchedServing.quantity) * 10) / 10 : item.calories;
+          const next = applyOptimisticEditFood(currentSnapshot, currentServings, {
+            rowIndex,
+            servingId: payload.servingId,
+            updatedItem: {
+              time: timeStr,
+              meal: groupLabel,
+              weight: payload.quantity,
+              weightType: payload.unitLabel,
+              calories: scaledCalories
+            },
+            updatedServing: {
+              measureId: payload.measureId,
+              quantity: effectiveGrams,
+              group: payload.group,
+              order: payload.order,
+              time: timeStr,
+              seconds: payload.second ?? 0,
+              translationId: payload.translationId
+            }
+          });
+          this.commitOptimisticDayState(isoDate, next.snapshot, next.servings, [profile]);
+          this.deps.syncQueue.enqueue({
+            isoDate,
+            label: `Updating ${payload.foodName}\u2026`,
+            run: async (ctx) => {
+              const realServingId = ctx.resolveServingId(payload.servingId);
+              await this.deps.directClient.editFoodServing({
+                date,
+                servingId: realServingId,
+                foodId: payload.foodId,
+                foodName: payload.foodName,
+                measure: payload.measure,
+                measureId: payload.measureId,
+                quantity: payload.quantity,
+                hour: payload.hour,
+                minute: payload.minute,
+                second: payload.second,
+                group: payload.group,
+                order: payload.order,
+                translationId: payload.translationId,
+                shortVal: payload.shortVal,
+                flag1: payload.flag1,
+                flag2: payload.flag2
+              });
+            }
+          });
+          this.showToast(
+            `Updated ${payload.foodName} (${payload.quantity} ${payload.unitLabel}).`,
+            "success",
+            2400
+          );
+        }
+      });
+    }
+    async requestDeleteFoodRows(isoDate, rowIndices) {
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.daySnapshots.get(isoDate);
+      if (!date || !snapshot) return;
+      const validIndices = Array.from(
+        new Set(
+          rowIndices.filter(
+            (idx) => Number.isInteger(idx) && idx >= 0 && idx < snapshot.foods.length && (snapshot.foods[idx].kind ?? "food") === "food"
+          )
+        )
+      ).sort((a, b) => a - b);
+      if (validIndices.length === 0) return;
+      const { servings, profilesById } = await this.ensureServingsAndProfilesForIso(isoDate, date);
+      const matchedServings = matchSelectedFoodRowsToServings(
+        snapshot.foods,
+        new Set(validIndices),
+        servings,
+        profilesById
+      );
+      const uniqueServings = [];
+      const seenIds = /* @__PURE__ */ new Set();
+      for (const s of matchedServings) {
+        if (!s.servingId || seenIds.has(s.servingId)) continue;
+        seenIds.add(s.servingId);
+        uniqueServings.push(s);
+      }
+      if (uniqueServings.length === 0) {
+        this.showToast(
+          "Could not locate serving IDs in Cronometer. Try clicking Refresh first.",
+          "error",
+          3600
+        );
+        return;
+      }
+      const confirmItems = validIndices.map((idx) => {
+        const entry = snapshot.foods[idx];
+        const amountLabel = entry.weight !== null ? `${formatCompactMetric(entry.weight)}${entry.weightType ? ` ${entry.weightType}` : ""}` : "";
+        const caloriesLabel = entry.calories !== null ? `${formatCompactMetric(entry.calories)}${entry.calorieType ? ` ${entry.calorieType}` : " kcal"}` : "";
+        return {
+          foodName: entry.name || "Food",
+          amountLabel,
+          caloriesLabel,
+          groupLabel: entry.meal.trim()
+        };
+      });
+      this.deps.dayDeleteConfirmModal.open({
+        date,
+        theme: this.theme,
+        items: confirmItems,
+        onConfirm: async () => {
+          const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
+          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
+          const servingIdsToDelete = uniqueServings.map((s) => s.servingId);
+          const next = applyOptimisticDeleteFoods(
+            currentSnapshot,
+            currentServings,
+            validIndices,
+            servingIdsToDelete
+          );
+          this.deps.dayView.runSelectCommand?.("none");
+          this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
+          this.deps.syncQueue.enqueue({
+            isoDate,
+            label: uniqueServings.length === 1 ? `Deleting ${confirmItems[0].foodName}\u2026` : `Deleting ${uniqueServings.length} servings\u2026`,
+            run: async (ctx) => {
+              for (const serving of uniqueServings) {
+                const realId = ctx.resolveServingId(serving.servingId);
+                await this.deps.directClient.removeFoodServing(realId);
+              }
+            }
+          });
+          this.showToast(
+            uniqueServings.length === 1 ? `Deleted ${confirmItems[0].foodName}.` : `Deleted ${uniqueServings.length} food servings.`,
+            "success",
+            2400
+          );
+        }
+      });
+    }
+    async resolvePairedServingsForFoodRows(isoDate, date, rowIndices) {
+      const snapshot = this.daySnapshots.get(isoDate);
+      if (!snapshot) return null;
+      const validIndices = Array.from(
+        new Set(
+          rowIndices.filter(
+            (idx) => Number.isInteger(idx) && idx >= 0 && idx < snapshot.foods.length && (snapshot.foods[idx].kind ?? "food") === "food"
+          )
+        )
+      ).sort((a, b) => a - b);
+      if (validIndices.length === 0) return null;
+      const { servings, profilesById } = await this.ensureServingsAndProfilesForIso(isoDate, date);
+      const matched = matchSelectedFoodRowsToServings(
+        snapshot.foods,
+        new Set(validIndices),
+        servings,
+        profilesById
+      );
+      if (matched.length === 0) {
+        this.showToast(
+          "Could not match selected food servings with Cronometer. Try clicking Refresh first.",
+          "error",
+          3600
+        );
+        return null;
+      }
+      const paired = [];
+      const seenIds = /* @__PURE__ */ new Set();
+      for (let i = 0; i < Math.min(validIndices.length, matched.length); i++) {
+        const serving = matched[i];
+        if (serving.servingId && seenIds.has(serving.servingId)) continue;
+        if (serving.servingId) seenIds.add(serving.servingId);
+        const rowIndex = validIndices[i];
+        paired.push({ rowIndex, item: snapshot.foods[rowIndex], serving });
+      }
+      return { servings, paired };
+    }
+    formatFoodRowAmountLabel(item) {
+      return item.weight !== null ? `${formatCompactMetric(item.weight)}${item.weightType ? ` ${item.weightType}` : ""}` : "";
+    }
+    resolveMealGroupOptionByName(mealGroups, groupName) {
+      const clean = (groupName ?? "").trim().toLowerCase();
+      if (!clean) return null;
+      return mealGroups.find((g) => g.label.trim().toLowerCase() === clean) ?? null;
+    }
+    async copyFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName) {
+      const date = parseIsoDateKey(isoDate);
+      if (!date) return;
+      const resolved = await this.resolvePairedServingsForFoodRows(isoDate, date, rowIndices);
+      if (!resolved || resolved.paired.length === 0) return;
+      const entries = resolved.paired.map(({ item, serving }) => ({
+        foodId: serving.foodId,
+        foodName: item.name || `Food #${serving.foodId}`,
+        measureId: serving.measureId,
+        quantity: serving.quantity,
+        amountLabel: this.formatFoodRowAmountLabel(item),
+        group: serving.group,
+        groupLabel: item.meal.trim() || sourceGroupName?.trim() || "",
+        time: serving.time || item.time || "",
+        seconds: serving.seconds ?? 0,
+        translationId: serving.translationId ?? 0
+      }));
+      const distinctGroups = new Set(entries.map((e) => e.group));
+      const singleGroupIndex = distinctGroups.size === 1 ? entries[0].group : null;
+      const singleGroupLabel = singleGroupIndex !== null ? entries[0].groupLabel || sourceGroupName?.trim() || "" : "";
+      this.foodClipboard = {
+        sourceIsoDate: isoDate,
+        sourceGroupIndex: singleGroupIndex,
+        sourceGroupLabel: singleGroupLabel,
+        entries,
+        copiedAtMs: Date.now()
+      };
+      this.deps.workbenchShell.render(this.getLayoutState());
+      this.renderDayView();
+      const summary = buildClipboardSummaryLabel(this.foodClipboard);
+      this.showToast(`Copied ${summary}. Press Ctrl+V to paste.`, "success", 2600);
+    }
+    async pasteFoodClipboard(isoDate, targetGroupName) {
+      const clipboard = this.foodClipboard;
+      if (!clipboard || clipboard.entries.length === 0) {
+        this.showToast("Food clipboard is empty.", "info", 2200);
+        return;
+      }
+      const targetDate = parseIsoDateKey(isoDate);
+      if (!targetDate) return;
+      let workingSnapshot = this.daySnapshots.get(isoDate) ?? this.buildEmptyDaySnapshot(isoDate);
+      let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
+      if (workingServings.length === 0 && workingSnapshot.foodCount > 0) {
+        const fetched = await this.deps.directClient.fetchDayInfoServings(targetDate);
+        if (fetched) {
+          this.deps.daySync.setCapturedServings(isoDate, fetched);
+          workingServings = fetched;
+        }
+      }
+      const mealGroups = buildDayMealGroupOptions(
+        workingSnapshot,
+        workingServings,
+        this.knownDiaryGroups
+      );
+      const explicitGroup = this.resolveMealGroupOptionByName(mealGroups, targetGroupName);
+      const sourceProfiles = this.dayNutrientProfiles.get(clipboard.sourceIsoDate);
+      const targetProfiles = this.dayNutrientProfiles.get(isoDate);
+      const missingProfileIds = Array.from(
+        new Set(
+          clipboard.entries.map((e) => e.foodId).filter((id) => !sourceProfiles?.has(id) && !targetProfiles?.has(id))
+        )
+      );
+      const cachedLookup = missingProfileIds.length > 0 ? await this.deps.foodNutrientCache.getMany(missingProfileIds) : /* @__PURE__ */ new Map();
+      const runningOrders = /* @__PURE__ */ new Map();
+      const nextOrderForGroup = (groupIdx) => {
+        if (!runningOrders.has(groupIdx)) {
+          const [first] = computeSequentialGroupOrders(workingServings, groupIdx, 1);
+          runningOrders.set(groupIdx, first);
+          return first;
+        }
+        const next = (runningOrders.get(groupIdx) ?? 1) + 1;
+        runningOrders.set(groupIdx, next);
+        return next;
+      };
+      const now = /* @__PURE__ */ new Date();
+      const extraProfiles = [];
+      const plannedAdds = [];
+      for (const entry of clipboard.entries) {
+        const targetGroupIndex = explicitGroup ? explicitGroup.index : mealGroups.some((g) => g.index === entry.group) ? entry.group : mealGroups[0]?.index ?? entry.group;
+        const targetGroupLabel = explicitGroup?.label || mealGroups.find((g) => g.index === targetGroupIndex)?.label || entry.groupLabel || "";
+        const order = nextOrderForGroup(targetGroupIndex);
+        const hms = resolvePastedTimestamp({
+          originalTime: entry.time,
+          originalSeconds: entry.seconds,
+          sourceIsoDate: clipboard.sourceIsoDate,
+          targetIsoDate: isoDate,
+          sourceGroupIndex: entry.group,
+          targetGroupIndex,
+          preserveOriginalTime: true,
+          now
+        });
+        const tempServingId = createPendingServingId();
+        const profile = targetProfiles?.get(entry.foodId) ?? sourceProfiles?.get(entry.foodId) ?? cachedLookup.get(entry.foodId) ?? null;
+        if (profile) extraProfiles.push(profile);
+        const preview = profile ? computeFoodServingPreview(profile, null, entry.quantity) : null;
+        const amountParts = this.parseAmountLabelParts(entry.amountLabel, entry.quantity);
+        const timeStr = this.formatOptimisticTime(hms.hour, hms.minute);
+        const optimisticItem = {
+          kind: "food",
+          time: timeStr,
+          meal: targetGroupLabel,
+          name: entry.foodName,
+          weight: amountParts.weight,
+          weightType: amountParts.weightType,
+          calories: preview ? Math.round(preview.calories * 10) / 10 : null,
+          calorieType: workingSnapshot.calorieType || "kcal"
+        };
+        const optimisticServing = {
+          servingId: tempServingId,
+          foodId: entry.foodId,
+          measureId: entry.measureId,
+          quantity: entry.quantity,
+          group: targetGroupIndex,
+          order,
+          time: timeStr,
+          seconds: hms.second,
+          translationId: entry.translationId
+        };
+        const step = applyOptimisticAddFood(
+          workingSnapshot,
+          workingServings,
+          optimisticItem,
+          optimisticServing
+        );
+        workingSnapshot = step.snapshot;
+        workingServings = step.servings;
+        plannedAdds.push({ tempServingId, entry, targetGroupIndex, order, hms });
+      }
+      const knownRealIdsBeforePaste = new Set(
+        (this.deps.daySync.getCapturedServings(isoDate) ?? []).map((s) => s.servingId).filter((id) => Boolean(id) && !isPendingServingId(id))
+      );
+      this.commitOptimisticDayState(isoDate, workingSnapshot, workingServings, extraProfiles);
+      this.deps.syncQueue.enqueue({
+        isoDate,
+        label: plannedAdds.length === 1 ? `Pasting ${plannedAdds[0].entry.foodName}\u2026` : `Pasting ${plannedAdds.length} foods\u2026`,
+        run: async (ctx) => {
+          const reconciledIds = new Set(knownRealIdsBeforePaste);
+          for (const add of plannedAdds) {
+            await this.deps.directClient.addFoodServing({
+              date: targetDate,
+              foodId: add.entry.foodId,
+              foodName: add.entry.foodName,
+              measure: null,
+              measureId: add.entry.measureId,
+              quantity: add.entry.quantity,
+              hour: add.hms.hour,
+              minute: add.hms.minute,
+              second: add.hms.second,
+              group: add.targetGroupIndex,
+              order: add.order,
+              translationId: add.entry.translationId
+            });
+          }
+          const serverServings = await this.deps.directClient.fetchDayInfoServings(targetDate);
+          if (serverServings) {
+            for (const add of plannedAdds) {
+              const realId = matchReconciledServerServingId(serverServings, reconciledIds, {
+                foodId: add.entry.foodId,
+                measureId: add.entry.measureId,
+                group: add.targetGroupIndex,
+                quantity: add.entry.quantity
+              });
+              if (realId) {
+                reconciledIds.add(realId);
+                ctx.registerReconciledServingId(add.tempServingId, realId);
+                this.replaceTempServingIdInCache(isoDate, add.tempServingId, realId);
+              }
+            }
+          }
+        }
+      });
+      const destLabel = explicitGroup ? ` into ${explicitGroup.label}` : ` on ${formatShortDisplayDate(targetDate)}`;
+      this.showToast(
+        `Pasted ${plannedAdds.length} ${plannedAdds.length === 1 ? "food" : "foods"}${destLabel}.`,
+        "success",
+        2400
+      );
+    }
+    async openMoveFoodRowsModal(isoDate, rowIndices) {
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.daySnapshots.get(isoDate) ?? null;
+      if (!date || !snapshot) return;
+      const resolved = await this.resolvePairedServingsForFoodRows(isoDate, date, rowIndices);
+      if (!resolved || resolved.paired.length === 0) return;
+      const mealGroups = buildDayMealGroupOptions(
+        snapshot,
+        resolved.servings,
+        this.knownDiaryGroups
+      );
+      const distinctGroups = new Set(resolved.paired.map((p) => p.serving.group));
+      const currentGroupIndex = distinctGroups.size === 1 ? resolved.paired[0].serving.group : null;
+      const previewItems = resolved.paired.map(({ item }) => ({
+        foodName: item.name || "Food",
+        amountLabel: this.formatFoodRowAmountLabel(item),
+        groupLabel: item.meal.trim()
+      }));
+      this.deps.dayTransferFoodModal.openMoveToGroup({
+        date,
+        theme: this.theme,
+        items: previewItems,
+        mealGroups,
+        currentGroupIndex,
+        onConfirm: async (targetGroupIndex, targetGroupLabel) => {
+          const toMove = resolved.paired.filter((p) => p.serving.group !== targetGroupIndex);
+          if (toMove.length === 0) {
+            this.showToast(`Selected food(s) are already in ${targetGroupLabel}.`, "info", 2400);
+            return;
+          }
+          const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
+          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
+          const orders = computeSequentialGroupOrders(
+            currentServings,
+            targetGroupIndex,
+            toMove.length
+          );
+          const orderChanges = toMove.map(({ serving }, i) => ({
+            serving,
+            newGroup: targetGroupIndex,
+            newOrder: orders[i]
+          }));
+          const next = applyOptimisticMoveOrReorderFoods(currentSnapshot, currentServings, {
+            movedRowIndices: toMove.map((p) => p.rowIndex),
+            targetGroupLabel,
+            targetRowIndex: null,
+            position: "end",
+            orderChanges
+          });
+          this.deps.dayView.runSelectCommand?.("none");
+          this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
+          this.deps.syncQueue.enqueue({
+            isoDate,
+            label: toMove.length === 1 ? `Moving ${toMove[0].item.name} to ${targetGroupLabel}\u2026` : `Moving ${toMove.length} foods to ${targetGroupLabel}\u2026`,
+            run: async (ctx) => {
+              for (let i = 0; i < toMove.length; i++) {
+                const { item, serving } = toMove[i];
+                const parsedTime = parseServingTimeParts(serving.time, serving.seconds ?? 0);
+                const realServingId = ctx.resolveServingId(serving.servingId);
+                await this.deps.directClient.editFoodServing({
+                  date,
+                  servingId: realServingId,
+                  foodId: serving.foodId,
+                  foodName: item.name || `Food #${serving.foodId}`,
+                  measure: null,
+                  measureId: serving.measureId,
+                  quantity: serving.quantity,
+                  hour: parsedTime?.hour ?? null,
+                  minute: parsedTime?.minute ?? null,
+                  second: parsedTime?.second ?? null,
+                  group: targetGroupIndex,
+                  order: orders[i],
+                  translationId: serving.translationId ?? 0,
+                  shortVal: serving.shortVal ?? null,
+                  flag1: serving.flag1,
+                  flag2: serving.flag2
+                });
+              }
+            }
+          });
+          this.showToast(
+            toMove.length === 1 ? `Moved ${toMove[0].item.name} to ${targetGroupLabel}.` : `Moved ${toMove.length} foods to ${targetGroupLabel}.`,
+            "success",
+            2400
+          );
+        }
+      });
+    }
+    async openCopyFoodsToDateModal(isoDate, scope, rowIndices, groupName) {
+      const sourceDate = parseIsoDateKey(isoDate);
+      const snapshot = this.daySnapshots.get(isoDate) ?? null;
+      if (!sourceDate || !snapshot) return;
+      let targetIndices = rowIndices ?? [];
+      if (scope === "day") {
+        targetIndices = [];
+        for (let i = 0; i < snapshot.foods.length; i++) {
+          if ((snapshot.foods[i].kind ?? "food") === "food") {
+            targetIndices.push(i);
+          }
+        }
+      }
+      if (targetIndices.length === 0) {
+        this.showToast("No food items to copy.", "info", 2400);
+        return;
+      }
+      const resolved = await this.resolvePairedServingsForFoodRows(isoDate, sourceDate, targetIndices);
+      if (!resolved || resolved.paired.length === 0) return;
+      const mealGroups = buildDayMealGroupOptions(
+        snapshot,
+        resolved.servings,
+        this.knownDiaryGroups
+      );
+      const scopeLabel = scope === "day" ? "Entire Day" : scope === "group" && groupName ? groupName : resolved.paired.length === 1 ? resolved.paired[0].item.name : `${resolved.paired.length} Selected Foods`;
+      const previewItems = resolved.paired.map(({ item }) => ({
+        foodName: item.name || "Food",
+        amountLabel: this.formatFoodRowAmountLabel(item),
+        groupLabel: item.meal.trim()
+      }));
+      this.deps.dayTransferFoodModal.openCopyToDate({
+        sourceDate,
+        theme: this.theme,
+        scopeLabel,
+        items: previewItems,
+        mealGroups,
+        defaultTargetGroupIndex: null,
+        onConfirm: async ({
+          targetDate,
+          targetGroupIndex,
+          targetGroupLabel,
+          preserveOriginalTime
+        }) => {
+          const targetIso = toIsoDateKey(targetDate);
+          const now = /* @__PURE__ */ new Date();
+          const cachedTargetSnapshot = this.daySnapshots.get(targetIso) ?? null;
+          const cachedTargetServings = this.deps.daySync.getCapturedServings(targetIso) ?? [];
+          const sourceProfiles = this.dayNutrientProfiles.get(isoDate);
+          const plannedCopies = resolved.paired.map(({ item, serving }) => {
+            const destGroup = targetGroupIndex !== null ? targetGroupIndex : serving.group;
+            const destGroupLabel = targetGroupIndex !== null ? targetGroupLabel : item.meal.trim() || mealGroups.find((g) => g.index === destGroup)?.label || "";
+            const hms = resolvePastedTimestamp({
+              originalTime: serving.time || item.time || "",
+              originalSeconds: serving.seconds ?? 0,
+              sourceIsoDate: isoDate,
+              targetIsoDate: targetIso,
+              sourceGroupIndex: serving.group,
+              targetGroupIndex: destGroup,
+              preserveOriginalTime,
+              now
+            });
+            return {
+              tempServingId: createPendingServingId(),
+              item,
+              serving,
+              destGroup,
+              destGroupLabel,
+              hms
+            };
+          });
+          if (cachedTargetSnapshot) {
+            let workingSnapshot = cachedTargetSnapshot;
+            let workingServings = cachedTargetServings;
+            const extraProfiles = [];
+            const localRunningOrders = /* @__PURE__ */ new Map();
+            const nextLocalOrder = (groupIdx) => {
+              if (!localRunningOrders.has(groupIdx)) {
+                const [first] = computeSequentialGroupOrders(workingServings, groupIdx, 1);
+                localRunningOrders.set(groupIdx, first);
+                return first;
+              }
+              const next = (localRunningOrders.get(groupIdx) ?? 1) + 1;
+              localRunningOrders.set(groupIdx, next);
+              return next;
+            };
+            for (const cp of plannedCopies) {
+              const p = sourceProfiles?.get(cp.serving.foodId);
+              if (p) extraProfiles.push(p);
+              const timeStr = this.formatOptimisticTime(cp.hms.hour, cp.hms.minute);
+              const step = applyOptimisticAddFood(
+                workingSnapshot,
+                workingServings,
+                {
+                  ...cp.item,
+                  time: timeStr,
+                  meal: cp.destGroupLabel
+                },
+                {
+                  servingId: cp.tempServingId,
+                  foodId: cp.serving.foodId,
+                  measureId: cp.serving.measureId,
+                  quantity: cp.serving.quantity,
+                  group: cp.destGroup,
+                  order: nextLocalOrder(cp.destGroup),
+                  time: timeStr,
+                  seconds: cp.hms.second,
+                  translationId: cp.serving.translationId ?? 0
+                }
+              );
+              workingSnapshot = step.snapshot;
+              workingServings = step.servings;
+            }
+            this.commitOptimisticDayState(targetIso, workingSnapshot, workingServings, extraProfiles);
+          }
+          const knownRealIdsBeforeCopy = new Set(
+            cachedTargetServings.map((s) => s.servingId).filter((id) => Boolean(id) && !isPendingServingId(id))
+          );
+          this.deps.syncQueue.enqueue({
+            isoDate: targetIso,
+            label: plannedCopies.length === 1 ? `Copying ${plannedCopies[0].item.name} to ${formatShortDisplayDate(targetDate)}\u2026` : `Copying ${plannedCopies.length} foods to ${formatShortDisplayDate(targetDate)}\u2026`,
+            run: async (ctx) => {
+              let targetServings = await this.deps.directClient.fetchDayInfoServings(targetDate) ?? this.deps.daySync.getCapturedServings(targetIso) ?? [];
+              const reconciledIds = new Set(knownRealIdsBeforeCopy);
+              for (const s of targetServings) {
+                if (s.servingId && !isPendingServingId(s.servingId)) {
+                  reconciledIds.add(s.servingId);
+                }
+              }
+              const runningOrders = /* @__PURE__ */ new Map();
+              const nextOrderForGroup = (groupIdx) => {
+                if (!runningOrders.has(groupIdx)) {
+                  const [first] = computeSequentialGroupOrders(targetServings, groupIdx, 1);
+                  runningOrders.set(groupIdx, first);
+                  return first;
+                }
+                const next = (runningOrders.get(groupIdx) ?? 1) + 1;
+                runningOrders.set(groupIdx, next);
+                return next;
+              };
+              for (const cp of plannedCopies) {
+                const order = nextOrderForGroup(cp.destGroup);
+                await this.deps.directClient.addFoodServing({
+                  date: targetDate,
+                  foodId: cp.serving.foodId,
+                  foodName: cp.item.name || `Food #${cp.serving.foodId}`,
+                  measure: null,
+                  measureId: cp.serving.measureId,
+                  quantity: cp.serving.quantity,
+                  hour: cp.hms.hour,
+                  minute: cp.hms.minute,
+                  second: cp.hms.second,
+                  group: cp.destGroup,
+                  order,
+                  translationId: cp.serving.translationId ?? 0
+                });
+              }
+              const refreshed = await this.deps.directClient.fetchDayInfoServings(targetDate);
+              if (refreshed) {
+                for (const cp of plannedCopies) {
+                  const realId = matchReconciledServerServingId(refreshed, reconciledIds, {
+                    foodId: cp.serving.foodId,
+                    measureId: cp.serving.measureId,
+                    group: cp.destGroup,
+                    quantity: cp.serving.quantity
+                  });
+                  if (realId) {
+                    reconciledIds.add(realId);
+                    ctx.registerReconciledServingId(cp.tempServingId, realId);
+                    this.replaceTempServingIdInCache(targetIso, cp.tempServingId, realId);
+                  }
+                }
+              }
+            }
+          });
+          const destGroupSuffix = targetGroupIndex !== null ? ` (${targetGroupLabel})` : "";
+          this.showToast(
+            `Copied ${plannedCopies.length} ${plannedCopies.length === 1 ? "food" : "foods"} to ${formatShortDisplayDate(targetDate)}${destGroupSuffix}.`,
+            "success",
             2600
           );
+        }
+      });
+    }
+    async reorderOrMoveFoodRows(isoDate, draggedRowIndices, targetGroupName, targetRowIndex, position) {
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.daySnapshots.get(isoDate) ?? null;
+      if (!date || !snapshot || draggedRowIndices.length === 0) return;
+      const { servings, profilesById } = await this.ensureServingsAndProfilesForIso(isoDate, date);
+      if (servings.length === 0) {
+        this.showToast(
+          "Could not locate serving order in Cronometer. Try clicking Refresh first.",
+          "error",
+          3400
+        );
+        return;
+      }
+      const mealGroups = buildDayMealGroupOptions(snapshot, servings, this.knownDiaryGroups);
+      const targetGroupOpt = this.resolveMealGroupOptionByName(mealGroups, targetGroupName);
+      const draggedMatched = matchSelectedFoodRowsToServings(
+        snapshot.foods,
+        new Set(draggedRowIndices),
+        servings,
+        profilesById
+      );
+      const draggedServingIds = draggedMatched.map((s) => s.servingId).filter((id) => Boolean(id));
+      if (draggedServingIds.length === 0) return;
+      let targetServingId = null;
+      let targetGroupIndex = targetGroupOpt?.index ?? null;
+      if (targetRowIndex !== null && targetRowIndex >= 0 && targetRowIndex < snapshot.foods.length) {
+        const targetMatched = matchSelectedFoodRowsToServings(
+          snapshot.foods,
+          /* @__PURE__ */ new Set([targetRowIndex]),
+          servings,
+          profilesById
+        );
+        if (targetMatched[0]) {
+          targetServingId = targetMatched[0].servingId || null;
+          if (targetGroupIndex === null) {
+            targetGroupIndex = targetMatched[0].group;
+          }
+        }
+      }
+      if (targetGroupIndex === null) return;
+      const changes = computeReorderedGroupUpdates({
+        allServings: servings,
+        draggedServingIds,
+        targetGroupIndex,
+        targetServingId,
+        dropPosition: position
+      });
+      if (changes.length === 0) return;
+      const destLabel = targetGroupOpt?.label || targetGroupName || "group";
+      const next = applyOptimisticMoveOrReorderFoods(snapshot, servings, {
+        movedRowIndices: draggedRowIndices,
+        targetGroupLabel: destLabel,
+        targetRowIndex,
+        position,
+        orderChanges: changes
+      });
+      this.deps.dayView.runSelectCommand?.("none");
+      this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
+      this.deps.syncQueue.enqueue({
+        isoDate,
+        label: draggedServingIds.length === 1 ? `Reordering in ${destLabel}\u2026` : `Reordering ${draggedServingIds.length} foods in ${destLabel}\u2026`,
+        run: async (ctx) => {
+          for (const change of changes) {
+            const s = change.serving;
+            const parsedTime = parseServingTimeParts(s.time, s.seconds ?? 0);
+            const foodName = profilesById.get(s.foodId)?.name || `Food #${s.foodId}`;
+            const realServingId = ctx.resolveServingId(s.servingId);
+            await this.deps.directClient.editFoodServing({
+              date,
+              servingId: realServingId,
+              foodId: s.foodId,
+              foodName,
+              measure: null,
+              measureId: s.measureId,
+              quantity: s.quantity,
+              hour: parsedTime?.hour ?? null,
+              minute: parsedTime?.minute ?? null,
+              second: parsedTime?.second ?? null,
+              group: change.newGroup,
+              order: change.newOrder,
+              translationId: s.translationId ?? 0,
+              shortVal: s.shortVal ?? null,
+              flag1: s.flag1,
+              flag2: s.flag2
+            });
+          }
         }
       });
     }
@@ -10135,7 +16466,8 @@ ${clone.outerHTML}`;
       }
       this.updatePinnedUI();
       if (dayDate) {
-        void this.syncAndLoadDayTab(dayDate);
+        const needsFreshDayInfo = !this.daySnapshots.has(toIsoDateKey(dayDate));
+        void this.syncAndLoadDayTab(dayDate, { forceFetchDayInfo: needsFreshDayInfo });
       } else if (sheetInfo && !this.dayNutrientProfiles.has(sheetInfo.isoDate)) {
         void this.loadDayNutrients(sheetInfo.date);
       }
@@ -10210,6 +16542,8 @@ ${clone.outerHTML}`;
         endings: this.endings,
         calorieTargetKcal: effectiveTarget.targetKcal,
         calorieTargetIsOverride: effectiveTarget.isOverride,
+        clipboardCount: this.foodClipboard?.entries.length ?? 0,
+        clipboardSummary: buildClipboardSummaryLabel(this.foodClipboard),
         resolveLucideSvg: (name) => this.deps.iconCatalog.getLucideInnerSvg(name)
       });
     }
@@ -10345,6 +16679,8 @@ ${clone.outerHTML}`;
         null
       );
       this.excludedFoodSources = normalizeExcludedFoodSources(nextPrefs.excludedFoodSources, []);
+      this.overrideDiaryChevronToDayView = Boolean(nextPrefs.overrideDiaryChevronToDayView);
+      this.syncAllDiaryChevronTooltips();
       this.preloadConfiguredLucideIcons();
       this.theme = nextPrefs.theme;
       this.cloudPrefsPath = safePath;
@@ -10367,6 +16703,7 @@ ${clone.outerHTML}`;
         sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
         sc_daily_calorie_target_override: this.dailyCalorieTargetOverride,
         sc_excluded_food_sources: this.excludedFoodSources,
+        sc_override_diary_chevron: this.overrideDiaryChevronToDayView,
         sc_theme: this.theme,
         sc_cloud_prefs_path: this.cloudPrefsPath
       };
@@ -10735,6 +17072,10 @@ ${clone.outerHTML}`;
         snapshot.preferences.excludedFoodSources,
         []
       );
+      this.overrideDiaryChevronToDayView = Boolean(
+        snapshot.preferences.overrideDiaryChevronToDayView
+      );
+      this.syncAllDiaryChevronTooltips();
       this.preloadConfiguredLucideIcons();
       this.theme = snapshot.preferences.theme;
       this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
@@ -10766,6 +17107,7 @@ ${clone.outerHTML}`;
         sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
         sc_daily_calorie_target_override: this.dailyCalorieTargetOverride,
         sc_excluded_food_sources: this.excludedFoodSources,
+        sc_override_diary_chevron: this.overrideDiaryChevronToDayView,
         sc_theme: this.theme,
         sc_use_cloud_drive: this.useCloudDriveExplicit,
         sc_cloud_drive_provider: this.cloudDriveProvider,
@@ -10903,6 +17245,8 @@ ${clone.outerHTML}`;
       this.updatePinnedUI();
     }
     getLayoutState() {
+      const activeDay = parseDayMainTabId(this.activeMainTab);
+      const activeSnapshot = activeDay ? this.daySnapshots.get(toIsoDateKey(activeDay)) : null;
       return {
         viewMode: this.viewMode,
         theme: this.theme,
@@ -10920,7 +17264,12 @@ ${clone.outerHTML}`;
         hideCookiePreferencesButton: this.hideCookiePreferencesButton,
         hideSupportButton: this.hideSupportButton,
         daySelectedRowCount: this.daySelectedRowCount,
-        daySingleFoodSelected: this.daySingleFoodSelected
+        daySingleFoodSelected: this.daySingleFoodSelected,
+        daySelectedFoodCount: this.daySelectedFoodCount,
+        dayClipboardCount: this.foodClipboard?.entries.length ?? 0,
+        dayClipboardSummary: buildClipboardSummaryLabel(this.foodClipboard),
+        dayHasFoods: Boolean(activeSnapshot && activeSnapshot.foodCount > 0),
+        syncStatus: this.syncStatus
       };
     }
     toggleSidebar() {
@@ -11964,2970 +18313,6 @@ ${clone.outerHTML}`;
           toast.remove();
         }, 200);
       }, duration);
-    }
-  };
-
-  // extension-src/cronometer/dayViewNutrients.ts
-  var NUTRIENT_MASONRY_MIN_TWO_COL_WIDTH = 640;
-  var NUTRIENT_MASONRY_MIN_THREE_COL_WIDTH = 960;
-  var NUTRIENT_MASONRY_MAX_COLUMNS = 3;
-  var NUTRIENT_CARD_HEADER_ROW_WEIGHT = 2.4;
-  function computeNutrientMasonryColumnCount(availableWidthPx, cardCount) {
-    const safeCount = Math.max(0, Math.floor(cardCount));
-    if (safeCount <= 1) return 1;
-    if (!Number.isFinite(availableWidthPx) || availableWidthPx <= 0) {
-      return Math.min(NUTRIENT_MASONRY_MAX_COLUMNS, safeCount);
-    }
-    if (availableWidthPx >= NUTRIENT_MASONRY_MIN_THREE_COL_WIDTH) {
-      return Math.min(NUTRIENT_MASONRY_MAX_COLUMNS, safeCount);
-    }
-    if (availableWidthPx >= NUTRIENT_MASONRY_MIN_TWO_COL_WIDTH) {
-      return Math.min(2, safeCount);
-    }
-    return 1;
-  }
-  function packNutrientCardsIntoColumns(groups, columnCount) {
-    if (groups.length === 0) return [];
-    const cols = Math.max(1, Math.min(Math.floor(columnCount) || 1, groups.length));
-    const columns = Array.from({ length: cols }, () => []);
-    const heights = Array.from({ length: cols }, () => 0);
-    for (const group of groups) {
-      let bestIdx = 0;
-      for (let i = 1; i < cols; i += 1) {
-        if (heights[i] < heights[bestIdx]) {
-          bestIdx = i;
-        }
-      }
-      columns[bestIdx].push(group);
-      heights[bestIdx] += NUTRIENT_CARD_HEADER_ROW_WEIGHT + group.rows.length;
-    }
-    return columns.filter((col) => col.length > 0);
-  }
-  function buildDayViewNutrientsCss() {
-    return `
-    #cronometer-wb-day-view {
-      --dv-bar-track: #e2e8f0;
-      --dv-bar-under: #94a3b8;
-      --dv-bar-met: #16a34a;
-      --dv-bar-over: #dc2626;
-      --dv-bar-empty-border: #cbd5e1;
-    }
-
-    #cronometer-wb-day-view[data-theme="dark"] {
-      --dv-bar-track: #1e293b;
-      --dv-bar-under: #64748b;
-      --dv-bar-met: #22c55e;
-      --dv-bar-over: #ef4444;
-      --dv-bar-empty-border: #334155;
-    }
-
-    .sc-dv-nutrients-wrap {
-      display: flex;
-      flex-direction: row;
-      align-items: flex-start;
-      gap: 14px;
-      padding: 12px;
-      overflow-x: auto;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .sc-dv-nutrient-col {
-      display: flex;
-      flex-direction: column;
-      align-items: stretch;
-      gap: 14px;
-      flex: 0 0 auto;
-      width: fit-content;
-      max-width: 100%;
-      min-width: 0;
-    }
-
-    .sc-dv-nutrient-card {
-      width: 100%;
-      max-width: 100%;
-      overflow-x: auto;
-      border: 1px solid var(--dv-border-strong);
-      border-radius: 7px;
-      background-color: var(--dv-surface);
-      box-sizing: border-box;
-    }
-
-    .sc-dv-nutrient-card-head {
-      background-color: var(--dv-panel);
-      border-bottom: 1px solid var(--dv-border);
-      padding: 6px 10px;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--dv-text-strong);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-    }
-
-    .sc-dv-nutrient-card-head-right {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-
-    .sc-dv-nutrient-card-count {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--dv-muted);
-    }
-
-    .sc-dv-nutrient-breakdown-btn {
-      background-color: var(--dv-surface);
-      color: var(--dv-blue);
-      border: 1px solid var(--dv-blue-border);
-      border-radius: 5px;
-      padding: 2px 7px;
-      font-size: 10.5px;
-      font-weight: 600;
-      line-height: 1.3;
-      cursor: pointer;
-      transition: background-color 0.12s ease, border-color 0.12s ease;
-    }
-
-    .sc-dv-nutrient-breakdown-btn:hover {
-      background-color: var(--dv-blue-tint);
-      border-color: var(--dv-blue);
-    }
-
-    .sc-dv-nutrient-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 11.5px;
-      line-height: 1.35;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .sc-dv-nutrient-table tbody tr {
-      border-bottom: 1px solid var(--dv-border);
-      cursor: pointer;
-      transition: background-color 0.1s ease;
-    }
-
-    .sc-dv-nutrient-table tbody tr:last-child {
-      border-bottom: none;
-    }
-
-    .sc-dv-nutrient-table tbody tr:hover {
-      background-color: var(--dv-row-hover);
-    }
-
-    .sc-dv-nutrient-table tbody tr:hover .sc-dv-nut-name {
-      color: var(--dv-blue);
-    }
-
-    .sc-dv-nut-name {
-      white-space: nowrap;
-      width: 100%;
-      padding: 4px 10px 4px 10px;
-      color: var(--dv-text);
-    }
-
-    .sc-dv-nut-name.is-root {
-      font-weight: 600;
-      color: var(--dv-text-strong);
-    }
-
-    .sc-dv-nut-qty {
-      white-space: nowrap;
-      text-align: right;
-      padding: 4px 8px;
-      color: var(--dv-text-strong);
-      font-weight: 500;
-    }
-
-    .sc-dv-nut-unit {
-      color: var(--dv-muted);
-      font-weight: 400;
-    }
-
-    .sc-dv-nut-bar-cell {
-      padding: 4px 6px;
-      vertical-align: middle;
-    }
-
-    .sc-dv-nut-bar-track {
-      width: 66px;
-      height: 9px;
-      border-radius: 999px;
-      background-color: var(--dv-bar-track);
-      overflow: hidden;
-      box-sizing: border-box;
-    }
-
-    .sc-dv-nut-bar-track.is-no-target {
-      background-color: transparent;
-      border: 1px dashed var(--dv-bar-empty-border);
-    }
-
-    .sc-dv-nut-bar-fill {
-      height: 100%;
-      border-radius: 999px;
-      transition: width 0.16s ease;
-    }
-
-    .sc-dv-nut-bar-fill.is-under {
-      background-color: var(--dv-bar-under);
-    }
-
-    .sc-dv-nut-bar-fill.is-met {
-      background-color: var(--dv-bar-met);
-    }
-
-    .sc-dv-nut-bar-fill.is-over {
-      background-color: var(--dv-bar-over);
-    }
-
-    .sc-dv-nut-pct {
-      white-space: nowrap;
-      text-align: right;
-      padding: 4px 10px 4px 6px;
-      font-weight: 600;
-      min-width: 36px;
-    }
-
-    .sc-dv-nut-pct.is-under {
-      color: var(--dv-muted);
-    }
-
-    .sc-dv-nut-pct.is-met {
-      color: var(--dv-green);
-    }
-
-    .sc-dv-nut-pct.is-over {
-      color: var(--dv-red);
-    }
-
-    .sc-dv-nut-pct.is-no-target {
-      color: var(--dv-muted);
-      font-weight: 500;
-    }
-  `;
-  }
-  function buildRowTooltip(row) {
-    const parts = [`${row.name}: ${formatNutrientQuantity(row.amount)} ${row.unit}`];
-    if (row.rda !== null) {
-      parts.push(`RDA ${formatNutrientQuantity(row.rda)} ${row.unit}`);
-    }
-    if (row.max !== null) {
-      parts.push(`Max ${formatNutrientQuantity(row.max)} ${row.unit}`);
-    }
-    if (row.percentRda !== null) {
-      parts.push(`${Math.round(row.percentRda)}% of RDA`);
-    }
-    parts.push("Click for food breakdown");
-    return parts.join(" \xB7 ");
-  }
-  function mapStatusClass(status) {
-    if (status === "met") return "is-met";
-    if (status === "overMax") return "is-over";
-    if (status === "noTarget") return "is-no-target";
-    return "is-under";
-  }
-  function buildNutrientRowHtml(row) {
-    const statusCls = mapStatusClass(row.status);
-    const indentPx = 10 + row.indent * 12;
-    const nameCls = row.indent === 0 ? "sc-dv-nut-name is-root" : "sc-dv-nut-name";
-    const clampedBar = Math.max(0, Math.min(100, Math.round(row.barPercent)));
-    const tooltip = buildRowTooltip(row);
-    const trackCls = row.status === "noTarget" ? "sc-dv-nut-bar-track is-no-target" : "sc-dv-nut-bar-track";
-    const fillHtml = row.status === "noTarget" ? "" : `<div class="sc-dv-nut-bar-fill ${statusCls}" style="width: ${clampedBar}%;"></div>`;
-    return `
-    <tr title="${escapeHtml(tooltip)}" data-dv-nutrient-row="${escapeHtml(row.key)}" data-dv-nutrient-row-group="${escapeHtml(row.group)}">
-      <td class="${nameCls}" style="padding-left: ${indentPx}px;">${escapeHtml(row.name)}</td>
-      <td class="sc-dv-nut-qty">${escapeHtml(formatNutrientQuantity(row.amount))} <span class="sc-dv-nut-unit">${escapeHtml(row.unit)}</span></td>
-      <td class="sc-dv-nut-bar-cell">
-        <div class="${trackCls}" aria-hidden="true">${fillHtml}</div>
-      </td>
-      <td class="sc-dv-nut-pct ${statusCls}">${escapeHtml(formatNutrientPercent(row.percentRda))}</td>
-    </tr>
-  `;
-  }
-  function buildGroupCardHtml(card) {
-    const rowsHtml = card.rows.map((row) => buildNutrientRowHtml(row)).join("");
-    return `
-    <div class="sc-dv-nutrient-card" data-dv-nutrient-group="${escapeHtml(card.id)}">
-      <div class="sc-dv-nutrient-card-head">
-        <span>${escapeHtml(card.label)}</span>
-        <span class="sc-dv-nutrient-card-head-right">
-          <span class="sc-dv-nutrient-card-count">${card.rows.length}</span>
-          <button
-            type="button"
-            class="sc-dv-nutrient-breakdown-btn"
-            data-dv-nutrient-breakdown-group="${escapeHtml(card.id)}"
-            title="Show food breakdown and spreadsheet options for ${escapeHtml(card.label)}"
-          >Breakdown</button>
-        </span>
-      </div>
-      <table class="sc-dv-nutrient-table">
-        <tbody>
-          ${rowsHtml}
-        </tbody>
-      </table>
-    </div>
-  `;
-  }
-  function buildDayViewNutrientsSectionHtml(state, hasFoods, columnCount = NUTRIENT_MASONRY_MAX_COLUMNS, selectionLabel = null) {
-    if (!hasFoods && !state?.loading && !state?.computation?.servingCount && !selectionLabel) {
-      return "";
-    }
-    let hintText = "";
-    if (state?.loading) {
-      hintText = state.fetchingCount && state.fetchingCount > 0 ? `Fetching ${state.fetchingCount} ${state.fetchingCount === 1 ? "food" : "foods"}\u2026` : "Calculating nutrients\u2026";
-    } else if (state?.computation) {
-      const missing = state.computation.missingFoodIds.length;
-      if (missing > 0) {
-        hintText = `${missing} ${missing === 1 ? "food" : "foods"} unavailable from Cronometer food API`;
-      }
-    }
-    let bodyHtml = "";
-    if (state?.error) {
-      bodyHtml = `<div class="sc-dv-empty">${escapeHtml(state.error)}</div>`;
-    } else if (state?.loading && !state.computation) {
-      bodyHtml = `<div class="sc-dv-empty">${escapeHtml(hintText || "Calculating nutrients\u2026")}</div>`;
-    } else if (state?.servingsUnavailable) {
-      bodyHtml = '<div class="sc-dv-empty">Nutrient details are not loaded for this day yet. Click Refresh to fetch serving data from Cronometer.</div>';
-    } else if (!state?.computation) {
-      bodyHtml = '<div class="sc-dv-empty">Calculating nutrients from diary servings\u2026</div>';
-    } else if (state.computation.groups.length === 0) {
-      bodyHtml = '<div class="sc-dv-empty">No nutrients are enabled. Open Preferences \u2192 Nutrients to choose which nutrients to display.</div>';
-    } else {
-      const columns = packNutrientCardsIntoColumns(state.computation.groups, columnCount);
-      const colsHtml = columns.map(
-        (col, idx) => `<div class="sc-dv-nutrient-col" data-dv-nutrient-col="${idx}">${col.map((group) => buildGroupCardHtml(group)).join("")}</div>`
-      ).join("");
-      bodyHtml = `<div class="sc-dv-nutrients-wrap" data-dv-nutrient-cols="${columns.length}">${colsHtml}</div>`;
-    }
-    const selectionBadgeHtml = selectionLabel ? `<span class="sc-dv-selection-badge">${escapeHtml(selectionLabel)}</span>` : "";
-    return `
-    <section class="sc-dv-section" aria-label="Nutrients">
-      <div class="sc-dv-toolbar">
-        <div class="sc-dv-section-heading">
-          <span>Nutrients</span>
-          ${selectionBadgeHtml}
-          ${hintText ? `<span class="sc-dv-count-hint">${escapeHtml(hintText)}</span>` : ""}
-        </div>
-        <div class="sc-dv-toolbar-controls">
-          <button
-            type="button"
-            class="sc-dv-btn sc-dv-btn-sm"
-            data-dv-action="open-nutrient-prefs"
-            title="Configure displayed nutrients, RDAs, and maximums"
-          >Configure</button>
-        </div>
-      </div>
-      ${bodyHtml}
-    </section>
-  `;
-  }
-
-  // extension-src/cronometer/dayView.ts
-  var DAY_VIEW_STYLE_ID = "cronometer-sc-dayview-style";
-  var FULL_WEEKDAYS_SUN_FIRST = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday"
-  ];
-  var DEFAULT_MACROS = {
-    fatPercent: "0%",
-    carbsPercent: "0%",
-    proteinPercent: "0%",
-    saturatedFat: "0g"
-  };
-  function computeTotalTableWidth(widths) {
-    return DAY_VIEW_COLUMN_KEYS.reduce((sum, key) => sum + widths[key], 0);
-  }
-  function formatFullDisplayDate(d) {
-    const dowIdx = new Date(Date.UTC(d.year, d.month - 1, d.day)).getUTCDay();
-    const dow = FULL_WEEKDAYS_SUN_FIRST[dowIdx];
-    const monthName = MONTH_NAMES[d.month - 1] ?? "January";
-    return `${dow}, ${d.day} ${monthName} ${d.year}`;
-  }
-  function formatCompactMetric(value) {
-    if (!Number.isFinite(value)) return "0";
-    const rounded = Math.round(value * 10) / 10;
-    return new Intl.NumberFormat("en-GB", {
-      maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1,
-      minimumFractionDigits: 0
-    }).format(rounded);
-  }
-  function getEntryKind(item) {
-    return item.kind ?? "food";
-  }
-  function computeDayViewSummary(params) {
-    const { items, drinks, mappings, endings } = params;
-    const macros = {
-      fatPercent: params.macros?.fatPercent || DEFAULT_MACROS.fatPercent,
-      carbsPercent: params.macros?.carbsPercent || DEFAULT_MACROS.carbsPercent,
-      proteinPercent: params.macros?.proteinPercent || DEFAULT_MACROS.proteinPercent,
-      saturatedFat: params.macros?.saturatedFat || DEFAULT_MACROS.saturatedFat
-    };
-    const normalizedDrinks = new Set(drinks.map((d) => d.trim().toLowerCase()));
-    let foodCount = 0;
-    let exerciseCount = 0;
-    let noteCount = 0;
-    let excludedDrinkCount = 0;
-    let hasGramEquivalentWeight = false;
-    const diaryRows = [];
-    for (const item of items) {
-      const kind = getEntryKind(item);
-      if (kind === "note") {
-        noteCount += 1;
-        continue;
-      }
-      if (kind === "exercise") {
-        exerciseCount += 1;
-        diaryRows.push({
-          meal: item.meal,
-          time: item.time,
-          type: "exercise",
-          name: item.name,
-          value: item.weight ?? 0,
-          unit: item.weightType,
-          calories: item.calories ?? 0
-        });
-        continue;
-      }
-      foodCount += 1;
-      const normalizedName = normalizeFoodName(item.name, mappings, endings);
-      const rawUnit = item.weightType.trim();
-      const unitLower = rawUnit.toLowerCase();
-      const summaryUnit = unitLower === "l" ? "L" : unitLower === "g" ? "g" : unitLower === "ml" ? "ml" : rawUnit;
-      const isDrink = normalizedDrinks.has(normalizedName.trim().toLowerCase());
-      const isWeightUnit = summaryUnit === "g" || summaryUnit === "ml" || summaryUnit === "L";
-      if (isDrink && isWeightUnit) {
-        excludedDrinkCount += 1;
-      } else if (!isDrink && isWeightUnit && item.weight !== null) {
-        hasGramEquivalentWeight = true;
-      }
-      diaryRows.push({
-        meal: item.meal,
-        time: item.time,
-        type: "food",
-        name: normalizedName,
-        value: item.weight ?? 0,
-        unit: summaryUnit,
-        calories: item.calories ?? 0
-      });
-    }
-    const summary = buildDiarySummary(diaryRows, drinks, macros);
-    const kcalPerG = summary.weightEaten > 0 ? (summary.caloriesEaten / summary.weightEaten).toFixed(1) : "0.0";
-    const firstUnit = items.find((entry) => Boolean(entry.calorieType))?.calorieType;
-    const calorieTargetKcal = typeof params.calorieTargetKcal === "number" && Number.isFinite(params.calorieTargetKcal) && params.calorieTargetKcal > 0 ? Math.round(params.calorieTargetKcal) : null;
-    const calorieTargetPercent = calorieTargetKcal !== null ? Math.round(summary.netCalories / calorieTargetKcal * 100) : null;
-    return {
-      foodCount,
-      exerciseCount,
-      noteCount,
-      excludedDrinkCount,
-      weightEaten: summary.weightEaten,
-      hasGramEquivalentWeight,
-      caloriesEaten: summary.caloriesEaten,
-      kcalPerG,
-      totalExercise: summary.totalExercise,
-      netCalories: summary.netCalories,
-      calorieTargetKcal,
-      calorieTargetPercent,
-      macros,
-      calorieType: params.calorieType || firstUnit || "kcal"
-    };
-  }
-  function filterDayFoodItems(items, query) {
-    const needle = String(query || "").trim().toLowerCase();
-    if (!needle) return [...items];
-    return items.filter(
-      (item) => item.name.toLowerCase().includes(needle) || item.meal.toLowerCase().includes(needle) || item.weightType.toLowerCase().includes(needle) || item.time.toLowerCase().includes(needle) || getEntryKind(item).includes(needle)
-    );
-  }
-  function buildDayViewCss() {
-    return `
-    #cronometer-wb-day-view {
-      --dv-surface: #ffffff;
-      --dv-panel: #f8fafc;
-      --dv-row-hover: #f1f5f9;
-      --dv-row-selected-bg: #dbeafe;
-      --dv-row-selected-hover-bg: #bfdbfe;
-      --dv-group-bg: #dbeafe;
-      --dv-note-bg: #fef9c3;
-      --dv-exercise-bg: #dcfce7;
-      --dv-note-badge-border: #ca8a04;
-      --dv-note-badge-text: #854d0e;
-      --dv-border: #e2e8f0;
-      --dv-border-strong: #cbd5e1;
-      --dv-text: #0f172a;
-      --dv-text-strong: #000000;
-      --dv-muted: #475569;
-      --dv-blue: #2563eb;
-      --dv-blue-tint: #eff6ff;
-      --dv-blue-border: #bfdbfe;
-      --dv-green: #16a34a;
-      --dv-green-tint: #f0fdf4;
-      --dv-green-border: #86efac;
-      --dv-red: #dc2626;
-      --dv-red-tint: #fef2f2;
-      --dv-red-border: #fecaca;
-      background-color: var(--dv-surface);
-      color: var(--dv-text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
-      user-select: text;
-    }
-
-    #cronometer-wb-day-view:focus {
-      outline: none;
-    }
-
-    #cronometer-wb-day-view[data-theme="dark"] {
-      --dv-surface: #0f172a;
-      --dv-panel: #0b1120;
-      --dv-row-hover: #1e293b;
-      --dv-row-selected-bg: #1e3a5f;
-      --dv-row-selected-hover-bg: #1d4ed8;
-      --dv-group-bg: #172554;
-      --dv-note-bg: #2e2611;
-      --dv-exercise-bg: #052e16;
-      --dv-note-badge-border: #a16207;
-      --dv-note-badge-text: #fde047;
-      --dv-border: #1e293b;
-      --dv-border-strong: #334155;
-      --dv-text: #e2e8f0;
-      --dv-text-strong: #f8fafc;
-      --dv-muted: #94a3b8;
-      --dv-blue: #60a5fa;
-      --dv-blue-tint: #172554;
-      --dv-blue-border: #1d4ed8;
-      --dv-green: #4ade80;
-      --dv-green-tint: #052e16;
-      --dv-green-border: #166534;
-      --dv-red: #f87171;
-      --dv-red-tint: #450a0a;
-      --dv-red-border: #991b1b;
-    }
-
-    .sc-dv-header {
-      background-color: var(--dv-panel);
-      border-bottom: 1px solid var(--dv-border-strong);
-      padding: 12px 20px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-shrink: 0;
-    }
-
-    .sc-dv-title-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .sc-dv-title {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 600;
-      color: var(--dv-text-strong);
-      line-height: 1.3;
-    }
-
-    .sc-dv-today-badge {
-      display: inline-flex;
-      align-items: center;
-      padding: 2px 8px;
-      border-radius: 4px;
-      font-size: 11px;
-      font-weight: 600;
-      background-color: var(--dv-green-tint);
-      border: 1px solid var(--dv-green-border);
-      color: var(--dv-green);
-    }
-
-    .sc-dv-note-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 2px 8px;
-      border-radius: 4px;
-      font-size: 11.5px;
-      font-weight: 500;
-      background-color: var(--dv-blue-tint);
-      border: 1px solid var(--dv-blue-border);
-      color: var(--dv-blue);
-    }
-
-    .sc-dv-subtitle {
-      margin-top: 3px;
-      font-size: 12px;
-      color: var(--dv-muted);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .sc-dv-actions {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .sc-dv-btn {
-      background-color: var(--dv-surface);
-      color: var(--dv-text);
-      border: 1px solid var(--dv-border-strong);
-      border-radius: 6px;
-      padding: 6px 12px;
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
-      line-height: 1.25;
-      transition: background-color 0.14s ease, border-color 0.14s ease;
-    }
-
-    .sc-dv-btn:hover:not(:disabled) {
-      background-color: var(--dv-row-hover);
-    }
-
-    .sc-dv-btn:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-
-    .sc-dv-btn-sm {
-      padding: 4px 9px;
-      font-size: 11.5px;
-    }
-
-    .sc-dv-btn-primary {
-      background-color: #2563eb;
-      border-color: #2563eb;
-      color: #ffffff;
-    }
-
-    .sc-dv-btn-primary:hover:not(:disabled) {
-      background-color: #1d4ed8;
-      border-color: #1d4ed8;
-    }
-
-    .sc-dv-btn-add {
-      background-color: #16a34a;
-      border-color: #16a34a;
-      color: #ffffff;
-      font-weight: 600;
-    }
-
-    .sc-dv-btn-add:hover:not(:disabled) {
-      background-color: #15803d;
-      border-color: #15803d;
-    }
-
-    .sc-dv-body {
-      flex: 1;
-      overflow-y: auto;
-      overflow-x: hidden;
-      padding: 16px 20px 28px 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-      min-height: 0;
-    }
-
-    .sc-dv-section {
-      flex-shrink: 0;
-      width: 100%;
-      min-width: 0;
-      overflow: hidden;
-      box-sizing: border-box;
-      border: 1px solid var(--dv-border-strong);
-      border-radius: 8px;
-      background-color: var(--dv-surface);
-    }
-
-    .sc-dv-toolbar {
-      background-color: var(--dv-panel);
-      border-bottom: 1px solid var(--dv-border);
-      border-radius: 7px 7px 0 0;
-      padding: 8px 12px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .sc-dv-toolbar-controls {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .sc-dv-section-heading {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--dv-text-strong);
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .sc-dv-count-hint {
-      font-size: 11.5px;
-      font-weight: 500;
-      color: var(--dv-muted);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .sc-dv-filter-input {
-      background-color: var(--dv-surface);
-      color: var(--dv-text-strong);
-      border: 1px solid var(--dv-border-strong);
-      border-radius: 6px;
-      padding: 4px 10px;
-      font-size: 12px;
-      width: 210px;
-      max-width: 100%;
-      box-sizing: border-box;
-      outline: none;
-    }
-
-    .sc-dv-filter-input:focus {
-      border-color: var(--dv-blue);
-    }
-
-    .sc-dv-banner {
-      padding: 9px 12px;
-      border-radius: 6px;
-      font-size: 12px;
-      line-height: 1.45;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .sc-dv-banner-info {
-      background-color: var(--dv-blue-tint);
-      border: 1px solid var(--dv-blue-border);
-      color: var(--dv-blue);
-    }
-
-    .sc-dv-banner-warn {
-      background-color: var(--dv-red-tint);
-      border: 1px solid var(--dv-red-border);
-      color: var(--dv-red);
-    }
-
-    .sc-dv-table-wrap {
-      width: 100%;
-      overflow-x: auto;
-      overflow-y: visible;
-    }
-
-    .sc-dv-table {
-      width: 100%;
-      table-layout: fixed;
-      border-collapse: collapse;
-      font-size: 12.5px;
-      line-height: 1.4;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .sc-dv-col-filler {
-      width: auto;
-    }
-
-    .sc-dv-filler-cell {
-      padding: 0 !important;
-    }
-
-    .sc-dv-table thead th {
-      position: relative;
-      background-color: var(--dv-panel);
-      color: var(--dv-muted);
-      font-weight: 600;
-      font-size: 11.5px;
-      text-align: left;
-      padding: 7px 14px 7px 12px;
-      border-bottom: 1px solid var(--dv-border-strong);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      box-sizing: border-box;
-    }
-
-    .sc-dv-table thead th.sc-dv-num {
-      text-align: right;
-    }
-
-    .sc-dv-col-resizer {
-      position: absolute;
-      top: 0;
-      right: 0;
-      bottom: 0;
-      width: 7px;
-      cursor: col-resize;
-      z-index: 3;
-    }
-
-    .sc-dv-col-resizer::after {
-      content: '';
-      position: absolute;
-      top: 5px;
-      bottom: 5px;
-      right: 1px;
-      width: 1px;
-      background-color: var(--dv-border-strong);
-      opacity: 0.65;
-      transition: background-color 0.12s ease, opacity 0.12s ease, width 0.12s ease;
-    }
-
-    .sc-dv-col-resizer:hover::after,
-    .sc-dv-col-resizer.is-resizing::after {
-      background-color: var(--dv-blue);
-      opacity: 1;
-      width: 2px;
-    }
-
-    .sc-dv-sort-btn {
-      background: transparent;
-      border: none;
-      padding: 0;
-      margin: 0;
-      font: inherit;
-      color: inherit;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      max-width: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .sc-dv-sort-btn:hover {
-      color: var(--dv-blue);
-    }
-
-    .sc-dv-table tbody tr.sc-dv-food-row {
-      border-bottom: 1px solid var(--dv-border);
-      cursor: pointer;
-      transition: background-color 0.1s ease;
-    }
-
-    .sc-dv-table tbody tr.sc-dv-food-row:hover {
-      background-color: var(--dv-row-hover);
-    }
-
-    .sc-dv-table tbody tr.sc-dv-note-row {
-      background-color: var(--dv-note-bg);
-    }
-
-    .sc-dv-table tbody tr.sc-dv-note-row:hover {
-      filter: brightness(0.97);
-    }
-
-    .sc-dv-table tbody tr.sc-dv-exercise-row {
-      background-color: var(--dv-exercise-bg);
-    }
-
-    .sc-dv-table tbody tr.sc-dv-exercise-row:hover {
-      filter: brightness(0.97);
-    }
-
-    .sc-dv-table tbody tr.sc-dv-food-row.is-selected {
-      background-color: var(--dv-row-selected-bg);
-      filter: none;
-    }
-
-    .sc-dv-table tbody tr.sc-dv-food-row.is-selected:hover {
-      background-color: var(--dv-row-selected-hover-bg);
-      filter: none;
-    }
-
-    .sc-dv-table tbody tr.sc-dv-food-row.is-selected td:first-child {
-      box-shadow: inset 3px 0 0 var(--dv-blue);
-    }
-
-    .sc-dv-table tbody tr.sc-dv-food-row.is-cursor {
-      outline: 1px dashed var(--dv-blue);
-      outline-offset: -1px;
-    }
-
-    .sc-dv-table tbody td {
-      padding: 6px 12px;
-      color: var(--dv-text);
-      vertical-align: middle;
-      box-sizing: border-box;
-    }
-
-    .sc-dv-col-time {
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      color: var(--dv-muted);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11.5px;
-    }
-
-    .sc-dv-col-name {
-      color: var(--dv-text-strong);
-      font-weight: 500;
-      white-space: normal;
-      overflow-wrap: anywhere;
-    }
-
-    .sc-dv-name-wrap {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      max-width: 100%;
-    }
-
-    .sc-dv-name-text-group {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-      min-width: 0;
-    }
-
-    .sc-entry-icon {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-
-    .sc-entry-icon-img {
-      display: block;
-      object-fit: contain;
-      border-radius: 3px;
-    }
-
-    .sc-dv-kind-badge {
-      display: inline-flex;
-      align-items: center;
-      padding: 1px 6px;
-      border-radius: 4px;
-      font-size: 10.5px;
-      font-weight: 600;
-      line-height: 1.35;
-      flex-shrink: 0;
-    }
-
-    .sc-dv-kind-note {
-      background-color: var(--dv-surface);
-      border: 1px solid var(--dv-note-badge-border);
-      color: var(--dv-note-badge-text);
-    }
-
-    .sc-dv-kind-exercise {
-      background-color: var(--dv-surface);
-      border: 1px solid var(--dv-green-border);
-      color: var(--dv-green);
-    }
-
-    .sc-dv-col-num {
-      text-align: right;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      font-weight: 500;
-    }
-
-    .sc-dv-cal-exercise {
-      color: var(--dv-green);
-      font-weight: 600;
-    }
-
-    .sc-dv-col-unit {
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      color: var(--dv-muted);
-    }
-
-    .sc-dv-group-row {
-      cursor: pointer;
-    }
-
-    .sc-dv-group-row td {
-      background-color: var(--dv-group-bg);
-      border-top: 1px solid var(--dv-border-strong);
-      border-bottom: 1px solid var(--dv-border);
-      padding: 5px 12px;
-      font-size: 11.5px;
-      font-weight: 600;
-      color: var(--dv-text-strong);
-      transition: filter 0.1s ease;
-    }
-
-    .sc-dv-group-row:hover td {
-      filter: brightness(0.96);
-    }
-
-    .sc-dv-group-row.is-group-selected td:first-child {
-      box-shadow: inset 3px 0 0 var(--dv-blue);
-    }
-
-    .sc-dv-group-inner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .sc-dv-group-meta {
-      font-weight: 500;
-      color: var(--dv-muted);
-    }
-
-    .sc-dv-selection-bar {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .sc-dv-selection-badge {
-      display: inline-flex;
-      align-items: center;
-      padding: 2px 8px;
-      border-radius: 4px;
-      font-size: 11px;
-      font-weight: 600;
-      background-color: var(--dv-blue-tint);
-      border: 1px solid var(--dv-blue-border);
-      color: var(--dv-blue);
-      white-space: nowrap;
-    }
-
-    #cronometer-dv-pattern-modal {
-      --dvp-surface: #ffffff;
-      --dvp-panel: #f8fafc;
-      --dvp-border: #cbd5e1;
-      --dvp-text: #0f172a;
-      --dvp-muted: #475569;
-      --dvp-blue: #2563eb;
-      --dvp-blue-hover: #1d4ed8;
-      position: fixed;
-      inset: 0;
-      z-index: 1000011;
-      background-color: rgba(15, 23, 42, 0.56);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-      box-sizing: border-box;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
-    }
-
-    #cronometer-dv-pattern-modal[data-theme="dark"] {
-      --dvp-surface: #0f172a;
-      --dvp-panel: #0b1120;
-      --dvp-border: #334155;
-      --dvp-text: #f1f5f9;
-      --dvp-muted: #94a3b8;
-      --dvp-blue: #3b82f6;
-      --dvp-blue-hover: #2563eb;
-      background-color: rgba(2, 6, 23, 0.74);
-    }
-
-    .sc-dvp-dialog {
-      width: min(440px, 94vw);
-      background-color: var(--dvp-surface);
-      color: var(--dvp-text);
-      border: 1px solid var(--dvp-border);
-      border-radius: 10px;
-      box-shadow: 0 20px 44px rgba(0, 0, 0, 0.34);
-      padding: 18px 20px;
-      box-sizing: border-box;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-
-    .sc-dvp-title {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 600;
-      color: var(--dvp-text);
-    }
-
-    .sc-dvp-hint {
-      font-size: 11.5px;
-      color: var(--dvp-muted);
-      line-height: 1.45;
-    }
-
-    .sc-dvp-input {
-      width: 100%;
-      box-sizing: border-box;
-      background-color: var(--dvp-panel);
-      color: var(--dvp-text);
-      border: 1px solid var(--dvp-border);
-      border-radius: 6px;
-      padding: 8px 10px;
-      font-size: 13px;
-      outline: none;
-    }
-
-    .sc-dvp-input:focus {
-      border-color: var(--dvp-blue);
-    }
-
-    .sc-dvp-check {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      font-size: 12px;
-      color: var(--dvp-text);
-      cursor: pointer;
-    }
-
-    .sc-dvp-preview {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--dvp-blue);
-    }
-
-    .sc-dvp-footer {
-      display: flex;
-      justify-content: flex-end;
-      gap: 8px;
-      margin-top: 4px;
-    }
-
-    .sc-dvp-btn {
-      background-color: var(--dvp-panel);
-      color: var(--dvp-text);
-      border: 1px solid var(--dvp-border);
-      border-radius: 6px;
-      padding: 6px 13px;
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
-    }
-
-    .sc-dvp-btn-primary {
-      background-color: var(--dvp-blue);
-      border-color: var(--dvp-blue);
-      color: #ffffff;
-      font-weight: 600;
-    }
-
-    .sc-dvp-btn-primary:hover {
-      background-color: var(--dvp-blue-hover);
-    }
-
-    .sc-dv-table tfoot td {
-      background-color: var(--dv-panel);
-      border-top: 1px solid var(--dv-border-strong);
-      padding: 8px 12px;
-      font-weight: 600;
-      color: var(--dv-text-strong);
-      white-space: nowrap;
-    }
-
-    .sc-dv-table tfoot tr.sc-dv-foot-sub td {
-      border-top: 1px solid var(--dv-border);
-      padding: 6px 12px;
-      font-weight: 500;
-      color: var(--dv-muted);
-    }
-
-    .sc-dv-table tfoot tr:last-child td:first-child {
-      border-bottom-left-radius: 7px;
-    }
-
-    .sc-dv-table tfoot tr:last-child td:last-child {
-      border-bottom-right-radius: 7px;
-    }
-
-    .sc-dv-empty {
-      padding: 28px 16px;
-      text-align: center;
-      color: var(--dv-muted);
-      font-size: 12.5px;
-      line-height: 1.5;
-    }
-
-    .sc-dv-summary-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 10px;
-      padding: 12px;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .sc-dv-summary-card {
-      background-color: var(--dv-panel);
-      border: 1px solid var(--dv-border);
-      border-radius: 6px;
-      padding: 9px 11px;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      min-width: 0;
-    }
-
-    .sc-dv-summary-card-accent {
-      background-color: var(--dv-blue-tint);
-      border-color: var(--dv-blue-border);
-    }
-
-    .sc-dv-summary-label {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--dv-muted);
-      line-height: 1.3;
-    }
-
-    .sc-dv-summary-value {
-      font-size: 15px;
-      font-weight: 600;
-      color: var(--dv-text-strong);
-      line-height: 1.3;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .sc-dv-summary-value-blue {
-      color: var(--dv-blue);
-    }
-
-    .sc-dv-summary-value-green {
-      color: var(--dv-green);
-    }
-
-    .sc-dv-summary-value-red {
-      color: var(--dv-red);
-    }
-
-    .sc-dv-summary-sub {
-      font-size: 10.5px;
-      color: var(--dv-muted);
-      line-height: 1.3;
-    }
-
-    #cronometer-wb-dv-context-menu {
-      position: fixed;
-      z-index: 1000013;
-      min-width: 196px;
-      max-width: 280px;
-      padding: 5px;
-      border-radius: 7px;
-      background-color: #ffffff;
-      border: 1px solid #cbd5e1;
-      color: #0f172a;
-      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 12.5px;
-      box-sizing: border-box;
-    }
-
-    #cronometer-wb-dv-context-menu[data-theme="dark"] {
-      background-color: #1e293b;
-      border-color: #334155;
-      color: #f1f5f9;
-      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
-    }
-
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-header {
-      padding: 4px 8px 6px;
-      margin-bottom: 4px;
-      border-bottom: 1px solid #e2e8f0;
-      font-size: 11px;
-      font-weight: 600;
-      color: #64748b;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    #cronometer-wb-dv-context-menu[data-theme="dark"] .sc-dv-ctx-header {
-      border-bottom-color: #334155;
-      color: #94a3b8;
-    }
-
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      width: 100%;
-      padding: 6px 8px;
-      border: none;
-      border-radius: 5px;
-      background: transparent;
-      color: inherit;
-      font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 500;
-      text-align: left;
-      cursor: pointer;
-    }
-
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:hover,
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:focus-visible {
-      background-color: #2563eb;
-      color: #ffffff;
-      outline: none;
-    }
-
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-sep {
-      height: 1px;
-      margin: 4px 2px;
-      background-color: #e2e8f0;
-    }
-
-    #cronometer-wb-dv-context-menu[data-theme="dark"] .sc-dv-ctx-sep {
-      background-color: #334155;
-    }
-
-    .sc-dv-macro-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 6px 10px;
-      margin-top: 2px;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--dv-text-strong);
-    }
-
-    .sc-dv-macro-item {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      white-space: nowrap;
-    }
-
-    .sc-dv-macro-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      flex-shrink: 0;
-    }
-
-    .sc-dv-macro-dot-fat {
-      background-color: var(--dv-red);
-    }
-
-    .sc-dv-macro-dot-carbs {
-      background-color: var(--dv-blue);
-    }
-
-    .sc-dv-macro-dot-protein {
-      background-color: var(--dv-green);
-    }
-    ${buildDayViewNutrientsCss()}
-  `;
-  }
-  var CronometerDayView = class {
-    constructor() {
-      this.callbacks = null;
-      this.containerEl = null;
-      this.styleEl = null;
-      this.resizeObserver = null;
-      this.keydownHandler = null;
-      this.patternModalEl = null;
-      this.contextMenuEl = null;
-      this.contextMenuCleanup = null;
-      this.lastState = null;
-      this.activeIsoDate = null;
-      this.filterQuery = "";
-      this.sortKey = null;
-      this.sortDir = "asc";
-      this.lastPatternQuery = "";
-      this.activeResizeCleanup = null;
-      this.scrollPositions = /* @__PURE__ */ new Map();
-      this.selectionByIso = /* @__PURE__ */ new Map();
-      this.selectedGroupByIso = /* @__PURE__ */ new Map();
-      this.lastNutrientColumnCount = 3;
-      this.lastReportedSelectionCount = -1;
-      this.lastReportedSingleFoodSelected = false;
-    }
-    mount(callbacks) {
-      this.callbacks = callbacks;
-      this.ensureStyles();
-      if (this.containerEl) return;
-      const container = document.createElement("div");
-      container.id = "cronometer-wb-day-view";
-      container.tabIndex = -1;
-      Object.assign(container.style, {
-        position: "fixed",
-        top: `${MENU_BAR_HEIGHT + TAB_BAR_HEIGHT}px`,
-        left: "0px",
-        right: "0px",
-        bottom: `${STATUS_BAR_HEIGHT}px`,
-        display: "none",
-        flexDirection: "column",
-        boxSizing: "border-box",
-        zIndex: "999998",
-        overflow: "hidden"
-      });
-      document.body.appendChild(container);
-      this.containerEl = container;
-      if (typeof ResizeObserver !== "undefined") {
-        this.resizeObserver = new ResizeObserver(() => {
-          this.handleContainerResize();
-        });
-        this.resizeObserver.observe(container);
-      }
-      this.keydownHandler = (ev) => {
-        this.handleWindowKeyDown(ev);
-      };
-      window.addEventListener("keydown", this.keydownHandler);
-    }
-    render(state) {
-      this.captureCurrentScroll();
-      this.lastState = state;
-      if (!this.containerEl) return;
-      this.ensureStyles();
-      this.containerEl.dataset.theme = state.theme;
-      const themeColors = state.colors[state.theme];
-      this.containerEl.style.setProperty("--dv-group-bg", themeColors.groupHeaderBg);
-      this.containerEl.style.setProperty("--dv-note-bg", themeColors.noteRowBg);
-      this.containerEl.style.setProperty("--dv-exercise-bg", themeColors.exerciseRowBg);
-      this.containerEl.style.left = `${state.leftOffset}px`;
-      this.containerEl.style.display = state.visible && state.date ? "flex" : "none";
-      if (!state.visible || !state.date) {
-        this.clearActiveResize();
-        this.closePatternModal();
-        this.closeContextMenu();
-        this.notifySelectionChange(0, false);
-        return;
-      }
-      const nextIso = toIsoDateKey(state.date);
-      if (this.activeIsoDate !== nextIso) {
-        this.activeIsoDate = nextIso;
-        this.filterQuery = "";
-        this.sortKey = null;
-        this.sortDir = "asc";
-        this.closePatternModal();
-        this.closeContextMenu();
-      }
-      if (this.patternModalEl) {
-        this.patternModalEl.dataset.theme = state.theme;
-      }
-      if (this.contextMenuEl) {
-        this.contextMenuEl.dataset.theme = state.theme;
-      }
-      this.renderDom(state);
-    }
-    getSingleSelectedEntryName() {
-      const state = this.lastState;
-      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
-      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
-      if (selection.selectedIds.size !== 1) return null;
-      const [onlyId] = Array.from(selection.selectedIds);
-      const idx = Number.parseInt(onlyId, 10);
-      if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
-      return state.snapshot.foods[idx].name || null;
-    }
-    getSingleSelectedFoodRow() {
-      const state = this.lastState;
-      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
-      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
-      if (selection.selectedIds.size !== 1) return null;
-      const [onlyId] = Array.from(selection.selectedIds);
-      const idx = Number.parseInt(onlyId, 10);
-      if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
-      const item = state.snapshot.foods[idx];
-      if (getEntryKind(item) !== "food") return null;
-      return { isoDate: this.activeIsoDate, rowIndex: idx, item };
-    }
-    getPreferredAddFoodGroupName() {
-      const state = this.lastState;
-      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
-      const explicitEmptyGroup = this.selectedGroupByIso.get(this.activeIsoDate);
-      if (explicitEmptyGroup && explicitEmptyGroup.trim()) {
-        return explicitEmptyGroup.trim();
-      }
-      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
-      if (selection.selectedIds.size === 0) return null;
-      const groupNames = /* @__PURE__ */ new Set();
-      let firstLabel = null;
-      for (const id of selection.selectedIds) {
-        const idx = Number.parseInt(id, 10);
-        if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
-        const meal = state.snapshot.foods[idx].meal.trim() || "Uncategorized";
-        groupNames.add(meal.toLowerCase());
-        if (firstLabel === null) firstLabel = meal;
-      }
-      if (groupNames.size === 1 && firstLabel) {
-        return firstLabel;
-      }
-      if (selection.cursorId && selection.selectedIds.has(selection.cursorId)) {
-        const cursorIdx = Number.parseInt(selection.cursorId, 10);
-        if (Number.isInteger(cursorIdx) && cursorIdx >= 0 && cursorIdx < state.snapshot.foods.length) {
-          return state.snapshot.foods[cursorIdx].meal.trim() || "Uncategorized";
-        }
-      }
-      return null;
-    }
-    runSelectCommand(cmd) {
-      const state = this.lastState;
-      if (!state?.visible || !state.date || !state.snapshot || !this.activeIsoDate) return;
-      const isoDate = this.activeIsoDate;
-      const visibleItems = this.getVisibleIndexedItems(state.snapshot);
-      const visibleIds = visibleItems.map((entry) => entry.id);
-      const current = this.getSelectionState(isoDate, state.snapshot);
-      if (cmd === "all") {
-        this.selectedGroupByIso.delete(isoDate);
-        this.selectionByIso.set(isoDate, selectAllRows(visibleIds));
-        this.rerenderSelectionDependentSections();
-      } else if (cmd === "none") {
-        this.selectedGroupByIso.delete(isoDate);
-        this.selectionByIso.set(isoDate, createEmptyRowSelection());
-        this.rerenderSelectionDependentSections();
-      } else if (cmd === "invert") {
-        this.selectedGroupByIso.delete(isoDate);
-        this.selectionByIso.set(isoDate, invertRowSelection(current, visibleIds));
-        this.rerenderSelectionDependentSections();
-      } else if (cmd === "byPattern") {
-        this.openPatternModal();
-      }
-    }
-    clearTabState(isoDate) {
-      this.scrollPositions.delete(isoDate);
-      this.selectionByIso.delete(isoDate);
-      this.selectedGroupByIso.delete(isoDate);
-      if (this.activeIsoDate === isoDate) {
-        this.activeIsoDate = null;
-        this.closePatternModal();
-        this.closeContextMenu();
-        this.notifySelectionChange(0, false);
-      }
-    }
-    clearAllTabStates() {
-      this.scrollPositions.clear();
-      this.selectionByIso.clear();
-      this.selectedGroupByIso.clear();
-      this.activeIsoDate = null;
-      this.closePatternModal();
-      this.closeContextMenu();
-      this.notifySelectionChange(0, false);
-    }
-    dispose() {
-      this.clearActiveResize();
-      this.closePatternModal();
-      this.closeContextMenu();
-      if (this.keydownHandler) {
-        window.removeEventListener("keydown", this.keydownHandler);
-        this.keydownHandler = null;
-      }
-      this.resizeObserver?.disconnect();
-      this.resizeObserver = null;
-      this.scrollPositions.clear();
-      this.selectionByIso.clear();
-      this.selectedGroupByIso.clear();
-      this.containerEl?.remove();
-      this.styleEl?.remove();
-      this.containerEl = null;
-      this.styleEl = null;
-      this.callbacks = null;
-      this.lastState = null;
-      this.activeIsoDate = null;
-      this.lastReportedSelectionCount = -1;
-      this.lastReportedSingleFoodSelected = false;
-    }
-    notifySelectionChange(count, singleFoodSelected) {
-      if (this.lastReportedSelectionCount === count && this.lastReportedSingleFoodSelected === singleFoodSelected) {
-        return;
-      }
-      this.lastReportedSelectionCount = count;
-      this.lastReportedSingleFoodSelected = singleFoodSelected;
-      this.callbacks?.onSelectionChange?.(count, singleFoodSelected);
-    }
-    clearActiveResize() {
-      if (this.activeResizeCleanup) {
-        this.activeResizeCleanup();
-        this.activeResizeCleanup = null;
-      }
-    }
-    ensureStyles() {
-      if (this.styleEl && document.head.contains(this.styleEl)) return;
-      const existing = document.getElementById(DAY_VIEW_STYLE_ID);
-      if (existing) {
-        this.styleEl = existing;
-        return;
-      }
-      const style = document.createElement("style");
-      style.id = DAY_VIEW_STYLE_ID;
-      style.textContent = buildDayViewCss();
-      document.head.appendChild(style);
-      this.styleEl = style;
-    }
-    getSelectionState(isoDate, snapshot) {
-      const existing = this.selectionByIso.get(isoDate) ?? createEmptyRowSelection();
-      if (!snapshot) return createEmptyRowSelection();
-      const validIds = new Set(snapshot.foods.map((_, idx) => String(idx)));
-      const pruned = pruneRowSelection(existing, validIds);
-      this.selectionByIso.set(isoDate, pruned);
-      return pruned;
-    }
-    getVisibleIndexedItems(snapshot) {
-      const needle = String(this.filterQuery || "").trim().toLowerCase();
-      const indexed = [];
-      for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
-        const item = snapshot.foods[idx];
-        if (needle && !item.name.toLowerCase().includes(needle) && !item.meal.toLowerCase().includes(needle) && !item.weightType.toLowerCase().includes(needle) && !item.time.toLowerCase().includes(needle) && !getEntryKind(item).includes(needle)) {
-          continue;
-        }
-        indexed.push({ id: String(idx), originalIndex: idx, item });
-      }
-      if (!this.sortKey) return indexed;
-      const sortKey = this.sortKey;
-      const factor = this.sortDir === "asc" ? 1 : -1;
-      return [...indexed].sort((aWrap, bWrap) => {
-        const a = aWrap.item;
-        const b = bWrap.item;
-        let cmp = 0;
-        if (sortKey === "time") {
-          if (!a.time && !b.time) {
-            cmp = 0;
-          } else if (!a.time) {
-            return 1;
-          } else if (!b.time) {
-            return -1;
-          } else {
-            cmp = a.time.localeCompare(b.time);
-          }
-        } else if (sortKey === "name") {
-          cmp = a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
-        } else if (sortKey === "weight") {
-          if (a.weight === null && b.weight === null) {
-            cmp = 0;
-          } else if (a.weight === null) {
-            return 1;
-          } else if (b.weight === null) {
-            return -1;
-          } else {
-            cmp = a.weight - b.weight;
-          }
-        } else if (sortKey === "calories") {
-          if (a.calories === null && b.calories === null) {
-            cmp = 0;
-          } else if (a.calories === null) {
-            return 1;
-          } else if (b.calories === null) {
-            return -1;
-          } else {
-            cmp = a.calories - b.calories;
-          }
-        }
-        if (cmp === 0) {
-          return a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
-        }
-        return cmp * factor;
-      });
-    }
-    resolveSelectionScope(state) {
-      const snapshot = state.snapshot;
-      const isoDate = state.date ? toIsoDateKey(state.date) : this.activeIsoDate;
-      if (!snapshot || !isoDate) {
-        return {
-          active: false,
-          selectedCount: 0,
-          selectedFoodCount: 0,
-          selectedItems: [],
-          matchedServings: [],
-          selectionLabel: null,
-          macros: snapshot?.macros ?? DEFAULT_MACROS,
-          nutrientsState: state.nutrientsState
-        };
-      }
-      const selection = this.getSelectionState(isoDate, snapshot);
-      if (selection.selectedIds.size === 0) {
-        return {
-          active: false,
-          selectedCount: 0,
-          selectedFoodCount: 0,
-          selectedItems: [],
-          matchedServings: [],
-          selectionLabel: null,
-          macros: snapshot.macros ?? DEFAULT_MACROS,
-          nutrientsState: state.nutrientsState
-        };
-      }
-      const selectedIndices = /* @__PURE__ */ new Set();
-      const selectedItems = [];
-      let selectedFoodCount = 0;
-      for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
-        if (selection.selectedIds.has(String(idx))) {
-          selectedIndices.add(idx);
-          const item = snapshot.foods[idx];
-          selectedItems.push(item);
-          if (getEntryKind(item) === "food") {
-            selectedFoodCount += 1;
-          }
-        }
-      }
-      const allFoods = selectedFoodCount === selectedItems.length;
-      const unitNoun = allFoods ? selectedItems.length === 1 ? "food" : "foods" : selectedItems.length === 1 ? "item" : "items";
-      const selectionLabel = `Selection \xB7 ${selectedItems.length} ${unitNoun}`;
-      const servings = state.servings ?? [];
-      const profilesById = state.profilesById ?? /* @__PURE__ */ new Map();
-      const matchedServings = matchSelectedFoodRowsToServings(
-        snapshot.foods,
-        selectedIndices,
-        servings,
-        profilesById
-      );
-      const macros = selectedFoodCount === 0 ? DEFAULT_MACROS : matchedServings.length > 0 && profilesById.size > 0 ? computeMacrosFromServings(matchedServings, profilesById) ?? DEFAULT_MACROS : DEFAULT_MACROS;
-      let nutrientsState = state.nutrientsState;
-      if (state.nutrientPrefs && (state.nutrientsState?.computation || servings.length > 0 || selectedFoodCount === 0)) {
-        const scopedComputation = computeDayNutrientSummary(
-          matchedServings,
-          profilesById,
-          state.nutrientPrefs,
-          state.groupOrder
-        );
-        nutrientsState = {
-          loading: Boolean(state.nutrientsState?.loading),
-          fetchingCount: state.nutrientsState?.fetchingCount,
-          computation: scopedComputation,
-          error: state.nutrientsState?.error,
-          servingsUnavailable: selectedFoodCount > 0 ? state.nutrientsState?.servingsUnavailable : false
-        };
-      }
-      return {
-        active: true,
-        selectedCount: selectedItems.length,
-        selectedFoodCount,
-        selectedItems,
-        matchedServings,
-        selectionLabel,
-        macros,
-        nutrientsState
-      };
-    }
-    buildSelectionToolbarHtml(state) {
-      const snapshot = state.snapshot;
-      if (!snapshot || !this.activeIsoDate) return "";
-      const selection = this.getSelectionState(this.activeIsoDate, snapshot);
-      const count = selection.selectedIds.size;
-      if (count === 0) return "";
-      return `
-      <span class="sc-dv-selection-bar">
-        <span class="sc-dv-selection-badge">${count} of ${snapshot.foods.length} selected</span>
-        <button
-          type="button"
-          class="sc-dv-btn sc-dv-btn-sm"
-          data-dv-action="clear-selection"
-          title="Clear row selection (Esc)"
-        >Clear</button>
-      </span>
-    `;
-    }
-    renderDom(state) {
-      if (!this.containerEl || !state.date) return;
-      const date = state.date;
-      const isoDate = toIsoDateKey(date);
-      const snapshot = state.snapshot;
-      const isToday = isSameCalendarDate(date, fromLocalJsDate());
-      const scope = this.resolveSelectionScope(state);
-      const totalEntryCount = snapshot?.foods.length ?? 0;
-      const subtitleText = state.loading ? snapshot ? `Syncing ${formatShortDisplayDate(date)} with Cronometer\u2026 (showing cached ${totalEntryCount} ${totalEntryCount === 1 ? "entry" : "entries"})` : `Syncing ${formatShortDisplayDate(date)} with Cronometer\u2026` : snapshot ? this.formatSnapshotSummary(state, snapshot) : `Ready to load ${formatShortDisplayDate(date)}.`;
-      const loadingBannerHtml = state.loading ? `<div class="sc-dv-banner sc-dv-banner-info"><span>Syncing underlying Cronometer Diary to ${escapeHtml(formatShortDisplayDate(date))}\u2026</span></div>` : "";
-      const warningBannerHtml = snapshot?.syncWarning ? `<div class="sc-dv-banner sc-dv-banner-warn"><span>${escapeHtml(snapshot.syncWarning)}</span><button type="button" class="sc-dv-btn" data-dv-action="open-cronometer">Open Cronometer Page</button></div>` : "";
-      const isDefaultWidths = areDayViewColumnWidthsDefault(state.columnWidths);
-      const nutrientGroupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
-      const nutrientColumnCount = computeNutrientMasonryColumnCount(
-        this.getAvailableNutrientsWidth(state),
-        nutrientGroupsCount
-      );
-      this.lastNutrientColumnCount = nutrientColumnCount;
-      this.clearActiveResize();
-      this.containerEl.innerHTML = `
-      <header class="sc-dv-header">
-        <div>
-          <div class="sc-dv-title-row">
-            <h2 class="sc-dv-title">${escapeHtml(formatFullDisplayDate(date))}</h2>
-            ${isToday ? '<span class="sc-dv-today-badge">Today</span>' : ""}
-          </div>
-          <div class="sc-dv-subtitle">${escapeHtml(subtitleText)}</div>
-        </div>
-        <div class="sc-dv-actions">
-          <button type="button" class="sc-dv-btn sc-dv-btn-add" data-dv-action="add-food" title="Add Food to ${escapeHtml(formatShortDisplayDate(date))} (A)">+ Add Food</button>
-          <button type="button" class="sc-dv-btn" data-dv-action="refresh" ${state.loading ? "disabled" : ""}>Refresh</button>
-          <button type="button" class="sc-dv-btn sc-dv-btn-primary" data-dv-action="open-cronometer">Cronometer Page</button>
-          <button type="button" class="sc-dv-btn" data-dv-action="close" title="Close ${escapeHtml(formatShortDisplayDate(date))}">Close</button>
-        </div>
-      </header>
-
-      <div class="sc-dv-body" data-dv-body>
-        ${loadingBannerHtml}
-        ${warningBannerHtml}
-
-        <section class="sc-dv-section" aria-label="Diary">
-          <div class="sc-dv-toolbar">
-            <div class="sc-dv-section-heading">
-              <span>Diary</span>
-              <span class="sc-dv-count-hint" data-dv-count-hint>${escapeHtml(this.formatCountHint(snapshot))}</span>
-              <span data-dv-selection-toolbar>${this.buildSelectionToolbarHtml(state)}</span>
-            </div>
-            <div class="sc-dv-toolbar-controls">
-              <button
-                type="button"
-                class="sc-dv-btn sc-dv-btn-sm"
-                data-dv-action="reset-widths"
-                title="Reset all column widths to defaults"
-                ${isDefaultWidths ? "disabled" : ""}
-              >Reset widths</button>
-              <input
-                type="text"
-                class="sc-dv-filter-input"
-                data-dv-filter
-                placeholder="Filter diary\u2026"
-                aria-label="Filter diary"
-                value="${escapeHtml(this.filterQuery)}"
-              />
-            </div>
-          </div>
-          <div class="sc-dv-table-wrap" data-dv-table-wrap>
-            ${this.buildFoodsTableHtml(state, scope)}
-          </div>
-        </section>
-
-        <div data-dv-summary-wrap>
-          ${this.buildSummarySectionHtml(state, scope)}
-        </div>
-
-        <div data-dv-nutrients-wrap>
-          ${buildDayViewNutrientsSectionHtml(
-        scope.nutrientsState,
-        Boolean(snapshot && snapshot.foodCount > 0),
-        nutrientColumnCount,
-        scope.selectionLabel
-      )}
-        </div>
-      </div>
-    `;
-      this.bindHeaderEvents(date, isoDate);
-      this.bindSelectionToolbarEvents();
-      this.bindNutrientEvents(isoDate);
-      this.bindTableEvents();
-      this.bindScrollTracking(isoDate);
-      this.restoreScroll(isoDate);
-      this.notifySelectionChange(
-        scope.selectedCount,
-        scope.selectedCount === 1 && scope.selectedFoodCount === 1
-      );
-    }
-    formatCountHint(snapshot) {
-      if (!snapshot) return "0 items";
-      const total = snapshot.foods.length;
-      const shown = filterDayFoodItems(snapshot.foods, this.filterQuery).length;
-      if (this.filterQuery.trim().length > 0) {
-        return `${shown} of ${total}`;
-      }
-      const parts = [];
-      if (snapshot.foodCount > 0 || snapshot.exerciseCount === 0 && snapshot.noteCount === 0) {
-        parts.push(`${snapshot.foodCount} ${snapshot.foodCount === 1 ? "food" : "foods"}`);
-      }
-      if (snapshot.exerciseCount > 0) {
-        parts.push(`${snapshot.exerciseCount} exercise`);
-      }
-      if (snapshot.noteCount > 0) {
-        parts.push(`${snapshot.noteCount} ${snapshot.noteCount === 1 ? "note" : "notes"}`);
-      }
-      return parts.join(" \xB7 ");
-    }
-    formatSnapshotSummary(state, snapshot) {
-      const summary = computeDayViewSummary({
-        items: snapshot.foods,
-        drinks: state.drinks,
-        mappings: state.mappings,
-        endings: state.endings,
-        macros: snapshot.macros,
-        calorieType: snapshot.calorieType
-      });
-      const parts = [];
-      if (snapshot.foodCount > 0 || snapshot.exerciseCount === 0 && snapshot.noteCount === 0) {
-        parts.push(`${snapshot.foodCount} ${snapshot.foodCount === 1 ? "food" : "foods"}`);
-      }
-      if (snapshot.exerciseCount > 0) {
-        parts.push(`${snapshot.exerciseCount} exercise`);
-      }
-      if (snapshot.noteCount > 0) {
-        parts.push(`${snapshot.noteCount} ${snapshot.noteCount === 1 ? "note" : "notes"}`);
-      }
-      if (summary.hasGramEquivalentWeight) {
-        parts.push(`${formatCompactMetric(Math.round(summary.weightEaten))} g`);
-      }
-      if (summary.exerciseCount > 0) {
-        parts.push(`${formatCompactMetric(Math.round(summary.caloriesEaten))} ${summary.calorieType} food`);
-        parts.push(`${formatCompactMetric(Math.round(summary.totalExercise))} ${summary.calorieType} exercise`);
-        parts.push(`${formatCompactMetric(Math.round(summary.netCalories))} ${summary.calorieType} net`);
-      } else if (summary.foodCount > 0) {
-        parts.push(`${formatCompactMetric(Math.round(summary.caloriesEaten))} ${summary.calorieType}`);
-      }
-      return parts.join(" \xB7 ");
-    }
-    buildColResizerHandle(colKey) {
-      return `<span class="sc-dv-col-resizer" data-dv-col-resize="${colKey}" title="Drag to resize column \xB7 Double-click to reset width" aria-hidden="true"></span>`;
-    }
-    buildSortHeader(key, label, isNumeric = false) {
-      const arrow = this.sortKey === key ? this.sortDir === "asc" ? " \u25B2" : " \u25BC" : "";
-      const thClass = isNumeric ? ' class="sc-dv-num"' : "";
-      return `<th${thClass}><button type="button" class="sc-dv-sort-btn" data-dv-sort="${key}">${escapeHtml(label)}${arrow}</button>${this.buildColResizerHandle(key)}</th>`;
-    }
-    buildPlainHeader(colKey, label) {
-      return `<th><span>${escapeHtml(label)}</span>${this.buildColResizerHandle(colKey)}</th>`;
-    }
-    resolveOrderedGroupNames(snapshot, knownGroups) {
-      const baseSource = snapshot.groups && snapshot.groups.length > 0 ? snapshot.groups : knownGroups && knownGroups.length > 0 ? knownGroups : [];
-      const ordered = [];
-      const seen = /* @__PURE__ */ new Set();
-      const addLabel = (raw) => {
-        const label = raw.replace(/\s+/g, " ").trim();
-        if (!label) return;
-        const key = label.toLowerCase();
-        if (seen.has(key)) return;
-        seen.add(key);
-        ordered.push(label);
-      };
-      for (const grp of baseSource) {
-        addLabel(grp);
-      }
-      for (const item of snapshot.foods) {
-        if (item.meal.trim()) {
-          addLabel(item.meal);
-        }
-      }
-      const hasUncategorizedItem = snapshot.foods.some((item) => !item.meal.trim());
-      if (ordered.length > 0 && hasUncategorizedItem && !seen.has("uncategorized")) {
-        ordered.unshift("Uncategorized");
-      }
-      return ordered;
-    }
-    buildFoodsTableHtml(state, scope = this.resolveSelectionScope(state)) {
-      const snapshot = state.snapshot;
-      if (!snapshot) {
-        return state.loading ? '<div class="sc-dv-empty">Loading diary from Cronometer\u2026</div>' : '<div class="sc-dv-empty">No diary data loaded yet. Click Refresh to read from Cronometer.</div>';
-      }
-      const orderedGroups = this.resolveOrderedGroupNames(snapshot, state.knownGroups);
-      const filterNeedle = this.filterQuery.trim().toLowerCase();
-      const isFiltered = filterNeedle.length > 0;
-      const indexedRows = this.getVisibleIndexedItems(snapshot);
-      if (snapshot.foods.length === 0 && (orderedGroups.length === 0 || this.sortKey !== null)) {
-        const label = state.date ? formatShortDisplayDate(state.date) : snapshot.isoDate;
-        return `<div class="sc-dv-empty">No diary entries logged for ${escapeHtml(label)}.</div>`;
-      }
-      const matchingEmptyGroups = isFiltered && this.sortKey === null ? orderedGroups.filter((name) => name.toLowerCase().includes(filterNeedle)) : [];
-      if (indexedRows.length === 0 && isFiltered && matchingEmptyGroups.length === 0) {
-        return `<div class="sc-dv-empty">No diary entries match \u201C${escapeHtml(this.filterQuery)}\u201D.</div>`;
-      }
-      const isoDate = state.date ? toIsoDateKey(state.date) : this.activeIsoDate;
-      const selection = isoDate ? this.getSelectionState(isoDate, snapshot) : createEmptyRowSelection();
-      const selectedEmptyGroup = isoDate ? this.selectedGroupByIso.get(isoDate) ?? null : null;
-      const showGroupDividers = this.sortKey === null && orderedGroups.length > 0;
-      const bodyChunks = [];
-      if (showGroupDividers) {
-        const entriesByGroupKey = /* @__PURE__ */ new Map();
-        const groupTotals = /* @__PURE__ */ new Map();
-        for (const entry of indexedRows) {
-          const { item, id } = entry;
-          const label = item.meal.trim() || "Uncategorized";
-          const normKey = label.toLowerCase();
-          const list = entriesByGroupKey.get(normKey) ?? [];
-          list.push(entry);
-          entriesByGroupKey.set(normKey, list);
-          const kind = getEntryKind(item);
-          const prev = groupTotals.get(normKey) ?? {
-            count: 0,
-            foodCount: 0,
-            exerciseCount: 0,
-            foodCalories: 0,
-            exerciseCalories: 0,
-            unit: item.calorieType || snapshot.calorieType,
-            rowIds: []
-          };
-          prev.count += 1;
-          prev.rowIds.push(id);
-          if (item.calorieType && !prev.unit) prev.unit = item.calorieType;
-          if (kind === "food" && item.calories !== null) {
-            prev.foodCount += 1;
-            prev.foodCalories += item.name.toLowerCase().startsWith("negative adj") ? -item.calories : item.calories;
-          } else if (kind === "exercise" && item.calories !== null) {
-            prev.exerciseCount += 1;
-            prev.exerciseCalories += item.calories;
-          }
-          groupTotals.set(normKey, prev);
-        }
-        for (const mealKey of orderedGroups) {
-          const normKey = mealKey.toLowerCase();
-          const groupEntries = entriesByGroupKey.get(normKey) ?? [];
-          if (isFiltered && groupEntries.length === 0 && !normKey.includes(filterNeedle)) {
-            continue;
-          }
-          const meta = groupTotals.get(normKey);
-          const groupRowIds = meta?.rowIds ?? [];
-          const isGroupSelected = groupRowIds.length > 0 ? groupRowIds.every((rowId) => selection.selectedIds.has(rowId)) : Boolean(selectedEmptyGroup && selectedEmptyGroup.toLowerCase() === normKey);
-          const metaParts = [];
-          if (meta && meta.count > 0) {
-            metaParts.push(`${meta.count} ${meta.count === 1 ? "item" : "items"}`);
-            if (meta.foodCount > 0) {
-              metaParts.push(`${formatCompactMetric(meta.foodCalories)} ${meta.unit}`);
-            }
-            if (meta.exerciseCount > 0) {
-              metaParts.push(`${formatCompactMetric(meta.exerciseCalories)} ${meta.unit} exercise`);
-            }
-          } else {
-            metaParts.push("0 items");
-          }
-          const titleHint = groupRowIds.length > 0 ? "Click to select/unselect group \xB7 Shift+click to add \xB7 Right-click to add food" : "Click to select group \xB7 Right-click to add food";
-          bodyChunks.push(`
-          <tr
-            class="sc-dv-group-row${isGroupSelected ? " is-group-selected" : ""}"
-            data-dv-group-row="${escapeHtml(mealKey)}"
-            data-dv-group-ids="${escapeHtml(groupRowIds.join(","))}"
-            title="${titleHint}"
-          >
-            <td colspan="6">
-              <div class="sc-dv-group-inner">
-                <span>${escapeHtml(mealKey)}</span>
-                <span class="sc-dv-group-meta">${escapeHtml(metaParts.join(" \xB7 "))}</span>
-              </div>
-            </td>
-            <td class="sc-dv-filler-cell"></td>
-          </tr>
-        `);
-          for (const entry of groupEntries) {
-            bodyChunks.push(this.buildFoodRowHtml(entry, state, selection));
-          }
-        }
-      } else {
-        for (const entry of indexedRows) {
-          bodyChunks.push(this.buildFoodRowHtml(entry, state, selection));
-        }
-      }
-      const footerItems = scope.active ? scope.selectedItems : indexedRows.map((entry) => entry.item);
-      const visibleSummary = computeDayViewSummary({
-        items: footerItems,
-        drinks: state.drinks,
-        mappings: state.mappings,
-        endings: state.endings,
-        macros: scope.active ? scope.macros : snapshot.macros,
-        calorieType: snapshot.calorieType
-      });
-      const foodRowLabel = scope.active ? visibleSummary.exerciseCount > 0 ? `Selected food total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})` : `Selected (${scope.selectedCount} ${scope.selectedCount === 1 ? "item" : "items"})` : visibleSummary.exerciseCount > 0 ? `Food total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})` : isFiltered ? `Showing ${indexedRows.length} of ${snapshot.foods.length}` : `Total (${visibleSummary.foodCount} ${visibleSummary.foodCount === 1 ? "food" : "foods"})`;
-      const exerciseFooterHtml = visibleSummary.exerciseCount > 0 ? `
-          <tr class="sc-dv-foot-sub">
-            <td colspan="2">${scope.active ? "Selected exercise" : "Exercise"} (${visibleSummary.exerciseCount} ${visibleSummary.exerciseCount === 1 ? "entry" : "entries"})</td>
-            <td class="sc-dv-col-num">\u2014</td>
-            <td class="sc-dv-col-unit"></td>
-            <td class="sc-dv-col-num sc-dv-cal-exercise">${escapeHtml(formatCompactMetric(visibleSummary.totalExercise === 0 ? 0 : -visibleSummary.totalExercise))}</td>
-            <td class="sc-dv-col-unit">${escapeHtml(visibleSummary.calorieType)}</td>
-            <td class="sc-dv-filler-cell"></td>
-          </tr>
-          <tr>
-            <td colspan="2">${scope.active ? "Selected net calories" : "Net calories"}</td>
-            <td class="sc-dv-col-num"></td>
-            <td class="sc-dv-col-unit"></td>
-            <td class="sc-dv-col-num">${escapeHtml(formatCompactMetric(visibleSummary.netCalories))}</td>
-            <td class="sc-dv-col-unit">${escapeHtml(visibleSummary.calorieType)}</td>
-            <td class="sc-dv-filler-cell"></td>
-          </tr>
-        ` : "";
-      const colgroupHtml = DAY_VIEW_COLUMN_KEYS.map(
-        (key) => `<col data-dv-col="${key}" style="width: ${state.columnWidths[key]}px;" />`
-      ).join("");
-      const totalColsWidth = computeTotalTableWidth(state.columnWidths);
-      return `
-      <table class="sc-dv-table" data-dv-table style="min-width: ${totalColsWidth}px;">
-        <colgroup>
-          ${colgroupHtml}
-          <col class="sc-dv-col-filler" />
-        </colgroup>
-        <thead>
-          <tr>
-            ${this.buildSortHeader("time", DAY_VIEW_COLUMN_BOUNDS.time.label)}
-            ${this.buildSortHeader("name", DAY_VIEW_COLUMN_BOUNDS.name.label)}
-            ${this.buildSortHeader("weight", DAY_VIEW_COLUMN_BOUNDS.weight.label, true)}
-            ${this.buildPlainHeader("weightType", DAY_VIEW_COLUMN_BOUNDS.weightType.label)}
-            ${this.buildSortHeader("calories", DAY_VIEW_COLUMN_BOUNDS.calories.label, true)}
-            ${this.buildPlainHeader("calorieType", DAY_VIEW_COLUMN_BOUNDS.calorieType.label)}
-            <th class="sc-dv-filler-cell" aria-hidden="true"></th>
-          </tr>
-        </thead>
-        <tbody>
-          ${bodyChunks.join("")}
-        </tbody>
-        <tfoot>
-          <tr${visibleSummary.exerciseCount > 0 ? ' class="sc-dv-foot-sub"' : ""}>
-            <td colspan="2">${escapeHtml(foodRowLabel)}</td>
-            <td class="sc-dv-col-num">${visibleSummary.hasGramEquivalentWeight ? escapeHtml(formatCompactMetric(visibleSummary.weightEaten)) : "\u2014"}</td>
-            <td class="sc-dv-col-unit">${visibleSummary.hasGramEquivalentWeight ? "g" : ""}</td>
-            <td class="sc-dv-col-num">${escapeHtml(formatCompactMetric(visibleSummary.caloriesEaten))}</td>
-            <td class="sc-dv-col-unit">${escapeHtml(visibleSummary.calorieType)}</td>
-            <td class="sc-dv-filler-cell"></td>
-          </tr>
-          ${exerciseFooterHtml}
-        </tfoot>
-      </table>
-    `;
-    }
-    buildSummarySectionHtml(state, scope = this.resolveSelectionScope(state)) {
-      const snapshot = state.snapshot;
-      if (!snapshot || snapshot.foods.length === 0) {
-        return "";
-      }
-      const isFiltered = !scope.active && this.filterQuery.trim().length > 0;
-      const summaryItems = scope.active ? scope.selectedItems : filterDayFoodItems(snapshot.foods, this.filterQuery);
-      const summary = computeDayViewSummary({
-        items: summaryItems,
-        drinks: state.drinks,
-        mappings: state.mappings,
-        endings: state.endings,
-        macros: scope.active ? scope.macros : snapshot.macros,
-        calorieType: snapshot.calorieType,
-        calorieTargetKcal: state.calorieTargetKcal ?? snapshot.calorieTargetKcal ?? null
-      });
-      const drinkNote = summary.excludedDrinkCount > 0 ? `Excludes ${summary.excludedDrinkCount} ${summary.excludedDrinkCount === 1 ? "drink" : "drinks"}` : "Drinks excluded per settings";
-      const fullDaySubHtml = isFiltered ? '<div class="sc-dv-summary-sub">Full day</div>' : "";
-      const selectionBadgeHtml = scope.selectionLabel ? `<span class="sc-dv-selection-badge">${escapeHtml(scope.selectionLabel)}</span>` : "";
-      const summaryHintHtml = isFiltered ? '<span class="sc-dv-count-hint">Filtered entries \xB7 macros &amp; saturated fat reflect full day</span>' : "";
-      const targetPercentText = summary.calorieTargetPercent !== null ? `${summary.calorieTargetPercent}%` : "\u2014";
-      const targetPercentClass = summary.calorieTargetPercent === null ? "" : summary.calorieTargetPercent > 100 ? " sc-dv-summary-value-red" : summary.calorieTargetPercent >= 85 ? " sc-dv-summary-value-green" : " sc-dv-summary-value-blue";
-      const targetSubText = summary.calorieTargetKcal !== null ? `of ${formatCompactMetric(summary.calorieTargetKcal)} kcal${state.calorieTargetIsOverride ? " (override)" : ""}` : "No target detected";
-      return `
-      <section class="sc-dv-section" aria-label="Day Summary">
-        <div class="sc-dv-toolbar">
-          <div class="sc-dv-section-heading">
-            <span>Summary</span>
-            ${selectionBadgeHtml}
-            ${summaryHintHtml}
-          </div>
-        </div>
-        <div class="sc-dv-summary-grid">
-          <div class="sc-dv-summary-card">
-            <div class="sc-dv-summary-label">Weight eaten</div>
-            <div class="sc-dv-summary-value">${escapeHtml(formatCompactMetric(Math.round(summary.weightEaten)))} g</div>
-            <div class="sc-dv-summary-sub">${escapeHtml(drinkNote)}</div>
-          </div>
-          <div class="sc-dv-summary-card">
-            <div class="sc-dv-summary-label">Calories eaten</div>
-            <div class="sc-dv-summary-value">${escapeHtml(formatCompactMetric(Math.round(summary.caloriesEaten)))} ${escapeHtml(summary.calorieType)}</div>
-            <div class="sc-dv-summary-sub">${summary.foodCount} ${summary.foodCount === 1 ? "food" : "foods"}</div>
-          </div>
-          <div class="sc-dv-summary-card sc-dv-summary-card-accent">
-            <div class="sc-dv-summary-label">kcal/g</div>
-            <div class="sc-dv-summary-value sc-dv-summary-value-blue">${escapeHtml(summary.kcalPerG)}</div>
-            <div class="sc-dv-summary-sub">Energy density</div>
-          </div>
-          <div class="sc-dv-summary-card">
-            <div class="sc-dv-summary-label">Total exercise</div>
-            <div class="sc-dv-summary-value${summary.totalExercise > 0 ? " sc-dv-summary-value-green" : ""}">${escapeHtml(formatCompactMetric(Math.round(summary.totalExercise)))} ${escapeHtml(summary.calorieType)}</div>
-            <div class="sc-dv-summary-sub">${summary.exerciseCount} ${summary.exerciseCount === 1 ? "entry" : "entries"}</div>
-          </div>
-          <div class="sc-dv-summary-card">
-            <div class="sc-dv-summary-label">Net calories</div>
-            <div class="sc-dv-summary-value">${escapeHtml(formatCompactMetric(Math.round(summary.netCalories)))} ${escapeHtml(summary.calorieType)}</div>
-            <div class="sc-dv-summary-sub">Eaten minus exercise</div>
-          </div>
-          <div class="sc-dv-summary-card">
-            <div class="sc-dv-summary-label">Calorie target</div>
-            <div class="sc-dv-summary-value${targetPercentClass}">${escapeHtml(targetPercentText)}</div>
-            <div class="sc-dv-summary-sub">${escapeHtml(targetSubText)}</div>
-          </div>
-          <div class="sc-dv-summary-card">
-            <div class="sc-dv-summary-label">Saturated fat</div>
-            <div class="sc-dv-summary-value">${escapeHtml(summary.macros.saturatedFat)}</div>
-            ${fullDaySubHtml}
-          </div>
-          <div class="sc-dv-summary-card">
-            <div class="sc-dv-summary-label">Macronutrient ratios</div>
-            <div class="sc-dv-macro-row">
-              <span class="sc-dv-macro-item"><span class="sc-dv-macro-dot sc-dv-macro-dot-fat"></span>Fat ${escapeHtml(summary.macros.fatPercent)}</span>
-              <span class="sc-dv-macro-item"><span class="sc-dv-macro-dot sc-dv-macro-dot-carbs"></span>Carbs ${escapeHtml(summary.macros.carbsPercent)}</span>
-              <span class="sc-dv-macro-item"><span class="sc-dv-macro-dot sc-dv-macro-dot-protein"></span>Protein ${escapeHtml(summary.macros.proteinPercent)}</span>
-            </div>
-            ${fullDaySubHtml}
-          </div>
-        </div>
-      </section>
-    `;
-    }
-    buildFoodRowHtml(entry, state, selection) {
-      const { id, item } = entry;
-      const isSelected = selection.selectedIds.has(id);
-      const isCursor = selection.cursorId === id && selection.selectedIds.size > 0;
-      const stateClasses = `${isSelected ? " is-selected" : ""}${isCursor ? " is-cursor" : ""}`;
-      const rowAttrs = `data-dv-row-id="${escapeHtml(id)}" aria-selected="${isSelected ? "true" : "false"}"`;
-      const kind = getEntryKind(item);
-      const resolvedIcon = resolveEntryIcon({ kind, name: item.name }, state.icons);
-      const fallbackIcon = state.icons.defaults[kind];
-      const iconHtml = renderIconSpecHtml(resolvedIcon, {
-        theme: state.theme,
-        size: 16,
-        resolveLucideSvg: state.resolveLucideSvg,
-        fallbackSpec: fallbackIcon
-      });
-      if (kind === "note") {
-        return `
-        <tr class="sc-dv-food-row sc-dv-note-row${stateClasses}" ${rowAttrs}>
-          <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
-          <td class="sc-dv-col-name">
-            <span class="sc-dv-name-wrap">
-              ${iconHtml}
-              <span class="sc-dv-name-text-group">
-                <span class="sc-dv-kind-badge sc-dv-kind-note">Note</span>
-                <span>${escapeHtml(item.name)}</span>
-              </span>
-            </span>
-          </td>
-          <td class="sc-dv-col-num"></td>
-          <td class="sc-dv-col-unit"></td>
-          <td class="sc-dv-col-num"></td>
-          <td class="sc-dv-col-unit"></td>
-          <td class="sc-dv-filler-cell"></td>
-        </tr>
-      `;
-      }
-      if (kind === "exercise") {
-        return `
-        <tr class="sc-dv-food-row sc-dv-exercise-row${stateClasses}" ${rowAttrs}>
-          <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
-          <td class="sc-dv-col-name">
-            <span class="sc-dv-name-wrap">
-              ${iconHtml}
-              <span class="sc-dv-name-text-group">
-                <span class="sc-dv-kind-badge sc-dv-kind-exercise">Exercise</span>
-                <span>${escapeHtml(item.name)}</span>
-              </span>
-            </span>
-          </td>
-          <td class="sc-dv-col-num">${item.weight !== null ? escapeHtml(formatCompactMetric(item.weight)) : "\u2014"}</td>
-          <td class="sc-dv-col-unit">${escapeHtml(item.weightType || "")}</td>
-          <td class="sc-dv-col-num sc-dv-cal-exercise">${item.calories !== null ? escapeHtml(formatCompactMetric(item.calories)) : "\u2014"}</td>
-          <td class="sc-dv-col-unit">${escapeHtml(item.calorieType || "kcal")}</td>
-          <td class="sc-dv-filler-cell"></td>
-        </tr>
-      `;
-      }
-      return `
-      <tr class="sc-dv-food-row${stateClasses}" ${rowAttrs}>
-        <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
-        <td class="sc-dv-col-name">
-          <span class="sc-dv-name-wrap">
-            ${iconHtml}
-            <span>${escapeHtml(item.name)}</span>
-          </span>
-        </td>
-        <td class="sc-dv-col-num">${item.weight !== null ? escapeHtml(formatCompactMetric(item.weight)) : "\u2014"}</td>
-        <td class="sc-dv-col-unit">${escapeHtml(item.weightType || "\u2014")}</td>
-        <td class="sc-dv-col-num">${item.calories !== null ? escapeHtml(formatCompactMetric(item.calories)) : "\u2014"}</td>
-        <td class="sc-dv-col-unit">${escapeHtml(item.calorieType || "kcal")}</td>
-        <td class="sc-dv-filler-cell"></td>
-      </tr>
-    `;
-    }
-    bindHeaderEvents(date, isoDate) {
-      if (!this.containerEl) return;
-      for (const btn of Array.from(
-        this.containerEl.querySelectorAll("[data-dv-action]")
-      )) {
-        btn.addEventListener("click", () => {
-          const action = btn.dataset.dvAction;
-          if (action === "add-food") {
-            this.callbacks?.onOpenAddFood?.(date);
-          } else if (action === "refresh") {
-            this.callbacks?.onRefresh(date);
-          } else if (action === "open-cronometer") {
-            this.callbacks?.onOpenCronometerPage();
-          } else if (action === "close") {
-            this.callbacks?.onCloseTab(isoDate);
-          } else if (action === "reset-widths") {
-            this.callbacks?.onColumnWidthsChange(createDefaultDayViewColumnWidths());
-          }
-        });
-      }
-      const filterInput = this.containerEl.querySelector("[data-dv-filter]");
-      if (filterInput) {
-        filterInput.addEventListener("input", () => {
-          this.filterQuery = filterInput.value;
-          this.rerenderTableOnly();
-        });
-      }
-    }
-    bindSelectionToolbarEvents() {
-      if (!this.containerEl) return;
-      const clearBtn = this.containerEl.querySelector(
-        '[data-dv-action="clear-selection"]'
-      );
-      if (clearBtn && !clearBtn.dataset.dvBound) {
-        clearBtn.dataset.dvBound = "1";
-        clearBtn.addEventListener("click", () => {
-          this.runSelectCommand("none");
-        });
-      }
-    }
-    bindNutrientEvents(isoDate) {
-      if (!this.containerEl) return;
-      const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
-      if (!nutrientsWrap) return;
-      const configBtn = nutrientsWrap.querySelector(
-        '[data-dv-action="open-nutrient-prefs"]'
-      );
-      if (configBtn && !configBtn.dataset.dvBound) {
-        configBtn.dataset.dvBound = "1";
-        configBtn.addEventListener("click", () => {
-          this.callbacks?.onOpenNutrientPreferences?.();
-        });
-      }
-      const getSelectionContext = () => {
-        if (!this.lastState) return void 0;
-        const scope = this.resolveSelectionScope(this.lastState);
-        if (!scope.active || !scope.selectionLabel) return void 0;
-        return {
-          servings: scope.matchedServings,
-          label: scope.selectionLabel
-        };
-      };
-      for (const btn of Array.from(
-        nutrientsWrap.querySelectorAll("[data-dv-nutrient-breakdown-group]")
-      )) {
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const groupId = btn.dataset.dvNutrientBreakdownGroup;
-          if (!groupId) return;
-          this.callbacks?.onOpenNutrientBreakdown?.(
-            isoDate,
-            groupId,
-            void 0,
-            getSelectionContext()
-          );
-        });
-      }
-      for (const rowEl of Array.from(
-        nutrientsWrap.querySelectorAll("tr[data-dv-nutrient-row]")
-      )) {
-        rowEl.addEventListener("click", () => {
-          const nutrientKey = rowEl.dataset.dvNutrientRow;
-          const groupId = rowEl.dataset.dvNutrientRowGroup;
-          if (!groupId || !nutrientKey) return;
-          this.callbacks?.onOpenNutrientBreakdown?.(
-            isoDate,
-            groupId,
-            nutrientKey,
-            getSelectionContext()
-          );
-        });
-      }
-    }
-    bindTableEvents() {
-      if (!this.containerEl) return;
-      for (const btn of Array.from(
-        this.containerEl.querySelectorAll("[data-dv-sort]")
-      )) {
-        btn.addEventListener("click", () => {
-          const key = btn.dataset.dvSort;
-          if (!key) return;
-          if (this.sortKey !== key) {
-            this.sortKey = key;
-            this.sortDir = "asc";
-          } else if (this.sortDir === "asc") {
-            this.sortDir = "desc";
-          } else {
-            this.sortKey = null;
-            this.sortDir = "asc";
-          }
-          this.rerenderTableOnly();
-        });
-      }
-      for (const rowEl of Array.from(
-        this.containerEl.querySelectorAll("tr[data-dv-row-id]")
-      )) {
-        rowEl.addEventListener("mousedown", (ev) => {
-          if (ev.shiftKey) {
-            ev.preventDefault();
-          }
-        });
-        rowEl.addEventListener("click", (ev) => {
-          if (ev.button !== 0) return;
-          const selObj = typeof window !== "undefined" ? window.getSelection() : null;
-          if (!ev.shiftKey && !ev.ctrlKey && !ev.metaKey && selObj && selObj.toString().length > 0) {
-            return;
-          }
-          const rowId = rowEl.dataset.dvRowId;
-          if (!rowId || !this.lastState?.snapshot || !this.activeIsoDate) return;
-          const visibleIds = this.getVisibleIndexedItems(this.lastState.snapshot).map((e) => e.id);
-          const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
-          const next = applyRowClickSelection(current, visibleIds, rowId, {
-            shiftKey: ev.shiftKey,
-            ctrlOrMetaKey: ev.ctrlKey || ev.metaKey
-          });
-          this.selectedGroupByIso.delete(this.activeIsoDate);
-          this.selectionByIso.set(this.activeIsoDate, next);
-          this.rerenderSelectionDependentSections();
-        });
-        rowEl.addEventListener("dblclick", (ev) => {
-          if (ev.button !== 0 || !this.lastState?.snapshot || !this.activeIsoDate) return;
-          const rowId = rowEl.dataset.dvRowId;
-          if (!rowId) return;
-          const idx = Number.parseInt(rowId, 10);
-          if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) return;
-          const entry = this.lastState.snapshot.foods[idx];
-          if (getEntryKind(entry) !== "food") return;
-          this.callbacks?.onInspectFoodRow?.(this.activeIsoDate, idx);
-        });
-        rowEl.addEventListener("contextmenu", (ev) => {
-          const highlighted = typeof window !== "undefined" ? window.getSelection()?.toString().trim() : "";
-          if (highlighted) return;
-          const rowId = rowEl.dataset.dvRowId;
-          if (!rowId || !this.lastState?.snapshot || !this.activeIsoDate) return;
-          const idx = Number.parseInt(rowId, 10);
-          if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) return;
-          const entry = this.lastState.snapshot.foods[idx];
-          if (!entry?.name) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.openContextMenu(ev.clientX, ev.clientY, this.activeIsoDate, entry, idx);
-        });
-      }
-      for (const groupEl of Array.from(
-        this.containerEl.querySelectorAll("tr[data-dv-group-row]")
-      )) {
-        groupEl.addEventListener("mousedown", (ev) => {
-          if (ev.shiftKey) {
-            ev.preventDefault();
-          }
-        });
-        groupEl.addEventListener("click", (ev) => {
-          if (ev.button !== 0 || !this.lastState?.snapshot || !this.activeIsoDate) return;
-          const mealName = (groupEl.dataset.dvGroupRow || "").trim();
-          const rawIds = groupEl.dataset.dvGroupIds || "";
-          const groupRowIds = rawIds ? rawIds.split(",").filter(Boolean) : [];
-          if (groupRowIds.length === 0) {
-            const prevSelected = this.selectedGroupByIso.get(this.activeIsoDate) ?? null;
-            const isSame = Boolean(
-              prevSelected && mealName && prevSelected.toLowerCase() === mealName.toLowerCase()
-            );
-            if (isSame && !ev.shiftKey) {
-              this.selectedGroupByIso.delete(this.activeIsoDate);
-            } else if (mealName) {
-              this.selectedGroupByIso.set(this.activeIsoDate, mealName);
-            }
-            if (!ev.shiftKey) {
-              this.selectionByIso.set(this.activeIsoDate, createEmptyRowSelection());
-            }
-            this.rerenderSelectionDependentSections();
-            return;
-          }
-          this.selectedGroupByIso.delete(this.activeIsoDate);
-          const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
-          const next = applyGroupHeadingClickSelection(current, groupRowIds, {
-            shiftKey: ev.shiftKey
-          });
-          this.selectionByIso.set(this.activeIsoDate, next);
-          this.rerenderSelectionDependentSections();
-        });
-        groupEl.addEventListener("contextmenu", (ev) => {
-          const highlighted = typeof window !== "undefined" ? window.getSelection()?.toString().trim() : "";
-          if (highlighted) return;
-          if (!this.lastState?.date) return;
-          const mealName = (groupEl.dataset.dvGroupRow || "").trim();
-          if (!mealName) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.openGroupContextMenu(ev.clientX, ev.clientY, this.lastState.date, mealName);
-        });
-      }
-      for (const img of Array.from(
-        this.containerEl.querySelectorAll("img.sc-entry-icon-img")
-      )) {
-        img.addEventListener("error", () => {
-          const wrap = img.closest("[data-sc-icon-fallback-html]");
-          const fallbackHtml = wrap?.dataset.scIconFallbackHtml;
-          if (wrap && fallbackHtml) {
-            wrap.innerHTML = fallbackHtml;
-          }
-        });
-      }
-      for (const handle of Array.from(
-        this.containerEl.querySelectorAll("[data-dv-col-resize]")
-      )) {
-        const colKey = handle.dataset.dvColResize;
-        if (!colKey || !DAY_VIEW_COLUMN_BOUNDS[colKey]) continue;
-        handle.addEventListener("dblclick", (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (!this.lastState) return;
-          const nextWidths = {
-            ...this.lastState.columnWidths,
-            [colKey]: DAY_VIEW_COLUMN_BOUNDS[colKey].defaultWidth
-          };
-          this.callbacks?.onColumnWidthsChange(nextWidths);
-        });
-        handle.addEventListener("mousedown", (ev) => {
-          if (ev.button !== 0 || !this.lastState || !this.containerEl) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.clearActiveResize();
-          const colEl = this.containerEl.querySelector(
-            `col[data-dv-col="${colKey}"]`
-          );
-          const tableEl = this.containerEl.querySelector("[data-dv-table]");
-          const startX = ev.clientX;
-          const startWidth = this.lastState.columnWidths[colKey];
-          const workingWidths = { ...this.lastState.columnWidths };
-          handle.classList.add("is-resizing");
-          document.body.style.cursor = "col-resize";
-          const onMove = (moveEv) => {
-            const nextWidth = clampDayViewColumnWidth(
-              colKey,
-              startWidth + (moveEv.clientX - startX),
-              startWidth
-            );
-            workingWidths[colKey] = nextWidth;
-            if (colEl) {
-              colEl.style.width = `${nextWidth}px`;
-            }
-            if (tableEl) {
-              tableEl.style.minWidth = `${computeTotalTableWidth(workingWidths)}px`;
-            }
-          };
-          const cleanup = () => {
-            document.removeEventListener("mousemove", onMove);
-            document.removeEventListener("mouseup", onUp);
-            handle.classList.remove("is-resizing");
-            document.body.style.cursor = "";
-          };
-          const onUp = () => {
-            cleanup();
-            if (this.activeResizeCleanup === cleanup) {
-              this.activeResizeCleanup = null;
-            }
-            if (workingWidths[colKey] !== startWidth) {
-              this.callbacks?.onColumnWidthsChange(workingWidths);
-            }
-          };
-          this.activeResizeCleanup = cleanup;
-          document.addEventListener("mousemove", onMove);
-          document.addEventListener("mouseup", onUp);
-        });
-      }
-    }
-    handleWindowKeyDown(ev) {
-      if (this.contextMenuEl) {
-        if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.closeContextMenu();
-        }
-        return;
-      }
-      if (this.patternModalEl) {
-        if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          this.closePatternModal();
-        }
-        return;
-      }
-      if (!this.lastState?.visible || !this.lastState.date || !this.lastState.snapshot || !this.activeIsoDate) {
-        return;
-      }
-      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal") || document.getElementById("cronometer-sc-day-add-food-modal") || document.getElementById("cronometer-sc-day-food-inspector-modal")) {
-        return;
-      }
-      const activeEl = document.activeElement;
-      if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.tagName === "SELECT" || activeEl.isContentEditable)) {
-        return;
-      }
-      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "a") {
-        ev.preventDefault();
-        this.runSelectCommand("all");
-        return;
-      }
-      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "a") {
-        ev.preventDefault();
-        this.callbacks?.onOpenAddFood?.(this.lastState.date);
-        return;
-      }
-      if (ev.key === "Escape") {
-        const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
-        const hasEmptyGroup = Boolean(this.selectedGroupByIso.get(this.activeIsoDate));
-        if (current.selectedIds.size > 0 || hasEmptyGroup) {
-          ev.preventDefault();
-          this.runSelectCommand("none");
-        }
-        return;
-      }
-      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-        const visibleIds = this.getVisibleIndexedItems(this.lastState.snapshot).map((e) => e.id);
-        if (visibleIds.length === 0) return;
-        ev.preventDefault();
-        this.selectedGroupByIso.delete(this.activeIsoDate);
-        const current = this.getSelectionState(this.activeIsoDate, this.lastState.snapshot);
-        const next = applyArrowKeySelection(
-          current,
-          visibleIds,
-          ev.key === "ArrowDown" ? "down" : "up",
-          { shiftKey: ev.shiftKey }
-        );
-        this.selectionByIso.set(this.activeIsoDate, next);
-        this.rerenderSelectionDependentSections();
-        if (next.cursorId && this.containerEl) {
-          const cursorRow = this.containerEl.querySelector(
-            `tr[data-dv-row-id="${CSS.escape(next.cursorId)}"]`
-          );
-          cursorRow?.scrollIntoView({ block: "nearest" });
-        }
-      }
-    }
-    openPatternModal() {
-      const state = this.lastState;
-      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return;
-      this.closePatternModal();
-      const isoDate = this.activeIsoDate;
-      const snapshot = state.snapshot;
-      const visibleItems = this.getVisibleIndexedItems(snapshot);
-      const overlay = document.createElement("div");
-      overlay.id = "cronometer-dv-pattern-modal";
-      overlay.dataset.theme = state.theme;
-      overlay.setAttribute("role", "dialog");
-      overlay.setAttribute("aria-modal", "true");
-      overlay.setAttribute("aria-labelledby", "cronometer-dv-pattern-title");
-      overlay.innerHTML = `
-      <div class="sc-dvp-dialog">
-        <h3 id="cronometer-dv-pattern-title" class="sc-dvp-title">Select rows by pattern</h3>
-        <div class="sc-dvp-hint">
-          Case-insensitive match against food name, meal group, or time. Use <code>*</code> (any characters) or <code>?</code> (single character), or enter plain text to match anywhere.
-        </div>
-        <input
-          type="text"
-          class="sc-dvp-input"
-          data-dvp-input
-          placeholder="e.g. *oat*, breakfast, or protein"
-          value="${escapeHtml(this.lastPatternQuery)}"
-        />
-        <label class="sc-dvp-check">
-          <input type="checkbox" data-dvp-additive />
-          <span>Add to current selection</span>
-        </label>
-        <div class="sc-dvp-preview" data-dvp-preview></div>
-        <div class="sc-dvp-footer">
-          <button type="button" class="sc-dvp-btn" data-dvp-action="cancel">Cancel</button>
-          <button type="button" class="sc-dvp-btn sc-dvp-btn-primary" data-dvp-action="apply">Select</button>
-        </div>
-      </div>
-    `;
-      const inputEl = overlay.querySelector("[data-dvp-input]");
-      const additiveEl = overlay.querySelector("[data-dvp-additive]");
-      const previewEl = overlay.querySelector("[data-dvp-preview]");
-      const updatePreview = () => {
-        const pattern = inputEl?.value ?? "";
-        if (!previewEl) return;
-        if (!pattern.trim()) {
-          previewEl.textContent = `Enter a pattern to match from ${visibleItems.length} visible ${visibleItems.length === 1 ? "item" : "items"}.`;
-          return;
-        }
-        const matchCount = visibleItems.filter(
-          (entry) => itemMatchesSelectionPattern(entry.item, pattern)
-        ).length;
-        previewEl.textContent = `Matches ${matchCount} of ${visibleItems.length} visible ${visibleItems.length === 1 ? "item" : "items"}`;
-      };
-      const applyPattern = () => {
-        const pattern = inputEl?.value ?? "";
-        this.lastPatternQuery = pattern;
-        const additive = Boolean(additiveEl?.checked);
-        const current = this.getSelectionState(isoDate, snapshot);
-        const { nextState } = selectRowsByPattern(current, visibleItems, pattern, { additive });
-        this.selectionByIso.set(isoDate, nextState);
-        this.closePatternModal();
-        this.rerenderSelectionDependentSections();
-      };
-      inputEl?.addEventListener("input", updatePreview);
-      inputEl?.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          applyPattern();
-        }
-      });
-      overlay.querySelector('[data-dvp-action="cancel"]')?.addEventListener("click", () => this.closePatternModal());
-      overlay.querySelector('[data-dvp-action="apply"]')?.addEventListener("click", applyPattern);
-      overlay.addEventListener("mousedown", (ev) => {
-        if (ev.target === overlay) {
-          this.closePatternModal();
-        }
-      });
-      document.body.appendChild(overlay);
-      this.patternModalEl = overlay;
-      updatePreview();
-      inputEl?.focus();
-      inputEl?.select();
-    }
-    closePatternModal() {
-      if (!this.patternModalEl) return;
-      this.patternModalEl.remove();
-      this.patternModalEl = null;
-    }
-    openContextMenu(clientX, clientY, isoDate, entry, rowIndex) {
-      this.closeContextMenu();
-      const theme = this.lastState?.theme ?? "light";
-      const activeDate = this.lastState?.date ?? null;
-      const isFood = getEntryKind(entry) === "food";
-      const groupLabel = entry.meal.trim();
-      const menu = document.createElement("div");
-      menu.id = "cronometer-wb-dv-context-menu";
-      menu.dataset.theme = theme;
-      menu.setAttribute("role", "menu");
-      menu.style.left = `${clientX}px`;
-      menu.style.top = `${clientY}px`;
-      const inspectBtnHtml = isFood ? `
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="inspect-nutrients">
-          <span>Inspect Nutrients</span>
-        </button>
-      ` : "";
-      const addFoodHtml = activeDate ? `
-        <div class="sc-dv-ctx-sep"></div>
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food">
-          <span>${groupLabel ? `Add Food to ${escapeHtml(groupLabel)}\u2026` : "Add Food\u2026"}</span>
-        </button>
-      ` : "";
-      menu.innerHTML = `
-      <div class="sc-dv-ctx-header" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</div>
-      ${inspectBtnHtml}
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="define-icon">
-        <span>Define Icon</span>
-      </button>
-      ${addFoodHtml}
-    `;
-      const inspectBtn = menu.querySelector('[data-dv-ctx-action="inspect-nutrients"]');
-      inspectBtn?.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.closeContextMenu();
-        this.callbacks?.onInspectFoodRow?.(isoDate, rowIndex);
-      });
-      const defineBtn = menu.querySelector('[data-dv-ctx-action="define-icon"]');
-      defineBtn?.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.closeContextMenu();
-        this.callbacks?.onDefineIcon?.(entry.name);
-      });
-      const addFoodBtn = menu.querySelector('[data-dv-ctx-action="add-food"]');
-      addFoodBtn?.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.closeContextMenu();
-        if (activeDate) {
-          this.callbacks?.onOpenAddFood?.(activeDate, groupLabel || void 0);
-        }
-      });
-      this.mountContextMenu(menu, clientX, clientY);
-    }
-    openGroupContextMenu(clientX, clientY, date, groupName) {
-      this.closeContextMenu();
-      const theme = this.lastState?.theme ?? "light";
-      const menu = document.createElement("div");
-      menu.id = "cronometer-wb-dv-context-menu";
-      menu.dataset.theme = theme;
-      menu.setAttribute("role", "menu");
-      menu.style.left = `${clientX}px`;
-      menu.style.top = `${clientY}px`;
-      menu.innerHTML = `
-      <div class="sc-dv-ctx-header" title="${escapeHtml(groupName)}">${escapeHtml(groupName)}</div>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food-group">
-        <span>Add Food\u2026</span>
-      </button>
-    `;
-      const addBtn = menu.querySelector('[data-dv-ctx-action="add-food-group"]');
-      addBtn?.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.closeContextMenu();
-        this.callbacks?.onOpenAddFood?.(date, groupName);
-      });
-      this.mountContextMenu(menu, clientX, clientY);
-    }
-    mountContextMenu(menu, clientX, clientY) {
-      document.body.appendChild(menu);
-      this.contextMenuEl = menu;
-      const rect = menu.getBoundingClientRect();
-      const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
-      const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
-      menu.style.left = `${Math.max(8, Math.min(clientX, maxLeft))}px`;
-      menu.style.top = `${Math.max(8, Math.min(clientY, maxTop))}px`;
-      const onOutsideMouseDown = (ev) => {
-        if (this.contextMenuEl && !this.contextMenuEl.contains(ev.target)) {
-          this.closeContextMenu();
-        }
-      };
-      const onScrollOrResize = () => {
-        this.closeContextMenu();
-      };
-      document.addEventListener("mousedown", onOutsideMouseDown, true);
-      document.addEventListener("scroll", onScrollOrResize, true);
-      window.addEventListener("resize", onScrollOrResize);
-      this.contextMenuCleanup = () => {
-        document.removeEventListener("mousedown", onOutsideMouseDown, true);
-        document.removeEventListener("scroll", onScrollOrResize, true);
-        window.removeEventListener("resize", onScrollOrResize);
-      };
-    }
-    closeContextMenu() {
-      if (this.contextMenuCleanup) {
-        this.contextMenuCleanup();
-        this.contextMenuCleanup = null;
-      }
-      if (this.contextMenuEl) {
-        this.contextMenuEl.remove();
-        this.contextMenuEl = null;
-      }
-    }
-    rerenderSelectionDependentSections() {
-      if (!this.containerEl || !this.lastState) return;
-      this.captureCurrentScroll();
-      this.clearActiveResize();
-      this.closeContextMenu();
-      const state = this.lastState;
-      const scope = this.resolveSelectionScope(state);
-      const selectionToolbar = this.containerEl.querySelector(
-        "[data-dv-selection-toolbar]"
-      );
-      if (selectionToolbar) {
-        selectionToolbar.innerHTML = this.buildSelectionToolbarHtml(state);
-        this.bindSelectionToolbarEvents();
-      }
-      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
-      if (tableWrap) {
-        tableWrap.innerHTML = this.buildFoodsTableHtml(state, scope);
-        this.bindTableEvents();
-        if (this.activeIsoDate) {
-          const saved = this.scrollPositions.get(this.activeIsoDate);
-          if (saved) {
-            tableWrap.scrollLeft = saved.tableScrollLeft;
-          }
-        }
-      }
-      const countHint = this.containerEl.querySelector("[data-dv-count-hint]");
-      if (countHint) {
-        countHint.textContent = this.formatCountHint(state.snapshot);
-      }
-      const summaryWrap = this.containerEl.querySelector("[data-dv-summary-wrap]");
-      if (summaryWrap) {
-        summaryWrap.innerHTML = this.buildSummarySectionHtml(state, scope);
-      }
-      const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
-      if (nutrientsWrap && this.activeIsoDate) {
-        const groupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
-        const cols = computeNutrientMasonryColumnCount(
-          this.getAvailableNutrientsWidth(state),
-          groupsCount
-        );
-        this.lastNutrientColumnCount = cols;
-        nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
-          scope.nutrientsState,
-          Boolean(state.snapshot && state.snapshot.foodCount > 0),
-          cols,
-          scope.selectionLabel
-        );
-        this.bindNutrientEvents(this.activeIsoDate);
-      }
-      if (this.activeIsoDate) {
-        this.restoreScroll(this.activeIsoDate);
-      }
-      this.notifySelectionChange(
-        scope.selectedCount,
-        scope.selectedCount === 1 && scope.selectedFoodCount === 1
-      );
-    }
-    rerenderTableOnly() {
-      this.rerenderSelectionDependentSections();
-    }
-    getAvailableNutrientsWidth(state) {
-      const measured = this.containerEl?.clientWidth ?? 0;
-      const viewportFallback = typeof window !== "undefined" ? Math.max(0, window.innerWidth - state.leftOffset) : 0;
-      const containerWidth = measured > 0 ? measured : viewportFallback;
-      return Math.max(0, containerWidth - 58);
-    }
-    handleContainerResize() {
-      if (!this.containerEl || this.containerEl.style.display === "none" || !this.lastState?.visible) {
-        return;
-      }
-      const scope = this.resolveSelectionScope(this.lastState);
-      const groupsCount = scope.nutrientsState?.computation?.groups.length ?? 0;
-      if (groupsCount <= 1) return;
-      const nextCols = computeNutrientMasonryColumnCount(
-        this.getAvailableNutrientsWidth(this.lastState),
-        groupsCount
-      );
-      if (nextCols === this.lastNutrientColumnCount) return;
-      this.lastNutrientColumnCount = nextCols;
-      const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
-      if (!nutrientsWrap) return;
-      this.captureCurrentScroll();
-      nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
-        scope.nutrientsState,
-        Boolean(this.lastState.snapshot && this.lastState.snapshot.foodCount > 0),
-        nextCols,
-        scope.selectionLabel
-      );
-      if (this.activeIsoDate) {
-        this.bindNutrientEvents(this.activeIsoDate);
-        this.restoreScroll(this.activeIsoDate);
-      }
-    }
-    captureCurrentScroll() {
-      if (!this.containerEl || this.containerEl.style.display === "none" || !this.activeIsoDate) {
-        return;
-      }
-      const bodyEl = this.containerEl.querySelector("[data-dv-body]");
-      if (!bodyEl) return;
-      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
-      this.scrollPositions.set(this.activeIsoDate, {
-        bodyScrollTop: bodyEl.scrollTop,
-        tableScrollLeft: tableWrap?.scrollLeft ?? 0
-      });
-    }
-    bindScrollTracking(isoDate) {
-      if (!this.containerEl) return;
-      const bodyEl = this.containerEl.querySelector("[data-dv-body]");
-      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
-      const save = () => {
-        if (this.activeIsoDate !== isoDate) return;
-        this.scrollPositions.set(isoDate, {
-          bodyScrollTop: bodyEl?.scrollTop ?? 0,
-          tableScrollLeft: tableWrap?.scrollLeft ?? 0
-        });
-      };
-      bodyEl?.addEventListener("scroll", save, { passive: true });
-      tableWrap?.addEventListener("scroll", save, { passive: true });
-    }
-    restoreScroll(isoDate) {
-      if (!this.containerEl) return;
-      const saved = this.scrollPositions.get(isoDate);
-      if (!saved) return;
-      const bodyEl = this.containerEl.querySelector("[data-dv-body]");
-      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
-      const apply = () => {
-        if (this.activeIsoDate !== isoDate) return;
-        if (bodyEl) {
-          bodyEl.scrollTop = saved.bodyScrollTop;
-        }
-        if (tableWrap) {
-          tableWrap.scrollLeft = saved.tableScrollLeft;
-        }
-      };
-      apply();
-      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function" && saved.bodyScrollTop > 0 && bodyEl && bodyEl.scrollTop !== saved.bodyScrollTop) {
-        window.requestAnimationFrame(() => apply());
-      }
     }
   };
 
@@ -16136,6 +19521,935 @@ ${clone.outerHTML}`;
         this.statusMessage = { kind: "error", text: message };
         this.renderStatus();
         this.updateSubmitButtons();
+      }
+    }
+  };
+
+  // extension-src/cronometer/dayEditFoodModal.ts
+  var DAY_EDIT_FOOD_MODAL_ID = "cronometer-sc-day-edit-food-modal";
+  var DAY_DELETE_CONFIRM_MODAL_ID = "cronometer-sc-day-delete-confirm-modal";
+  var DAY_EDIT_FOOD_STYLE_ID = "cronometer-sc-day-edit-food-style";
+  function buildModalCss() {
+    return `
+    #${DAY_EDIT_FOOD_MODAL_ID},
+    #${DAY_DELETE_CONFIRM_MODAL_ID} {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483644;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(15, 23, 42, 0.56);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      box-sizing: border-box;
+      user-select: text;
+    }
+
+    #${DAY_EDIT_FOOD_MODAL_ID}[data-theme="light"],
+    #${DAY_DELETE_CONFIRM_MODAL_ID}[data-theme="light"] {
+      --ed-bg: #ffffff;
+      --ed-bg-subtle: #f8fafc;
+      --ed-bg-card: #f1f5f9;
+      --ed-border: #cbd5e1;
+      --ed-border-soft: #e2e8f0;
+      --ed-text: #0f172a;
+      --ed-text-muted: #475569;
+      --ed-accent: #2563eb;
+      --ed-accent-hover: #1d4ed8;
+      --ed-green: #15803d;
+      --ed-red: #dc2626;
+      --ed-red-hover: #b91c1c;
+      --ed-red-bg: #fef2f2;
+      --ed-red-border: #fecaca;
+    }
+
+    #${DAY_EDIT_FOOD_MODAL_ID}[data-theme="dark"],
+    #${DAY_DELETE_CONFIRM_MODAL_ID}[data-theme="dark"] {
+      --ed-bg: #0f172a;
+      --ed-bg-subtle: #1e293b;
+      --ed-bg-card: #1e293b;
+      --ed-border: #334155;
+      --ed-border-soft: #1e293b;
+      --ed-text: #f8fafc;
+      --ed-text-muted: #94a3b8;
+      --ed-accent: #3b82f6;
+      --ed-accent-hover: #2563eb;
+      --ed-green: #4ade80;
+      --ed-red: #ef4444;
+      --ed-red-hover: #dc2626;
+      --ed-red-bg: #450a0a;
+      --ed-red-border: #991b1b;
+    }
+
+    .sc-ed-dialog {
+      width: min(560px, 96vw);
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      border: 1px solid var(--ed-border);
+      border-radius: 10px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.34);
+      overflow: hidden;
+    }
+
+    .sc-ed-dialog.sc-ed-dialog-compact {
+      width: min(460px, 94vw);
+    }
+
+    .sc-ed-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--ed-border-soft);
+      background: var(--ed-bg-subtle);
+    }
+
+    .sc-ed-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ed-text);
+      line-height: 1.3;
+    }
+
+    .sc-ed-subtitle {
+      font-size: 12px;
+      color: var(--ed-text-muted);
+      margin-top: 2px;
+    }
+
+    .sc-ed-close {
+      background: transparent;
+      border: 1px solid var(--ed-border);
+      border-radius: 6px;
+      color: var(--ed-text-muted);
+      width: 28px;
+      height: 28px;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .sc-ed-close:hover {
+      color: var(--ed-text);
+      border-color: var(--ed-accent);
+    }
+
+    .sc-ed-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .sc-ed-food-banner {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--ed-border-soft);
+      background: var(--ed-bg-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .sc-ed-food-name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ed-text);
+      min-width: 0;
+      flex: 1 1 200px;
+    }
+
+    .sc-ed-food-base {
+      font-size: 11.5px;
+      color: var(--ed-text-muted);
+      margin-top: 2px;
+    }
+
+    .sc-ed-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .sc-ed-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .sc-ed-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ed-text-muted);
+    }
+
+    .sc-ed-input,
+    .sc-ed-select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 7px 10px;
+      border: 1px solid var(--ed-border);
+      border-radius: 6px;
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .sc-ed-input:focus,
+    .sc-ed-select:focus {
+      border-color: var(--ed-accent);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+    }
+
+    .sc-ed-time-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .sc-ed-preview {
+      border: 1px solid var(--ed-border-soft);
+      border-radius: 8px;
+      background: var(--ed-bg-card);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .sc-ed-preview-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .sc-ed-preview-kcal {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--ed-accent);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-ed-preview-meta {
+      font-size: 12px;
+      color: var(--ed-text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-ed-macro-row {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .sc-ed-macro-cell {
+      background: var(--ed-bg);
+      border: 1px solid var(--ed-border-soft);
+      border-radius: 6px;
+      padding: 6px 8px;
+    }
+
+    .sc-ed-macro-label {
+      font-size: 11px;
+      color: var(--ed-text-muted);
+    }
+
+    .sc-ed-macro-val {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ed-text);
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-ed-error {
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--ed-red-border);
+      background: var(--ed-red-bg);
+      color: var(--ed-red);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .sc-ed-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--ed-border-soft);
+      background: var(--ed-bg-subtle);
+      flex-wrap: wrap;
+    }
+
+    .sc-ed-footer-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sc-ed-btn {
+      padding: 7px 13px;
+      border-radius: 6px;
+      border: 1px solid var(--ed-border);
+      background: var(--ed-bg);
+      color: var(--ed-text);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .sc-ed-btn:hover:not(:disabled) {
+      border-color: var(--ed-accent);
+    }
+
+    .sc-ed-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .sc-ed-btn-primary {
+      background: var(--ed-accent);
+      border-color: var(--ed-accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-ed-btn-primary:hover:not(:disabled) {
+      background: var(--ed-accent-hover);
+      border-color: var(--ed-accent-hover);
+    }
+
+    .sc-ed-btn-danger {
+      background: var(--ed-red);
+      border-color: var(--ed-red);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-ed-btn-danger:hover:not(:disabled) {
+      background: var(--ed-red-hover);
+      border-color: var(--ed-red-hover);
+    }
+
+    .sc-ed-btn-danger-outline {
+      background: transparent;
+      border-color: var(--ed-red-border);
+      color: var(--ed-red);
+    }
+
+    .sc-ed-btn-danger-outline:hover:not(:disabled) {
+      background: var(--ed-red-bg);
+      border-color: var(--ed-red);
+    }
+
+    .sc-ed-delete-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      max-height: 220px;
+      overflow-y: auto;
+      border: 1px solid var(--ed-border-soft);
+      border-radius: 7px;
+      background: var(--ed-bg-subtle);
+    }
+
+    .sc-ed-delete-item {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 11px;
+      border-bottom: 1px solid var(--ed-border-soft);
+      font-size: 12.5px;
+    }
+
+    .sc-ed-delete-item:last-child {
+      border-bottom: none;
+    }
+
+    .sc-ed-delete-item-name {
+      font-weight: 600;
+      color: var(--ed-text);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sc-ed-delete-item-meta {
+      color: var(--ed-text-muted);
+      font-size: 11.5px;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+  `;
+  }
+  function ensureModalStyles() {
+    if (document.getElementById(DAY_EDIT_FOOD_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = DAY_EDIT_FOOD_STYLE_ID;
+    style.textContent = buildModalCss();
+    document.head.appendChild(style);
+  }
+  function formatEditableQuantity(value) {
+    if (!Number.isFinite(value) || value <= 0) return "1";
+    const rounded = Math.round(value * 1e3) / 1e3;
+    return String(rounded);
+  }
+  var DayEditFoodModal = class {
+    constructor() {
+      this.overlayEl = null;
+      this.ctx = null;
+      this.detail = null;
+      this.measures = [];
+      this.selectedMeasureId = 0;
+      this.quantityStr = "1";
+      this.selectedGroupIndex = 0;
+      this.timeStr = "";
+      this.loadingDetail = false;
+      this.submitting = false;
+      this.errorText = null;
+      this.loadSeq = 0;
+      this.keydownHandler = (e) => {
+        if (!this.isOpen()) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          if (!this.submitting) this.close();
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler);
+    }
+    open(ctx) {
+      ensureModalStyles();
+      this.ctx = ctx;
+      this.detail = null;
+      this.measures = [];
+      this.selectedMeasureId = ctx.serving.measureId;
+      this.selectedGroupIndex = ctx.serving.group;
+      this.timeStr = ctx.serving.time || "";
+      this.quantityStr = typeof ctx.item.weight === "number" && Number.isFinite(ctx.item.weight) && ctx.item.weight > 0 ? formatEditableQuantity(ctx.item.weight) : formatEditableQuantity(ctx.serving.quantity);
+      this.loadingDetail = true;
+      this.submitting = false;
+      this.errorText = null;
+      this.ensureOverlay();
+      if (!this.overlayEl) return;
+      this.overlayEl.dataset.theme = ctx.theme;
+      this.overlayEl.style.display = "flex";
+      this.render();
+      const seq = ++this.loadSeq;
+      void ctx.loadFoodDetail(ctx.serving.foodId).then((bundle) => {
+        if (seq !== this.loadSeq || !this.ctx || !this.isOpen()) return;
+        this.detail = bundle;
+        const rawMeasures = bundle?.measures ?? [];
+        const visible = rawMeasures.filter((m) => !m.hidden || m.id === ctx.serving.measureId);
+        this.measures = visible.length > 0 ? visible : rawMeasures;
+        const activeMeasure = this.measures.find((m) => m.id === ctx.serving.measureId) ?? this.measures.find((m) => m.id === bundle?.defaultMeasureId) ?? this.measures[0] ?? null;
+        if (activeMeasure) {
+          this.selectedMeasureId = activeMeasure.id;
+          const computedQty = computeDisplayQuantityFromBaseGrams(
+            activeMeasure,
+            ctx.serving.quantity
+          );
+          if (computedQty > 0) {
+            this.quantityStr = formatEditableQuantity(computedQty);
+          }
+        }
+        this.loadingDetail = false;
+        this.render();
+        this.focusQuantityInput();
+      }).catch((err) => {
+        if (seq !== this.loadSeq || !this.isOpen()) return;
+        this.loadingDetail = false;
+        this.errorText = err instanceof Error ? `Could not load food measures: ${err.message}` : "Could not load food measures.";
+        this.render();
+      });
+    }
+    setTheme(theme) {
+      if (this.ctx) {
+        this.ctx = { ...this.ctx, theme };
+      }
+      if (this.overlayEl) {
+        this.overlayEl.dataset.theme = theme;
+      }
+    }
+    close() {
+      this.loadSeq += 1;
+      this.ctx = null;
+      this.detail = null;
+      this.submitting = false;
+      if (this.overlayEl) {
+        this.overlayEl.style.display = "none";
+        this.overlayEl.innerHTML = "";
+      }
+    }
+    isOpen() {
+      return Boolean(this.ctx && this.overlayEl && this.overlayEl.style.display !== "none");
+    }
+    dispose() {
+      window.removeEventListener("keydown", this.keydownHandler);
+      this.close();
+      this.overlayEl?.remove();
+      this.overlayEl = null;
+    }
+    ensureOverlay() {
+      if (this.overlayEl) return;
+      const div = document.createElement("div");
+      div.id = DAY_EDIT_FOOD_MODAL_ID;
+      div.setAttribute("role", "dialog");
+      div.setAttribute("aria-modal", "true");
+      div.setAttribute("aria-label", "Edit Food Serving");
+      div.addEventListener("click", (e) => {
+        if (e.target === div && !this.submitting) {
+          this.close();
+        }
+      });
+      document.body.appendChild(div);
+      this.overlayEl = div;
+    }
+    getSelectedMeasure() {
+      return this.measures.find((m) => m.id === this.selectedMeasureId) ?? this.measures[0] ?? null;
+    }
+    focusQuantityInput() {
+      const input = this.overlayEl?.querySelector("#sc-ed-qty-input");
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }
+    renderPreviewHtml() {
+      if (!this.ctx) return "";
+      const qty = Number.parseFloat(this.quantityStr);
+      const measure = this.getSelectedMeasure();
+      const preview = computeFoodServingPreview(
+        this.detail?.nutrientProfile,
+        measure,
+        Number.isFinite(qty) && qty > 0 ? qty : 0,
+        this.ctx.calorieTargetKcal
+      );
+      const targetBadge = preview.targetPercent !== null ? ` \xB7 ${preview.targetPercent}% of daily target` : "";
+      const gramText = preview.grams > 0 ? `${formatCompactMetric(preview.grams)} g` : "0 g";
+      return `
+      <div class="sc-ed-preview-head">
+        <div class="sc-ed-preview-kcal">${escapeHtml(formatCompactMetric(preview.calories))} kcal</div>
+        <div class="sc-ed-preview-meta">${escapeHtml(gramText)}${escapeHtml(targetBadge)}</div>
+      </div>
+      <div class="sc-ed-macro-row">
+        <div class="sc-ed-macro-cell">
+          <div class="sc-ed-macro-label">Protein</div>
+          <div class="sc-ed-macro-val">${escapeHtml(formatCompactMetric(preview.proteinG))} g</div>
+        </div>
+        <div class="sc-ed-macro-cell">
+          <div class="sc-ed-macro-label">Net Carbs</div>
+          <div class="sc-ed-macro-val">${escapeHtml(formatCompactMetric(preview.netCarbsG))} g</div>
+        </div>
+        <div class="sc-ed-macro-cell">
+          <div class="sc-ed-macro-label">Fat</div>
+          <div class="sc-ed-macro-val">${escapeHtml(formatCompactMetric(preview.fatG))} g</div>
+        </div>
+        <div class="sc-ed-macro-cell">
+          <div class="sc-ed-macro-label">Sat. Fat</div>
+          <div class="sc-ed-macro-val">${escapeHtml(formatCompactMetric(preview.satFatG))} g</div>
+        </div>
+      </div>
+    `;
+    }
+    updatePreviewOnly() {
+      const previewEl = this.overlayEl?.querySelector("#sc-ed-preview");
+      if (previewEl) {
+        previewEl.innerHTML = this.renderPreviewHtml();
+      }
+    }
+    render() {
+      if (!this.overlayEl || !this.ctx) return;
+      const ctx = this.ctx;
+      const displayName = ctx.item.name || this.detail?.name || "Food Serving";
+      const baseName = this.detail?.name && this.detail.name.trim().toLowerCase() !== displayName.trim().toLowerCase() ? this.detail.name.trim() : "";
+      const measureOptionsHtml = this.measures.length > 0 ? this.measures.map(
+        (m) => `<option value="${m.id}" ${m.id === this.selectedMeasureId ? "selected" : ""}>${escapeHtml(
+          formatMeasureOptionLabel(m)
+        )}</option>`
+      ).join("") : `<option value="${this.selectedMeasureId}" selected>${escapeHtml(
+        ctx.item.weightType || (this.loadingDetail ? "Loading units\u2026" : "g")
+      )}</option>`;
+      const groupOptions = ctx.mealGroups.some((g) => g.index === this.selectedGroupIndex) ? ctx.mealGroups : [
+        ...ctx.mealGroups,
+        {
+          index: this.selectedGroupIndex,
+          label: ctx.item.meal || `Group ${this.selectedGroupIndex}`,
+          nextOrder: ctx.serving.order
+        }
+      ];
+      const groupOptionsHtml = groupOptions.map(
+        (g) => `<option value="${g.index}" ${g.index === this.selectedGroupIndex ? "selected" : ""}>${escapeHtml(
+          g.label
+        )}</option>`
+      ).join("");
+      this.overlayEl.innerHTML = `
+      <div class="sc-ed-dialog">
+        <div class="sc-ed-header">
+          <div>
+            <div class="sc-ed-title">Edit Food Serving</div>
+            <div class="sc-ed-subtitle">${escapeHtml(formatFullDisplayDate(ctx.date))}</div>
+          </div>
+          <button type="button" class="sc-ed-close" id="sc-ed-close-btn" aria-label="Close" ${this.submitting ? "disabled" : ""}>\xD7</button>
+        </div>
+
+        <form id="sc-ed-form" style="display: flex; flex-direction: column; min-height: 0;">
+          <div class="sc-ed-body">
+            <div class="sc-ed-food-banner">
+              <div class="sc-ed-food-name">
+                ${escapeHtml(displayName)}
+                ${baseName ? `<div class="sc-ed-food-base">Base entry: ${escapeHtml(baseName)}</div>` : ""}
+              </div>
+              <button type="button" class="sc-ed-btn" id="sc-ed-inspect-btn" ${this.submitting ? "disabled" : ""}>
+                Inspect All Nutrients
+              </button>
+            </div>
+
+            <div class="sc-ed-grid">
+              <label class="sc-ed-field">
+                <span class="sc-ed-label">Amount</span>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.0001"
+                  id="sc-ed-qty-input"
+                  class="sc-ed-input"
+                  value="${escapeHtml(this.quantityStr)}"
+                  ${this.submitting ? "disabled" : ""}
+                  required
+                />
+              </label>
+
+              <label class="sc-ed-field">
+                <span class="sc-ed-label">Unit</span>
+                <select id="sc-ed-unit-select" class="sc-ed-select" ${this.loadingDetail || this.submitting ? "disabled" : ""}>
+                  ${measureOptionsHtml}
+                </select>
+              </label>
+
+              <label class="sc-ed-field">
+                <span class="sc-ed-label">Meal Group</span>
+                <select id="sc-ed-group-select" class="sc-ed-select" ${this.submitting ? "disabled" : ""}>
+                  ${groupOptionsHtml}
+                </select>
+              </label>
+
+              <div class="sc-ed-field">
+                <label class="sc-ed-label" for="sc-ed-time-input">Time (optional)</label>
+                <div class="sc-ed-time-row">
+                  <input
+                    type="time"
+                    id="sc-ed-time-input"
+                    class="sc-ed-input"
+                    value="${escapeHtml(this.timeStr)}"
+                    ${this.submitting ? "disabled" : ""}
+                  />
+                  ${this.timeStr ? `<button type="button" class="sc-ed-btn" id="sc-ed-clear-time-btn" title="Clear timestamp" ${this.submitting ? "disabled" : ""}>Clear</button>` : ""}
+                </div>
+              </div>
+            </div>
+
+            <div class="sc-ed-preview" id="sc-ed-preview">
+              ${this.loadingDetail ? '<div class="sc-ed-preview-meta">Loading serving units and nutrition profile\u2026</div>' : this.renderPreviewHtml()}
+            </div>
+
+            ${this.errorText ? `<div class="sc-ed-error">${escapeHtml(this.errorText)}</div>` : ""}
+          </div>
+
+          <div class="sc-ed-footer">
+            <div class="sc-ed-footer-group">
+              <button type="button" class="sc-ed-btn sc-ed-btn-danger-outline" id="sc-ed-delete-btn" ${this.submitting ? "disabled" : ""}>
+                Delete Serving\u2026
+              </button>
+            </div>
+            <div class="sc-ed-footer-group">
+              <button type="button" class="sc-ed-btn" id="sc-ed-cancel-btn" ${this.submitting ? "disabled" : ""}>
+                Cancel
+              </button>
+              <button type="submit" class="sc-ed-btn sc-ed-btn-primary" id="sc-ed-save-btn" ${this.loadingDetail || this.submitting ? "disabled" : ""}>
+                ${this.submitting ? "Saving\u2026" : "Save Changes"}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+      this.bindEvents();
+    }
+    bindEvents() {
+      const root = this.overlayEl;
+      if (!root || !this.ctx) return;
+      const ctx = this.ctx;
+      root.querySelector("#sc-ed-close-btn")?.addEventListener("click", () => {
+        if (!this.submitting) this.close();
+      });
+      root.querySelector("#sc-ed-cancel-btn")?.addEventListener("click", () => {
+        if (!this.submitting) this.close();
+      });
+      root.querySelector("#sc-ed-inspect-btn")?.addEventListener("click", () => {
+        if (this.submitting) return;
+        const onInspect = ctx.onInspectNutrients;
+        this.close();
+        onInspect();
+      });
+      root.querySelector("#sc-ed-delete-btn")?.addEventListener("click", () => {
+        if (this.submitting) return;
+        const onDelete = ctx.onRequestDelete;
+        this.close();
+        onDelete();
+      });
+      const qtyInput = root.querySelector("#sc-ed-qty-input");
+      qtyInput?.addEventListener("input", () => {
+        this.quantityStr = qtyInput.value;
+        this.updatePreviewOnly();
+      });
+      const unitSelect = root.querySelector("#sc-ed-unit-select");
+      unitSelect?.addEventListener("change", () => {
+        const nextId = Number.parseInt(unitSelect.value, 10);
+        if (Number.isInteger(nextId) && nextId > 0) {
+          this.selectedMeasureId = nextId;
+          this.updatePreviewOnly();
+        }
+      });
+      const groupSelect = root.querySelector("#sc-ed-group-select");
+      groupSelect?.addEventListener("change", () => {
+        const nextGroup = Number.parseInt(groupSelect.value, 10);
+        if (Number.isInteger(nextGroup) && nextGroup >= 0) {
+          this.selectedGroupIndex = nextGroup;
+        }
+      });
+      const timeInput = root.querySelector("#sc-ed-time-input");
+      timeInput?.addEventListener("input", () => {
+        const hadTime = this.timeStr.length > 0;
+        this.timeStr = timeInput.value;
+        if (hadTime !== this.timeStr.length > 0) {
+          this.render();
+        }
+      });
+      root.querySelector("#sc-ed-clear-time-btn")?.addEventListener("click", () => {
+        this.timeStr = "";
+        this.render();
+      });
+      const form = root.querySelector("#sc-ed-form");
+      form?.addEventListener("submit", (e) => {
+        e.preventDefault();
+        void this.handleSubmit();
+      });
+    }
+    async handleSubmit() {
+      if (!this.ctx || this.submitting || this.loadingDetail) return;
+      const ctx = this.ctx;
+      const quantity = Number.parseFloat(this.quantityStr);
+      if (!Number.isFinite(quantity) || quantity <= 0) {
+        this.errorText = "Please enter a positive serving amount.";
+        this.render();
+        return;
+      }
+      const measure = this.getSelectedMeasure();
+      const measureId = measure?.id ?? this.selectedMeasureId;
+      if (!Number.isInteger(measureId) || measureId <= 0) {
+        this.errorText = "Please select a valid serving unit.";
+        this.render();
+        return;
+      }
+      let hour = null;
+      let minute = null;
+      let second = null;
+      if (this.timeStr.trim()) {
+        const parsed = parseTimeInputToHms(this.timeStr);
+        hour = parsed.hour;
+        minute = parsed.minute;
+        second = ctx.serving.time === this.timeStr.trim() ? ctx.serving.seconds ?? 0 : 0;
+      }
+      const movedGroup = this.selectedGroupIndex !== ctx.serving.group;
+      const targetGroupMeta = ctx.mealGroups.find((g) => g.index === this.selectedGroupIndex);
+      const nextOrder = movedGroup ? targetGroupMeta?.nextOrder ?? 1 : ctx.serving.order;
+      this.submitting = true;
+      this.errorText = null;
+      this.render();
+      try {
+        await ctx.onSubmit({
+          servingId: ctx.serving.servingId,
+          foodId: ctx.serving.foodId,
+          foodName: ctx.item.name || this.detail?.name || "Food",
+          measure,
+          measureId,
+          quantity,
+          unitLabel: measure?.name || ctx.item.weightType || "g",
+          hour,
+          minute,
+          second,
+          group: this.selectedGroupIndex,
+          order: nextOrder,
+          translationId: ctx.serving.translationId ?? 0,
+          shortVal: ctx.serving.shortVal,
+          flag1: ctx.serving.flag1,
+          flag2: ctx.serving.flag2
+        });
+        this.close();
+      } catch (err) {
+        this.submitting = false;
+        this.errorText = err instanceof Error ? err.message : "Could not update serving in Cronometer.";
+        this.render();
+      }
+    }
+  };
+  var DayDeleteConfirmModal = class {
+    constructor() {
+      this.overlayEl = null;
+      this.ctx = null;
+      this.deleting = false;
+      this.errorText = null;
+      this.keydownHandler = (e) => {
+        if (!this.isOpen()) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          if (!this.deleting) this.close();
+        } else if (e.key === "Enter" && !this.deleting) {
+          const active = document.activeElement;
+          if (active?.id === "sc-del-cancel-btn" || active?.id === "sc-del-close-btn") return;
+          e.preventDefault();
+          void this.handleConfirm();
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler);
+    }
+    open(ctx) {
+      ensureModalStyles();
+      this.ctx = ctx;
+      this.deleting = false;
+      this.errorText = null;
+      this.ensureOverlay();
+      if (!this.overlayEl) return;
+      this.overlayEl.dataset.theme = ctx.theme;
+      this.overlayEl.style.display = "flex";
+      this.render();
+      this.overlayEl.querySelector("#sc-del-confirm-btn")?.focus();
+    }
+    setTheme(theme) {
+      if (this.ctx) {
+        this.ctx = { ...this.ctx, theme };
+      }
+      if (this.overlayEl) {
+        this.overlayEl.dataset.theme = theme;
+      }
+    }
+    close() {
+      this.ctx = null;
+      this.deleting = false;
+      this.errorText = null;
+      if (this.overlayEl) {
+        this.overlayEl.style.display = "none";
+        this.overlayEl.innerHTML = "";
+      }
+    }
+    isOpen() {
+      return Boolean(this.ctx && this.overlayEl && this.overlayEl.style.display !== "none");
+    }
+    dispose() {
+      window.removeEventListener("keydown", this.keydownHandler);
+      this.close();
+      this.overlayEl?.remove();
+      this.overlayEl = null;
+    }
+    ensureOverlay() {
+      if (this.overlayEl) return;
+      const div = document.createElement("div");
+      div.id = DAY_DELETE_CONFIRM_MODAL_ID;
+      div.setAttribute("role", "dialog");
+      div.setAttribute("aria-modal", "true");
+      div.setAttribute("aria-label", "Confirm Delete Food Serving");
+      div.addEventListener("click", (e) => {
+        if (e.target === div && !this.deleting) {
+          this.close();
+        }
+      });
+      document.body.appendChild(div);
+      this.overlayEl = div;
+    }
+    render() {
+      if (!this.overlayEl || !this.ctx) return;
+      const ctx = this.ctx;
+      const count = ctx.items.length;
+      const heading = count === 1 ? "Delete Food Serving?" : `Delete ${count} Food Servings?`;
+      const subtext = count === 1 ? `This will permanently remove this entry from ${formatFullDisplayDate(ctx.date)} in Cronometer.` : `This will permanently remove these ${count} entries from ${formatFullDisplayDate(ctx.date)} in Cronometer.`;
+      const itemsHtml = ctx.items.map((item) => {
+        const meta = [item.amountLabel, item.caloriesLabel, item.groupLabel].filter(Boolean).join(" \xB7 ");
+        return `
+          <li class="sc-ed-delete-item">
+            <span class="sc-ed-delete-item-name" title="${escapeHtml(item.foodName)}">${escapeHtml(item.foodName)}</span>
+            <span class="sc-ed-delete-item-meta">${escapeHtml(meta)}</span>
+          </li>
+        `;
+      }).join("");
+      this.overlayEl.innerHTML = `
+      <div class="sc-ed-dialog sc-ed-dialog-compact">
+        <div class="sc-ed-header">
+          <div>
+            <div class="sc-ed-title">${escapeHtml(heading)}</div>
+            <div class="sc-ed-subtitle">${escapeHtml(subtext)}</div>
+          </div>
+          <button type="button" class="sc-ed-close" id="sc-del-close-btn" aria-label="Close" ${this.deleting ? "disabled" : ""}>\xD7</button>
+        </div>
+
+        <div class="sc-ed-body">
+          <ul class="sc-ed-delete-list">${itemsHtml}</ul>
+          ${this.errorText ? `<div class="sc-ed-error">${escapeHtml(this.errorText)}</div>` : ""}
+        </div>
+
+        <div class="sc-ed-footer">
+          <span class="sc-ed-preview-meta">Press Enter to confirm or Esc to cancel</span>
+          <div class="sc-ed-footer-group">
+            <button type="button" class="sc-ed-btn" id="sc-del-cancel-btn" ${this.deleting ? "disabled" : ""}>
+              Cancel
+            </button>
+            <button type="button" class="sc-ed-btn sc-ed-btn-danger" id="sc-del-confirm-btn" ${this.deleting ? "disabled" : ""}>
+              ${this.deleting ? "Deleting\u2026" : count === 1 ? "Delete" : `Delete ${count} Items`}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+      this.overlayEl.querySelector("#sc-del-close-btn")?.addEventListener("click", () => {
+        if (!this.deleting) this.close();
+      });
+      this.overlayEl.querySelector("#sc-del-cancel-btn")?.addEventListener("click", () => {
+        if (!this.deleting) this.close();
+      });
+      this.overlayEl.querySelector("#sc-del-confirm-btn")?.addEventListener("click", () => {
+        void this.handleConfirm();
+      });
+    }
+    async handleConfirm() {
+      if (!this.ctx || this.deleting) return;
+      this.deleting = true;
+      this.errorText = null;
+      this.render();
+      try {
+        await this.ctx.onConfirm();
+        this.close();
+      } catch (err) {
+        this.deleting = false;
+        this.errorText = err instanceof Error ? err.message : "Could not delete serving from Cronometer.";
+        this.render();
       }
     }
   };
@@ -18636,7 +22950,7 @@ ${clone.outerHTML}`;
   // extension-src/cronometer/nutrientBreakdownModal.ts
   var MODAL_ID = "cronometer-sc-nutrient-breakdown-modal";
   var MODAL_STYLE_ID = "cronometer-sc-nutrient-breakdown-style";
-  function buildModalCss() {
+  function buildModalCss2() {
     return `
     #${MODAL_ID} {
       --nbm-surface: #ffffff;
@@ -19126,7 +23440,7 @@ ${clone.outerHTML}`;
       }
       const style = document.createElement("style");
       style.id = MODAL_STYLE_ID;
-      style.textContent = buildModalCss();
+      style.textContent = buildModalCss2();
       document.head.appendChild(style);
       this.styleEl = style;
     }
@@ -22257,7 +26571,7 @@ ${clone.outerHTML}`;
     return `Updated ${date.toLocaleString()}`;
   }
   function arePreferencesEqual(a, b) {
-    return a.directMode === b.directMode && a.directAutoRefresh === b.directAutoRefresh && a.onlyShowErrorMessages === b.onlyShowErrorMessages && a.theme === b.theme && a.useCloudDrive === b.useCloudDrive && a.cloudDriveProvider === b.cloudDriveProvider && a.cloudPrefsPath === b.cloudPrefsPath && a.hideCookiePreferencesButton === b.hideCookiePreferencesButton && a.hideSupportButton === b.hideSupportButton && a.calendarPinnedMode === b.calendarPinnedMode && a.calendarPinnedYearOffset === b.calendarPinnedYearOffset && a.calendarPinnedFixedMonth === b.calendarPinnedFixedMonth && a.calendarPinnedFixedYear === b.calendarPinnedFixedYear && a.dayViewColors.light.groupHeaderBg === b.dayViewColors.light.groupHeaderBg && a.dayViewColors.light.noteRowBg === b.dayViewColors.light.noteRowBg && a.dayViewColors.light.exerciseRowBg === b.dayViewColors.light.exerciseRowBg && a.dayViewColors.dark.groupHeaderBg === b.dayViewColors.dark.groupHeaderBg && a.dayViewColors.dark.noteRowBg === b.dayViewColors.dark.noteRowBg && a.dayViewColors.dark.exerciseRowBg === b.dayViewColors.dark.exerciseRowBg && DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) && areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) && areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) && areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder) && a.googleSheetsExportFolderPath === b.googleSheetsExportFolderPath && a.googleSheetsExportFolderId === b.googleSheetsExportFolderId && a.dailyCalorieTargetOverride === b.dailyCalorieTargetOverride && areExcludedFoodSourcesEqual(a.excludedFoodSources, b.excludedFoodSources);
+    return a.directMode === b.directMode && a.directAutoRefresh === b.directAutoRefresh && a.onlyShowErrorMessages === b.onlyShowErrorMessages && a.theme === b.theme && a.useCloudDrive === b.useCloudDrive && a.cloudDriveProvider === b.cloudDriveProvider && a.cloudPrefsPath === b.cloudPrefsPath && a.hideCookiePreferencesButton === b.hideCookiePreferencesButton && a.hideSupportButton === b.hideSupportButton && a.calendarPinnedMode === b.calendarPinnedMode && a.calendarPinnedYearOffset === b.calendarPinnedYearOffset && a.calendarPinnedFixedMonth === b.calendarPinnedFixedMonth && a.calendarPinnedFixedYear === b.calendarPinnedFixedYear && a.dayViewColors.light.groupHeaderBg === b.dayViewColors.light.groupHeaderBg && a.dayViewColors.light.noteRowBg === b.dayViewColors.light.noteRowBg && a.dayViewColors.light.exerciseRowBg === b.dayViewColors.light.exerciseRowBg && a.dayViewColors.dark.groupHeaderBg === b.dayViewColors.dark.groupHeaderBg && a.dayViewColors.dark.noteRowBg === b.dayViewColors.dark.noteRowBg && a.dayViewColors.dark.exerciseRowBg === b.dayViewColors.dark.exerciseRowBg && DAY_VIEW_COLUMN_KEYS.every((key) => a.dayViewColumnWidths[key] === b.dayViewColumnWidths[key]) && areDayViewIconsEqual(a.dayViewIcons, b.dayViewIcons) && areDayViewNutrientsEqual(a.dayViewNutrients, b.dayViewNutrients) && areNutrientGroupOrdersEqual(a.dayViewNutrientGroupOrder, b.dayViewNutrientGroupOrder) && a.googleSheetsExportFolderPath === b.googleSheetsExportFolderPath && a.googleSheetsExportFolderId === b.googleSheetsExportFolderId && a.dailyCalorieTargetOverride === b.dailyCalorieTargetOverride && areExcludedFoodSourcesEqual(a.excludedFoodSources, b.excludedFoodSources) && a.overrideDiaryChevronToDayView === b.overrideDiaryChevronToDayView;
   }
   var CronometerPreferencesView = class {
     constructor(iconCatalog) {
@@ -22774,6 +27088,14 @@ ${clone.outerHTML}`;
               <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">Hide Cronometer's floating Zendesk Support launcher button.</div>
             </div>
             ${this.buildYesNoToggle("hideSupportButton", draft.hideSupportButton, palette)}
+          </div>
+
+          <div style="padding-top: 10px; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
+            <div style="flex: 1 1 280px; min-width: 0;">
+              <div style="font-size: 13px; font-weight: 600; color: ${palette.textPrimary};">Open Day View from diary top-bar chevron</div>
+              <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">Override Cronometer's top-bar diary chevron button to open or activate the Day View tab for the current date instead of collapsing the food list.</div>
+            </div>
+            ${this.buildYesNoToggle("overrideDiaryChevronToDayView", draft.overrideDiaryChevronToDayView, palette)}
           </div>
         </div>
 
@@ -23656,10 +27978,14 @@ ${clone.outerHTML}`;
     const calendarPanel = new CronometerCalendarPanel();
     const dayView = new CronometerDayView();
     const dayAddFoodModal = new DayAddFoodModal();
+    const dayEditFoodModal = new DayEditFoodModal();
+    const dayDeleteConfirmModal = new DayDeleteConfirmModal();
+    const dayTransferFoodModal = new DayTransferFoodModal();
     const dayFoodInspectorModal = new DayFoodInspectorModal();
     const nutrientBreakdownModal = new NutrientBreakdownModal();
     const nutrientSpreadsheetView = new CronometerNutrientSpreadsheetView();
     const daySync = new CronometerDaySyncController();
+    const syncQueue = new DaySyncQueue();
     const detailExporter = new CronometerDetailExporter(folderStore);
     const controller = new CronometerSidebarController({
       storage,
@@ -23675,10 +28001,14 @@ ${clone.outerHTML}`;
       calendarPanel,
       dayView,
       dayAddFoodModal,
+      dayEditFoodModal,
+      dayDeleteConfirmModal,
+      dayTransferFoodModal,
       dayFoodInspectorModal,
       nutrientBreakdownModal,
       nutrientSpreadsheetView,
       daySync,
+      syncQueue,
       detailExporter
     });
     const mount = () => {

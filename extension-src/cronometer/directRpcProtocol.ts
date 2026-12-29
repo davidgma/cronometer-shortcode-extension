@@ -17,6 +17,7 @@ export const DEFAULT_ADD_ENTRY_CHANGE_TYPE =
 export const DEFAULT_SERVING_TYPE = 'com.cronometer.shared.entries.models.Serving/2895043750';
 export const DEFAULT_DAY_TYPE = 'com.cronometer.shared.entries.models.Day/782579793';
 export const DEFAULT_TIME_TYPE = 'com.cronometer.shared.entries.models.Time/1552252503';
+export const DEFAULT_SHORT_TYPE = 'java.lang.Short/551743396';
 
 export interface RpcSessionContext {
   userId?: number;
@@ -28,6 +29,7 @@ export interface RpcSessionContext {
   servingType?: string;
   dayType?: string;
   timeType?: string;
+  shortType?: string;
   lastGroup?: number;
   lastOrder?: number;
 }
@@ -88,6 +90,42 @@ export interface UpdateDiaryEntryParams {
   servingType?: string;
   dayType?: string;
   timeType?: string;
+}
+
+export interface EditServingParams {
+  authToken: string;
+  userId: number;
+  servingId: string;
+  foodId: number;
+  measureId: number;
+  /** Cronometer normalized base quantity (grams / base units). */
+  quantity: number;
+  day: number;
+  month: number;
+  year: number;
+  hour?: number | null;
+  minute?: number | null;
+  second?: number | null;
+  group: number;
+  order: number;
+  translationId?: number;
+  shortVal?: number | null;
+  flag1?: number;
+  flag2?: number;
+  moduleBase?: string;
+  gwtStrongName?: string;
+  servingType?: string;
+  dayType?: string;
+  timeType?: string;
+  shortType?: string;
+}
+
+export interface RemoveServingParams {
+  authToken: string;
+  userId: number;
+  servingId: string;
+  moduleBase?: string;
+  gwtStrongName?: string;
 }
 
 /**
@@ -180,6 +218,8 @@ export function parseGwtRpcContextFromBody(body: string): Partial<RpcSessionCont
       result.dayType = entry;
     } else if (entry.startsWith('com.cronometer.shared.entries.models.Time/')) {
       result.timeType = entry;
+    } else if (entry.startsWith('java.lang.Short/')) {
+      result.shortType = entry;
     }
   }
 
@@ -455,6 +495,194 @@ export function buildGetDayInfoPayload(params: GetDayInfoParams): string {
     params.day,
     params.month,
     params.year,
+    params.userId,
+  ];
+
+  return `7|0|${stringTable.length}|${stringTable.join('|')}|${dataTail.join('|')}|`;
+}
+
+/**
+ * Builds a valid GWT-RPC v7 `editServing` payload matching Cronometer's
+ * `CronometerService.editServing(String authToken, Serving serving, int userId)` wire contract.
+ */
+export function buildEditServingPayload(params: EditServingParams): string {
+  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
+  }
+  if (!Number.isInteger(params.userId) || params.userId <= 0) {
+    throw new ValidationError('Invalid Cronometer userId.', 'userId');
+  }
+  const cleanServingId = String(params.servingId ?? '').trim();
+  if (!cleanServingId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanServingId)) {
+    throw new ValidationError('Invalid or missing Cronometer servingId.', 'servingId');
+  }
+  if (!Number.isInteger(params.foodId) || params.foodId <= 0) {
+    throw new ValidationError('Invalid Cronometer foodId.', 'foodId');
+  }
+  if (!Number.isInteger(params.measureId) || params.measureId <= 0) {
+    throw new ValidationError('Invalid Cronometer measureId.', 'measureId');
+  }
+  if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
+    throw new ValidationError('Quantity must be a positive finite number.', 'quantity');
+  }
+  if (
+    !Number.isInteger(params.day) ||
+    params.day < 1 ||
+    params.day > 31 ||
+    !Number.isInteger(params.month) ||
+    params.month < 1 ||
+    params.month > 12 ||
+    !Number.isInteger(params.year) ||
+    params.year < 2000 ||
+    params.year > 2199
+  ) {
+    throw new ValidationError('Invalid Cronometer diary date.', 'date');
+  }
+
+  const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+  const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+  const servingType = params.servingType || DEFAULT_SERVING_TYPE;
+  const dayType = params.dayType || DEFAULT_DAY_TYPE;
+  const shortType = params.shortType || DEFAULT_SHORT_TYPE;
+  const timeType = params.timeType || DEFAULT_TIME_TYPE;
+
+  const hasShort = typeof params.shortVal === 'number' && Number.isInteger(params.shortVal);
+  const hasTime =
+    typeof params.hour === 'number' &&
+    Number.isInteger(params.hour) &&
+    typeof params.minute === 'number' &&
+    Number.isInteger(params.minute);
+
+  const stringTable: string[] = [
+    moduleBase,
+    gwtStrongName,
+    CRONOMETER_RPC_SERVICE,
+    'editServing',
+    'java.lang.String/2004016611',
+    servingType,
+    'I',
+    params.authToken,
+    dayType,
+  ];
+
+  let shortTypeIdx = 0;
+  if (hasShort) {
+    stringTable.push(shortType);
+    shortTypeIdx = stringTable.length;
+  }
+
+  let timeTypeIdx = 0;
+  if (hasTime) {
+    stringTable.push(timeType);
+    timeTypeIdx = stringTable.length;
+  }
+
+  const packedGroupOrder = packGroupOrder(params.group, params.order);
+  const safeFlag1 =
+    typeof params.flag1 === 'number' && Number.isInteger(params.flag1) && params.flag1 >= 0
+      ? params.flag1
+      : 1;
+  const safeFlag2 =
+    typeof params.flag2 === 'number' && Number.isInteger(params.flag2) && params.flag2 >= 0
+      ? params.flag2
+      : 1;
+  const safeTranslationId =
+    typeof params.translationId === 'number' &&
+    Number.isInteger(params.translationId) &&
+    params.translationId > 0
+      ? params.translationId
+      : 0;
+
+  const dataTail: Array<number | string> = [
+    1,
+    2,
+    3,
+    4,
+    3,
+    5,
+    6,
+    7,
+    8,
+    6,
+    9,
+    params.day,
+    params.month,
+    params.year,
+    safeFlag1,
+    safeFlag2,
+  ];
+
+  if (hasShort) {
+    dataTail.push(shortTypeIdx, params.shortVal as number);
+  } else {
+    dataTail.push(0);
+  }
+
+  dataTail.push(packedGroupOrder);
+
+  if (hasTime) {
+    const safeHour = Math.max(0, Math.min(23, Math.trunc(params.hour as number)));
+    const safeMinute = Math.max(0, Math.min(59, Math.trunc(params.minute as number)));
+    const safeSecond = Math.max(0, Math.min(59, Math.trunc(params.second ?? 0)));
+    dataTail.push(timeTypeIdx, safeHour, safeMinute, safeSecond);
+  } else {
+    dataTail.push(0);
+  }
+
+  dataTail.push(
+    params.userId,
+    params.quantity,
+    params.foodId,
+    cleanServingId,
+    params.measureId,
+    safeTranslationId,
+    params.userId
+  );
+
+  return `7|0|${stringTable.length}|${stringTable.join('|')}|${dataTail.join('|')}|`;
+}
+
+/**
+ * Builds a valid GWT-RPC v7 `removeServing` payload matching Cronometer's
+ * `CronometerService.removeServing(String authToken, long servingId, int userId)` wire contract.
+ */
+export function buildRemoveServingPayload(params: RemoveServingParams): string {
+  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
+  }
+  if (!Number.isInteger(params.userId) || params.userId <= 0) {
+    throw new ValidationError('Invalid Cronometer userId.', 'userId');
+  }
+  const cleanServingId = String(params.servingId ?? '').trim();
+  if (!cleanServingId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanServingId)) {
+    throw new ValidationError('Invalid or missing Cronometer servingId.', 'servingId');
+  }
+
+  const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+  const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+
+  const stringTable = [
+    moduleBase,
+    gwtStrongName,
+    CRONOMETER_RPC_SERVICE,
+    'removeServing',
+    'java.lang.String/2004016611',
+    'J',
+    'I',
+    params.authToken,
+  ];
+
+  const dataTail: Array<number | string> = [
+    1,
+    2,
+    3,
+    4,
+    3,
+    5,
+    6,
+    7,
+    8,
+    cleanServingId,
     params.userId,
   ];
 

@@ -41,6 +41,8 @@
         result.dayType = entry;
       } else if (entry.startsWith("com.cronometer.shared.entries.models.Time/")) {
         result.timeType = entry;
+      } else if (entry.startsWith("java.lang.Short/")) {
+        result.shortType = entry;
       }
     }
     const data = parts.slice(3 + strCount);

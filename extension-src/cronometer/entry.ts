@@ -14,8 +14,11 @@ import { CronometerCalendarPanel } from './calendarPanel.ts';
 import { CloudFileModal } from './cloudFileModal.ts';
 import { CronometerSidebarController } from './cronometerSidebar.ts';
 import { DayAddFoodModal } from './dayAddFoodModal.ts';
+import { DayDeleteConfirmModal, DayEditFoodModal } from './dayEditFoodModal.ts';
 import { DayFoodInspectorModal } from './dayFoodInspectorModal.ts';
 import { CronometerDaySyncController } from './daySyncController.ts';
+import { DaySyncQueue } from './daySyncQueue.ts';
+import { DayTransferFoodModal } from './dayTransferFoodModal.ts';
 import { CronometerDayView } from './dayView.ts';
 import { CronometerDetailExporter } from './diaryExporter.ts';
 import { CronometerDirectApiClient } from './directApiClient.ts';
@@ -48,10 +51,14 @@ if (!window.hasCronometerShortcodeCompanion) {
   const calendarPanel = new CronometerCalendarPanel();
   const dayView = new CronometerDayView();
   const dayAddFoodModal = new DayAddFoodModal();
+  const dayEditFoodModal = new DayEditFoodModal();
+  const dayDeleteConfirmModal = new DayDeleteConfirmModal();
+  const dayTransferFoodModal = new DayTransferFoodModal();
   const dayFoodInspectorModal = new DayFoodInspectorModal();
   const nutrientBreakdownModal = new NutrientBreakdownModal();
   const nutrientSpreadsheetView = new CronometerNutrientSpreadsheetView();
   const daySync = new CronometerDaySyncController();
+  const syncQueue = new DaySyncQueue();
   const detailExporter = new CronometerDetailExporter(folderStore);
 
   const controller = new CronometerSidebarController({
@@ -68,10 +75,14 @@ if (!window.hasCronometerShortcodeCompanion) {
     calendarPanel,
     dayView,
     dayAddFoodModal,
+    dayEditFoodModal,
+    dayDeleteConfirmModal,
+    dayTransferFoodModal,
     dayFoodInspectorModal,
     nutrientBreakdownModal,
     nutrientSpreadsheetView,
     daySync,
+    syncQueue,
     detailExporter,
   });
 

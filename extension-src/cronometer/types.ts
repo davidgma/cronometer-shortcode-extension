@@ -120,6 +120,7 @@ export interface UserPreferences {
   googleSheetsExportFolderId: string;
   dailyCalorieTargetOverride: number | null;
   excludedFoodSources: string[];
+  overrideDiaryChevronToDayView: boolean;
 }
 
 export interface CronometerConfigBundle {

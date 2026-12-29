@@ -30,6 +30,15 @@ export interface DayServingRef {
   group: number;
   order: number;
   time: string;
+  /** Optional seconds component from Serving.Time (defaults to 0 when omitted). */
+  seconds?: number;
+  /** Optional Cronometer synonym/translation ID preserving displayed food name on edit. */
+  translationId?: number;
+  /** Optional Cronometer Serving Short field (e.g. timezone offset 60) preserved on edit. */
+  shortVal?: number | null;
+  /** Small Serving boolean/int flags preserved on edit (typically 1, 1). */
+  flag1?: number;
+  flag2?: number;
 }
 
 export interface ParsedDayInfoResponse {
@@ -245,9 +254,11 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
 
     // 3. Short field: inline [shortTypeIdx, shortVal] OR back-ref (< 0) OR null (0)
     if (p < 6) return null;
+    let shortVal: number | null = null;
     const shortTok = arr[p];
     if (shortTypeIdx > 0 && shortTok === shortTypeIdx) {
       if (p < 2 || !isInt(arr[p - 1])) return null;
+      shortVal = arr[p - 1] as number;
       p -= 2;
     } else if (isInt(shortTok) && shortTok <= 0) {
       p -= 1;
@@ -262,6 +273,7 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
 
     // 5. Time field: inline [timeTypeIdx, hour, minute, second] OR back-ref (< 0) OR null (0)
     let time = '';
+    let seconds = 0;
     if (p < 5) return null;
     const timeTok = arr[p];
     if (timeTypeIdx > 0 && timeTok === timeTypeIdx) {
@@ -283,6 +295,7 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
         return null;
       }
       time = `${pad2(hour)}:${pad2(minute)}`;
+      seconds = second;
       p -= 4;
     } else if (isInt(timeTok) && timeTok <= 0) {
       p -= 1;
@@ -316,6 +329,11 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
         group,
         order,
         time,
+        seconds,
+        translationId,
+        shortVal,
+        flag1,
+        flag2,
       },
       nextIdx: p - 6,
     };

@@ -68,16 +68,20 @@ export const DAY_VIEW_COLUMN_BOUNDS: Record<
 
 export const DEFAULT_DAY_VIEW_COLORS: DayViewColorPreferences = {
   light: {
-    groupHeaderBg: '#dbeafe',
+    groupHeaderBg: '#dcfce7',
     noteRowBg: '#fef9c3',
-    exerciseRowBg: '#dcfce7',
+    exerciseRowBg: '#ecfdf5',
   },
   dark: {
-    groupHeaderBg: '#172554',
+    groupHeaderBg: '#14532d',
     noteRowBg: '#2e2611',
     exerciseRowBg: '#052e16',
   },
 };
+
+const LEGACY_DEFAULT_GROUP_HEADER_LIGHT = '#dbeafe';
+const LEGACY_DEFAULT_EXERCISE_LIGHT = '#dcfce7';
+const LEGACY_DEFAULT_GROUP_HEADER_DARK = '#172554';
 
 export interface UnifiedPreferencesSnapshot {
   preferences: UserPreferences;
@@ -421,10 +425,22 @@ export function normalizeDayViewColors(
     };
   }
   const obj = raw as Record<string, unknown>;
-  return {
-    light: normalizeThemeColors(obj.light, fallback.light),
-    dark: normalizeThemeColors(obj.dark, fallback.dark),
-  };
+  const light = normalizeThemeColors(obj.light, fallback.light);
+  const dark = normalizeThemeColors(obj.dark, fallback.dark);
+
+  // Auto-migrate untouched legacy blue group header defaults to light/forest green
+  // so group headers remain visually distinct from blue selected food rows.
+  if (light.groupHeaderBg === LEGACY_DEFAULT_GROUP_HEADER_LIGHT) {
+    light.groupHeaderBg = DEFAULT_DAY_VIEW_COLORS.light.groupHeaderBg;
+    if (light.exerciseRowBg === LEGACY_DEFAULT_EXERCISE_LIGHT) {
+      light.exerciseRowBg = DEFAULT_DAY_VIEW_COLORS.light.exerciseRowBg;
+    }
+  }
+  if (dark.groupHeaderBg === LEGACY_DEFAULT_GROUP_HEADER_DARK) {
+    dark.groupHeaderBg = DEFAULT_DAY_VIEW_COLORS.dark.groupHeaderBg;
+  }
+
+  return { light, dark };
 }
 
 /** Clamps a single Day View column width to its safe min/max pixel bounds. */
@@ -516,6 +532,7 @@ export function createDefaultPreferences(): UserPreferences {
     googleSheetsExportFolderId: '',
     dailyCalorieTargetOverride: null,
     excludedFoodSources: [],
+    overrideDiaryChevronToDayView: true,
   };
 }
 
@@ -619,6 +636,10 @@ export function normalizePreferences(
       obj.excludedFoodSources,
       fallback.excludedFoodSources
     ),
+    overrideDiaryChevronToDayView:
+      typeof obj.overrideDiaryChevronToDayView === 'boolean'
+        ? obj.overrideDiaryChevronToDayView
+        : fallback.overrideDiaryChevronToDayView,
   };
 }
 

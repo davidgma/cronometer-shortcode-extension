@@ -223,7 +223,8 @@ function arePreferencesEqual(a: UserPreferences, b: UserPreferences): boolean {
     a.googleSheetsExportFolderPath === b.googleSheetsExportFolderPath &&
     a.googleSheetsExportFolderId === b.googleSheetsExportFolderId &&
     a.dailyCalorieTargetOverride === b.dailyCalorieTargetOverride &&
-    areExcludedFoodSourcesEqual(a.excludedFoodSources, b.excludedFoodSources)
+    areExcludedFoodSourcesEqual(a.excludedFoodSources, b.excludedFoodSources) &&
+    a.overrideDiaryChevronToDayView === b.overrideDiaryChevronToDayView
   );
 }
 
@@ -603,6 +604,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
       | 'useCloudDrive'
       | 'hideCookiePreferencesButton'
       | 'hideSupportButton'
+      | 'overrideDiaryChevronToDayView'
     >,
     value: boolean,
     palette: PrefsPalette,
@@ -855,6 +857,14 @@ export class CronometerPreferencesView implements PreferencesViewPort {
               <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">Hide Cronometer's floating Zendesk Support launcher button.</div>
             </div>
             ${this.buildYesNoToggle('hideSupportButton', draft.hideSupportButton, palette)}
+          </div>
+
+          <div style="padding-top: 10px; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
+            <div style="flex: 1 1 280px; min-width: 0;">
+              <div style="font-size: 13px; font-weight: 600; color: ${palette.textPrimary};">Open Day View from diary top-bar chevron</div>
+              <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">Override Cronometer's top-bar diary chevron button to open or activate the Day View tab for the current date instead of collapsing the food list.</div>
+            </div>
+            ${this.buildYesNoToggle('overrideDiaryChevronToDayView', draft.overrideDiaryChevronToDayView, palette)}
           </div>
         </div>
 
@@ -1465,6 +1475,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
           | 'useCloudDrive'
           | 'hideCookiePreferencesButton'
           | 'hideSupportButton'
+          | 'overrideDiaryChevronToDayView'
           | undefined;
         const val = btn.dataset.prefVal === 'true';
         if (!field) return;

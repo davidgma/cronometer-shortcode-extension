@@ -184,15 +184,17 @@ export function applyGroupHeadingClickSelection(
 }
 
 /**
- * Applies ArrowUp / ArrowDown navigation on visible rows:
+ * Applies ArrowUp / ArrowDown / Home / End keyboard navigation on visible rows:
  * - Shift+Arrow: moves the active cursor by one row and additively selects both the
  *   previous cursor row and the newly focused row (never unselects).
- * - Plain Arrow: moves the cursor by one row and selects only that row.
+ * - Shift+Home / Shift+End: additively selects all rows from the anchor/cursor to the
+ *   first or last visible row.
+ * - Plain Arrow / Home / End: moves the cursor and selects only that row.
  */
 export function applyArrowKeySelection(
   state: DayRowSelectionState,
   visibleRowIds: readonly string[],
-  direction: 'up' | 'down',
+  direction: 'up' | 'down' | 'home' | 'end',
   modifiers: { shiftKey?: boolean } = {}
 ): DayRowSelectionState {
   if (visibleRowIds.length === 0) {
@@ -201,7 +203,11 @@ export function applyArrowKeySelection(
 
   const curIdx = state.cursorId ? visibleRowIds.indexOf(state.cursorId) : -1;
   let nextIdx: number;
-  if (curIdx === -1) {
+  if (direction === 'home') {
+    nextIdx = 0;
+  } else if (direction === 'end') {
+    nextIdx = visibleRowIds.length - 1;
+  } else if (curIdx === -1) {
     nextIdx = direction === 'down' ? 0 : visibleRowIds.length - 1;
   } else {
     nextIdx = Math.max(
@@ -213,10 +219,19 @@ export function applyArrowKeySelection(
 
   if (modifiers.shiftKey) {
     const nextIds = new Set<string>(state.selectedIds);
-    if (curIdx !== -1) {
-      nextIds.add(visibleRowIds[curIdx]);
+    if (direction === 'home' || direction === 'end') {
+      const anchorIdx = state.anchorId ? visibleRowIds.indexOf(state.anchorId) : curIdx;
+      const startIdx = anchorIdx !== -1 ? Math.min(anchorIdx, nextIdx) : nextIdx;
+      const endIdx = anchorIdx !== -1 ? Math.max(anchorIdx, nextIdx) : nextIdx;
+      for (let i = startIdx; i <= endIdx; i += 1) {
+        nextIds.add(visibleRowIds[i]);
+      }
+    } else {
+      if (curIdx !== -1) {
+        nextIds.add(visibleRowIds[curIdx]);
+      }
+      nextIds.add(nextId);
     }
-    nextIds.add(nextId);
     return {
       selectedIds: nextIds,
       anchorId: state.anchorId ?? (curIdx !== -1 ? visibleRowIds[curIdx] : nextId),

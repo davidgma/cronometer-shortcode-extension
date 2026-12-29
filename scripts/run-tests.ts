@@ -79,7 +79,9 @@ import {
 import { extractLastTokenPrefix } from '../extension-src/cronometer/listRenderers.ts';
 import { sanitizeSummaryPath } from '../extension-src/cronometer/cronometerSidebar.ts';
 import {
+  buildEditServingPayload,
   buildGetDayInfoPayload,
+  buildRemoveServingPayload,
   buildUpdateDiaryPayload,
   extractHitTranslationId,
   extractUserIdFromApiUrl,
@@ -133,6 +135,7 @@ import {
 import { IndexedDbFoodNutrientCache } from '../extension-src/infrastructure/foodNutrientCache.ts';
 import {
   buildDayMealGroupOptions,
+  computeDisplayQuantityFromBaseGrams,
   computeFoodServingGrams,
   computeFoodServingPreview,
   findCronometerDateNavButtons,
@@ -144,6 +147,26 @@ import {
   getDefaultQuantityForMeasure,
   parseTimeInputToHms,
 } from '../extension-src/cronometer/dayAddFoodModal.ts';
+import { formatEditableQuantity } from '../extension-src/cronometer/dayEditFoodModal.ts';
+import {
+  buildClipboardSummaryLabel,
+  computeReorderedGroupUpdates,
+  computeSequentialGroupOrders,
+  parseServingTimeParts,
+  resolvePastedTimestamp,
+  shouldCaptureDayViewScroll,
+} from '../extension-src/cronometer/dayServingTransfer.ts';
+import {
+  applyOptimisticAddFood,
+  applyOptimisticDeleteFoods,
+  applyOptimisticEditFood,
+  applyOptimisticMoveOrReorderFoods,
+  createPendingServingId,
+  DaySyncQueue,
+  isPendingServingId,
+  matchReconciledServerServingId,
+  type DaySyncQueueStatus,
+} from '../extension-src/cronometer/daySyncQueue.ts';
 import {
   buildAllNutrientsEnabledPrefs,
   buildFoodInspectorTsv,
@@ -838,10 +861,10 @@ async function runAll(): Promise<void> {
     assert.equal(defaults.calendarPinnedFixedMonth, 1);
     assert.equal(defaults.calendarPinnedFixedYear, 2030);
     assert.deepEqual(defaults.dayViewColors, createDefaultDayViewColors());
-    assert.equal(defaults.dayViewColors.light.groupHeaderBg, '#dbeafe');
+    assert.equal(defaults.dayViewColors.light.groupHeaderBg, '#dcfce7');
     assert.equal(defaults.dayViewColors.light.noteRowBg, '#fef9c3');
-    assert.equal(defaults.dayViewColors.light.exerciseRowBg, '#dcfce7');
-    assert.equal(defaults.dayViewColors.dark.groupHeaderBg, '#172554');
+    assert.equal(defaults.dayViewColors.light.exerciseRowBg, '#ecfdf5');
+    assert.equal(defaults.dayViewColors.dark.groupHeaderBg, '#14532d');
     assert.equal(defaults.dayViewColors.dark.noteRowBg, '#2e2611');
     assert.equal(defaults.dayViewColors.dark.exerciseRowBg, '#052e16');
     assert.equal(areDayViewColorsDefault(defaults.dayViewColors), true);
@@ -1259,9 +1282,9 @@ async function runAll(): Promise<void> {
     assert.equal(dayViewCss.includes('width: max-content;'), false);
     assert.ok(dayViewCss.includes('overflow-x: auto;'));
     assert.ok(dayViewCss.includes('overflow-x: hidden;'));
-    assert.ok(dayViewCss.includes('--dv-group-bg: #dbeafe;'));
+    assert.ok(dayViewCss.includes('--dv-group-bg: #dcfce7;'));
     assert.ok(dayViewCss.includes('--dv-note-bg: #fef9c3;'));
-    assert.ok(dayViewCss.includes('--dv-exercise-bg: #dcfce7;'));
+    assert.ok(dayViewCss.includes('--dv-exercise-bg: #ecfdf5;'));
     assert.ok(dayViewCss.includes('.sc-dv-col-resizer'));
     assert.ok(dayViewCss.includes('.sc-dv-summary-grid'));
     assert.equal(computeTotalTableWidth(createDefaultDayViewColumnWidths()), 870);
@@ -3579,6 +3602,631 @@ async function runAll(): Promise<void> {
       { index: 1, label: 'Breakfast', nextOrder: 1 },
       { index: 2, label: 'Dinner', nextOrder: 1 },
     ]);
+  });
+
+  await test('Phase 1B-1: editServing / removeServing GWT-RPC wire contracts, DayServingRef preservation, quantity math, and diary chevron preference', async () => {
+    const authToken = 'baaf71e013d4cfe6e45a62ad5b25ebee';
+
+    // 1. Exact byte-for-byte match against captured Cronometer editServing wire trace
+    const editPayload = buildEditServingPayload({
+      authToken,
+      userId: 7862,
+      servingId: 'FO_6P2',
+      foodId: 453687,
+      measureId: 1014543,
+      quantity: 151,
+      year: 2026,
+      month: 12,
+      day: 29,
+      group: 1,
+      order: 1,
+      hour: 11,
+      minute: 10,
+      second: 0,
+      translationId: 2374677,
+      shortVal: 60,
+      flag1: 1,
+      flag2: 1,
+      gwtStrongName: 'C52D2FBC7F9F1326C3AAC17D1EC705B5',
+    });
+    const expectedEditPayload =
+      `7|0|11|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|editServing|java.lang.String/2004016611|com.cronometer.shared.entries.models.Serving/2895043750|I|${authToken}|com.cronometer.shared.entries.models.Day/782579793|java.lang.Short/551743396|com.cronometer.shared.entries.models.Time/1552252503|1|2|3|4|3|5|6|7|8|6|9|29|12|2026|1|1|10|60|65537|11|11|10|0|7862|151|453687|FO_6P2|1014543|2374677|7862|`;
+    assert.equal(editPayload, expectedEditPayload);
+
+    // 2. editServing variant with null shortVal and null time omits Short/Time from string table and emits 0 placeholders
+    const editWithoutOptionalFields = buildEditServingPayload({
+      authToken,
+      userId: 7862,
+      servingId: 'FO_6P2',
+      foodId: 453687,
+      measureId: 1014543,
+      quantity: 200,
+      year: 2026,
+      month: 12,
+      day: 29,
+      group: 2,
+      order: 3,
+      hour: null,
+      minute: null,
+      second: null,
+      shortVal: null,
+      translationId: 0,
+      gwtStrongName: 'C52D2FBC7F9F1326C3AAC17D1EC705B5',
+    });
+    const expectedMinimalEdit =
+      `7|0|9|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|editServing|java.lang.String/2004016611|com.cronometer.shared.entries.models.Serving/2895043750|I|${authToken}|com.cronometer.shared.entries.models.Day/782579793|1|2|3|4|3|5|6|7|8|6|9|29|12|2026|1|1|0|131075|0|7862|200|453687|FO_6P2|1014543|0|7862|`;
+    assert.equal(editWithoutOptionalFields, expectedMinimalEdit);
+
+    // 3. parseGwtRpcContextFromBody extracts shortType, servingType, dayType, timeType from editServing body
+    const parsedEditContext = parseGwtRpcContextFromBody(editPayload);
+    assert.equal(parsedEditContext.shortType, 'java.lang.Short/551743396');
+    assert.equal(parsedEditContext.servingType, 'com.cronometer.shared.entries.models.Serving/2895043750');
+    assert.equal(parsedEditContext.dayType, 'com.cronometer.shared.entries.models.Day/782579793');
+    assert.equal(parsedEditContext.timeType, 'com.cronometer.shared.entries.models.Time/1552252503');
+
+    // 4. Exact byte-for-byte match against captured Cronometer removeServing wire trace
+    const removePayload = buildRemoveServingPayload({
+      authToken,
+      userId: 7862,
+      servingId: 'FPQRO5',
+      gwtStrongName: 'C52D2FBC7F9F1326C3AAC17D1EC705B5',
+    });
+    const expectedRemovePayload =
+      `7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|removeServing|java.lang.String/2004016611|J|I|${authToken}|1|2|3|4|3|5|6|7|8|FPQRO5|7862|`;
+    assert.equal(removePayload, expectedRemovePayload);
+
+    // Validation guards reject invalid serving IDs
+    assert.throws(
+      () => buildRemoveServingPayload({ authToken, userId: 7862, servingId: '' }),
+      ValidationError
+    );
+    assert.throws(
+      () =>
+        buildEditServingPayload({
+          authToken,
+          userId: 7862,
+          servingId: 'bad id with spaces',
+          foodId: 1,
+          measureId: 1,
+          quantity: 10,
+          year: 2026,
+          month: 12,
+          day: 29,
+          group: 1,
+          order: 1,
+        }),
+      ValidationError
+    );
+
+    // 5. parseGetDayInfoResponse preserves translationId, shortVal, seconds, flag1, flag2
+    // GWT-RPC //OK data stream is read right-to-left (reverse order of Java field stream).
+    // Forward sequence: DayInfo header [1, 3, 29, 12, 2026] followed by one Serving with Short(60) and Time(11:10:25):
+    // [servingType=2, dayType=3, day=29, month=12, year=2026, flag1=1, flag2=1,
+    //  shortType=4, shortVal=60, packedGroupOrder=65537, timeType=5, hour=11, min=10, sec=25,
+    //  userId=7862, quantity=151, foodId=453687, servingId="FO_6P2", measureId=1014543, translationId=2374677]
+    const forwardTokens: Array<number | string> = [
+      1, 3, 29, 12, 2026,
+      2, 3, 29, 12, 2026, 1, 1, 4, 60, 65537, 5, 11, 10, 25, 7862, 151, 453687, 'FO_6P2', 1014543, 2374677,
+    ];
+    const reversedTokens = [...forwardTokens].reverse();
+    const stringTable = [
+      'com.cronometer.shared.entries.models.DayInfo/123456',
+      'com.cronometer.shared.entries.models.Serving/2895043750',
+      'com.cronometer.shared.entries.models.Day/782579793',
+      'java.lang.Short/551743396',
+      'com.cronometer.shared.entries.models.Time/1552252503',
+    ];
+    const syntheticDayInfo = `//OK${JSON.stringify([...reversedTokens, stringTable, 0, 7])}`;
+    const parsedDayInfo = parseGetDayInfoResponse(syntheticDayInfo);
+    assert.ok(parsedDayInfo);
+    assert.deepEqual(parsedDayInfo.date, { year: 2026, month: 12, day: 29 });
+    assert.equal(parsedDayInfo.servings.length, 1);
+    const parsedServing = parsedDayInfo.servings[0];
+    assert.equal(parsedServing.servingId, 'FO_6P2');
+    assert.equal(parsedServing.foodId, 453687);
+    assert.equal(parsedServing.measureId, 1014543);
+    assert.equal(parsedServing.quantity, 151);
+    assert.equal(parsedServing.group, 1);
+    assert.equal(parsedServing.order, 1);
+    assert.equal(parsedServing.time, '11:10');
+    assert.equal(parsedServing.seconds, 25);
+    assert.equal(parsedServing.translationId, 2374677);
+    assert.equal(parsedServing.shortVal, 60);
+    assert.equal(parsedServing.flag1, 1);
+    assert.equal(parsedServing.flag2, 1);
+
+    // 6. Display quantity conversion & editable quantity formatting
+    assert.equal(computeDisplayQuantityFromBaseGrams({ id: 1, name: 'g', value: 1 }, 151), 151);
+    assert.equal(computeDisplayQuantityFromBaseGrams({ id: 2, name: 'cup', value: 240, amount: 1 }, 120), 0.5);
+    assert.equal(computeDisplayQuantityFromBaseGrams({ id: 3, name: 'tbsp', value: 30, amount: 2 }, 45), 3);
+    assert.equal(computeDisplayQuantityFromBaseGrams({ id: 1, name: 'g', value: 1 }, 0), 0);
+    assert.equal(formatEditableQuantity(151), '151');
+    assert.equal(formatEditableQuantity(0.5), '0.5');
+    assert.equal(formatEditableQuantity(1.333333), '1.333');
+    assert.equal(formatEditableQuantity(0), '1');
+
+    // 7. overrideDiaryChevronToDayView defaults to true, normalizes false, and round-trips via Unified JSON
+    const defaultChevronPrefs = createDefaultPreferences();
+    assert.equal(defaultChevronPrefs.overrideDiaryChevronToDayView, true);
+    const normalizedFalsePrefs = normalizePreferences({ overrideDiaryChevronToDayView: false });
+    assert.equal(normalizedFalsePrefs.overrideDiaryChevronToDayView, false);
+
+    const exportedChevronBundle = buildUnifiedPreferencesExport({
+      preferences: normalizedFalsePrefs,
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    });
+    const importedChevronBundle = parseUnifiedPreferencesImport(JSON.stringify(exportedChevronBundle), {
+      preferences: createDefaultPreferences(),
+      apiProfiles: createDefaultApiProfiles(),
+      shortcodes: {},
+      mappings: {},
+      drinks: [],
+      endings: [],
+      exclusions: [],
+    });
+    assert.equal(importedChevronBundle.snapshot.preferences.overrideDiaryChevronToDayView, false);
+  });
+
+  await test('Phase 1B-2: serving transfer timestamps, group ordering, drag-and-drop reorder diffs, clipboard summary, and scroll collapse guard', async () => {
+    const fixedNow = new Date(2026, 11, 29, 14, 25, 9);
+
+    // 1. parseServingTimeParts
+    assert.deepEqual(parseServingTimeParts('08:15', 30), { hour: 8, minute: 15, second: 30 });
+    assert.deepEqual(parseServingTimeParts('23:59:45'), { hour: 23, minute: 59, second: 45 });
+    assert.equal(parseServingTimeParts(''), null);
+    assert.equal(parseServingTimeParts('25:00'), null);
+
+    // 2. resolvePastedTimestamp rules
+    // Different date with preserveOriginalTime=true -> keeps original timestamp
+    assert.deepEqual(
+      resolvePastedTimestamp({
+        originalTime: '07:45',
+        originalSeconds: 12,
+        sourceIsoDate: '2026-12-28',
+        targetIsoDate: '2026-12-29',
+        sourceGroupIndex: 1,
+        targetGroupIndex: 2,
+        preserveOriginalTime: true,
+        now: fixedNow,
+      }),
+      { hour: 7, minute: 45, second: 12 }
+    );
+
+    // Same date, SAME group (duplicate) with preserveOriginalTime=true -> keeps original timestamp
+    assert.deepEqual(
+      resolvePastedTimestamp({
+        originalTime: '07:45',
+        originalSeconds: 0,
+        sourceIsoDate: '2026-12-29',
+        targetIsoDate: '2026-12-29',
+        sourceGroupIndex: 1,
+        targetGroupIndex: 1,
+        preserveOriginalTime: true,
+        now: fixedNow,
+      }),
+      { hour: 7, minute: 45, second: 0 }
+    );
+
+    // Same date, DIFFERENT group with preserveOriginalTime=true -> uses current time
+    assert.deepEqual(
+      resolvePastedTimestamp({
+        originalTime: '07:45',
+        originalSeconds: 0,
+        sourceIsoDate: '2026-12-29',
+        targetIsoDate: '2026-12-29',
+        sourceGroupIndex: 1,
+        targetGroupIndex: 3,
+        preserveOriginalTime: true,
+        now: fixedNow,
+      }),
+      { hour: 14, minute: 25, second: 9 }
+    );
+
+    // preserveOriginalTime=false -> always uses current time even across dates
+    assert.deepEqual(
+      resolvePastedTimestamp({
+        originalTime: '07:45',
+        originalSeconds: 0,
+        sourceIsoDate: '2026-12-28',
+        targetIsoDate: '2026-12-29',
+        sourceGroupIndex: 1,
+        targetGroupIndex: 1,
+        preserveOriginalTime: false,
+        now: fixedNow,
+      }),
+      { hour: 14, minute: 25, second: 9 }
+    );
+
+    // 3. computeSequentialGroupOrders
+    const sampleServings = [
+      { servingId: 's1', foodId: 10, measureId: 1, quantity: 100, group: 1, order: 1, time: '08:00' },
+      { servingId: 's2', foodId: 20, measureId: 1, quantity: 50, group: 1, order: 2, time: '08:05' },
+      { servingId: 's3', foodId: 30, measureId: 1, quantity: 75, group: 1, order: 3, time: '08:10' },
+      { servingId: 's4', foodId: 40, measureId: 1, quantity: 200, group: 2, order: 4, time: '12:30' },
+    ];
+    assert.deepEqual(computeSequentialGroupOrders(sampleServings, 1, 2), [4, 5]);
+    assert.deepEqual(computeSequentialGroupOrders(sampleServings, 2, 3), [5, 6, 7]);
+    assert.deepEqual(computeSequentialGroupOrders(sampleServings, 4, 2), [1, 2]);
+
+    // 4. computeReorderedGroupUpdates: move s3 before s1 within group 1
+    const withinGroupChanges = computeReorderedGroupUpdates({
+      allServings: sampleServings,
+      draggedServingIds: ['s3'],
+      targetGroupIndex: 1,
+      targetServingId: 's1',
+      dropPosition: 'before',
+    });
+    assert.deepEqual(
+      withinGroupChanges.map((c) => ({ id: c.serving.servingId, group: c.newGroup, order: c.newOrder })),
+      [
+        { id: 's3', group: 1, order: 1 },
+        { id: 's1', group: 1, order: 2 },
+        { id: 's2', group: 1, order: 3 },
+      ]
+    );
+
+    // Dragging s1 & s2 onto empty group 4 appends them as orders 1 and 2
+    const crossGroupChanges = computeReorderedGroupUpdates({
+      allServings: sampleServings,
+      draggedServingIds: ['s1', 's2'],
+      targetGroupIndex: 4,
+      targetServingId: null,
+      dropPosition: 'end',
+    });
+    assert.deepEqual(
+      crossGroupChanges.map((c) => ({ id: c.serving.servingId, group: c.newGroup, order: c.newOrder })),
+      [
+        { id: 's1', group: 4, order: 1 },
+        { id: 's2', group: 4, order: 2 },
+      ]
+    );
+
+    // Dropping onto itself is a no-op
+    assert.deepEqual(
+      computeReorderedGroupUpdates({
+        allServings: sampleServings,
+        draggedServingIds: ['s2'],
+        targetGroupIndex: 1,
+        targetServingId: 's2',
+        dropPosition: 'after',
+      }),
+      []
+    );
+
+    // 5. buildClipboardSummaryLabel
+    assert.equal(buildClipboardSummaryLabel(null), '');
+    assert.equal(
+      buildClipboardSummaryLabel({
+        sourceIsoDate: '2026-12-29',
+        sourceGroupIndex: 1,
+        sourceGroupLabel: 'Breakfast',
+        entries: [
+          {
+            foodId: 10,
+            foodName: 'Oats',
+            measureId: 1,
+            quantity: 60,
+            amountLabel: '60 g',
+            group: 1,
+            groupLabel: 'Breakfast',
+            time: '08:00',
+            seconds: 0,
+            translationId: 0,
+          },
+          {
+            foodId: 20,
+            foodName: 'Milk',
+            measureId: 1,
+            quantity: 200,
+            amountLabel: '200 g',
+            group: 1,
+            groupLabel: 'Breakfast',
+            time: '08:00',
+            seconds: 0,
+            translationId: 0,
+          },
+        ],
+        copiedAtMs: 1,
+      }),
+      '2 foods from Breakfast (Tue 29/12/2026)'
+    );
+
+    // 6. shouldCaptureDayViewScroll blocks transient 0-row / loading / height-collapse scroll clobbers
+    assert.equal(
+      shouldCaptureDayViewScroll({
+        isRestoring: true,
+        isLoading: false,
+        currentScrollTop: 0,
+        savedScrollTop: 420,
+        scrollHeight: 1600,
+        clientHeight: 700,
+        currentFoodRowCount: 12,
+      }),
+      false
+    );
+    assert.equal(
+      shouldCaptureDayViewScroll({
+        isRestoring: false,
+        isLoading: true,
+        currentScrollTop: 0,
+        savedScrollTop: 420,
+        scrollHeight: 1600,
+        clientHeight: 700,
+        currentFoodRowCount: 12,
+      }),
+      false
+    );
+    assert.equal(
+      shouldCaptureDayViewScroll({
+        isRestoring: false,
+        isLoading: false,
+        currentScrollTop: 0,
+        savedScrollTop: 420,
+        scrollHeight: 680,
+        clientHeight: 700,
+        currentFoodRowCount: 12,
+      }),
+      false
+    );
+    assert.equal(
+      shouldCaptureDayViewScroll({
+        isRestoring: false,
+        isLoading: false,
+        currentScrollTop: 0,
+        savedScrollTop: 420,
+        scrollHeight: 1600,
+        clientHeight: 700,
+        currentFoodRowCount: 0,
+      }),
+      false
+    );
+    // Legitimate user scroll back to top on a populated, scrollable, non-loading view IS captured
+    assert.equal(
+      shouldCaptureDayViewScroll({
+        isRestoring: false,
+        isLoading: false,
+        currentScrollTop: 0,
+        savedScrollTop: 420,
+        scrollHeight: 1600,
+        clientHeight: 700,
+        currentFoodRowCount: 12,
+      }),
+      true
+    );
+  });
+
+  await test('Optimistic DaySyncQueue, legacy group header colour migration, and Home/End selection', async () => {
+    // 1. Legacy untouched blue defaults migrate cleanly to light/dark green while preserving custom colours
+    const migratedLegacy = normalizeDayViewColors({
+      light: { groupHeaderBg: '#dbeafe', noteRowBg: '#fef9c3', exerciseRowBg: '#dcfce7' },
+      dark: { groupHeaderBg: '#172554', noteRowBg: '#2e2611', exerciseRowBg: '#052e16' },
+    });
+    assert.equal(migratedLegacy.light.groupHeaderBg, '#dcfce7');
+    assert.equal(migratedLegacy.light.exerciseRowBg, '#ecfdf5');
+    assert.equal(migratedLegacy.dark.groupHeaderBg, '#14532d');
+    assert.equal(areDayViewColorsDefault(migratedLegacy), true);
+
+    const customPreserved = normalizeDayViewColors({
+      light: { groupHeaderBg: '#fee2e2', noteRowBg: '#fef9c3', exerciseRowBg: '#dcfce7' },
+      dark: { groupHeaderBg: '#1e3a8a', noteRowBg: '#2e2611', exerciseRowBg: '#052e16' },
+    });
+    assert.equal(customPreserved.light.groupHeaderBg, '#fee2e2');
+    assert.equal(customPreserved.light.exerciseRowBg, '#dcfce7');
+    assert.equal(customPreserved.dark.groupHeaderBg, '#1e3a8a');
+
+    // 2. Arrow Up/Down + Home/End + Shift+Home/Shift+End selection
+    const selectable = ['row-0', 'row-2', 'row-4', 'row-6'];
+    let sel = applyArrowKeySelection(createEmptyRowSelection(), selectable, 'down', { shiftKey: false });
+    assert.deepEqual([...sel.selectedIds], ['row-0']);
+    sel = applyArrowKeySelection(sel, selectable, 'down', { shiftKey: true });
+    assert.deepEqual([...sel.selectedIds], ['row-0', 'row-2']);
+    sel = applyArrowKeySelection(sel, selectable, 'end', { shiftKey: true });
+    assert.deepEqual([...sel.selectedIds], ['row-0', 'row-2', 'row-4', 'row-6']);
+    assert.equal(sel.cursorId, 'row-6');
+    sel = applyArrowKeySelection(sel, selectable, 'home', { shiftKey: false });
+    assert.deepEqual([...sel.selectedIds], ['row-0']);
+    assert.equal(sel.cursorId, 'row-0');
+    sel = applyArrowKeySelection(sel, selectable, 'end', { shiftKey: false });
+    assert.deepEqual([...sel.selectedIds], ['row-6']);
+    sel = applyArrowKeySelection(sel, selectable, 'home', { shiftKey: true });
+    assert.deepEqual([...sel.selectedIds].sort(), ['row-0', 'row-2', 'row-4', 'row-6']);
+
+    // 3. Pure optimistic mutation helpers (add, edit, move/reorder, delete, temp-ID reconciliation)
+    const tempId = createPendingServingId();
+    assert.equal(isPendingServingId(tempId), true);
+    assert.equal(isPendingServingId('SRV_9001'), false);
+
+    const baseSnapshot = {
+      isoDate: '2026-12-29',
+      date: { year: 2026, month: 12, day: 29 },
+      groups: ['Breakfast', 'Lunch', 'Dinner'],
+      foods: [
+        {
+          kind: 'food' as const,
+          meal: 'Breakfast',
+          time: '08:00',
+          name: 'Oats',
+          weight: 50,
+          weightType: 'g',
+          calories: 190,
+          calorieType: 'kcal',
+        },
+        {
+          kind: 'food' as const,
+          meal: 'Dinner',
+          time: '19:00',
+          name: 'Salmon',
+          weight: 150,
+          weightType: 'g',
+          calories: 310,
+          calorieType: 'kcal',
+        },
+      ],
+      notes: [],
+      foodCount: 2,
+      exerciseCount: 0,
+      noteCount: 0,
+      totalWeightGrams: 200,
+      hasGramEquivalentWeight: true,
+      totalCalories: 500,
+      exerciseCalories: 0,
+      netCalories: 500,
+      calorieType: 'kcal',
+      macros: { fatPercent: '', carbsPercent: '', proteinPercent: '', saturatedFat: '' },
+      syncedAtIso: '2026-12-29T08:00:00.000Z',
+    };
+    const baseServings = [
+      { servingId: 's1', foodId: 10, measureId: 1, quantity: 50, group: 1, order: 1, time: '08:00' },
+      { servingId: 's2', foodId: 20, measureId: 1, quantity: 150, group: 3, order: 1, time: '19:00' },
+    ];
+
+    // Add into currently-empty middle group ("Lunch") inserts between Breakfast and Dinner
+    const afterAdd = applyOptimisticAddFood(
+      baseSnapshot,
+      baseServings,
+      {
+        kind: 'food',
+        meal: 'Lunch',
+        time: '12:30',
+        name: 'Apple Cider Vinegar',
+        weight: 15,
+        weightType: 'g',
+        calories: 3.3,
+        calorieType: 'kcal',
+      },
+      { servingId: tempId, foodId: 30, measureId: 2, quantity: 15, group: 2, order: 1, time: '12:30' }
+    );
+    assert.deepEqual(
+      afterAdd.snapshot.foods.map((f) => `${f.meal}:${f.name}`),
+      ['Breakfast:Oats', 'Lunch:Apple Cider Vinegar', 'Dinner:Salmon']
+    );
+    assert.equal(afterAdd.snapshot.foodCount, 3);
+    assert.equal(afterAdd.snapshot.totalCalories, 503.3);
+
+    // Edit updates amount/calories in place
+    const afterEdit = applyOptimisticEditFood(afterAdd.snapshot, afterAdd.servings, {
+      rowIndex: 1,
+      servingId: tempId,
+      updatedItem: { weight: 30, calories: 6.6 },
+      updatedServing: { quantity: 30 },
+    });
+    assert.equal(afterEdit.snapshot.foods[1].weight, 30);
+    assert.equal(afterEdit.snapshot.totalCalories, 506.6);
+    assert.equal(afterEdit.servings[2].quantity, 30);
+
+    // Move Lunch row before Breakfast row
+    const afterMove = applyOptimisticMoveOrReorderFoods(afterEdit.snapshot, afterEdit.servings, {
+      movedRowIndices: [1],
+      targetGroupLabel: 'Breakfast',
+      targetRowIndex: 0,
+      position: 'before',
+      orderChanges: [
+        { serving: afterEdit.servings[2], newGroup: 1, newOrder: 1 },
+        { serving: afterEdit.servings[0], newGroup: 1, newOrder: 2 },
+      ],
+    });
+    assert.deepEqual(
+      afterMove.snapshot.foods.map((f) => `${f.meal}:${f.name}`),
+      ['Breakfast:Apple Cider Vinegar', 'Breakfast:Oats', 'Dinner:Salmon']
+    );
+    assert.equal(afterMove.servings.find((s) => s.servingId === tempId)?.group, 1);
+
+    // Delete removes row and serving and recomputes totals
+    const afterDelete = applyOptimisticDeleteFoods(afterMove.snapshot, afterMove.servings, [0], [tempId]);
+    assert.deepEqual(
+      afterDelete.snapshot.foods.map((f) => f.name),
+      ['Oats', 'Salmon']
+    );
+    assert.equal(afterDelete.snapshot.totalCalories, 500);
+    assert.equal(afterDelete.servings.length, 2);
+
+    // Server ID reconciliation matches newly added serving
+    const reconciledId = matchReconciledServerServingId(
+      [
+        { servingId: 's1', foodId: 10, measureId: 1, quantity: 50, group: 1, order: 1, time: '08:00' },
+        { servingId: 'SRV_NEW_77', foodId: 30, measureId: 2, quantity: 15, group: 2, order: 1, time: '12:30' },
+      ],
+      new Set(['s1', 's2']),
+      { foodId: 30, measureId: 2, group: 2, quantity: 15 }
+    );
+    assert.equal(reconciledId, 'SRV_NEW_77');
+
+    // 4. DaySyncQueue FIFO execution, temp-ID resolution, coalesced reconcile, and error callback
+    const queue = new DaySyncQueue();
+    const executionOrder: string[] = [];
+    const statusHistory: DaySyncQueueStatus[] = [];
+    const reconciledDates: string[] = [];
+    const taskErrors: Array<{ iso: string; label: string; msg: string }> = [];
+
+    queue.setCallbacks({
+      onStatusChange: (status) => statusHistory.push(status),
+      onIdleReconcile: async (dates) => {
+        for (const d of dates) {
+          reconciledDates.push(`${d.year}-${String(d.month).padStart(2, '0')}-${String(d.day).padStart(2, '0')}`);
+        }
+      },
+      onTaskError: (isoDate, label, err) => {
+        taskErrors.push({ iso: isoDate, label, msg: err instanceof Error ? err.message : String(err) });
+      },
+    });
+
+    let resolvedFollowupId = '';
+    let doneResolve!: () => void;
+    const batchDone = new Promise<void>((resolve) => {
+      doneResolve = resolve;
+    });
+
+    queue.enqueue({
+      isoDate: '2026-12-29',
+      label: 'Adding Vinegar',
+      run: async (ctx) => {
+        executionOrder.push('add');
+        await Promise.resolve();
+        ctx.registerReconciledServingId('__pending_test_1', 'SRV_REAL_42');
+      },
+    });
+    queue.enqueue({
+      isoDate: '2026-12-29',
+      label: 'Editing Vinegar',
+      run: async (ctx) => {
+        executionOrder.push('edit');
+        resolvedFollowupId = ctx.resolveServingId('__pending_test_1');
+        doneResolve();
+      },
+    });
+
+    assert.equal(queue.hasPendingWork('2026-12-29'), true);
+    await batchDone;
+    // Allow drain finally + idle reconcile microtasks to settle
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.deepEqual(executionOrder, ['add', 'edit']);
+    assert.equal(resolvedFollowupId, 'SRV_REAL_42');
+    assert.deepEqual(reconciledDates, ['2026-12-29']);
+    assert.equal(queue.hasPendingWork(), false);
+    assert.ok(statusHistory.some((s) => s.state === 'syncing'));
+    assert.ok(statusHistory.some((s) => s.state === 'synced'));
+    assert.equal(statusHistory[statusHistory.length - 1].state, 'idle');
+
+    // Error handling emits onTaskError and error status without hanging the queue
+    queue.enqueue({
+      isoDate: '2026-12-29',
+      label: 'Failing task',
+      run: async () => {
+        throw new Error('RPC timeout');
+      },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(taskErrors.length, 1);
+    assert.equal(taskErrors[0].msg, 'RPC timeout');
+    assert.ok(statusHistory.some((s) => s.state === 'error' && s.lastError === 'RPC timeout'));
+
+    queue.dispose();
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);
