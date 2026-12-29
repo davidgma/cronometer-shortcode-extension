@@ -24,7 +24,12 @@ import {
   scrapeDiaryCalorieTarget,
   scrapeMacroTargets,
 } from './diaryExporter.ts';
-import { DayServingRef, parseGetDayInfoResponse } from './nutrientEngine.ts';
+import {
+  DayExerciseRef,
+  DayNoteRef,
+  DayServingRef,
+  parseGetDayInfoResponse,
+} from './nutrientEngine.ts';
 import { MacroTargetsSnapshot } from './types.ts';
 
 const SNIFFER_SOURCE = 'cronometer-sc-sniffer';
@@ -99,6 +104,10 @@ export interface CronometerDaySyncPort {
   getCurrentPageDate(): CalendarDate | null;
   getCapturedServings(isoDate: string): DayServingRef[] | null;
   setCapturedServings(isoDate: string, servings: readonly DayServingRef[]): void;
+  getCapturedExercises(isoDate: string): DayExerciseRef[] | null;
+  setCapturedExercises(isoDate: string, exercises: readonly DayExerciseRef[]): void;
+  getCapturedNotes(isoDate: string): DayNoteRef[] | null;
+  setCapturedNotes(isoDate: string, notes: readonly DayNoteRef[]): void;
   onDayInfoLoaded(listener: (loadedDate: CalendarDate | null) => void): () => void;
   observeDiaryChanges(listener: () => void): () => void;
   dispose(): void;
@@ -641,6 +650,8 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
   private readonly dayInfoListeners = new Set<(date: CalendarDate | null) => void>();
   private readonly diaryChangeListeners = new Set<() => void>();
   private readonly servingsByIsoDate = new Map<string, DayServingRef[]>();
+  private readonly exercisesByIsoDate = new Map<string, DayExerciseRef[]>();
+  private readonly notesByIsoDate = new Map<string, DayNoteRef[]>();
   private diaryObserver: MutationObserver | null = null;
   private diaryDebounceTimer: number | null = null;
   private lastObservedDiaryState = '';
@@ -680,7 +691,10 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
             resolvedDate = parsed.date;
           }
           if (resolvedDate) {
-            this.servingsByIsoDate.set(toIsoDateKey(resolvedDate), parsed.servings);
+            const iso = toIsoDateKey(resolvedDate);
+            this.servingsByIsoDate.set(iso, parsed.servings);
+            this.exercisesByIsoDate.set(iso, parsed.exercises);
+            this.notesByIsoDate.set(iso, parsed.notes);
           }
         }
 
@@ -740,6 +754,24 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
 
   public setCapturedServings(isoDate: string, servings: readonly DayServingRef[]): void {
     this.servingsByIsoDate.set(isoDate, [...servings]);
+  }
+
+  public getCapturedExercises(isoDate: string): DayExerciseRef[] | null {
+    const found = this.exercisesByIsoDate.get(isoDate);
+    return found ? [...found] : null;
+  }
+
+  public setCapturedExercises(isoDate: string, exercises: readonly DayExerciseRef[]): void {
+    this.exercisesByIsoDate.set(isoDate, [...exercises]);
+  }
+
+  public getCapturedNotes(isoDate: string): DayNoteRef[] | null {
+    const found = this.notesByIsoDate.get(isoDate);
+    return found ? [...found] : null;
+  }
+
+  public setCapturedNotes(isoDate: string, notes: readonly DayNoteRef[]): void {
+    this.notesByIsoDate.set(isoDate, [...notes]);
   }
 
   public onDayInfoLoaded(listener: (loadedDate: CalendarDate | null) => void): () => void {

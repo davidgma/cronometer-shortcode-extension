@@ -10,8 +10,16 @@
  * - Array.prototype.sort: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort
  */
 
+import type { CachedFoodNutrientProfile } from '../infrastructure/foodNutrientCache.ts';
 import { formatShortDisplayDate, parseIsoDateKey } from './calendarPanel.ts';
-import type { DayServingRef } from './nutrientEngine.ts';
+import { matchSelectedFoodRowsToServings } from './daySelection.ts';
+import type { DayFoodItem } from './daySyncController.ts';
+import type {
+  DayExerciseRef,
+  DayNoteRef,
+  DayOrderedEntryRef,
+  DayServingRef,
+} from './nutrientEngine.ts';
 
 export interface FoodClipboardEntry {
   foodId: number;
@@ -50,6 +58,12 @@ export interface ResolvedServingHms {
 
 export interface ServingOrderChange {
   serving: DayServingRef;
+  newGroup: number;
+  newOrder: number;
+}
+
+export interface UnifiedOrderChange {
+  entry: DayOrderedEntryRef;
   newGroup: number;
   newOrder: number;
 }
@@ -216,6 +230,330 @@ export function computeReorderedGroupUpdates(params: {
     if (serving.group !== params.targetGroupIndex || serving.order !== desiredOrder) {
       changes.push({
         serving,
+        newGroup: params.targetGroupIndex,
+        newOrder: desiredOrder,
+      });
+    }
+  }
+
+  return changes;
+}
+
+/** Normalizes an exercise name for matching, stripping Cronometer's trailing ", null" suffix when present. */
+export function normalizeExerciseMatchName(raw: string): string {
+  return String(raw ?? '')
+    .replace(/,\s*null\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/** Combines Serving, Exercise, and Note refs into a unified ordered-entry list with stable keys. */
+export function buildDayOrderedEntryRefs(
+  servings: readonly DayServingRef[],
+  exercises: readonly DayExerciseRef[],
+  notes: readonly DayNoteRef[]
+): DayOrderedEntryRef[] {
+  const result: DayOrderedEntryRef[] = [];
+  for (const serving of servings) {
+    if (!serving.servingId) continue;
+    result.push({
+      kind: 'food',
+      key: `food:${serving.servingId}`,
+      group: serving.group,
+      order: serving.order,
+      serving,
+    });
+  }
+  for (const exercise of exercises) {
+    if (!exercise.entryId) continue;
+    result.push({
+      kind: 'exercise',
+      key: `exercise:${exercise.entryId}`,
+      group: exercise.group,
+      order: exercise.order,
+      exercise,
+    });
+  }
+  for (const note of notes) {
+    if (!note.entryId) continue;
+    result.push({
+      kind: 'note',
+      key: `note:${note.entryId}`,
+      group: note.group,
+      order: note.order,
+      note,
+    });
+  }
+  return result;
+}
+
+/**
+ * Computes sequential 1-based `order` values strictly after all existing foods,
+ * exercises, and notes in `targetGroupIndex`.
+ */
+export function computeNextGroupOrderForAllEntries(
+  servings: readonly DayServingRef[],
+  exercises: readonly DayExerciseRef[],
+  notes: readonly DayNoteRef[],
+  targetGroupIndex: number,
+  count: number
+): number[] {
+  if (!Number.isInteger(count) || count <= 0) return [];
+  let maxOrder = 0;
+  for (const s of servings) {
+    if (s.group === targetGroupIndex && s.order > maxOrder) maxOrder = s.order;
+  }
+  for (const ex of exercises) {
+    if (ex.group === targetGroupIndex && ex.order > maxOrder) maxOrder = ex.order;
+  }
+  for (const n of notes) {
+    if (n.group === targetGroupIndex && n.order > maxOrder) maxOrder = n.order;
+  }
+  const orders: number[] = [];
+  for (let i = 1; i <= count; i++) {
+    orders.push(maxOrder + i);
+  }
+  return orders;
+}
+
+/**
+ * Deterministically maps Day View row indices (foods, exercises, and notes) to their
+ * corresponding server `DayOrderedEntryRef` objects from `getDayInfo`.
+ */
+export function matchDayRowsToOrderedEntries(params: {
+  foods: readonly DayFoodItem[];
+  rowIndices: readonly number[];
+  servings: readonly DayServingRef[];
+  exercises: readonly DayExerciseRef[];
+  notes: readonly DayNoteRef[];
+  profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>;
+  mealGroupIndexByName?: ReadonlyMap<string, number>;
+}): Map<number, DayOrderedEntryRef> {
+  const matched = new Map<number, DayOrderedEntryRef>();
+  const uniqueIndices = Array.from(
+    new Set(params.rowIndices.filter((i) => Number.isInteger(i) && i >= 0 && i < params.foods.length))
+  ).sort((a, b) => a - b);
+  if (uniqueIndices.length === 0) return matched;
+
+  // 1. Match food rows via existing deterministic food-to-serving matcher
+  const foodIndices = uniqueIndices.filter((i) => (params.foods[i]?.kind ?? 'food') === 'food');
+  if (foodIndices.length > 0 && params.servings.length > 0) {
+    const matchedServings = matchSelectedFoodRowsToServings(
+      params.foods,
+      new Set(foodIndices),
+      params.servings,
+      params.profilesById
+    );
+    // Align each matched food index in order (using per-index single match for exact index mapping)
+    const usedServingIds = new Set<string>();
+    for (const rowIdx of foodIndices) {
+      const available = params.servings.filter((s) => !usedServingIds.has(s.servingId));
+      const single = matchSelectedFoodRowsToServings(
+        params.foods,
+        new Set([rowIdx]),
+        available,
+        params.profilesById
+      );
+      const chosen = single[0] ?? matchedServings.find((s) => !usedServingIds.has(s.servingId));
+      if (chosen?.servingId) {
+        usedServingIds.add(chosen.servingId);
+        matched.set(rowIdx, {
+          kind: 'food',
+          key: `food:${chosen.servingId}`,
+          group: chosen.group,
+          order: chosen.order,
+          serving: chosen,
+        });
+      }
+    }
+  }
+
+  // 2. Match exercise rows against DayExerciseRef[]
+  const exerciseIndices = uniqueIndices.filter((i) => params.foods[i]?.kind === 'exercise');
+  if (exerciseIndices.length > 0 && params.exercises.length > 0) {
+    const usedExerciseIds = new Set<string>();
+    for (const rowIdx of exerciseIndices) {
+      const item = params.foods[rowIdx];
+      const wantedName = normalizeExerciseMatchName(item.name);
+      const wantedTime = (item.time || '').trim();
+      const wantedGroup = params.mealGroupIndexByName?.get(item.meal.trim().toLowerCase());
+
+      let best: DayExerciseRef | null = null;
+      let bestScore = -1;
+      for (const ex of params.exercises) {
+        if (usedExerciseIds.has(ex.entryId)) continue;
+        const exName = normalizeExerciseMatchName(ex.name);
+        let score = 0;
+        if (wantedName && exName === wantedName) {
+          score += 100;
+        } else if (wantedName && (exName.includes(wantedName) || wantedName.includes(exName))) {
+          score += 60;
+        }
+        if (wantedGroup !== undefined && ex.group === wantedGroup) score += 25;
+        if (wantedTime && ex.time === wantedTime) score += 15;
+        if (
+          typeof item.weight === 'number' &&
+          Number.isFinite(item.weight) &&
+          Math.abs(item.weight - ex.minutes) < 0.25
+        ) {
+          score += 10;
+        }
+        if (
+          typeof item.calories === 'number' &&
+          Number.isFinite(item.calories) &&
+          Math.abs(Math.abs(item.calories) - Math.abs(ex.calories)) < 1.0
+        ) {
+          score += 10;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          best = ex;
+        }
+      }
+      if (best && bestScore > 0) {
+        usedExerciseIds.add(best.entryId);
+        matched.set(rowIdx, {
+          kind: 'exercise',
+          key: `exercise:${best.entryId}`,
+          group: best.group,
+          order: best.order,
+          exercise: best,
+        });
+      }
+    }
+  }
+
+  // 3. Match note rows against DayNoteRef[]
+  const noteIndices = uniqueIndices.filter((i) => params.foods[i]?.kind === 'note');
+  if (noteIndices.length > 0 && params.notes.length > 0) {
+    const usedNoteIds = new Set<string>();
+    for (const rowIdx of noteIndices) {
+      const item = params.foods[rowIdx];
+      const wantedText = item.name.replace(/\s+/g, ' ').trim().toLowerCase();
+      const wantedTime = (item.time || '').trim();
+      const wantedGroup = params.mealGroupIndexByName?.get(item.meal.trim().toLowerCase());
+
+      let best: DayNoteRef | null = null;
+      let bestScore = -1;
+      for (const note of params.notes) {
+        if (usedNoteIds.has(note.entryId)) continue;
+        const noteText = note.text.replace(/\s+/g, ' ').trim().toLowerCase();
+        let score = 0;
+        if (wantedText && noteText === wantedText) {
+          score += 100;
+        } else if (wantedText && (noteText.includes(wantedText) || wantedText.includes(noteText))) {
+          score += 60;
+        }
+        if (wantedGroup !== undefined && note.group === wantedGroup) score += 25;
+        if (wantedTime && note.time === wantedTime) score += 15;
+        if (score > bestScore) {
+          bestScore = score;
+          best = note;
+        }
+      }
+      if (best && bestScore > 0) {
+        usedNoteIds.add(best.entryId);
+        matched.set(rowIdx, {
+          kind: 'note',
+          key: `note:${best.entryId}`,
+          group: best.group,
+          order: best.order,
+          note: best,
+        });
+      }
+    }
+  }
+
+  return matched;
+}
+
+/**
+ * Computes the minimal set of unified `updateOrders` changes across foods, exercises,
+ * and notes to insert `draggedKeys` into `targetGroupIndex` (`before`/`after` `targetKey`,
+ * or at `end`). Also re-packs affected source groups when items move across groups.
+ */
+export function computeUnifiedReorderedGroupUpdates(params: {
+  allEntries: readonly DayOrderedEntryRef[];
+  draggedKeys: readonly string[];
+  targetGroupIndex: number;
+  targetKey?: string | null;
+  dropPosition: DropInsertPosition;
+}): UnifiedOrderChange[] {
+  const draggedSet = new Set(
+    params.draggedKeys.map((k) => String(k).trim()).filter((k) => k.length > 0)
+  );
+  if (draggedSet.size === 0) return [];
+
+  if (params.targetKey && draggedSet.has(params.targetKey)) {
+    return [];
+  }
+
+  // Sort dragged items in their visual order (group, order, original index)
+  const dragged = params.allEntries
+    .map((entry, index) => ({ entry, index }))
+    .filter(({ entry }) => draggedSet.has(entry.key))
+    .sort(
+      (a, b) =>
+        a.entry.group - b.entry.group ||
+        a.entry.order - b.entry.order ||
+        a.index - b.index
+    )
+    .map((x) => x.entry);
+  if (dragged.length === 0) return [];
+
+  const sourceGroups = new Set<number>();
+  for (const d of dragged) {
+    if (d.group !== params.targetGroupIndex) {
+      sourceGroups.add(d.group);
+    }
+  }
+
+  const targetRemaining = params.allEntries
+    .map((entry, index) => ({ entry, index }))
+    .filter(({ entry }) => entry.group === params.targetGroupIndex && !draggedSet.has(entry.key))
+    .sort((a, b) => a.entry.order - b.entry.order || a.index - b.index)
+    .map((x) => x.entry);
+
+  let insertIndex = targetRemaining.length;
+  if (params.dropPosition !== 'end' && params.targetKey) {
+    const anchorIdx = targetRemaining.findIndex((e) => e.key === params.targetKey);
+    if (anchorIdx >= 0) {
+      insertIndex = params.dropPosition === 'before' ? anchorIdx : anchorIdx + 1;
+    }
+  }
+
+  const finalTargetList: DayOrderedEntryRef[] = [
+    ...targetRemaining.slice(0, insertIndex),
+    ...dragged,
+    ...targetRemaining.slice(insertIndex),
+  ];
+
+  const changes: UnifiedOrderChange[] = [];
+
+  // 1. Renumber affected source groups (when dragged across groups) so order slots stay clean
+  for (const srcGroup of Array.from(sourceGroups).sort((a, b) => a - b)) {
+    const srcRemaining = params.allEntries
+      .map((entry, index) => ({ entry, index }))
+      .filter(({ entry }) => entry.group === srcGroup && !draggedSet.has(entry.key))
+      .sort((a, b) => a.entry.order - b.entry.order || a.index - b.index)
+      .map((x) => x.entry);
+    for (let i = 0; i < srcRemaining.length; i++) {
+      const entry = srcRemaining[i];
+      const desiredOrder = i + 1;
+      if (entry.order !== desiredOrder) {
+        changes.push({ entry, newGroup: srcGroup, newOrder: desiredOrder });
+      }
+    }
+  }
+
+  // 2. Renumber target group sequentially across foods, exercises, and notes
+  for (let i = 0; i < finalTargetList.length; i++) {
+    const entry = finalTargetList[i];
+    const desiredOrder = i + 1;
+    if (entry.group !== params.targetGroupIndex || entry.order !== desiredOrder) {
+      changes.push({
+        entry,
         newGroup: params.targetGroupIndex,
         newOrder: desiredOrder,
       });

@@ -26,6 +26,7 @@ import {
   buildGetDayInfoPayload,
   buildRemoveServingPayload,
   buildUpdateDiaryPayload,
+  buildUpdateOrdersPayload,
   CRONOMETER_MODULE_BASE,
   extractHitTranslationId,
   FoodMeasure,
@@ -34,10 +35,12 @@ import {
   RpcSessionContext,
   selectBestFoodSearchResult,
   selectBestMeasureId,
+  UpdateOrdersEntryInput,
 } from './directRpcProtocol.ts';
 import {
   DayServingRef,
   extractFoodNutrientProfile,
+  ParsedDayInfoResponse,
   parseGetDayInfoResponse,
 } from './nutrientEngine.ts';
 import { ShortcodeEntry } from './types.ts';
@@ -118,6 +121,14 @@ export interface DayMealGroupOption {
   nextOrder: number;
 }
 
+export interface ResolvedShortcodeFoodSelection {
+  hit: FoodSearchHit;
+  bundle: FoodDetailBundle | null;
+  measure: FoodMeasure | null;
+  measureId: number;
+  translationId: number;
+}
+
 export interface CronometerDirectClientPort {
   hasSessionContext(): boolean;
   getContext(): RpcSessionContext;
@@ -127,14 +138,21 @@ export interface CronometerDirectClientPort {
     foodData: Pick<ShortcodeEntry, 'foodName' | 'unit'>,
     quantity: number,
     callbacks: DirectLogCallbacks,
-    orderOffset?: number
+    orderOffset?: number,
+    targetOverride?: { date: CalendarDate; group: number; order: number }
   ): Promise<DirectLogResult>;
+  resolveShortcodeFoodSelection(
+    foodData: Pick<ShortcodeEntry, 'foodName' | 'unit'>,
+    callbacks?: DirectLogCallbacks
+  ): Promise<ResolvedShortcodeFoodSelection>;
   searchFoods(query: string, options?: { maxResults?: number }): Promise<FoodSearchHit[]>;
   fetchFoodDetailBundle(foodId: number): Promise<FoodDetailBundle | null>;
   addFoodServing(params: AddFoodServingRequest): Promise<DirectLogResult>;
   editFoodServing(params: EditFoodServingRequest): Promise<DirectLogResult>;
   removeFoodServing(servingId: string): Promise<void>;
+  updateDiaryOrders(date: CalendarDate, entries: readonly UpdateOrdersEntryInput[]): Promise<void>;
   fetchFoodNutrientProfile(foodId: number): Promise<CachedFoodNutrientProfile | null>;
+  fetchDayInfoEntries(date: CalendarDate): Promise<ParsedDayInfoResponse | null>;
   fetchDayInfoServings(date: CalendarDate): Promise<DayServingRef[] | null>;
   triggerDateBounceRefresh(delayMs?: number): Promise<boolean>;
   dispose(): void;
@@ -540,12 +558,10 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     return Boolean(this.context.userId && this.context.authToken && permutation);
   }
 
-  public async logFoodItem(
+  public async resolveShortcodeFoodSelection(
     foodData: Pick<ShortcodeEntry, 'foodName' | 'unit'>,
-    quantity: number,
-    callbacks: DirectLogCallbacks,
-    orderOffset = 0
-  ): Promise<DirectLogResult> {
+    callbacks?: DirectLogCallbacks
+  ): Promise<ResolvedShortcodeFoodSelection> {
     if (this.disposed) {
       throw new ValidationError('Direct API client has been disposed.');
     }
@@ -568,23 +584,64 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       throw new ValidationError('Food name query cannot be empty.', 'foodName');
     }
 
-    callbacks.onStep(`Direct search: '${query}'...`);
+    callbacks?.onStep(`Direct search: '${query}'...`);
     const hit = await this.findFoodHit(userId, query);
     if (!hit) {
       throw new ValidationError(`No Cronometer food or recipe matched '${query}'.`, 'foodName');
     }
 
-    callbacks.onStep(`Resolving unit '${foodData.unit}' for ${hit.name}...`);
-    const measureId = await this.resolveMeasureId(hit, foodData.unit);
+    callbacks?.onStep(`Resolving unit '${foodData.unit}' for ${hit.name}...`);
+    const bundle = await this.fetchFoodDetailBundle(hit.id);
+    const measures = bundle?.measures ?? [];
+    let measureId =
+      measures.length > 0
+        ? selectBestMeasureId(measures, foodData.unit, bundle?.defaultMeasureId)
+        : null;
+    if (!measureId) {
+      measureId = await this.resolveMeasureId(hit, foodData.unit);
+    }
     if (!measureId) {
       throw new ValidationError(`Could not resolve unit '${foodData.unit}' for '${hit.name}'.`, 'unit');
     }
 
-    const { day, month, year } = parseYyyyMmDdParts(getCronometerPageDateStr());
+    const measure = measures.find((m) => m.id === measureId) ?? null;
+    return {
+      hit,
+      bundle,
+      measure,
+      measureId,
+      translationId: extractHitTranslationId(hit),
+    };
+  }
+
+  public async logFoodItem(
+    foodData: Pick<ShortcodeEntry, 'foodName' | 'unit'>,
+    quantity: number,
+    callbacks: DirectLogCallbacks,
+    orderOffset = 0,
+    targetOverride?: { date: CalendarDate; group: number; order: number }
+  ): Promise<DirectLogResult> {
+    const resolved = await this.resolveShortcodeFoodSelection(foodData, callbacks);
+    const { userId, authToken } = this.context;
+    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+    if (!userId || !authToken || !gwtPermutation) {
+      throw new ValidationError(
+        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
+      );
+    }
+
+    const { hit, measure, measureId, translationId } = resolved;
+    const { day, month, year } = targetOverride
+      ? targetOverride.date
+      : parseYyyyMmDdParts(getCronometerPageDateStr());
     const now = new Date();
-    const { group, order } = this.detectTargetGroupAndOrder();
+    const detected = targetOverride
+      ? { group: targetOverride.group, order: targetOverride.order }
+      : this.detectTargetGroupAndOrder();
+    const { group, order } = detected;
     void orderOffset;
 
+    const baseGrams = computeFoodServingGrams(measure, quantity);
     const addProfile = this.profiles.addServing;
     const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
     const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
@@ -594,7 +651,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       userId,
       foodId: hit.id,
       measureId,
-      quantity,
+      quantity: baseGrams,
       day,
       month,
       year,
@@ -603,7 +660,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       second: 0,
       group,
       order,
-      translationId: extractHitTranslationId(hit),
+      translationId,
       moduleBase,
       gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
       addEntryChangeType: this.context.addEntryChangeType || addProfile.addEntryChangeType,
@@ -994,6 +1051,77 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
   }
 
   /**
+   * Atomically updates the meal group and order of any mix of Serving, Exercise,
+   * and Note entries via Cronometer's GWT-RPC `updateOrders` method.
+   */
+  public async updateDiaryOrders(
+    date: CalendarDate,
+    entries: readonly UpdateOrdersEntryInput[]
+  ): Promise<void> {
+    if (this.disposed) {
+      throw new ValidationError('Direct API client has been disposed.');
+    }
+    if (entries.length === 0) return;
+
+    if (!this.hasSessionContext()) {
+      this.requestContextFromSniffer();
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+    }
+
+    const { userId, authToken } = this.context;
+    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+    if (!userId || !authToken || !gwtPermutation) {
+      throw new ValidationError(
+        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
+      );
+    }
+
+    const addProfile = this.profiles.addServing;
+    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
+    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+
+    const rpcBody = buildUpdateOrdersPayload({
+      authToken,
+      userId,
+      day: date.day,
+      month: date.month,
+      year: date.year,
+      entries,
+      moduleBase,
+      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      servingType: this.context.servingType || addProfile.servingType,
+      exerciseType: this.context.exerciseType,
+      noteType: this.context.noteType,
+      dayType: this.context.dayType || addProfile.dayType,
+      timeType: this.context.timeType || addProfile.timeType,
+      shortType: this.context.shortType,
+    });
+
+    const response = await fetch(rpcUrl, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'include',
+      headers: {
+        accept: '*/*',
+        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
+        'x-gwt-module-base': moduleBase,
+        'x-gwt-permutation': gwtPermutation,
+      },
+      body: rpcBody,
+    });
+
+    const responseText = await response.text();
+    if (!response.ok || !responseText.startsWith('//OK')) {
+      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
+      throw new NetworkError(
+        `Cronometer updateOrders failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
+        rpcUrl,
+        response.status
+      );
+    }
+  }
+
+  /**
    * Fetches `/api/v3/food/{foodId}` and extracts a compact per-100 nutrient profile
    * for persistent IndexedDB caching. Returns null on non-OK responses so a single
    * missing/retired food never breaks the rest of the day's nutrient summary.
@@ -1007,9 +1135,9 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
 
   /**
    * Fetches Cronometer's GWT-RPC `getDayInfo` directly for `date` using the passively
-   * captured session token and permutation, returning parsed `DayServingRef[]` or null.
+   * captured session token and permutation, returning parsed servings, exercises, and notes.
    */
-  public async fetchDayInfoServings(date: CalendarDate): Promise<DayServingRef[] | null> {
+  public async fetchDayInfoEntries(date: CalendarDate): Promise<ParsedDayInfoResponse | null> {
     if (this.disposed) return null;
 
     if (!this.hasSessionContext()) {
@@ -1056,11 +1184,18 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       const responseText = await response.text();
       if (!responseText.startsWith('//OK')) return null;
 
-      const parsed = parseGetDayInfoResponse(responseText);
-      return parsed.servings;
+      return parseGetDayInfoResponse(responseText);
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Convenience wrapper returning only the parsed `DayServingRef[]` from `getDayInfo`.
+   */
+  public async fetchDayInfoServings(date: CalendarDate): Promise<DayServingRef[] | null> {
+    const parsed = await this.fetchDayInfoEntries(date);
+    return parsed ? parsed.servings : null;
   }
 
   private async fetchFoodSearchHits(
@@ -1151,7 +1286,10 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
           row.classList.contains('diary-group-row') ||
           Boolean(row.querySelector('.diary-group-title, .group-header-name'));
         const isSelected =
-          row.classList.contains('select') || row.classList.contains('selected');
+          row.classList.contains('select') ||
+          row.classList.contains('selected') ||
+          row.classList.contains('diary-row-selected') ||
+          row.getAttribute('aria-selected') === 'true';
         snapshots.push({ isGroupHeader, isSelected });
       }
     } catch {

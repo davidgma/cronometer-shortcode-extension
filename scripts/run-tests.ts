@@ -83,6 +83,7 @@ import {
   buildGetDayInfoPayload,
   buildRemoveServingPayload,
   buildUpdateDiaryPayload,
+  buildUpdateOrdersPayload,
   extractHitTranslationId,
   extractUserIdFromApiUrl,
   packGroupOrder,
@@ -150,8 +151,13 @@ import {
 import { formatEditableQuantity } from '../extension-src/cronometer/dayEditFoodModal.ts';
 import {
   buildClipboardSummaryLabel,
+  buildDayOrderedEntryRefs,
+  computeNextGroupOrderForAllEntries,
   computeReorderedGroupUpdates,
   computeSequentialGroupOrders,
+  computeUnifiedReorderedGroupUpdates,
+  matchDayRowsToOrderedEntries,
+  normalizeExerciseMatchName,
   parseServingTimeParts,
   resolvePastedTimestamp,
   shouldCaptureDayViewScroll,
@@ -160,6 +166,7 @@ import {
   applyOptimisticAddFood,
   applyOptimisticDeleteFoods,
   applyOptimisticEditFood,
+  applyOptimisticMoveOrReorderEntries,
   applyOptimisticMoveOrReorderFoods,
   createPendingServingId,
   DaySyncQueue,
@@ -2256,8 +2263,8 @@ async function runAll(): Promise<void> {
     }
 
     // Empty / invalid response safety
-    assert.deepEqual(parseGetDayInfoResponse(''), { date: null, servings: [] });
-    assert.deepEqual(parseGetDayInfoResponse('//EX[1,2,3]'), { date: null, servings: [] });
+    assert.deepEqual(parseGetDayInfoResponse(''), { date: null, servings: [], exercises: [], notes: [] });
+    assert.deepEqual(parseGetDayInfoResponse('//EX[1,2,3]'), { date: null, servings: [], exercises: [], notes: [] });
 
     // 4. First-principles nutrient computation against real Salmon & Oat Flour API responses
     const salmonPath = path.resolve(process.cwd(), 'public/assets/aistudio/salmon_dd980c5c.json');
@@ -4227,6 +4234,229 @@ async function runAll(): Promise<void> {
     assert.ok(statusHistory.some((s) => s.state === 'error' && s.lastError === 'RPC timeout'));
 
     queue.dispose();
+  });
+
+  await test('Unified Exercise/Note getDayInfo parsing, atomic updateOrders RPC, multi-kind drag-and-drop, and 4px drop line', async () => {
+    // 1. parseGetDayInfoResponse parses Serving + Exercise + Note together from GWT-RPC reverse stack
+    const st = [
+      'com.cronometer.shared.entries.models.DayInfo/1', // 1
+      'com.cronometer.shared.entries.models.Day/782579793', // 2
+      'com.cronometer.shared.entries.models.Serving/2895043750', // 3
+      'com.cronometer.shared.exercise.Exercise/2894167537', // 4
+      'com.cronometer.shared.notes.Note/252681293', // 5
+      'com.cronometer.shared.entries.models.Time/1552252503', // 6
+      'java.lang.Short/551743396', // 7
+      'yoga, Hatha, null', // 8
+      '{}', // 9
+      'Tuesday', // 10
+    ];
+    // Reverse-stack encoding: each entry's fields appear in reverse order before its typeIdx
+    const servingRev = [
+      0, 1060656, 'FO_6P1', 462687, 600.0, 7862, 0, 0, 18, 6, 3, 0, 7, 1, 1, 2026, 12, 29, 2, 3,
+    ];
+    const exerciseRev = [
+      133.4, 7862, 0, 0, 9, 6, 0, 65541, 0, 7, 8, 10, 0, 0, '3hZsB', 2026, 12, 29, 2, -15.88, 0, 0, 376, 4,
+    ];
+    const noteRev = [
+      7862, 0, 0, 7, 6, 10, 65540, 0, 7, 9, 'CllXk', 2026, 12, 29, 2, 5,
+    ];
+    const headerRev = [2026, 12, 29, 2, 1];
+    const rawDayInfo = `//OK${JSON.stringify([...noteRev, ...exerciseRev, ...servingRev, ...headerRev, st, 0, 7])}`;
+    const parsed = parseGetDayInfoResponse(rawDayInfo);
+    assert.deepEqual(parsed.date, { year: 2026, month: 12, day: 29 });
+    assert.equal(parsed.servings.length, 1);
+    assert.equal(parsed.servings[0].servingId, 'FO_6P1');
+    assert.equal(parsed.exercises.length, 1);
+    assert.equal(parsed.exercises[0].entryId, '3hZsB');
+    assert.equal(parsed.exercises[0].name, 'yoga, Hatha, null');
+    assert.equal(parsed.exercises[0].group, 1);
+    assert.equal(parsed.exercises[0].order, 5);
+    assert.equal(parsed.exercises[0].time, '09:00');
+    assert.equal(parsed.notes.length, 1);
+    assert.equal(parsed.notes[0].entryId, 'CllXk');
+    assert.equal(parsed.notes[0].text, 'Tuesday');
+    assert.equal(parsed.notes[0].metadata, '{}');
+    assert.equal(parsed.notes[0].group, 1);
+    assert.equal(parsed.notes[0].order, 4);
+    assert.equal(parsed.notes[0].time, '07:00');
+
+    // 2. buildUpdateOrdersPayload serializes mixed Serving + Exercise + Note cleanly (including | escaping)
+    const ordersPayload = buildUpdateOrdersPayload({
+      authToken: '0123456789abcdef0123456789abcdef',
+      userId: 7862,
+      day: 29,
+      month: 12,
+      year: 2026,
+      entries: [
+        {
+          kind: 'serving',
+          servingId: 'FO_6P1',
+          foodId: 462687,
+          measureId: 1060656,
+          quantity: 600,
+          group: 0,
+          order: 1,
+          hour: 18,
+          minute: 0,
+          second: 0,
+          translationId: 0,
+          shortVal: 0,
+        },
+        {
+          kind: 'exercise',
+          entryId: '3hZsB',
+          activityId: 376,
+          categoryId: 0,
+          extraInt: 0,
+          calories: -15.88,
+          field7: 0,
+          field8: 0,
+          minutes: 10,
+          name: 'yoga, Hatha, null',
+          group: 1,
+          order: 1,
+          source: null,
+          hour: 9,
+          minute: 0,
+          second: 0,
+          weight: 133.4,
+          shortVal: 0,
+        },
+        {
+          kind: 'note',
+          entryId: 'CllXk',
+          metadata: '{}',
+          text: 'Tuesday | morning',
+          group: 1,
+          order: 2,
+          hour: 7,
+          minute: 0,
+          second: 0,
+          shortVal: 0,
+        },
+      ],
+    });
+    assert.ok(ordersPayload.includes('|updateOrders|'));
+    assert.ok(ordersPayload.includes('|java.util.ArrayList/4159755760|'));
+    assert.ok(ordersPayload.includes('|com.cronometer.shared.exercise.Exercise/2894167537|'));
+    assert.ok(ordersPayload.includes('|com.cronometer.shared.notes.Note/252681293|'));
+    assert.ok(ordersPayload.includes('|yoga, Hatha, null|'));
+    assert.ok(ordersPayload.includes('|Tuesday \\! morning|'));
+    assert.ok(ordersPayload.includes('|FO_6P1|'));
+    assert.ok(ordersPayload.includes('|3hZsB|'));
+    assert.ok(ordersPayload.includes('|CllXk|'));
+    assert.ok(ordersPayload.includes('|65537|')); // group 1, order 1
+    assert.ok(ordersPayload.includes('|65538|')); // group 1, order 2
+
+    // 3. Matching & unified reordering across foods, exercises, and notes
+    assert.equal(normalizeExerciseMatchName('yoga, Hatha, null'), 'yoga, hatha');
+    const foods = [
+      { kind: 'food' as const, meal: 'Breakfast', time: '08:00', name: 'Oats', weight: 60, weightType: 'g', calories: 220, calorieType: 'kcal' },
+      { kind: 'exercise' as const, meal: 'Breakfast', time: '09:00', name: 'yoga, Hatha', weight: 10, weightType: 'minutes', calories: -15.9, calorieType: 'kcal' },
+      { kind: 'note' as const, meal: 'Lunch', time: '07:00', name: 'Tuesday', weight: null, weightType: '', calories: null, calorieType: '' },
+    ];
+    const servingsList = [
+      { servingId: 'FO_6P1', foodId: 462687, measureId: 1060656, quantity: 60, group: 0, order: 1, time: '08:00' },
+    ];
+    const exercisesList = [{ ...parsed.exercises[0], group: 0, order: 2 }];
+    const notesList = [{ ...parsed.notes[0], group: 1, order: 1 }];
+    const profiles = new Map([
+      [462687, { foodId: 462687, name: 'Oats', nutrients: { 208: 366.6 }, cachedAt: 1 }],
+    ]);
+    const groupMap = new Map([
+      ['breakfast', 0],
+      ['lunch', 1],
+    ]);
+
+    const matched = matchDayRowsToOrderedEntries({
+      foods,
+      rowIndices: [0, 1, 2],
+      servings: servingsList,
+      exercises: exercisesList,
+      notes: notesList,
+      profilesById: profiles,
+      mealGroupIndexByName: groupMap,
+    });
+    assert.equal(matched.get(0)?.key, 'food:FO_6P1');
+    assert.equal(matched.get(1)?.key, 'exercise:3hZsB');
+    assert.equal(matched.get(2)?.key, 'note:CllXk');
+
+    const allEntries = buildDayOrderedEntryRefs(servingsList, exercisesList, notesList);
+
+    // Drop food BEFORE the note in Lunch (cross-group move renumbers Breakfast too!)
+    const dropBeforeNote = computeUnifiedReorderedGroupUpdates({
+      allEntries,
+      draggedKeys: ['food:FO_6P1'],
+      targetGroupIndex: 1,
+      targetKey: 'note:CllXk',
+      dropPosition: 'before',
+    });
+    assert.deepEqual(
+      dropBeforeNote.map((c) => ({ key: c.entry.key, group: c.newGroup, order: c.newOrder })),
+      [
+        { key: 'exercise:3hZsB', group: 0, order: 1 }, // source group renumbered
+        { key: 'food:FO_6P1', group: 1, order: 1 },
+        { key: 'note:CllXk', group: 1, order: 2 },
+      ]
+    );
+
+    // Drag exercise into Lunch AFTER the note
+    const dragExerciseAfterNote = computeUnifiedReorderedGroupUpdates({
+      allEntries,
+      draggedKeys: ['exercise:3hZsB'],
+      targetGroupIndex: 1,
+      targetKey: 'note:CllXk',
+      dropPosition: 'after',
+    });
+    assert.deepEqual(
+      dragExerciseAfterNote.map((c) => ({ key: c.entry.key, group: c.newGroup, order: c.newOrder })),
+      [{ key: 'exercise:3hZsB', group: 1, order: 2 }]
+    );
+
+    // Optimistic multi-kind reorder moves the exercise row and updates exercises cache
+    const snap = {
+      isoDate: '2026-12-29',
+      date: { year: 2026, month: 12, day: 29 },
+      groups: ['Breakfast', 'Lunch'],
+      foods,
+      notes: ['Tuesday'],
+      foodCount: 1,
+      exerciseCount: 1,
+      noteCount: 1,
+      totalWeightGrams: 60,
+      hasGramEquivalentWeight: true,
+      totalCalories: 220,
+      exerciseCalories: 15.9,
+      netCalories: 204.1,
+      calorieType: 'kcal',
+      syncedAtIso: '2026-12-29T08:00:00.000Z',
+    };
+    const optMoved = applyOptimisticMoveOrReorderEntries(
+      snap,
+      { servings: servingsList, exercises: exercisesList, notes: notesList },
+      {
+        movedRowIndices: [1],
+        targetGroupLabel: 'Lunch',
+        targetRowIndex: 2,
+        position: 'after',
+        orderChanges: dragExerciseAfterNote,
+      }
+    );
+    assert.deepEqual(
+      optMoved.snapshot.foods.map((f) => `${f.meal}:${f.name}`),
+      ['Breakfast:Oats', 'Lunch:Tuesday', 'Lunch:yoga, Hatha']
+    );
+    assert.equal(optMoved.exercises[0].group, 1);
+    assert.equal(optMoved.exercises[0].order, 2);
+
+    // 4. Next order across mixed entries + 4px drop indicator CSS
+    assert.deepEqual(
+      computeNextGroupOrderForAllEntries(servingsList, exercisesList, notesList, 0, 2),
+      [3, 4]
+    );
+    const dvCss = buildDayViewCss();
+    assert.ok(dvCss.includes('box-shadow: inset 0 4px 0 0 var(--dv-blue);'));
+    assert.ok(dvCss.includes('box-shadow: inset 0 -4px 0 0 var(--dv-blue);'));
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

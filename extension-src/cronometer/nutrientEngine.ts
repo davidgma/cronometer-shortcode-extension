@@ -41,9 +41,50 @@ export interface DayServingRef {
   flag2?: number;
 }
 
+export interface DayExerciseRef {
+  entryId: string;
+  activityId: number;
+  categoryId: number;
+  extraInt: number;
+  calories: number;
+  field7: number;
+  field8: number;
+  minutes: number;
+  /** Exact Cronometer exercise name string (preserved verbatim on updateOrders). */
+  name: string;
+  group: number;
+  order: number;
+  source: string | null;
+  time: string;
+  seconds?: number;
+  userId: number;
+  weight: number;
+  shortVal?: number | null;
+}
+
+export interface DayNoteRef {
+  entryId: string;
+  /** Exact Cronometer note metadata JSON string (e.g. "{}"), or null. */
+  metadata: string | null;
+  text: string;
+  group: number;
+  order: number;
+  time: string;
+  seconds?: number;
+  userId: number;
+  shortVal?: number | null;
+}
+
+export type DayOrderedEntryRef =
+  | { kind: 'food'; key: string; group: number; order: number; serving: DayServingRef }
+  | { kind: 'exercise'; key: string; group: number; order: number; exercise: DayExerciseRef }
+  | { kind: 'note'; key: string; group: number; order: number; note: DayNoteRef };
+
 export interface ParsedDayInfoResponse {
   date: CalendarDate | null;
   servings: DayServingRef[];
+  exercises: DayExerciseRef[];
+  notes: DayNoteRef[];
 }
 
 export type NutrientBarStatus = 'under' | 'met' | 'overMax' | 'noTarget';
@@ -157,7 +198,7 @@ function pad2(n: number): string {
  */
 export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoResponse {
   if (typeof rawResponse !== 'string' || !rawResponse.trim()) {
-    return { date: null, servings: [] };
+    return { date: null, servings: [], exercises: [], notes: [] };
   }
 
   let jsonSlice = rawResponse.trim();
@@ -165,23 +206,23 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     jsonSlice = jsonSlice.slice(4).trim();
   }
   if (!jsonSlice.startsWith('[')) {
-    return { date: null, servings: [] };
+    return { date: null, servings: [], exercises: [], notes: [] };
   }
 
   let arr: unknown;
   try {
     arr = JSON.parse(jsonSlice);
   } catch {
-    return { date: null, servings: [] };
+    return { date: null, servings: [], exercises: [], notes: [] };
   }
 
   if (!Array.isArray(arr) || arr.length < 4) {
-    return { date: null, servings: [] };
+    return { date: null, servings: [], exercises: [], notes: [] };
   }
 
   const stringTable = arr[arr.length - 3];
   if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === 'string')) {
-    return { date: null, servings: [] };
+    return { date: null, servings: [], exercises: [], notes: [] };
   }
 
   const findTypeIndex = (prefix: string): number => {
@@ -189,9 +230,19 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     return idx >= 0 ? idx + 1 : -1;
   };
 
+  const readStringRef = (tok: unknown): { ok: true; value: string | null } | { ok: false } => {
+    if (tok === 0) return { ok: true, value: null };
+    if (isInt(tok) && tok >= 1 && tok <= stringTable.length) {
+      return { ok: true, value: stringTable[tok - 1] };
+    }
+    return { ok: false };
+  };
+
   const dayInfoTypeIdx = findTypeIndex('com.cronometer.shared.entries.models.DayInfo/');
   const dayTypeIdx = findTypeIndex('com.cronometer.shared.entries.models.Day/');
   const servingTypeIdx = findTypeIndex('com.cronometer.shared.entries.models.Serving/');
+  const exerciseTypeIdx = findTypeIndex('com.cronometer.shared.exercise.Exercise/');
+  const noteTypeIdx = findTypeIndex('com.cronometer.shared.notes.Note/');
   const timeTypeIdx = findTypeIndex('com.cronometer.shared.entries.models.Time/');
   const shortTypeIdx = findTypeIndex('java.lang.Short/');
 
@@ -213,9 +264,71 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     }
   }
 
-  if (servingTypeIdx < 0) {
-    return { date: dayInfoDate, servings: [] };
+  if (servingTypeIdx < 0 && exerciseTypeIdx < 0 && noteTypeIdx < 0) {
+    return { date: dayInfoDate, servings: [], exercises: [], notes: [] };
   }
+
+  const readDayField = (p: number): number | null => {
+    if (p < 0) return null;
+    const dayTok = arr[p];
+    if (dayTypeIdx > 0 && dayTok === dayTypeIdx) {
+      if (p < 4) return null;
+      const d = arr[p - 1];
+      const m = arr[p - 2];
+      const y = arr[p - 3];
+      if (!isValidDayParts(d, m, y)) return null;
+      if (dayInfoDate && (dayInfoDate.day !== d || dayInfoDate.month !== m || dayInfoDate.year !== y)) {
+        return null;
+      }
+      return p - 4;
+    }
+    if (isInt(dayTok) && dayTok <= 0) {
+      return p - 1;
+    }
+    return null;
+  };
+
+  const readShortField = (p: number): { shortVal: number | null; nextP: number } | null => {
+    if (p < 0) return null;
+    const shortTok = arr[p];
+    if (shortTypeIdx > 0 && shortTok === shortTypeIdx) {
+      if (p < 1 || !isInt(arr[p - 1])) return null;
+      return { shortVal: arr[p - 1] as number, nextP: p - 2 };
+    }
+    if (isInt(shortTok) && shortTok <= 0) {
+      return { shortVal: null, nextP: p - 1 };
+    }
+    return null;
+  };
+
+  const readTimeField = (p: number): { time: string; seconds: number; nextP: number } | null => {
+    if (p < 0) return null;
+    const timeTok = arr[p];
+    if (timeTypeIdx > 0 && timeTok === timeTypeIdx) {
+      if (p < 3) return null;
+      const hour = arr[p - 1];
+      const minute = arr[p - 2];
+      const second = arr[p - 3];
+      if (
+        !isInt(hour) ||
+        hour < 0 ||
+        hour > 23 ||
+        !isInt(minute) ||
+        minute < 0 ||
+        minute > 59 ||
+        !isInt(second) ||
+        second < 0 ||
+        second > 59
+      ) {
+        return null;
+      }
+      return { time: `${pad2(hour)}:${pad2(minute)}`, seconds: second, nextP: p - 4 };
+    }
+    if (isInt(timeTok) && timeTok <= 0) {
+      return { time: '', seconds: 0, nextP: p - 1 };
+    }
+    return null;
+  };
 
   const tryReadServingAt = (
     startIdx: number
@@ -339,13 +452,176 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     };
   };
 
+  const tryReadExerciseAt = (
+    startIdx: number
+  ): { exercise: DayExerciseRef; nextIdx: number } | null => {
+    let p = startIdx;
+    if (exerciseTypeIdx < 0 || arr[p] !== exerciseTypeIdx) return null;
+    p -= 1;
+    if (p < 14) return null;
+
+    // 1. activityId, categoryId, extraInt, calories
+    const activityId = arr[p];
+    const categoryId = arr[p - 1];
+    const extraInt = arr[p - 2];
+    const calories = arr[p - 3];
+    if (!isInt(activityId) || activityId < 0) return null;
+    if (!isInt(categoryId) || categoryId < 0) return null;
+    if (!isInt(extraInt)) return null;
+    if (typeof calories !== 'number' || !Number.isFinite(calories)) return null;
+    p -= 4;
+
+    // 2. Day field
+    const afterDay = readDayField(p);
+    if (afterDay === null) return null;
+    p = afterDay;
+
+    // 3. entryId (GWT base64 long string), field7, field8, minutes, name (stringTable ref)
+    if (p < 8) return null;
+    const entryId = arr[p];
+    const field7 = arr[p - 1];
+    const field8 = arr[p - 2];
+    const minutes = arr[p - 3];
+    const nameRef = readStringRef(arr[p - 4]);
+    if (typeof entryId !== 'string' || !/^[A-Za-z0-9_$+-]+$/.test(entryId)) return null;
+    if (typeof field7 !== 'number' || !Number.isFinite(field7)) return null;
+    if (typeof field8 !== 'number' || !Number.isFinite(field8)) return null;
+    if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes < 0) return null;
+    if (!nameRef.ok) return null;
+    p -= 5;
+
+    // 4. Short field
+    const shortRes = readShortField(p);
+    if (!shortRes) return null;
+    p = shortRes.nextP;
+
+    // 5. packedOrder, source (stringTable ref or 0)
+    if (p < 4 || !isInt(arr[p]) || (arr[p] as number) < 0) return null;
+    const packedOrder = arr[p] as number;
+    const sourceRef = readStringRef(arr[p - 1]);
+    if (!sourceRef.ok) return null;
+    p -= 2;
+
+    // 6. Time field
+    const timeRes = readTimeField(p);
+    if (!timeRes) return null;
+    p = timeRes.nextP;
+
+    // 7. userId, weight
+    if (p < 1) return null;
+    const userId = arr[p];
+    const weight = arr[p - 1];
+    if (!isInt(userId) || userId < 0) return null;
+    if (typeof weight !== 'number' || !Number.isFinite(weight)) return null;
+
+    const { group, order } = unpackGroupOrder(packedOrder);
+    return {
+      exercise: {
+        entryId,
+        activityId,
+        categoryId,
+        extraInt,
+        calories,
+        field7,
+        field8,
+        minutes,
+        name: nameRef.value ?? '',
+        group,
+        order,
+        source: sourceRef.value,
+        time: timeRes.time,
+        seconds: timeRes.seconds,
+        userId,
+        weight,
+        shortVal: shortRes.shortVal,
+      },
+      nextIdx: p - 2,
+    };
+  };
+
+  const tryReadNoteAt = (
+    startIdx: number
+  ): { note: DayNoteRef; nextIdx: number } | null => {
+    let p = startIdx;
+    if (noteTypeIdx < 0 || arr[p] !== noteTypeIdx) return null;
+    p -= 1;
+    if (p < 6) return null;
+
+    // 1. Day field
+    const afterDay = readDayField(p);
+    if (afterDay === null) return null;
+    p = afterDay;
+
+    // 2. entryId (GWT base64 long string), metadata (stringTable ref or 0)
+    if (p < 5) return null;
+    const entryId = arr[p];
+    const metadataRef = readStringRef(arr[p - 1]);
+    if (typeof entryId !== 'string' || !/^[A-Za-z0-9_$+-]+$/.test(entryId)) return null;
+    if (!metadataRef.ok) return null;
+    p -= 2;
+
+    // 3. Short field
+    const shortRes = readShortField(p);
+    if (!shortRes) return null;
+    p = shortRes.nextP;
+
+    // 4. packedOrder, text (stringTable ref or 0)
+    if (p < 3 || !isInt(arr[p]) || (arr[p] as number) < 0) return null;
+    const packedOrder = arr[p] as number;
+    const textRef = readStringRef(arr[p - 1]);
+    if (!textRef.ok) return null;
+    p -= 2;
+
+    // 5. Time field
+    const timeRes = readTimeField(p);
+    if (!timeRes) return null;
+    p = timeRes.nextP;
+
+    // 6. userId
+    if (p < 0) return null;
+    const userId = arr[p];
+    if (!isInt(userId) || userId < 0) return null;
+
+    const { group, order } = unpackGroupOrder(packedOrder);
+    return {
+      note: {
+        entryId,
+        metadata: metadataRef.value,
+        text: textRef.value ?? '',
+        group,
+        order,
+        time: timeRes.time,
+        seconds: timeRes.seconds,
+        userId,
+        shortVal: shortRes.shortVal,
+      },
+      nextIdx: p - 1,
+    };
+  };
+
   const servings: DayServingRef[] = [];
+  const exercises: DayExerciseRef[] = [];
+  const notes: DayNoteRef[] = [];
   let idx = payloadEnd;
-  while (idx >= 8) {
-    if (arr[idx] === servingTypeIdx) {
+  while (idx >= 6) {
+    if (servingTypeIdx > 0 && arr[idx] === servingTypeIdx) {
       const parsed = tryReadServingAt(idx);
       if (parsed) {
         servings.push(parsed.serving);
+        idx = parsed.nextIdx;
+        continue;
+      }
+    } else if (exerciseTypeIdx > 0 && arr[idx] === exerciseTypeIdx) {
+      const parsed = tryReadExerciseAt(idx);
+      if (parsed) {
+        exercises.push(parsed.exercise);
+        idx = parsed.nextIdx;
+        continue;
+      }
+    } else if (noteTypeIdx > 0 && arr[idx] === noteTypeIdx) {
+      const parsed = tryReadNoteAt(idx);
+      if (parsed) {
+        notes.push(parsed.note);
         idx = parsed.nextIdx;
         continue;
       }
@@ -353,7 +629,7 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     idx -= 1;
   }
 
-  return { date: dayInfoDate, servings };
+  return { date: dayInfoDate, servings, exercises, notes };
 }
 
 /**

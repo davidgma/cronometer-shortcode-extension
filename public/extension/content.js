@@ -442,7 +442,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.348";
+  var APP_VERSION = "1.349";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -2272,6 +2272,9 @@
   var DEFAULT_DAY_TYPE = "com.cronometer.shared.entries.models.Day/782579793";
   var DEFAULT_TIME_TYPE = "com.cronometer.shared.entries.models.Time/1552252503";
   var DEFAULT_SHORT_TYPE = "java.lang.Short/551743396";
+  var DEFAULT_ARRAY_LIST_TYPE = "java.util.ArrayList/4159755760";
+  var DEFAULT_EXERCISE_TYPE = "com.cronometer.shared.exercise.Exercise/2894167537";
+  var DEFAULT_NOTE_TYPE = "com.cronometer.shared.notes.Note/252681293";
   function extractHitTranslationId(hit) {
     if (!hit) return 0;
     const candidates = [hit.translationId, hit.foodTranslationId, hit.synonymId];
@@ -2330,6 +2333,10 @@
         result.addEntryChangeType = entry;
       } else if (entry.startsWith("com.cronometer.shared.entries.models.Serving/")) {
         result.servingType = entry;
+      } else if (entry.startsWith("com.cronometer.shared.exercise.Exercise/")) {
+        result.exerciseType = entry;
+      } else if (entry.startsWith("com.cronometer.shared.notes.Note/")) {
+        result.noteType = entry;
       } else if (entry.startsWith("com.cronometer.shared.entries.models.Day/")) {
         result.dayType = entry;
       } else if (entry.startsWith("com.cronometer.shared.entries.models.Time/")) {
@@ -2670,6 +2677,175 @@
       cleanServingId,
       params.userId
     ];
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  function escapeGwtRpcString(raw) {
+    return String(raw).replace(/\\/g, "\\\\").replace(/\|/g, "\\!");
+  }
+  function buildUpdateOrdersPayload(params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3) {
+      throw new ValidationError("Invalid Cronometer diary date.", "date");
+    }
+    if (!Array.isArray(params.entries) || params.entries.length === 0) {
+      throw new ValidationError("updateOrders requires at least one entry.", "entries");
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const servingType = params.servingType || DEFAULT_SERVING_TYPE;
+    const exerciseType = params.exerciseType || DEFAULT_EXERCISE_TYPE;
+    const noteType = params.noteType || DEFAULT_NOTE_TYPE;
+    const dayType = params.dayType || DEFAULT_DAY_TYPE;
+    const timeType = params.timeType || DEFAULT_TIME_TYPE;
+    const shortType = params.shortType || DEFAULT_SHORT_TYPE;
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      "updateOrders",
+      "java.lang.String/2004016611",
+      "java.util.List",
+      "I",
+      params.authToken,
+      DEFAULT_ARRAY_LIST_TYPE
+    ];
+    const stringIndexMap = /* @__PURE__ */ new Map();
+    for (let i = 0; i < stringTable.length; i++) {
+      stringIndexMap.set(stringTable[i], i + 1);
+    }
+    const intern = (raw) => {
+      const escaped = escapeGwtRpcString(raw);
+      const existing = stringIndexMap.get(escaped);
+      if (existing !== void 0) return existing;
+      stringTable.push(escaped);
+      const idx = stringTable.length;
+      stringIndexMap.set(escaped, idx);
+      return idx;
+    };
+    const dataTail = [
+      1,
+      2,
+      3,
+      4,
+      3,
+      5,
+      6,
+      7,
+      8,
+      9,
+      params.entries.length
+    ];
+    const appendTimeTokens = (hour, minute, second) => {
+      if (typeof hour === "number" && Number.isFinite(hour) && typeof minute === "number" && Number.isFinite(minute)) {
+        const timeIdx = intern(timeType);
+        const safeHour = Math.max(0, Math.min(23, Math.trunc(hour)));
+        const safeMinute = Math.max(0, Math.min(59, Math.trunc(minute)));
+        const safeSecond = Math.max(0, Math.min(59, Math.trunc(second ?? 0)));
+        dataTail.push(timeIdx, safeHour, safeMinute, safeSecond);
+      } else {
+        dataTail.push(0);
+      }
+    };
+    for (const entry of params.entries) {
+      const packedOrder = packGroupOrder(entry.group, entry.order);
+      const safeShort = typeof entry.shortVal === "number" && Number.isInteger(entry.shortVal) ? entry.shortVal : 0;
+      if (entry.kind === "serving") {
+        const cleanId = String(entry.servingId ?? "").trim();
+        if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
+          throw new ValidationError("Invalid Cronometer servingId in updateOrders.", "servingId");
+        }
+        const servingIdx = intern(servingType);
+        const dayIdx = intern(dayType);
+        const shortIdx = intern(shortType);
+        const safeFlag1 = typeof entry.flag1 === "number" && Number.isInteger(entry.flag1) && entry.flag1 >= 0 ? entry.flag1 : 1;
+        const safeFlag2 = typeof entry.flag2 === "number" && Number.isInteger(entry.flag2) && entry.flag2 >= 0 ? entry.flag2 : 1;
+        const safeTranslationId = typeof entry.translationId === "number" && Number.isInteger(entry.translationId) && entry.translationId > 0 ? entry.translationId : 0;
+        dataTail.push(
+          servingIdx,
+          dayIdx,
+          params.day,
+          params.month,
+          params.year,
+          safeFlag1,
+          safeFlag2,
+          shortIdx,
+          safeShort,
+          packedOrder
+        );
+        appendTimeTokens(entry.hour, entry.minute, entry.second);
+        dataTail.push(
+          params.userId,
+          entry.quantity,
+          entry.foodId,
+          cleanId,
+          entry.measureId,
+          safeTranslationId
+        );
+      } else if (entry.kind === "exercise") {
+        const cleanId = String(entry.entryId ?? "").trim();
+        if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
+          throw new ValidationError("Invalid Cronometer exercise entryId in updateOrders.", "entryId");
+        }
+        const exerciseIdx = intern(exerciseType);
+        const dayIdx = intern(dayType);
+        const nameIdx = intern(entry.name);
+        const shortIdx = intern(shortType);
+        const sourceIdx = entry.source !== null ? intern(entry.source) : 0;
+        dataTail.push(
+          exerciseIdx,
+          entry.activityId,
+          entry.categoryId,
+          entry.extraInt,
+          entry.calories,
+          dayIdx,
+          params.day,
+          params.month,
+          params.year,
+          cleanId,
+          entry.field7,
+          entry.field8,
+          entry.minutes,
+          nameIdx,
+          shortIdx,
+          safeShort,
+          packedOrder,
+          sourceIdx
+        );
+        appendTimeTokens(entry.hour, entry.minute, entry.second);
+        dataTail.push(params.userId, entry.weight);
+      } else {
+        const cleanId = String(entry.entryId ?? "").trim();
+        if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
+          throw new ValidationError("Invalid Cronometer note entryId in updateOrders.", "entryId");
+        }
+        const noteIdx = intern(noteType);
+        const dayIdx = intern(dayType);
+        const metadataIdx = entry.metadata !== null ? intern(entry.metadata) : 0;
+        const shortIdx = intern(shortType);
+        const textIdx = intern(entry.text);
+        dataTail.push(
+          noteIdx,
+          dayIdx,
+          params.day,
+          params.month,
+          params.year,
+          cleanId,
+          metadataIdx,
+          shortIdx,
+          safeShort,
+          packedOrder,
+          textIdx
+        );
+        appendTimeTokens(entry.hour, entry.minute, entry.second);
+        dataTail.push(params.userId);
+      }
+    }
+    dataTail.push(params.userId);
     return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
   }
   function parseYyyyMmDdParts(dateStr, fallbackDate = /* @__PURE__ */ new Date()) {
@@ -3416,35 +3592,44 @@
   }
   function parseGetDayInfoResponse(rawResponse) {
     if (typeof rawResponse !== "string" || !rawResponse.trim()) {
-      return { date: null, servings: [] };
+      return { date: null, servings: [], exercises: [], notes: [] };
     }
     let jsonSlice = rawResponse.trim();
     if (jsonSlice.startsWith("//OK")) {
       jsonSlice = jsonSlice.slice(4).trim();
     }
     if (!jsonSlice.startsWith("[")) {
-      return { date: null, servings: [] };
+      return { date: null, servings: [], exercises: [], notes: [] };
     }
     let arr;
     try {
       arr = JSON.parse(jsonSlice);
     } catch {
-      return { date: null, servings: [] };
+      return { date: null, servings: [], exercises: [], notes: [] };
     }
     if (!Array.isArray(arr) || arr.length < 4) {
-      return { date: null, servings: [] };
+      return { date: null, servings: [], exercises: [], notes: [] };
     }
     const stringTable = arr[arr.length - 3];
     if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === "string")) {
-      return { date: null, servings: [] };
+      return { date: null, servings: [], exercises: [], notes: [] };
     }
     const findTypeIndex = (prefix) => {
       const idx2 = stringTable.findIndex((entry) => entry.startsWith(prefix));
       return idx2 >= 0 ? idx2 + 1 : -1;
     };
+    const readStringRef = (tok) => {
+      if (tok === 0) return { ok: true, value: null };
+      if (isInt(tok) && tok >= 1 && tok <= stringTable.length) {
+        return { ok: true, value: stringTable[tok - 1] };
+      }
+      return { ok: false };
+    };
     const dayInfoTypeIdx = findTypeIndex("com.cronometer.shared.entries.models.DayInfo/");
     const dayTypeIdx = findTypeIndex("com.cronometer.shared.entries.models.Day/");
     const servingTypeIdx = findTypeIndex("com.cronometer.shared.entries.models.Serving/");
+    const exerciseTypeIdx = findTypeIndex("com.cronometer.shared.exercise.Exercise/");
+    const noteTypeIdx = findTypeIndex("com.cronometer.shared.notes.Note/");
     const timeTypeIdx = findTypeIndex("com.cronometer.shared.entries.models.Time/");
     const shortTypeIdx = findTypeIndex("java.lang.Short/");
     let dayInfoDate = null;
@@ -3463,9 +3648,58 @@
         }
       }
     }
-    if (servingTypeIdx < 0) {
-      return { date: dayInfoDate, servings: [] };
+    if (servingTypeIdx < 0 && exerciseTypeIdx < 0 && noteTypeIdx < 0) {
+      return { date: dayInfoDate, servings: [], exercises: [], notes: [] };
     }
+    const readDayField = (p) => {
+      if (p < 0) return null;
+      const dayTok = arr[p];
+      if (dayTypeIdx > 0 && dayTok === dayTypeIdx) {
+        if (p < 4) return null;
+        const d = arr[p - 1];
+        const m = arr[p - 2];
+        const y = arr[p - 3];
+        if (!isValidDayParts(d, m, y)) return null;
+        if (dayInfoDate && (dayInfoDate.day !== d || dayInfoDate.month !== m || dayInfoDate.year !== y)) {
+          return null;
+        }
+        return p - 4;
+      }
+      if (isInt(dayTok) && dayTok <= 0) {
+        return p - 1;
+      }
+      return null;
+    };
+    const readShortField = (p) => {
+      if (p < 0) return null;
+      const shortTok = arr[p];
+      if (shortTypeIdx > 0 && shortTok === shortTypeIdx) {
+        if (p < 1 || !isInt(arr[p - 1])) return null;
+        return { shortVal: arr[p - 1], nextP: p - 2 };
+      }
+      if (isInt(shortTok) && shortTok <= 0) {
+        return { shortVal: null, nextP: p - 1 };
+      }
+      return null;
+    };
+    const readTimeField = (p) => {
+      if (p < 0) return null;
+      const timeTok = arr[p];
+      if (timeTypeIdx > 0 && timeTok === timeTypeIdx) {
+        if (p < 3) return null;
+        const hour = arr[p - 1];
+        const minute = arr[p - 2];
+        const second = arr[p - 3];
+        if (!isInt(hour) || hour < 0 || hour > 23 || !isInt(minute) || minute < 0 || minute > 59 || !isInt(second) || second < 0 || second > 59) {
+          return null;
+        }
+        return { time: `${pad2(hour)}:${pad2(minute)}`, seconds: second, nextP: p - 4 };
+      }
+      if (isInt(timeTok) && timeTok <= 0) {
+        return { time: "", seconds: 0, nextP: p - 1 };
+      }
+      return null;
+    };
     const tryReadServingAt = (startIdx) => {
       let p = startIdx;
       if (arr[p] !== servingTypeIdx) return null;
@@ -3561,20 +3795,149 @@
         nextIdx: p - 6
       };
     };
+    const tryReadExerciseAt = (startIdx) => {
+      let p = startIdx;
+      if (exerciseTypeIdx < 0 || arr[p] !== exerciseTypeIdx) return null;
+      p -= 1;
+      if (p < 14) return null;
+      const activityId = arr[p];
+      const categoryId = arr[p - 1];
+      const extraInt = arr[p - 2];
+      const calories = arr[p - 3];
+      if (!isInt(activityId) || activityId < 0) return null;
+      if (!isInt(categoryId) || categoryId < 0) return null;
+      if (!isInt(extraInt)) return null;
+      if (typeof calories !== "number" || !Number.isFinite(calories)) return null;
+      p -= 4;
+      const afterDay = readDayField(p);
+      if (afterDay === null) return null;
+      p = afterDay;
+      if (p < 8) return null;
+      const entryId = arr[p];
+      const field7 = arr[p - 1];
+      const field8 = arr[p - 2];
+      const minutes = arr[p - 3];
+      const nameRef = readStringRef(arr[p - 4]);
+      if (typeof entryId !== "string" || !/^[A-Za-z0-9_$+-]+$/.test(entryId)) return null;
+      if (typeof field7 !== "number" || !Number.isFinite(field7)) return null;
+      if (typeof field8 !== "number" || !Number.isFinite(field8)) return null;
+      if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes < 0) return null;
+      if (!nameRef.ok) return null;
+      p -= 5;
+      const shortRes = readShortField(p);
+      if (!shortRes) return null;
+      p = shortRes.nextP;
+      if (p < 4 || !isInt(arr[p]) || arr[p] < 0) return null;
+      const packedOrder = arr[p];
+      const sourceRef = readStringRef(arr[p - 1]);
+      if (!sourceRef.ok) return null;
+      p -= 2;
+      const timeRes = readTimeField(p);
+      if (!timeRes) return null;
+      p = timeRes.nextP;
+      if (p < 1) return null;
+      const userId = arr[p];
+      const weight = arr[p - 1];
+      if (!isInt(userId) || userId < 0) return null;
+      if (typeof weight !== "number" || !Number.isFinite(weight)) return null;
+      const { group, order } = unpackGroupOrder(packedOrder);
+      return {
+        exercise: {
+          entryId,
+          activityId,
+          categoryId,
+          extraInt,
+          calories,
+          field7,
+          field8,
+          minutes,
+          name: nameRef.value ?? "",
+          group,
+          order,
+          source: sourceRef.value,
+          time: timeRes.time,
+          seconds: timeRes.seconds,
+          userId,
+          weight,
+          shortVal: shortRes.shortVal
+        },
+        nextIdx: p - 2
+      };
+    };
+    const tryReadNoteAt = (startIdx) => {
+      let p = startIdx;
+      if (noteTypeIdx < 0 || arr[p] !== noteTypeIdx) return null;
+      p -= 1;
+      if (p < 6) return null;
+      const afterDay = readDayField(p);
+      if (afterDay === null) return null;
+      p = afterDay;
+      if (p < 5) return null;
+      const entryId = arr[p];
+      const metadataRef = readStringRef(arr[p - 1]);
+      if (typeof entryId !== "string" || !/^[A-Za-z0-9_$+-]+$/.test(entryId)) return null;
+      if (!metadataRef.ok) return null;
+      p -= 2;
+      const shortRes = readShortField(p);
+      if (!shortRes) return null;
+      p = shortRes.nextP;
+      if (p < 3 || !isInt(arr[p]) || arr[p] < 0) return null;
+      const packedOrder = arr[p];
+      const textRef = readStringRef(arr[p - 1]);
+      if (!textRef.ok) return null;
+      p -= 2;
+      const timeRes = readTimeField(p);
+      if (!timeRes) return null;
+      p = timeRes.nextP;
+      if (p < 0) return null;
+      const userId = arr[p];
+      if (!isInt(userId) || userId < 0) return null;
+      const { group, order } = unpackGroupOrder(packedOrder);
+      return {
+        note: {
+          entryId,
+          metadata: metadataRef.value,
+          text: textRef.value ?? "",
+          group,
+          order,
+          time: timeRes.time,
+          seconds: timeRes.seconds,
+          userId,
+          shortVal: shortRes.shortVal
+        },
+        nextIdx: p - 1
+      };
+    };
     const servings = [];
+    const exercises = [];
+    const notes = [];
     let idx = payloadEnd;
-    while (idx >= 8) {
-      if (arr[idx] === servingTypeIdx) {
+    while (idx >= 6) {
+      if (servingTypeIdx > 0 && arr[idx] === servingTypeIdx) {
         const parsed = tryReadServingAt(idx);
         if (parsed) {
           servings.push(parsed.serving);
           idx = parsed.nextIdx;
           continue;
         }
+      } else if (exerciseTypeIdx > 0 && arr[idx] === exerciseTypeIdx) {
+        const parsed = tryReadExerciseAt(idx);
+        if (parsed) {
+          exercises.push(parsed.exercise);
+          idx = parsed.nextIdx;
+          continue;
+        }
+      } else if (noteTypeIdx > 0 && arr[idx] === noteTypeIdx) {
+        const parsed = tryReadNoteAt(idx);
+        if (parsed) {
+          notes.push(parsed.note);
+          idx = parsed.nextIdx;
+          continue;
+        }
       }
       idx -= 1;
     }
-    return { date: dayInfoDate, servings };
+    return { date: dayInfoDate, servings, exercises, notes };
   }
   function extractFoodNutrientProfile(rawFoodJson, nowMs = Date.now()) {
     if (!rawFoodJson || typeof rawFoodJson !== "object" || Array.isArray(rawFoodJson)) {
@@ -4337,27 +4700,203 @@
     }
     return orders;
   }
-  function computeReorderedGroupUpdates(params) {
-    const draggedSet = new Set(
-      params.draggedServingIds.map((id) => String(id).trim()).filter((id) => id.length > 0)
-    );
-    if (draggedSet.size === 0) return [];
-    const dragged = [];
-    for (const serving of params.allServings) {
-      if (serving.servingId && draggedSet.has(serving.servingId)) {
-        dragged.push(serving);
+  function normalizeExerciseMatchName(raw) {
+    return String(raw ?? "").replace(/,\s*null\s*$/i, "").replace(/\s+/g, " ").trim().toLowerCase();
+  }
+  function buildDayOrderedEntryRefs(servings, exercises, notes) {
+    const result = [];
+    for (const serving of servings) {
+      if (!serving.servingId) continue;
+      result.push({
+        kind: "food",
+        key: `food:${serving.servingId}`,
+        group: serving.group,
+        order: serving.order,
+        serving
+      });
+    }
+    for (const exercise of exercises) {
+      if (!exercise.entryId) continue;
+      result.push({
+        kind: "exercise",
+        key: `exercise:${exercise.entryId}`,
+        group: exercise.group,
+        order: exercise.order,
+        exercise
+      });
+    }
+    for (const note of notes) {
+      if (!note.entryId) continue;
+      result.push({
+        kind: "note",
+        key: `note:${note.entryId}`,
+        group: note.group,
+        order: note.order,
+        note
+      });
+    }
+    return result;
+  }
+  function computeNextGroupOrderForAllEntries(servings, exercises, notes, targetGroupIndex, count) {
+    if (!Number.isInteger(count) || count <= 0) return [];
+    let maxOrder = 0;
+    for (const s of servings) {
+      if (s.group === targetGroupIndex && s.order > maxOrder) maxOrder = s.order;
+    }
+    for (const ex of exercises) {
+      if (ex.group === targetGroupIndex && ex.order > maxOrder) maxOrder = ex.order;
+    }
+    for (const n of notes) {
+      if (n.group === targetGroupIndex && n.order > maxOrder) maxOrder = n.order;
+    }
+    const orders = [];
+    for (let i = 1; i <= count; i++) {
+      orders.push(maxOrder + i);
+    }
+    return orders;
+  }
+  function matchDayRowsToOrderedEntries(params) {
+    const matched = /* @__PURE__ */ new Map();
+    const uniqueIndices = Array.from(
+      new Set(params.rowIndices.filter((i) => Number.isInteger(i) && i >= 0 && i < params.foods.length))
+    ).sort((a, b) => a - b);
+    if (uniqueIndices.length === 0) return matched;
+    const foodIndices = uniqueIndices.filter((i) => (params.foods[i]?.kind ?? "food") === "food");
+    if (foodIndices.length > 0 && params.servings.length > 0) {
+      const matchedServings = matchSelectedFoodRowsToServings(
+        params.foods,
+        new Set(foodIndices),
+        params.servings,
+        params.profilesById
+      );
+      const usedServingIds = /* @__PURE__ */ new Set();
+      for (const rowIdx of foodIndices) {
+        const available = params.servings.filter((s) => !usedServingIds.has(s.servingId));
+        const single = matchSelectedFoodRowsToServings(
+          params.foods,
+          /* @__PURE__ */ new Set([rowIdx]),
+          available,
+          params.profilesById
+        );
+        const chosen = single[0] ?? matchedServings.find((s) => !usedServingIds.has(s.servingId));
+        if (chosen?.servingId) {
+          usedServingIds.add(chosen.servingId);
+          matched.set(rowIdx, {
+            kind: "food",
+            key: `food:${chosen.servingId}`,
+            group: chosen.group,
+            order: chosen.order,
+            serving: chosen
+          });
+        }
       }
     }
-    if (dragged.length === 0) return [];
-    if (params.targetServingId && draggedSet.has(params.targetServingId)) {
+    const exerciseIndices = uniqueIndices.filter((i) => params.foods[i]?.kind === "exercise");
+    if (exerciseIndices.length > 0 && params.exercises.length > 0) {
+      const usedExerciseIds = /* @__PURE__ */ new Set();
+      for (const rowIdx of exerciseIndices) {
+        const item = params.foods[rowIdx];
+        const wantedName = normalizeExerciseMatchName(item.name);
+        const wantedTime = (item.time || "").trim();
+        const wantedGroup = params.mealGroupIndexByName?.get(item.meal.trim().toLowerCase());
+        let best = null;
+        let bestScore = -1;
+        for (const ex of params.exercises) {
+          if (usedExerciseIds.has(ex.entryId)) continue;
+          const exName = normalizeExerciseMatchName(ex.name);
+          let score = 0;
+          if (wantedName && exName === wantedName) {
+            score += 100;
+          } else if (wantedName && (exName.includes(wantedName) || wantedName.includes(exName))) {
+            score += 60;
+          }
+          if (wantedGroup !== void 0 && ex.group === wantedGroup) score += 25;
+          if (wantedTime && ex.time === wantedTime) score += 15;
+          if (typeof item.weight === "number" && Number.isFinite(item.weight) && Math.abs(item.weight - ex.minutes) < 0.25) {
+            score += 10;
+          }
+          if (typeof item.calories === "number" && Number.isFinite(item.calories) && Math.abs(Math.abs(item.calories) - Math.abs(ex.calories)) < 1) {
+            score += 10;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            best = ex;
+          }
+        }
+        if (best && bestScore > 0) {
+          usedExerciseIds.add(best.entryId);
+          matched.set(rowIdx, {
+            kind: "exercise",
+            key: `exercise:${best.entryId}`,
+            group: best.group,
+            order: best.order,
+            exercise: best
+          });
+        }
+      }
+    }
+    const noteIndices = uniqueIndices.filter((i) => params.foods[i]?.kind === "note");
+    if (noteIndices.length > 0 && params.notes.length > 0) {
+      const usedNoteIds = /* @__PURE__ */ new Set();
+      for (const rowIdx of noteIndices) {
+        const item = params.foods[rowIdx];
+        const wantedText = item.name.replace(/\s+/g, " ").trim().toLowerCase();
+        const wantedTime = (item.time || "").trim();
+        const wantedGroup = params.mealGroupIndexByName?.get(item.meal.trim().toLowerCase());
+        let best = null;
+        let bestScore = -1;
+        for (const note of params.notes) {
+          if (usedNoteIds.has(note.entryId)) continue;
+          const noteText = note.text.replace(/\s+/g, " ").trim().toLowerCase();
+          let score = 0;
+          if (wantedText && noteText === wantedText) {
+            score += 100;
+          } else if (wantedText && (noteText.includes(wantedText) || wantedText.includes(noteText))) {
+            score += 60;
+          }
+          if (wantedGroup !== void 0 && note.group === wantedGroup) score += 25;
+          if (wantedTime && note.time === wantedTime) score += 15;
+          if (score > bestScore) {
+            bestScore = score;
+            best = note;
+          }
+        }
+        if (best && bestScore > 0) {
+          usedNoteIds.add(best.entryId);
+          matched.set(rowIdx, {
+            kind: "note",
+            key: `note:${best.entryId}`,
+            group: best.group,
+            order: best.order,
+            note: best
+          });
+        }
+      }
+    }
+    return matched;
+  }
+  function computeUnifiedReorderedGroupUpdates(params) {
+    const draggedSet = new Set(
+      params.draggedKeys.map((k) => String(k).trim()).filter((k) => k.length > 0)
+    );
+    if (draggedSet.size === 0) return [];
+    if (params.targetKey && draggedSet.has(params.targetKey)) {
       return [];
     }
-    const targetRemaining = params.allServings.map((serving, index) => ({ serving, index })).filter(
-      ({ serving }) => serving.group === params.targetGroupIndex && (!serving.servingId || !draggedSet.has(serving.servingId))
-    ).sort((a, b) => a.serving.order - b.serving.order || a.index - b.index).map((entry) => entry.serving);
+    const dragged = params.allEntries.map((entry, index) => ({ entry, index })).filter(({ entry }) => draggedSet.has(entry.key)).sort(
+      (a, b) => a.entry.group - b.entry.group || a.entry.order - b.entry.order || a.index - b.index
+    ).map((x) => x.entry);
+    if (dragged.length === 0) return [];
+    const sourceGroups = /* @__PURE__ */ new Set();
+    for (const d of dragged) {
+      if (d.group !== params.targetGroupIndex) {
+        sourceGroups.add(d.group);
+      }
+    }
+    const targetRemaining = params.allEntries.map((entry, index) => ({ entry, index })).filter(({ entry }) => entry.group === params.targetGroupIndex && !draggedSet.has(entry.key)).sort((a, b) => a.entry.order - b.entry.order || a.index - b.index).map((x) => x.entry);
     let insertIndex = targetRemaining.length;
-    if (params.dropPosition !== "end" && params.targetServingId) {
-      const anchorIdx = targetRemaining.findIndex((s) => s.servingId === params.targetServingId);
+    if (params.dropPosition !== "end" && params.targetKey) {
+      const anchorIdx = targetRemaining.findIndex((e) => e.key === params.targetKey);
       if (anchorIdx >= 0) {
         insertIndex = params.dropPosition === "before" ? anchorIdx : anchorIdx + 1;
       }
@@ -4368,12 +4907,22 @@
       ...targetRemaining.slice(insertIndex)
     ];
     const changes = [];
+    for (const srcGroup of Array.from(sourceGroups).sort((a, b) => a - b)) {
+      const srcRemaining = params.allEntries.map((entry, index) => ({ entry, index })).filter(({ entry }) => entry.group === srcGroup && !draggedSet.has(entry.key)).sort((a, b) => a.entry.order - b.entry.order || a.index - b.index).map((x) => x.entry);
+      for (let i = 0; i < srcRemaining.length; i++) {
+        const entry = srcRemaining[i];
+        const desiredOrder = i + 1;
+        if (entry.order !== desiredOrder) {
+          changes.push({ entry, newGroup: srcGroup, newOrder: desiredOrder });
+        }
+      }
+    }
     for (let i = 0; i < finalTargetList.length; i++) {
-      const serving = finalTargetList[i];
+      const entry = finalTargetList[i];
       const desiredOrder = i + 1;
-      if (serving.group !== params.targetGroupIndex || serving.order !== desiredOrder) {
+      if (entry.group !== params.targetGroupIndex || entry.order !== desiredOrder) {
         changes.push({
-          serving,
+          entry,
           newGroup: params.targetGroupIndex,
           newOrder: desiredOrder
         });
@@ -4620,6 +5169,45 @@
         foods: nextFoods
       }),
       servings: nextServings
+    };
+  }
+  function applyOptimisticMoveOrReorderEntries(snapshot, entries, params) {
+    const servingChanges = [];
+    const exerciseChangeById = /* @__PURE__ */ new Map();
+    const noteChangeById = /* @__PURE__ */ new Map();
+    for (const ch of params.orderChanges) {
+      if (ch.entry.kind === "food") {
+        servingChanges.push({
+          serving: ch.entry.serving,
+          newGroup: ch.newGroup,
+          newOrder: ch.newOrder
+        });
+      } else if (ch.entry.kind === "exercise") {
+        exerciseChangeById.set(ch.entry.exercise.entryId, ch);
+      } else {
+        noteChangeById.set(ch.entry.note.entryId, ch);
+      }
+    }
+    const base = applyOptimisticMoveOrReorderFoods(snapshot, entries.servings, {
+      movedRowIndices: params.movedRowIndices,
+      targetGroupLabel: params.targetGroupLabel,
+      targetRowIndex: params.targetRowIndex,
+      position: params.position,
+      orderChanges: servingChanges
+    });
+    const nextExercises = entries.exercises.map((ex) => {
+      const ch = exerciseChangeById.get(ex.entryId);
+      return ch ? { ...ex, group: ch.newGroup, order: ch.newOrder } : ex;
+    });
+    const nextNotes = entries.notes.map((n) => {
+      const ch = noteChangeById.get(n.entryId);
+      return ch ? { ...n, group: ch.newGroup, order: ch.newOrder } : n;
+    });
+    return {
+      snapshot: base.snapshot,
+      servings: base.servings,
+      exercises: nextExercises,
+      notes: nextNotes
     };
   }
   function matchReconciledServerServingId(serverServings, knownRealIdsBeforeAdd, expected) {
@@ -10186,13 +10774,13 @@ ${clone.outerHTML}`;
       opacity: 0.45;
     }
     .sc-dv-food-row.is-drop-before td {
-      box-shadow: inset 0 2px 0 0 var(--dv-blue);
+      box-shadow: inset 0 4px 0 0 var(--dv-blue);
     }
     .sc-dv-food-row.is-drop-after td {
-      box-shadow: inset 0 -2px 0 0 var(--dv-blue);
+      box-shadow: inset 0 -4px 0 0 var(--dv-blue);
     }
     .sc-dv-group-row.is-drop-target td {
-      box-shadow: inset 0 0 0 2px var(--dv-blue);
+      box-shadow: inset 0 0 0 3px var(--dv-blue);
       background-color: rgba(37, 99, 235, 0.14) !important;
     }
     .sc-dv-ctx-item:disabled {
@@ -10340,6 +10928,21 @@ ${clone.outerHTML}`;
         if (getEntryKind(state.snapshot.foods[idx]) === "food") {
           indices.push(idx);
         }
+      }
+      if (indices.length === 0) return null;
+      indices.sort((a, b) => a - b);
+      return { isoDate: this.activeIsoDate, rowIndices: indices };
+    }
+    getSelectedAnyRowIndices() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size === 0) return null;
+      const indices = [];
+      for (const id of selection.selectedIds) {
+        const idx = Number.parseInt(id, 10);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
+        indices.push(idx);
       }
       if (indices.length === 0) return null;
       indices.sort((a, b) => a - b);
@@ -11154,9 +11757,11 @@ ${clone.outerHTML}`;
         resolveLucideSvg: state.resolveLucideSvg,
         fallbackSpec: fallbackIcon
       });
+      const canDragRow = this.sortKey === null && !this.filterQuery.trim();
+      const dragAttrs = canDragRow ? ` draggable="true" data-dv-row-group="${escapeHtml(item.meal.trim())}"` : ` data-dv-row-group="${escapeHtml(item.meal.trim())}"`;
       if (kind === "note") {
         return `
-        <tr class="sc-dv-food-row sc-dv-note-row${stateClasses}" ${rowAttrs}>
+        <tr class="sc-dv-food-row sc-dv-note-row${stateClasses}" ${rowAttrs}${dragAttrs}>
           <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
           <td class="sc-dv-col-name">
             <span class="sc-dv-name-wrap">
@@ -11177,7 +11782,7 @@ ${clone.outerHTML}`;
       }
       if (kind === "exercise") {
         return `
-        <tr class="sc-dv-food-row sc-dv-exercise-row${stateClasses}" ${rowAttrs}>
+        <tr class="sc-dv-food-row sc-dv-exercise-row${stateClasses}" ${rowAttrs}${dragAttrs}>
           <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
           <td class="sc-dv-col-name">
             <span class="sc-dv-name-wrap">
@@ -11196,8 +11801,6 @@ ${clone.outerHTML}`;
         </tr>
       `;
       }
-      const canDragFood = this.sortKey === null && !this.filterQuery.trim();
-      const dragAttrs = canDragFood ? ` draggable="true" data-dv-row-group="${escapeHtml(item.meal.trim())}"` : ` data-dv-row-group="${escapeHtml(item.meal.trim())}"`;
       return `
       <tr class="sc-dv-food-row${stateClasses}" ${rowAttrs}${dragAttrs}>
         <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
@@ -11390,7 +11993,7 @@ ${clone.outerHTML}`;
             if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) {
               return;
             }
-            const selected = this.getSelectedFoodRowIndices();
+            const selected = this.getSelectedAnyRowIndices();
             const indices = selected && selected.isoDate === this.activeIsoDate && selected.rowIndices.includes(idx) ? selected.rowIndices : [idx];
             this.draggedRowIndices = indices;
             rowEl.classList.add("is-dragging");
@@ -12763,7 +13366,7 @@ ${clone.outerHTML}`;
       const permutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
       return Boolean(this.context.userId && this.context.authToken && permutation);
     }
-    async logFoodItem(foodData, quantity, callbacks, orderOffset = 0) {
+    async resolveShortcodeFoodSelection(foodData, callbacks) {
       if (this.disposed) {
         throw new ValidationError("Direct API client has been disposed.");
       }
@@ -12782,20 +13385,46 @@ ${clone.outerHTML}`;
       if (!query) {
         throw new ValidationError("Food name query cannot be empty.", "foodName");
       }
-      callbacks.onStep(`Direct search: '${query}'...`);
+      callbacks?.onStep(`Direct search: '${query}'...`);
       const hit = await this.findFoodHit(userId, query);
       if (!hit) {
         throw new ValidationError(`No Cronometer food or recipe matched '${query}'.`, "foodName");
       }
-      callbacks.onStep(`Resolving unit '${foodData.unit}' for ${hit.name}...`);
-      const measureId = await this.resolveMeasureId(hit, foodData.unit);
+      callbacks?.onStep(`Resolving unit '${foodData.unit}' for ${hit.name}...`);
+      const bundle = await this.fetchFoodDetailBundle(hit.id);
+      const measures = bundle?.measures ?? [];
+      let measureId = measures.length > 0 ? selectBestMeasureId(measures, foodData.unit, bundle?.defaultMeasureId) : null;
+      if (!measureId) {
+        measureId = await this.resolveMeasureId(hit, foodData.unit);
+      }
       if (!measureId) {
         throw new ValidationError(`Could not resolve unit '${foodData.unit}' for '${hit.name}'.`, "unit");
       }
-      const { day, month, year } = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const measure = measures.find((m) => m.id === measureId) ?? null;
+      return {
+        hit,
+        bundle,
+        measure,
+        measureId,
+        translationId: extractHitTranslationId(hit)
+      };
+    }
+    async logFoodItem(foodData, quantity, callbacks, orderOffset = 0, targetOverride) {
+      const resolved = await this.resolveShortcodeFoodSelection(foodData, callbacks);
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const { hit, measure, measureId, translationId } = resolved;
+      const { day, month, year } = targetOverride ? targetOverride.date : parseYyyyMmDdParts(getCronometerPageDateStr());
       const now = /* @__PURE__ */ new Date();
-      const { group, order } = this.detectTargetGroupAndOrder();
+      const detected = targetOverride ? { group: targetOverride.group, order: targetOverride.order } : this.detectTargetGroupAndOrder();
+      const { group, order } = detected;
       void orderOffset;
+      const baseGrams = computeFoodServingGrams(measure, quantity);
       const addProfile = this.profiles.addServing;
       const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
       const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
@@ -12804,7 +13433,7 @@ ${clone.outerHTML}`;
         userId,
         foodId: hit.id,
         measureId,
-        quantity,
+        quantity: baseGrams,
         day,
         month,
         year,
@@ -12813,7 +13442,7 @@ ${clone.outerHTML}`;
         second: 0,
         group,
         order,
-        translationId: extractHitTranslationId(hit),
+        translationId,
         moduleBase,
         gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
         addEntryChangeType: this.context.addEntryChangeType || addProfile.addEntryChangeType,
@@ -13143,6 +13772,67 @@ ${clone.outerHTML}`;
       }
     }
     /**
+     * Atomically updates the meal group and order of any mix of Serving, Exercise,
+     * and Note entries via Cronometer's GWT-RPC `updateOrders` method.
+     */
+    async updateDiaryOrders(date, entries) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (entries.length === 0) return;
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildUpdateOrdersPayload({
+        authToken,
+        userId,
+        day: date.day,
+        month: date.month,
+        year: date.year,
+        entries,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        servingType: this.context.servingType || addProfile.servingType,
+        exerciseType: this.context.exerciseType,
+        noteType: this.context.noteType,
+        dayType: this.context.dayType || addProfile.dayType,
+        timeType: this.context.timeType || addProfile.timeType,
+        shortType: this.context.shortType
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer updateOrders failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+    }
+    /**
      * Fetches `/api/v3/food/{foodId}` and extracts a compact per-100 nutrient profile
      * for persistent IndexedDB caching. Returns null on non-OK responses so a single
      * missing/retired food never breaks the rest of the day's nutrient summary.
@@ -13153,9 +13843,9 @@ ${clone.outerHTML}`;
     }
     /**
      * Fetches Cronometer's GWT-RPC `getDayInfo` directly for `date` using the passively
-     * captured session token and permutation, returning parsed `DayServingRef[]` or null.
+     * captured session token and permutation, returning parsed servings, exercises, and notes.
      */
-    async fetchDayInfoServings(date) {
+    async fetchDayInfoEntries(date) {
       if (this.disposed) return null;
       if (!this.hasSessionContext()) {
         this.requestContextFromSniffer();
@@ -13195,11 +13885,17 @@ ${clone.outerHTML}`;
         if (!response.ok) return null;
         const responseText = await response.text();
         if (!responseText.startsWith("//OK")) return null;
-        const parsed = parseGetDayInfoResponse(responseText);
-        return parsed.servings;
+        return parseGetDayInfoResponse(responseText);
       } catch {
         return null;
       }
+    }
+    /**
+     * Convenience wrapper returning only the parsed `DayServingRef[]` from `getDayInfo`.
+     */
+    async fetchDayInfoServings(date) {
+      const parsed = await this.fetchDayInfoEntries(date);
+      return parsed ? parsed.servings : null;
     }
     async fetchFoodSearchHits(userId, query, maxResults) {
       const profile = typeof maxResults === "number" && Number.isFinite(maxResults) && maxResults > 0 ? {
@@ -13265,7 +13961,7 @@ ${clone.outerHTML}`;
         );
         for (const row of rows) {
           const isGroupHeader = row.classList.contains("diary-group-header") || row.classList.contains("diary-group-row") || Boolean(row.querySelector(".diary-group-title, .group-header-name"));
-          const isSelected = row.classList.contains("select") || row.classList.contains("selected");
+          const isSelected = row.classList.contains("select") || row.classList.contains("selected") || row.classList.contains("diary-row-selected") || row.getAttribute("aria-selected") === "true";
           snapshots.push({ isGroupHeader, isSelected });
         }
       } catch {
@@ -15446,22 +16142,42 @@ ${clone.outerHTML}`;
         }
       });
     }
-    async ensureServingsAndProfilesForIso(isoDate, date) {
-      let servings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
-      if (servings.length === 0) {
-        const fetched = await this.deps.directClient.fetchDayInfoServings(date);
-        if (fetched && fetched.length > 0) {
-          this.deps.daySync.setCapturedServings(isoDate, fetched);
-          servings = fetched;
+    async ensureDayEntriesAndProfilesForIso(isoDate, date) {
+      let servings = this.deps.daySync.getCapturedServings(isoDate);
+      let exercises = this.deps.daySync.getCapturedExercises(isoDate);
+      let notes = this.deps.daySync.getCapturedNotes(isoDate);
+      const snapshot = this.daySnapshots.get(isoDate);
+      const missingAny = servings === null || exercises === null || notes === null || servings.length === 0 && (snapshot?.foodCount ?? 0) > 0 || exercises.length === 0 && (snapshot?.exerciseCount ?? 0) > 0 || notes.length === 0 && (snapshot?.noteCount ?? 0) > 0;
+      if (missingAny) {
+        const fetched = await this.deps.directClient.fetchDayInfoEntries(date);
+        if (fetched) {
+          this.deps.daySync.setCapturedServings(isoDate, fetched.servings);
+          this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
+          this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
+          servings = fetched.servings;
+          exercises = fetched.exercises;
+          notes = fetched.notes;
         }
       }
+      const safeServings = servings ?? [];
+      const safeExercises = exercises ?? [];
+      const safeNotes = notes ?? [];
       let profilesById = this.dayNutrientProfiles.get(isoDate) ?? /* @__PURE__ */ new Map();
       const uniqueFoodIds = Array.from(
-        new Set(servings.map((s) => s.foodId).filter((id) => Number.isInteger(id) && id > 0))
+        new Set(safeServings.map((s) => s.foodId).filter((id) => Number.isInteger(id) && id > 0))
       );
       if (uniqueFoodIds.length > 0 && profilesById.size === 0) {
         profilesById = await this.deps.foodNutrientCache.getMany(uniqueFoodIds);
       }
+      return {
+        servings: safeServings,
+        exercises: safeExercises,
+        notes: safeNotes,
+        profilesById
+      };
+    }
+    async ensureServingsAndProfilesForIso(isoDate, date) {
+      const { servings, profilesById } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
       return { servings, profilesById };
     }
     async openEditFoodForRow(isoDate, rowIndex) {
@@ -16161,10 +16877,11 @@ ${clone.outerHTML}`;
       const date = parseIsoDateKey(isoDate);
       const snapshot = this.daySnapshots.get(isoDate) ?? null;
       if (!date || !snapshot || draggedRowIndices.length === 0) return;
-      const { servings, profilesById } = await this.ensureServingsAndProfilesForIso(isoDate, date);
-      if (servings.length === 0) {
+      const { servings, exercises, notes, profilesById } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
+      const allEntries = buildDayOrderedEntryRefs(servings, exercises, notes);
+      if (allEntries.length === 0) {
         this.showToast(
-          "Could not locate serving order in Cronometer. Try clicking Refresh first.",
+          "Could not locate diary entry order in Cronometer. Try clicking Refresh first.",
           "error",
           3400
         );
@@ -16172,77 +16889,129 @@ ${clone.outerHTML}`;
       }
       const mealGroups = buildDayMealGroupOptions(snapshot, servings, this.knownDiaryGroups);
       const targetGroupOpt = this.resolveMealGroupOptionByName(mealGroups, targetGroupName);
-      const draggedMatched = matchSelectedFoodRowsToServings(
-        snapshot.foods,
-        new Set(draggedRowIndices),
+      const mealGroupIndexByName = /* @__PURE__ */ new Map();
+      for (const grp of mealGroups) {
+        mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
+      }
+      const indicesToMatch = targetRowIndex !== null ? [...draggedRowIndices, targetRowIndex] : [...draggedRowIndices];
+      const matchedMap = matchDayRowsToOrderedEntries({
+        foods: snapshot.foods,
+        rowIndices: indicesToMatch,
         servings,
-        profilesById
-      );
-      const draggedServingIds = draggedMatched.map((s) => s.servingId).filter((id) => Boolean(id));
-      if (draggedServingIds.length === 0) return;
-      let targetServingId = null;
+        exercises,
+        notes,
+        profilesById,
+        mealGroupIndexByName
+      });
+      const draggedKeys = [];
+      for (const rowIdx of draggedRowIndices) {
+        const entry = matchedMap.get(rowIdx);
+        if (entry) draggedKeys.push(entry.key);
+      }
+      if (draggedKeys.length === 0) return;
+      let targetKey = null;
       let targetGroupIndex = targetGroupOpt?.index ?? null;
       if (targetRowIndex !== null && targetRowIndex >= 0 && targetRowIndex < snapshot.foods.length) {
-        const targetMatched = matchSelectedFoodRowsToServings(
-          snapshot.foods,
-          /* @__PURE__ */ new Set([targetRowIndex]),
-          servings,
-          profilesById
-        );
-        if (targetMatched[0]) {
-          targetServingId = targetMatched[0].servingId || null;
+        const targetEntry = matchedMap.get(targetRowIndex);
+        if (targetEntry) {
+          targetKey = targetEntry.key;
           if (targetGroupIndex === null) {
-            targetGroupIndex = targetMatched[0].group;
+            targetGroupIndex = targetEntry.group;
           }
         }
       }
       if (targetGroupIndex === null) return;
-      const changes = computeReorderedGroupUpdates({
-        allServings: servings,
-        draggedServingIds,
+      const changes = computeUnifiedReorderedGroupUpdates({
+        allEntries,
+        draggedKeys,
         targetGroupIndex,
-        targetServingId,
+        targetKey,
         dropPosition: position
       });
       if (changes.length === 0) return;
       const destLabel = targetGroupOpt?.label || targetGroupName || "group";
-      const next = applyOptimisticMoveOrReorderFoods(snapshot, servings, {
-        movedRowIndices: draggedRowIndices,
-        targetGroupLabel: destLabel,
-        targetRowIndex,
-        position,
-        orderChanges: changes
-      });
+      const next = applyOptimisticMoveOrReorderEntries(
+        snapshot,
+        { servings, exercises, notes },
+        {
+          movedRowIndices: draggedRowIndices,
+          targetGroupLabel: destLabel,
+          targetRowIndex,
+          position,
+          orderChanges: changes
+        }
+      );
       this.deps.dayView.runSelectCommand?.("none");
+      this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
+      this.deps.daySync.setCapturedNotes(isoDate, next.notes);
       this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
       this.deps.syncQueue.enqueue({
         isoDate,
-        label: draggedServingIds.length === 1 ? `Reordering in ${destLabel}\u2026` : `Reordering ${draggedServingIds.length} foods in ${destLabel}\u2026`,
+        label: draggedKeys.length === 1 ? `Reordering in ${destLabel}\u2026` : `Reordering ${draggedKeys.length} entries in ${destLabel}\u2026`,
         run: async (ctx) => {
+          const orderPayload = [];
           for (const change of changes) {
-            const s = change.serving;
-            const parsedTime = parseServingTimeParts(s.time, s.seconds ?? 0);
-            const foodName = profilesById.get(s.foodId)?.name || `Food #${s.foodId}`;
-            const realServingId = ctx.resolveServingId(s.servingId);
-            await this.deps.directClient.editFoodServing({
-              date,
-              servingId: realServingId,
-              foodId: s.foodId,
-              foodName,
-              measure: null,
-              measureId: s.measureId,
-              quantity: s.quantity,
-              hour: parsedTime?.hour ?? null,
-              minute: parsedTime?.minute ?? null,
-              second: parsedTime?.second ?? null,
-              group: change.newGroup,
-              order: change.newOrder,
-              translationId: s.translationId ?? 0,
-              shortVal: s.shortVal ?? null,
-              flag1: s.flag1,
-              flag2: s.flag2
-            });
+            const entry = change.entry;
+            if (entry.kind === "food") {
+              const s = entry.serving;
+              const parsedTime = parseServingTimeParts(s.time, s.seconds ?? 0);
+              orderPayload.push({
+                kind: "serving",
+                servingId: ctx.resolveServingId(s.servingId),
+                foodId: s.foodId,
+                measureId: s.measureId,
+                quantity: s.quantity,
+                group: change.newGroup,
+                order: change.newOrder,
+                hour: parsedTime?.hour ?? null,
+                minute: parsedTime?.minute ?? null,
+                second: parsedTime?.second ?? null,
+                translationId: s.translationId ?? 0,
+                shortVal: s.shortVal ?? 0,
+                flag1: s.flag1,
+                flag2: s.flag2
+              });
+            } else if (entry.kind === "exercise") {
+              const ex = entry.exercise;
+              const parsedTime = parseServingTimeParts(ex.time, ex.seconds ?? 0);
+              orderPayload.push({
+                kind: "exercise",
+                entryId: ex.entryId,
+                activityId: ex.activityId,
+                categoryId: ex.categoryId,
+                extraInt: ex.extraInt,
+                calories: ex.calories,
+                field7: ex.field7,
+                field8: ex.field8,
+                minutes: ex.minutes,
+                name: ex.name,
+                group: change.newGroup,
+                order: change.newOrder,
+                source: ex.source,
+                hour: parsedTime?.hour ?? null,
+                minute: parsedTime?.minute ?? null,
+                second: parsedTime?.second ?? null,
+                weight: ex.weight,
+                shortVal: ex.shortVal ?? 0
+              });
+            } else {
+              const n = entry.note;
+              const parsedTime = parseServingTimeParts(n.time, n.seconds ?? 0);
+              orderPayload.push({
+                kind: "note",
+                entryId: n.entryId,
+                metadata: n.metadata,
+                text: n.text,
+                group: change.newGroup,
+                order: change.newOrder,
+                hour: parsedTime?.hour ?? null,
+                minute: parsedTime?.minute ?? null,
+                second: parsedTime?.second ?? null,
+                shortVal: n.shortVal ?? 0
+              });
+            }
           }
+          await this.deps.directClient.updateDiaryOrders(date, orderPayload);
         }
       });
     }
@@ -17679,6 +18448,130 @@ ${clone.outerHTML}`;
         if (titleEl) titleEl.textContent = "\u26A1 Direct API Active";
         if (banner) banner.style.display = "block";
         try {
+          const activeDayDate = parseDayMainTabId(this.activeMainTab);
+          if (activeDayDate) {
+            const iso = toIsoDateKey(activeDayDate);
+            const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
+            const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
+            const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+            const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+            const domGroupNames = scrapeDomMealGroupNames(document);
+            if (domGroupNames.length > 0) {
+              this.captureKnownDiaryGroups(domGroupNames, false);
+            }
+            const mealGroups = buildDayMealGroupOptions(
+              currentSnapshot,
+              currentServings,
+              domGroupNames,
+              this.knownDiaryGroups
+            );
+            const preferredGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
+            const preferredOpt = preferredGroupName ? this.resolveMealGroupOptionByName(mealGroups, preferredGroupName) : null;
+            const lastGroup = this.deps.directClient.getContext().lastGroup;
+            const lastGroupOpt = typeof lastGroup === "number" ? mealGroups.find((g) => g.index === lastGroup) ?? null : null;
+            const targetGroupOpt = preferredOpt ?? lastGroupOpt ?? mealGroups[0] ?? { index: 0, label: "Uncategorized", nextOrder: 1 };
+            const resolved = await this.deps.directClient.resolveShortcodeFoodSelection(foodData, {
+              onStep: (text) => {
+                if (stepEl) stepEl.textContent = text;
+              }
+            });
+            const profile = resolved.bundle?.nutrientProfile ?? this.dayNutrientProfiles.get(iso)?.get(resolved.hit.id) ?? null;
+            if (profile) {
+              void this.deps.foodNutrientCache.putMany([profile]).then(() => {
+                void this.refreshNutrientCacheCount();
+              });
+            }
+            const effectiveTarget = this.resolveEffectiveCalorieTarget(currentSnapshot);
+            const baseGrams = computeFoodServingGrams(resolved.measure, quantity);
+            const preview = computeFoodServingPreview(
+              profile,
+              resolved.measure,
+              quantity,
+              effectiveTarget.targetKcal
+            );
+            const now = /* @__PURE__ */ new Date();
+            const hh = String(now.getHours()).padStart(2, "0");
+            const mm = String(now.getMinutes()).padStart(2, "0");
+            const nextOrder = computeNextGroupOrderForAllEntries(
+              currentServings,
+              currentExercises,
+              currentNotes,
+              targetGroupOpt.index,
+              1
+            )[0] ?? 1;
+            const tempServingId = createPendingServingId();
+            const displayName = (resolved.hit.displayString || resolved.hit.name || foodData.foodName).trim();
+            const unitLabel = (resolved.measure?.name || foodData.unit || "g").trim();
+            const optimistic = applyOptimisticAddFood(
+              currentSnapshot,
+              currentServings,
+              {
+                kind: "food",
+                meal: targetGroupOpt.label,
+                time: `${hh}:${mm}`,
+                name: displayName,
+                weight: quantity,
+                weightType: unitLabel,
+                calories: Math.round(preview.calories * 10) / 10,
+                calorieType: currentSnapshot.calorieType || "kcal"
+              },
+              {
+                servingId: tempServingId,
+                foodId: resolved.hit.id,
+                measureId: resolved.measureId,
+                quantity: baseGrams,
+                group: targetGroupOpt.index,
+                order: nextOrder,
+                time: `${hh}:${mm}`,
+                seconds: 0,
+                translationId: resolved.translationId
+              }
+            );
+            this.commitOptimisticDayState(iso, optimistic.snapshot, optimistic.servings, [profile]);
+            const knownRealIds = new Set(
+              currentServings.map((s) => s.servingId).filter((id) => Boolean(id) && !isPendingServingId(id))
+            );
+            this.deps.syncQueue.enqueue({
+              isoDate: iso,
+              label: `Adding ${displayName} to ${targetGroupOpt.label}\u2026`,
+              run: async (ctx) => {
+                await this.deps.directClient.addFoodServing({
+                  date: activeDayDate,
+                  foodId: resolved.hit.id,
+                  foodName: displayName,
+                  measure: resolved.measure,
+                  measureId: resolved.measureId,
+                  quantity,
+                  hour: now.getHours(),
+                  minute: now.getMinutes(),
+                  second: 0,
+                  group: targetGroupOpt.index,
+                  order: nextOrder,
+                  translationId: resolved.translationId
+                });
+                const serverServings = await this.deps.directClient.fetchDayInfoServings(activeDayDate);
+                if (serverServings) {
+                  const realId = matchReconciledServerServingId(serverServings, knownRealIds, {
+                    foodId: resolved.hit.id,
+                    measureId: resolved.measureId,
+                    group: targetGroupOpt.index,
+                    quantity: baseGrams
+                  });
+                  if (realId) {
+                    ctx.registerReconciledServingId(tempServingId, realId);
+                    this.replaceTempServingIdInCache(iso, tempServingId, realId);
+                  }
+                }
+              }
+            });
+            this.showToast(
+              `Logged (Direct): ${quantity} ${unitLabel} ${displayName} \u2192 ${targetGroupOpt.label}`,
+              "success"
+            );
+            if (banner) banner.style.display = "none";
+            this.sidebarEl?.querySelector("#cronometer-sc-input")?.focus();
+            return false;
+          }
           const result = await this.deps.directClient.logFoodItem(
             foodData,
             quantity,
@@ -21639,6 +22532,8 @@ ${clone.outerHTML}`;
       this.dayInfoListeners = /* @__PURE__ */ new Set();
       this.diaryChangeListeners = /* @__PURE__ */ new Set();
       this.servingsByIsoDate = /* @__PURE__ */ new Map();
+      this.exercisesByIsoDate = /* @__PURE__ */ new Map();
+      this.notesByIsoDate = /* @__PURE__ */ new Map();
       this.diaryObserver = null;
       this.diaryDebounceTimer = null;
       this.lastObservedDiaryState = "";
@@ -21661,7 +22556,10 @@ ${clone.outerHTML}`;
               resolvedDate = parsed.date;
             }
             if (resolvedDate) {
-              this.servingsByIsoDate.set(toIsoDateKey(resolvedDate), parsed.servings);
+              const iso = toIsoDateKey(resolvedDate);
+              this.servingsByIsoDate.set(iso, parsed.servings);
+              this.exercisesByIsoDate.set(iso, parsed.exercises);
+              this.notesByIsoDate.set(iso, parsed.notes);
             }
           }
           if (data.replayed) {
@@ -21709,6 +22607,20 @@ ${clone.outerHTML}`;
     }
     setCapturedServings(isoDate, servings) {
       this.servingsByIsoDate.set(isoDate, [...servings]);
+    }
+    getCapturedExercises(isoDate) {
+      const found = this.exercisesByIsoDate.get(isoDate);
+      return found ? [...found] : null;
+    }
+    setCapturedExercises(isoDate, exercises) {
+      this.exercisesByIsoDate.set(isoDate, [...exercises]);
+    }
+    getCapturedNotes(isoDate) {
+      const found = this.notesByIsoDate.get(isoDate);
+      return found ? [...found] : null;
+    }
+    setCapturedNotes(isoDate, notes) {
+      this.notesByIsoDate.set(isoDate, [...notes]);
     }
     onDayInfoLoaded(listener) {
       this.dayInfoListeners.add(listener);

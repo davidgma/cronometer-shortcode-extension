@@ -82,11 +82,14 @@ import { DayFoodInspectorPort } from './dayFoodInspectorModal.ts';
 import { computeMacrosFromServings, matchSelectedFoodRowsToServings } from './daySelection.ts';
 import {
   buildClipboardSummaryLabel,
-  computeReorderedGroupUpdates,
+  buildDayOrderedEntryRefs,
+  computeNextGroupOrderForAllEntries,
   computeSequentialGroupOrders,
+  computeUnifiedReorderedGroupUpdates,
   DropInsertPosition,
   FoodClipboardEntry,
   FoodClipboardState,
+  matchDayRowsToOrderedEntries,
   parseServingTimeParts,
   resolvePastedTimestamp,
   ServingOrderChange,
@@ -96,6 +99,7 @@ import {
   applyOptimisticAddFood,
   applyOptimisticDeleteFoods,
   applyOptimisticEditFood,
+  applyOptimisticMoveOrReorderEntries,
   applyOptimisticMoveOrReorderFoods,
   createPendingServingId,
   DaySyncQueuePort,
@@ -134,7 +138,7 @@ import {
   CronometerDirectClientPort,
   scrapeDomMealGroupNames,
 } from './directApiClient.ts';
-import { parseYyyyMmDdParts } from './directRpcProtocol.ts';
+import { parseYyyyMmDdParts, UpdateOrdersEntryInput } from './directRpcProtocol.ts';
 import { IconCatalogServicePort } from './iconCatalogService.ts';
 import {
   BUILTIN_LUCIDE_INNER_SVGS,
@@ -150,6 +154,8 @@ import {
 } from './nutrientCatalog.ts';
 import {
   computeDayNutrientSummary,
+  DayExerciseRef,
+  DayNoteRef,
   DayServingRef,
   NutrientBreakdownMode,
 } from './nutrientEngine.ts';
@@ -2139,6 +2145,60 @@ export class CronometerSidebarController {
     });
   }
 
+  private async ensureDayEntriesAndProfilesForIso(
+    isoDate: string,
+    date: CalendarDate
+  ): Promise<{
+    servings: DayServingRef[];
+    exercises: DayExerciseRef[];
+    notes: DayNoteRef[];
+    profilesById: Map<number, CachedFoodNutrientProfile>;
+  }> {
+    let servings = this.deps.daySync.getCapturedServings(isoDate);
+    let exercises = this.deps.daySync.getCapturedExercises(isoDate);
+    let notes = this.deps.daySync.getCapturedNotes(isoDate);
+
+    const snapshot = this.daySnapshots.get(isoDate);
+    const missingAny =
+      servings === null ||
+      exercises === null ||
+      notes === null ||
+      (servings.length === 0 && (snapshot?.foodCount ?? 0) > 0) ||
+      (exercises.length === 0 && (snapshot?.exerciseCount ?? 0) > 0) ||
+      (notes.length === 0 && (snapshot?.noteCount ?? 0) > 0);
+
+    if (missingAny) {
+      const fetched = await this.deps.directClient.fetchDayInfoEntries(date);
+      if (fetched) {
+        this.deps.daySync.setCapturedServings(isoDate, fetched.servings);
+        this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
+        this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
+        servings = fetched.servings;
+        exercises = fetched.exercises;
+        notes = fetched.notes;
+      }
+    }
+
+    const safeServings = servings ?? [];
+    const safeExercises = exercises ?? [];
+    const safeNotes = notes ?? [];
+
+    let profilesById =
+      this.dayNutrientProfiles.get(isoDate) ?? new Map<number, CachedFoodNutrientProfile>();
+    const uniqueFoodIds = Array.from(
+      new Set(safeServings.map((s) => s.foodId).filter((id) => Number.isInteger(id) && id > 0))
+    );
+    if (uniqueFoodIds.length > 0 && profilesById.size === 0) {
+      profilesById = await this.deps.foodNutrientCache.getMany(uniqueFoodIds);
+    }
+    return {
+      servings: safeServings,
+      exercises: safeExercises,
+      notes: safeNotes,
+      profilesById,
+    };
+  }
+
   private async ensureServingsAndProfilesForIso(
     isoDate: string,
     date: CalendarDate
@@ -2146,23 +2206,7 @@ export class CronometerSidebarController {
     servings: DayServingRef[];
     profilesById: Map<number, CachedFoodNutrientProfile>;
   }> {
-    let servings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
-    if (servings.length === 0) {
-      const fetched = await this.deps.directClient.fetchDayInfoServings(date);
-      if (fetched && fetched.length > 0) {
-        this.deps.daySync.setCapturedServings(isoDate, fetched);
-        servings = fetched;
-      }
-    }
-
-    let profilesById =
-      this.dayNutrientProfiles.get(isoDate) ?? new Map<number, CachedFoodNutrientProfile>();
-    const uniqueFoodIds = Array.from(
-      new Set(servings.map((s) => s.foodId).filter((id) => Number.isInteger(id) && id > 0))
-    );
-    if (uniqueFoodIds.length > 0 && profilesById.size === 0) {
-      profilesById = await this.deps.foodNutrientCache.getMany(uniqueFoodIds);
-    }
+    const { servings, profilesById } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
     return { servings, profilesById };
   }
 
@@ -3054,10 +3098,12 @@ export class CronometerSidebarController {
     const snapshot = this.daySnapshots.get(isoDate) ?? null;
     if (!date || !snapshot || draggedRowIndices.length === 0) return;
 
-    const { servings, profilesById } = await this.ensureServingsAndProfilesForIso(isoDate, date);
-    if (servings.length === 0) {
+    const { servings, exercises, notes, profilesById } =
+      await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
+    const allEntries = buildDayOrderedEntryRefs(servings, exercises, notes);
+    if (allEntries.length === 0) {
       this.showToast(
-        'Could not locate serving order in Cronometer. Try clicking Refresh first.',
+        'Could not locate diary entry order in Cronometer. Try clicking Refresh first.',
         'error',
         3400
       );
@@ -3066,87 +3112,139 @@ export class CronometerSidebarController {
 
     const mealGroups = buildDayMealGroupOptions(snapshot, servings, this.knownDiaryGroups);
     const targetGroupOpt = this.resolveMealGroupOptionByName(mealGroups, targetGroupName);
+    const mealGroupIndexByName = new Map<string, number>();
+    for (const grp of mealGroups) {
+      mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
+    }
 
-    const draggedMatched = matchSelectedFoodRowsToServings(
-      snapshot.foods,
-      new Set(draggedRowIndices),
+    const indicesToMatch =
+      targetRowIndex !== null ? [...draggedRowIndices, targetRowIndex] : [...draggedRowIndices];
+    const matchedMap = matchDayRowsToOrderedEntries({
+      foods: snapshot.foods,
+      rowIndices: indicesToMatch,
       servings,
-      profilesById
-    );
-    const draggedServingIds = draggedMatched
-      .map((s) => s.servingId)
-      .filter((id): id is string => Boolean(id));
-    if (draggedServingIds.length === 0) return;
+      exercises,
+      notes,
+      profilesById,
+      mealGroupIndexByName,
+    });
 
-    let targetServingId: string | null = null;
+    const draggedKeys: string[] = [];
+    for (const rowIdx of draggedRowIndices) {
+      const entry = matchedMap.get(rowIdx);
+      if (entry) draggedKeys.push(entry.key);
+    }
+    if (draggedKeys.length === 0) return;
+
+    let targetKey: string | null = null;
     let targetGroupIndex: number | null = targetGroupOpt?.index ?? null;
     if (targetRowIndex !== null && targetRowIndex >= 0 && targetRowIndex < snapshot.foods.length) {
-      const targetMatched = matchSelectedFoodRowsToServings(
-        snapshot.foods,
-        new Set([targetRowIndex]),
-        servings,
-        profilesById
-      );
-      if (targetMatched[0]) {
-        targetServingId = targetMatched[0].servingId || null;
+      const targetEntry = matchedMap.get(targetRowIndex);
+      if (targetEntry) {
+        targetKey = targetEntry.key;
         if (targetGroupIndex === null) {
-          targetGroupIndex = targetMatched[0].group;
+          targetGroupIndex = targetEntry.group;
         }
       }
     }
     if (targetGroupIndex === null) return;
 
-    const changes = computeReorderedGroupUpdates({
-      allServings: servings,
-      draggedServingIds,
+    const changes = computeUnifiedReorderedGroupUpdates({
+      allEntries,
+      draggedKeys,
       targetGroupIndex,
-      targetServingId,
+      targetKey,
       dropPosition: position,
     });
     if (changes.length === 0) return;
 
     const destLabel = targetGroupOpt?.label || targetGroupName || 'group';
-    const next = applyOptimisticMoveOrReorderFoods(snapshot, servings, {
-      movedRowIndices: draggedRowIndices,
-      targetGroupLabel: destLabel,
-      targetRowIndex,
-      position,
-      orderChanges: changes,
-    });
+    const next = applyOptimisticMoveOrReorderEntries(
+      snapshot,
+      { servings, exercises, notes },
+      {
+        movedRowIndices: draggedRowIndices,
+        targetGroupLabel: destLabel,
+        targetRowIndex,
+        position,
+        orderChanges: changes,
+      }
+    );
     this.deps.dayView.runSelectCommand?.('none');
+    this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
+    this.deps.daySync.setCapturedNotes(isoDate, next.notes);
     this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
 
     this.deps.syncQueue.enqueue({
       isoDate,
       label:
-        draggedServingIds.length === 1
+        draggedKeys.length === 1
           ? `Reordering in ${destLabel}…`
-          : `Reordering ${draggedServingIds.length} foods in ${destLabel}…`,
+          : `Reordering ${draggedKeys.length} entries in ${destLabel}…`,
       run: async (ctx) => {
+        const orderPayload: UpdateOrdersEntryInput[] = [];
         for (const change of changes) {
-          const s = change.serving;
-          const parsedTime = parseServingTimeParts(s.time, s.seconds ?? 0);
-          const foodName = profilesById.get(s.foodId)?.name || `Food #${s.foodId}`;
-          const realServingId = ctx.resolveServingId(s.servingId);
-          await this.deps.directClient.editFoodServing({
-            date,
-            servingId: realServingId,
-            foodId: s.foodId,
-            foodName,
-            measure: null,
-            measureId: s.measureId,
-            quantity: s.quantity,
-            hour: parsedTime?.hour ?? null,
-            minute: parsedTime?.minute ?? null,
-            second: parsedTime?.second ?? null,
-            group: change.newGroup,
-            order: change.newOrder,
-            translationId: s.translationId ?? 0,
-            shortVal: s.shortVal ?? null,
-            flag1: s.flag1,
-            flag2: s.flag2,
-          });
+          const entry = change.entry;
+          if (entry.kind === 'food') {
+            const s = entry.serving;
+            const parsedTime = parseServingTimeParts(s.time, s.seconds ?? 0);
+            orderPayload.push({
+              kind: 'serving',
+              servingId: ctx.resolveServingId(s.servingId),
+              foodId: s.foodId,
+              measureId: s.measureId,
+              quantity: s.quantity,
+              group: change.newGroup,
+              order: change.newOrder,
+              hour: parsedTime?.hour ?? null,
+              minute: parsedTime?.minute ?? null,
+              second: parsedTime?.second ?? null,
+              translationId: s.translationId ?? 0,
+              shortVal: s.shortVal ?? 0,
+              flag1: s.flag1,
+              flag2: s.flag2,
+            });
+          } else if (entry.kind === 'exercise') {
+            const ex = entry.exercise;
+            const parsedTime = parseServingTimeParts(ex.time, ex.seconds ?? 0);
+            orderPayload.push({
+              kind: 'exercise',
+              entryId: ex.entryId,
+              activityId: ex.activityId,
+              categoryId: ex.categoryId,
+              extraInt: ex.extraInt,
+              calories: ex.calories,
+              field7: ex.field7,
+              field8: ex.field8,
+              minutes: ex.minutes,
+              name: ex.name,
+              group: change.newGroup,
+              order: change.newOrder,
+              source: ex.source,
+              hour: parsedTime?.hour ?? null,
+              minute: parsedTime?.minute ?? null,
+              second: parsedTime?.second ?? null,
+              weight: ex.weight,
+              shortVal: ex.shortVal ?? 0,
+            });
+          } else {
+            const n = entry.note;
+            const parsedTime = parseServingTimeParts(n.time, n.seconds ?? 0);
+            orderPayload.push({
+              kind: 'note',
+              entryId: n.entryId,
+              metadata: n.metadata,
+              text: n.text,
+              group: change.newGroup,
+              order: change.newOrder,
+              hour: parsedTime?.hour ?? null,
+              minute: parsedTime?.minute ?? null,
+              second: parsedTime?.second ?? null,
+              shortVal: n.shortVal ?? 0,
+            });
+          }
         }
+        await this.deps.directClient.updateDiaryOrders(date, orderPayload);
       },
     });
   }
@@ -4858,6 +4956,157 @@ export class CronometerSidebarController {
       if (titleEl) titleEl.textContent = '⚡ Direct API Active';
       if (banner) banner.style.display = 'block';
       try {
+        const activeDayDate = parseDayMainTabId(this.activeMainTab);
+        if (activeDayDate) {
+          const iso = toIsoDateKey(activeDayDate);
+          const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
+          const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
+          const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+          const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+          const domGroupNames = scrapeDomMealGroupNames(document);
+          if (domGroupNames.length > 0) {
+            this.captureKnownDiaryGroups(domGroupNames, false);
+          }
+          const mealGroups = buildDayMealGroupOptions(
+            currentSnapshot,
+            currentServings,
+            domGroupNames,
+            this.knownDiaryGroups
+          );
+
+          const preferredGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
+          const preferredOpt = preferredGroupName
+            ? this.resolveMealGroupOptionByName(mealGroups, preferredGroupName)
+            : null;
+          const lastGroup = this.deps.directClient.getContext().lastGroup;
+          const lastGroupOpt =
+            typeof lastGroup === 'number'
+              ? (mealGroups.find((g) => g.index === lastGroup) ?? null)
+              : null;
+          const targetGroupOpt =
+            preferredOpt ??
+            lastGroupOpt ??
+            mealGroups[0] ?? { index: 0, label: 'Uncategorized', nextOrder: 1 };
+
+          const resolved = await this.deps.directClient.resolveShortcodeFoodSelection(foodData, {
+            onStep: (text) => {
+              if (stepEl) stepEl.textContent = text;
+            },
+          });
+
+          const profile =
+            resolved.bundle?.nutrientProfile ??
+            this.dayNutrientProfiles.get(iso)?.get(resolved.hit.id) ??
+            null;
+          if (profile) {
+            void this.deps.foodNutrientCache.putMany([profile]).then(() => {
+              void this.refreshNutrientCacheCount();
+            });
+          }
+
+          const effectiveTarget = this.resolveEffectiveCalorieTarget(currentSnapshot);
+          const baseGrams = computeFoodServingGrams(resolved.measure, quantity);
+          const preview = computeFoodServingPreview(
+            profile,
+            resolved.measure,
+            quantity,
+            effectiveTarget.targetKcal
+          );
+          const now = new Date();
+          const hh = String(now.getHours()).padStart(2, '0');
+          const mm = String(now.getMinutes()).padStart(2, '0');
+          const nextOrder =
+            computeNextGroupOrderForAllEntries(
+              currentServings,
+              currentExercises,
+              currentNotes,
+              targetGroupOpt.index,
+              1
+            )[0] ?? 1;
+          const tempServingId = createPendingServingId();
+          const displayName = (
+            resolved.hit.displayString ||
+            resolved.hit.name ||
+            foodData.foodName
+          ).trim();
+          const unitLabel = (resolved.measure?.name || foodData.unit || 'g').trim();
+
+          const optimistic = applyOptimisticAddFood(
+            currentSnapshot,
+            currentServings,
+            {
+              kind: 'food',
+              meal: targetGroupOpt.label,
+              time: `${hh}:${mm}`,
+              name: displayName,
+              weight: quantity,
+              weightType: unitLabel,
+              calories: Math.round(preview.calories * 10) / 10,
+              calorieType: currentSnapshot.calorieType || 'kcal',
+            },
+            {
+              servingId: tempServingId,
+              foodId: resolved.hit.id,
+              measureId: resolved.measureId,
+              quantity: baseGrams,
+              group: targetGroupOpt.index,
+              order: nextOrder,
+              time: `${hh}:${mm}`,
+              seconds: 0,
+              translationId: resolved.translationId,
+            }
+          );
+
+          this.commitOptimisticDayState(iso, optimistic.snapshot, optimistic.servings, [profile]);
+
+          const knownRealIds = new Set(
+            currentServings
+              .map((s) => s.servingId)
+              .filter((id) => Boolean(id) && !isPendingServingId(id))
+          );
+          this.deps.syncQueue.enqueue({
+            isoDate: iso,
+            label: `Adding ${displayName} to ${targetGroupOpt.label}…`,
+            run: async (ctx) => {
+              await this.deps.directClient.addFoodServing({
+                date: activeDayDate,
+                foodId: resolved.hit.id,
+                foodName: displayName,
+                measure: resolved.measure,
+                measureId: resolved.measureId,
+                quantity,
+                hour: now.getHours(),
+                minute: now.getMinutes(),
+                second: 0,
+                group: targetGroupOpt.index,
+                order: nextOrder,
+                translationId: resolved.translationId,
+              });
+              const serverServings = await this.deps.directClient.fetchDayInfoServings(activeDayDate);
+              if (serverServings) {
+                const realId = matchReconciledServerServingId(serverServings, knownRealIds, {
+                  foodId: resolved.hit.id,
+                  measureId: resolved.measureId,
+                  group: targetGroupOpt.index,
+                  quantity: baseGrams,
+                });
+                if (realId) {
+                  ctx.registerReconciledServingId(tempServingId, realId);
+                  this.replaceTempServingIdInCache(iso, tempServingId, realId);
+                }
+              }
+            },
+          });
+
+          this.showToast(
+            `Logged (Direct): ${quantity} ${unitLabel} ${displayName} → ${targetGroupOpt.label}`,
+            'success'
+          );
+          if (banner) banner.style.display = 'none';
+          this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-input')?.focus();
+          return false;
+        }
+
         const result = await this.deps.directClient.logFoodItem(
           foodData,
           quantity,

@@ -12,9 +12,13 @@
  */
 
 import { CalendarDate, parseIsoDateKey } from './calendarPanel.ts';
-import type { DropInsertPosition, ServingOrderChange } from './dayServingTransfer.ts';
+import type {
+  DropInsertPosition,
+  ServingOrderChange,
+  UnifiedOrderChange,
+} from './dayServingTransfer.ts';
 import type { DayDiarySnapshot, DayFoodItem } from './daySyncController.ts';
-import type { DayServingRef } from './nutrientEngine.ts';
+import type { DayExerciseRef, DayNoteRef, DayServingRef } from './nutrientEngine.ts';
 
 export type DaySyncQueueVisualState = 'idle' | 'syncing' | 'synced' | 'error';
 
@@ -336,6 +340,74 @@ export function applyOptimisticMoveOrReorderFoods(
       foods: nextFoods,
     }),
     servings: nextServings,
+  };
+}
+
+/**
+ * Optimistically moves or reorders any mix of food, exercise, and note rows inside
+ * `snapshot.foods` and updates `servings`, `exercises`, and `notes` caches together.
+ */
+export function applyOptimisticMoveOrReorderEntries(
+  snapshot: DayDiarySnapshot,
+  entries: {
+    servings: readonly DayServingRef[];
+    exercises: readonly DayExerciseRef[];
+    notes: readonly DayNoteRef[];
+  },
+  params: {
+    movedRowIndices: readonly number[];
+    targetGroupLabel: string;
+    targetRowIndex: number | null;
+    position: DropInsertPosition;
+    orderChanges: readonly UnifiedOrderChange[];
+  }
+): {
+  snapshot: DayDiarySnapshot;
+  servings: DayServingRef[];
+  exercises: DayExerciseRef[];
+  notes: DayNoteRef[];
+} {
+  const servingChanges: ServingOrderChange[] = [];
+  const exerciseChangeById = new Map<string, UnifiedOrderChange>();
+  const noteChangeById = new Map<string, UnifiedOrderChange>();
+
+  for (const ch of params.orderChanges) {
+    if (ch.entry.kind === 'food') {
+      servingChanges.push({
+        serving: ch.entry.serving,
+        newGroup: ch.newGroup,
+        newOrder: ch.newOrder,
+      });
+    } else if (ch.entry.kind === 'exercise') {
+      exerciseChangeById.set(ch.entry.exercise.entryId, ch);
+    } else {
+      noteChangeById.set(ch.entry.note.entryId, ch);
+    }
+  }
+
+  const base = applyOptimisticMoveOrReorderFoods(snapshot, entries.servings, {
+    movedRowIndices: params.movedRowIndices,
+    targetGroupLabel: params.targetGroupLabel,
+    targetRowIndex: params.targetRowIndex,
+    position: params.position,
+    orderChanges: servingChanges,
+  });
+
+  const nextExercises = entries.exercises.map((ex) => {
+    const ch = exerciseChangeById.get(ex.entryId);
+    return ch ? { ...ex, group: ch.newGroup, order: ch.newOrder } : ex;
+  });
+
+  const nextNotes = entries.notes.map((n) => {
+    const ch = noteChangeById.get(n.entryId);
+    return ch ? { ...n, group: ch.newGroup, order: ch.newOrder } : n;
+  });
+
+  return {
+    snapshot: base.snapshot,
+    servings: base.servings,
+    exercises: nextExercises,
+    notes: nextNotes,
   };
 }
 

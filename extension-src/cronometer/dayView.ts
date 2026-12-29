@@ -1325,13 +1325,13 @@ export function buildDayViewCss(): string {
       opacity: 0.45;
     }
     .sc-dv-food-row.is-drop-before td {
-      box-shadow: inset 0 2px 0 0 var(--dv-blue);
+      box-shadow: inset 0 4px 0 0 var(--dv-blue);
     }
     .sc-dv-food-row.is-drop-after td {
-      box-shadow: inset 0 -2px 0 0 var(--dv-blue);
+      box-shadow: inset 0 -4px 0 0 var(--dv-blue);
     }
     .sc-dv-group-row.is-drop-target td {
-      box-shadow: inset 0 0 0 2px var(--dv-blue);
+      box-shadow: inset 0 0 0 3px var(--dv-blue);
       background-color: rgba(37, 99, 235, 0.14) !important;
     }
     .sc-dv-ctx-item:disabled {
@@ -1500,6 +1500,22 @@ export class CronometerDayView implements DayViewPort {
       if (getEntryKind(state.snapshot.foods[idx]) === 'food') {
         indices.push(idx);
       }
+    }
+    if (indices.length === 0) return null;
+    indices.sort((a, b) => a - b);
+    return { isoDate: this.activeIsoDate, rowIndices: indices };
+  }
+
+  private getSelectedAnyRowIndices(): { isoDate: string; rowIndices: number[] } | null {
+    const state = this.lastState;
+    if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+    const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+    if (selection.selectedIds.size === 0) return null;
+    const indices: number[] = [];
+    for (const id of selection.selectedIds) {
+      const idx = Number.parseInt(id, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
+      indices.push(idx);
     }
     if (indices.length === 0) return null;
     indices.sort((a, b) => a - b);
@@ -2517,9 +2533,14 @@ export class CronometerDayView implements DayViewPort {
       fallbackSpec: fallbackIcon,
     });
 
+    const canDragRow = this.sortKey === null && !this.filterQuery.trim();
+    const dragAttrs = canDragRow
+      ? ` draggable="true" data-dv-row-group="${escapeHtml(item.meal.trim())}"`
+      : ` data-dv-row-group="${escapeHtml(item.meal.trim())}"`;
+
     if (kind === 'note') {
       return `
-        <tr class="sc-dv-food-row sc-dv-note-row${stateClasses}" ${rowAttrs}>
+        <tr class="sc-dv-food-row sc-dv-note-row${stateClasses}" ${rowAttrs}${dragAttrs}>
           <td class="sc-dv-col-time">${escapeHtml(item.time || '—')}</td>
           <td class="sc-dv-col-name">
             <span class="sc-dv-name-wrap">
@@ -2541,7 +2562,7 @@ export class CronometerDayView implements DayViewPort {
 
     if (kind === 'exercise') {
       return `
-        <tr class="sc-dv-food-row sc-dv-exercise-row${stateClasses}" ${rowAttrs}>
+        <tr class="sc-dv-food-row sc-dv-exercise-row${stateClasses}" ${rowAttrs}${dragAttrs}>
           <td class="sc-dv-col-time">${escapeHtml(item.time || '—')}</td>
           <td class="sc-dv-col-name">
             <span class="sc-dv-name-wrap">
@@ -2560,11 +2581,6 @@ export class CronometerDayView implements DayViewPort {
         </tr>
       `;
     }
-
-    const canDragFood = this.sortKey === null && !this.filterQuery.trim();
-    const dragAttrs = canDragFood
-      ? ` draggable="true" data-dv-row-group="${escapeHtml(item.meal.trim())}"`
-      : ` data-dv-row-group="${escapeHtml(item.meal.trim())}"`;
 
     return `
       <tr class="sc-dv-food-row${stateClasses}" ${rowAttrs}${dragAttrs}>
@@ -2776,7 +2792,7 @@ export class CronometerDayView implements DayViewPort {
           if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) {
             return;
           }
-          const selected = this.getSelectedFoodRowIndices();
+          const selected = this.getSelectedAnyRowIndices();
           const indices =
             selected &&
             selected.isoDate === this.activeIsoDate &&

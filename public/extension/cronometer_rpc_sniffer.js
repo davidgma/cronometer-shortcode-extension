@@ -37,6 +37,10 @@
         result.addEntryChangeType = entry;
       } else if (entry.startsWith("com.cronometer.shared.entries.models.Serving/")) {
         result.servingType = entry;
+      } else if (entry.startsWith("com.cronometer.shared.exercise.Exercise/")) {
+        result.exerciseType = entry;
+      } else if (entry.startsWith("com.cronometer.shared.notes.Note/")) {
+        result.noteType = entry;
       } else if (entry.startsWith("com.cronometer.shared.entries.models.Day/")) {
         result.dayType = entry;
       } else if (entry.startsWith("com.cronometer.shared.entries.models.Time/")) {
