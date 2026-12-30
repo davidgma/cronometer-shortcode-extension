@@ -1,5 +1,5 @@
 (() => {
-  // extension-src/cronometer/directRpcProtocol.ts
+  // extension-src/cronometer/rpc/rpcCore.ts
   var CRONOMETER_RPC_SERVICE = "com.cronometer.shared.rpc.CronometerService";
   function unpackGroupOrder(packed) {
     const normalized = Math.trunc(packed) >>> 0;

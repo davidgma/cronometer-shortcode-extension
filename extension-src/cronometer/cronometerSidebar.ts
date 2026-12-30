@@ -14,44 +14,18 @@ import {
   FoodNutrientCachePort,
 } from '../infrastructure/foodNutrientCache.ts';
 import {
-  buildGoogleSheetsCreateUrl,
   CloudDriveProvider,
   createDisconnectedH2Status,
   DEFAULT_CLOUD_PREFS_PATH,
-  formatCloudDriveLabel,
-  GOOGLE_SHEET_MIME_TYPE,
   H2BridgeStatusSnapshot,
-  H2CreateFolderResult,
-  H2ListFolderResult,
   isCloudDriveProvider,
   isValidGoogleDriveFolderId,
-  joinCloudPath,
   normalizeCloudFolderPath,
-  normalizeCloudRelativePath,
   resolveCloudDriveEnabledState,
-  splitCloudFilePath,
-  uint8ToBase64,
-  XLSX_MIME_TYPE,
 } from '../infrastructure/h2BridgeClient.ts';
-import {
-  H2BridgeCreateFolderResponse,
-  H2BridgeListFolderResponse,
-  H2BridgeReadResponse,
-  H2BridgeSaveResponse,
-  H2BridgeStatusResponse,
-  MessageBusPort,
-  OpenTabUrlResponse,
-} from '../infrastructure/messageBus.ts';
+import { MessageBusPort } from '../infrastructure/messageBus.ts';
 import { StorageRepositoryPort } from '../infrastructure/storageRepository.ts';
-import {
-  DirectoryHandleLike,
-  getChromeApi,
-  getShowSaveFilePicker,
-} from '../shared/chromeEnv.ts';
-import { H2BridgeError, ValidationError } from '../shared/errors.ts';
-import { mergeUniqueExclusions } from '../shared/exclusions.ts';
-import { validateStringArray, validateStringMap } from '../shared/validation.ts';
-import { formatConfigExportFileName } from '../shared/version.ts';
+import { getChromeApi } from '../shared/chromeEnv.ts';
 import {
   applyTraceToApiProfiles,
   CapturedNetworkTrace,
@@ -64,84 +38,37 @@ import {
 import {
   CalendarDate,
   CalendarPanelPort,
-  formatShortDisplayDate,
   fromLocalJsDate,
   isSameCalendarDate,
   parseIsoDateKey,
   toIsoDateKey,
 } from './calendarPanel.ts';
 import { CloudFileModalPort } from './cloudFileModal.ts';
-import { validateShortcodesMap } from './configTransfer.ts';
 import { DayAddFoodModalPort } from './dayAddFoodModal.ts';
 import { DayBiometricModalPort } from './dayBiometricModal.ts';
-import {
-  DayDeleteConfirmItem,
-  DayDeleteConfirmModalPort,
-  DayEditFoodModalPort,
-} from './dayEditFoodModal.ts';
+import { DayDeleteConfirmModalPort, DayEditFoodModalPort } from './dayEditFoodModal.ts';
 import { DayExerciseModalPort } from './dayExerciseModal.ts';
 import { DayFoodInspectorPort } from './dayFoodInspectorModal.ts';
 import { DayNoteModalPort } from './dayNoteModal.ts';
-import { computeMacrosFromServings, matchSelectedFoodRowsToServings } from './daySelection.ts';
+import { computeMacrosFromServings } from './daySelection.ts';
+import { computeNextGroupOrderForAllEntries, DropInsertPosition } from './dayServingTransfer.ts';
+import { CronometerDaySyncPort, DayDiarySnapshot } from './daySyncController.ts';
 import {
-  BiometricClipboardEntry,
-  buildClipboardSummaryLabel,
-  buildDayOrderedEntryRefs,
-  computeNextGroupOrderForAllEntries,
-  computeUnifiedReorderedGroupUpdates,
-  DayClipboardEntry,
-  DropInsertPosition,
-  ExerciseClipboardEntry,
-  FoodClipboardEntry,
-  FoodClipboardState,
-  matchDayRowsToOrderedEntries,
-  NoteClipboardEntry,
-  parseServingTimeParts,
-  resolvePastedTimestamp,
-  UnifiedOrderChange,
-} from './dayServingTransfer.ts';
-import { CronometerDaySyncPort, DayDiarySnapshot, DayFoodItem } from './daySyncController.ts';
-import {
-  applyOptimisticAddBiometric,
-  applyOptimisticAddExercise,
   applyOptimisticAddFood,
-  applyOptimisticAddNote,
-  applyOptimisticDeleteEntries,
-  applyOptimisticEditBiometric,
-  applyOptimisticEditExercise,
-  applyOptimisticEditFood,
-  applyOptimisticEditNote,
-  applyOptimisticMoveOrReorderEntries,
   createPendingServingId,
   DaySyncQueuePort,
   DaySyncQueueStatus,
   isPendingServingId,
   matchReconciledServerServingId,
 } from './daySyncQueue.ts';
-import {
-  DayTransferFoodModalPort,
-  DayTransferPreviewItem,
-} from './dayTransferFoodModal.ts';
-import {
-  DayViewNutrientSelectionContext,
-  DayViewPort,
-  formatCompactMetric,
-} from './dayView.ts';
+import { DayTransferFoodModalPort } from './dayTransferFoodModal.ts';
+import { DayViewNutrientSelectionContext, DayViewPort } from './dayView.ts';
 import { DayViewNutrientsState } from './dayViewNutrients.ts';
 import {
-  buildDiarySummary,
   CronometerDetailExporter,
   getCronometerPageDateStr,
   scrapeCronometerCalorieTarget,
-  scrapeDiaryRows,
-  scrapeMacroTargets,
 } from './diaryExporter.ts';
-import {
-  renderGlossaryList,
-  renderManageShortcodesList,
-  renderMappingsList,
-  renderSimpleStringList,
-} from './listRenderers.ts';
 import {
   buildDayMealGroupOptions,
   computeFoodServingGrams,
@@ -149,12 +76,7 @@ import {
   CronometerDirectClientPort,
   scrapeDomMealGroupNames,
 } from './directApiClient.ts';
-import {
-  BiometricCatalogData,
-  normalizeBiometricUnitLabel,
-  parseYyyyMmDdParts,
-  UpdateOrdersEntryInput,
-} from './directRpcProtocol.ts';
+import { BiometricCatalogData, parseYyyyMmDdParts } from './directRpcProtocol.ts';
 import { IconCatalogServicePort } from './iconCatalogService.ts';
 import {
   BUILTIN_LUCIDE_INNER_SVGS,
@@ -173,7 +95,6 @@ import {
   DayBiometricRef,
   DayExerciseRef,
   DayNoteRef,
-  DayOrderedEntryRef,
   DayServingRef,
   NutrientBreakdownMode,
 } from './nutrientEngine.ts';
@@ -183,16 +104,26 @@ import {
 } from './nutrientSpreadsheetExporter.ts';
 import { NutrientSpreadsheetViewPort } from './nutrientSpreadsheetView.ts';
 import {
-  buildUnifiedPreferencesExport,
   createDefaultDayViewColors,
   createDefaultDayViewColumnWidths,
   normalizeDayViewColors,
   normalizeDayViewColumnWidths,
   normalizeExcludedFoodSources,
   normalizeOptionalCalorieTarget,
-  parseUnifiedPreferencesImport,
   shouldDisplayToast,
 } from './preferencesSchema.ts';
+import { CloudPrefsCoordinator } from './sidebar/cloudPrefsCoordinator.ts';
+import { DayEntryCrudCoordinator } from './sidebar/dayEntryCrudCoordinator.ts';
+import {
+  replaceTempEntryIdInCache,
+  resolveMealGroupOptionByName,
+} from './sidebar/dayEntryHelpers.ts';
+import { DayTransferCoordinator } from './sidebar/dayTransferCoordinator.ts';
+import {
+  FormsExportCoordinator,
+  sanitizeSummaryPath,
+} from './sidebar/formsExportCoordinator.ts';
+import { NutrientsCoordinator } from './sidebar/nutrientsCoordinator.ts';
 import { PreferencesViewPort } from './preferencesView.ts';
 import { CronometerAutomator, parseShortcodeCommands } from './shortcodeEngine.ts';
 import { buildCronometerSidebarHtml } from './sidebarTemplate.ts';
@@ -232,27 +163,14 @@ import {
   PRIMARY_TAB_LABELS,
   STATUS_BAR_HEIGHT,
   toDayMainTabId,
-  toNutrientSheetMainTabId,
   WorkbenchLayoutState,
   WorkbenchShellPort,
 } from './workbenchShell.ts';
 
-const SUMMARY_FOLDER_KEY = 'cronometer_summary_folder';
+export { sanitizeSummaryPath };
+
 const SNIFFER_SOURCE = 'cronometer-sc-sniffer';
 const EXT_SOURCE = 'cronometer-sc-ext';
-const FULL_DIARY_SELECTOR = 'div.diary-row, tr.diary-row, .crono-table tbody tr';
-const SELECTED_DIARY_SELECTOR =
-  'div.diary-row.select, tr.diary-row.select, .crono-table tbody tr.select';
-
-/** Strips redundant C:\Downloads\ prefixes from user-entered folder display paths. */
-export function sanitizeSummaryPath(pathStr: string): string {
-  if (!pathStr) return '';
-  const trimmed = pathStr.trim();
-  if (/^([a-zA-Z]:[/\\])?[Dd]ownloads[/\\]?$/.test(trimmed)) {
-    return '';
-  }
-  return trimmed.replace(/^[a-zA-Z]:[/\\][Dd]ownloads[/\\]/, '');
-}
 
 /**
  * Detects Cronometer's diary top-bar collapse chevron
@@ -325,7 +243,6 @@ export class CronometerSidebarController {
   private theme: ThemeMode = 'light';
   private workbenchSideOpen = true;
   private workbenchSideWidth = DEFAULT_WORKBENCH_SIDE_WIDTH;
-  private detailFormat: DetailExportFormat = 'html';
   private directMode = false;
   private directAutoRefresh = true;
   private onlyShowErrorMessages = false;
@@ -356,7 +273,6 @@ export class CronometerSidebarController {
   private daySelectedEditableCount = 0;
   private lastKnownWeightLbs = 0;
   private biometricCatalogCache: BiometricCatalogData | null = null;
-  private foodInspectorSeq = 0;
   private useCloudDriveExplicit: boolean | null = null;
   private cloudDriveProvider: CloudDriveProvider | '' = '';
   private cloudPrefsPath: string = DEFAULT_CLOUD_PREFS_PATH;
@@ -369,8 +285,6 @@ export class CronometerSidebarController {
     'UNREACHABLE',
     'Checking Clockie H2 Bridge...'
   );
-  private cloudSyncBusy = false;
-  private lastCloudSyncNote: string | null = null;
   private apiProfiles: CronometerApiProfiles = createDefaultApiProfiles();
   private watchTarget: ApiWatchTarget | null = null;
   private watchCaptureCount = 0;
@@ -383,35 +297,17 @@ export class CronometerSidebarController {
   private readonly daySnapshots = new Map<string, DayDiarySnapshot>();
   private readonly dayNutrientsMap = new Map<string, DayViewNutrientsState>();
   private readonly dayNutrientProfiles = new Map<string, Map<number, CachedFoodNutrientProfile>>();
-  private readonly dayNutrientsSeq = new Map<string, number>();
   private readonly sheetScopedSelections = new Map<string, DayViewNutrientSelectionContext>();
   private nutrientCacheCount = 0;
   private dayLoadingIso: string | null = null;
   private dayBouncingIso: string | null = null;
   private daySyncSeq = 0;
-  private foodClipboard: FoodClipboardState | null = null;
   private syncStatus: DaySyncQueueStatus = {
     state: 'idle',
     pendingCount: 0,
     activeLabel: '',
     lastError: null,
   };
-
-  private editingShortcodeKey: string | null = null;
-  private pendingDeleteShortcode: string | null = null;
-  private editingMappingKey: string | null = null;
-  private pendingDeleteMapping: string | null = null;
-  private editingDrinkVal: string | null = null;
-  private pendingDeleteDrink: string | null = null;
-  private editingEndingVal: string | null = null;
-  private pendingDeleteEnding: string | null = null;
-
-  private summaryFolderHandle: DirectoryHandleLike | null = null;
-  private summaryFolderName = '';
-  private summaryFolderPath = '';
-
-  private lastCalculatedWaterWeight = 0;
-  private currentWaterDiff = 0;
 
   private toggleBtn: HTMLButtonElement | null = null;
   private sidebarEl: HTMLDivElement | null = null;
@@ -420,8 +316,268 @@ export class CronometerSidebarController {
   private readonly cleanups: Array<() => void> = [];
   private readonly timers = new Set<number>();
 
+  private readonly cloudPrefsCoordinator: CloudPrefsCoordinator;
+  private readonly formsExportCoordinator: FormsExportCoordinator;
+  private readonly nutrientsCoordinator: NutrientsCoordinator;
+  private readonly dayEntryCrudCoordinator: DayEntryCrudCoordinator;
+  private readonly dayTransferCoordinator: DayTransferCoordinator;
+
   constructor(deps: CronometerSidebarDeps) {
     this.deps = deps;
+
+    this.cloudPrefsCoordinator = new CloudPrefsCoordinator(
+      {
+        storage: deps.storage,
+        messageBus: deps.messageBus,
+        cloudFileModal: deps.cloudFileModal,
+        preferencesView: deps.preferencesView,
+        directClient: deps.directClient,
+      },
+      {
+        getH2Status: () => this.h2Status,
+        setH2Status: (status) => {
+          this.h2Status = status;
+        },
+        getLocalExtensionOrigin: () => this.getLocalExtensionOrigin(),
+        getEffectiveCloudDriveState: () => this.getEffectiveCloudDriveState(),
+        resolveSelectedCloudProvider: (preferred) => this.resolveSelectedCloudProvider(preferred),
+        getCurrentUserPreferences: () => this.getCurrentUserPreferences(),
+        getCloudTargetState: () => ({
+          cloudDriveProvider: this.cloudDriveProvider,
+          cloudPrefsPath: this.cloudPrefsPath,
+          cloudExportProvider: this.cloudExportProvider,
+          cloudExportPath: this.cloudExportPath,
+          cloudImportProvider: this.cloudImportProvider,
+          cloudImportPath: this.cloudImportPath,
+          googleSheetsExportFolderPath: this.googleSheetsExportFolderPath,
+          googleSheetsExportFolderId: this.googleSheetsExportFolderId,
+        }),
+        setCloudTargetState: (patch) => {
+          if (patch.cloudDriveProvider !== undefined) {
+            this.cloudDriveProvider = patch.cloudDriveProvider;
+          }
+          if (patch.cloudPrefsPath !== undefined) this.cloudPrefsPath = patch.cloudPrefsPath;
+          if (patch.cloudExportProvider !== undefined) {
+            this.cloudExportProvider = patch.cloudExportProvider;
+          }
+          if (patch.cloudExportPath !== undefined) this.cloudExportPath = patch.cloudExportPath;
+          if (patch.cloudImportProvider !== undefined) {
+            this.cloudImportProvider = patch.cloudImportProvider;
+          }
+          if (patch.cloudImportPath !== undefined) this.cloudImportPath = patch.cloudImportPath;
+          if (patch.googleSheetsExportFolderPath !== undefined) {
+            this.googleSheetsExportFolderPath = patch.googleSheetsExportFolderPath;
+          }
+          if (patch.googleSheetsExportFolderId !== undefined) {
+            this.googleSheetsExportFolderId = patch.googleSheetsExportFolderId;
+          }
+        },
+        getConfigData: () => ({
+          apiProfiles: this.apiProfiles,
+          shortcodes: this.shortcodes,
+          mappings: this.mappings,
+          drinks: this.drinks,
+          endings: this.endings,
+          exclusions: this.exclusions,
+        }),
+        applySavedPreferences: (nextPrefs, safePath, canUseCloudDrive) => {
+          const toStore = this.applyCorePreferences(nextPrefs, safePath);
+          if (canUseCloudDrive) {
+            this.useCloudDriveExplicit = nextPrefs.useCloudDrive;
+            toStore.sc_use_cloud_drive = nextPrefs.useCloudDrive;
+            const resolvedProvider = this.resolveSelectedCloudProvider(
+              nextPrefs.cloudDriveProvider
+            );
+            this.cloudDriveProvider = resolvedProvider;
+            toStore.sc_cloud_drive_provider = resolvedProvider;
+          }
+          return toStore;
+        },
+        applyImportedSnapshot: (snapshot, preserveCloudTarget) => {
+          const safePath =
+            preserveCloudTarget?.path ??
+            (snapshot.preferences.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH);
+          const toStore = this.applyCorePreferences(snapshot.preferences, safePath);
+          this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
+          this.cloudDriveProvider =
+            preserveCloudTarget?.provider ?? snapshot.preferences.cloudDriveProvider;
+          this.apiProfiles = snapshot.apiProfiles;
+          this.shortcodes = snapshot.shortcodes;
+          this.mappings = snapshot.mappings;
+          this.drinks = snapshot.drinks;
+          this.endings = snapshot.endings;
+          this.exclusions = snapshot.exclusions;
+          return {
+            ...toStore,
+            sc_use_cloud_drive: this.useCloudDriveExplicit,
+            sc_cloud_drive_provider: this.cloudDriveProvider,
+            sc_api_profiles: this.apiProfiles,
+            shortcodes: this.shortcodes,
+            mappings: this.mappings,
+            drinks: this.drinks,
+            endings: this.endings,
+            exclusions: this.exclusions,
+            exclusions_migrated_v1: true,
+          };
+        },
+        setConfigSection: (section, value) => {
+          if (section === 'shortcodes') this.shortcodes = value as ShortcodesMap;
+          else if (section === 'mappings') this.mappings = value as MappingsMap;
+          else if (section === 'drinks') this.drinks = value as string[];
+          else if (section === 'endings') this.endings = value as string[];
+          else if (section === 'exclusions') this.exclusions = value as string[];
+        },
+        invalidateAndRecomputeNutrients: () => this.invalidateAndRecomputeNutrients(),
+        updatePinnedUI: () => this.updatePinnedUI(),
+        renderAllViews: () => this.renderAllViews(),
+        renderPreferencesView: () => this.renderPreferencesView(),
+        showToast: (message, tone, duration, bottomOffset) =>
+          this.showToast(message, tone, duration, bottomOffset),
+      }
+    );
+
+    this.formsExportCoordinator = new FormsExportCoordinator(
+      {
+        storage: deps.storage,
+        folderStore: deps.folderStore,
+        detailExporter: deps.detailExporter,
+      },
+      {
+        getSidebarEl: () => this.sidebarEl,
+        getToggleBtn: () => this.toggleBtn,
+        getLayoutStyleEl: () => this.layoutStyleEl,
+        getShortcodes: () => this.shortcodes,
+        getMappings: () => this.mappings,
+        getDrinks: () => this.drinks,
+        setDrinks: (next) => {
+          this.drinks = next;
+        },
+        getEndings: () => this.endings,
+        setEndings: (next) => {
+          this.endings = next;
+        },
+        runSingleCode: (code) => this.runSingleCode(code),
+        runAutomation: (item, amount) => this.runAutomation(item, amount),
+        maybeSoftRefreshAfterDirect: () => this.maybeSoftRefreshAfterDirect(),
+        writeClipboardText: (text, fallback) => this.writeClipboardText(text, fallback),
+        schedule: (fn, ms) => this.schedule(fn, ms),
+        updatePinnedUI: () => this.updatePinnedUI(),
+        renderAllViews: () => this.renderAllViews(),
+        showToast: (message, tone, duration, bottomOffset) =>
+          this.showToast(message, tone, duration, bottomOffset),
+      }
+    );
+
+    this.nutrientsCoordinator = new NutrientsCoordinator(
+      {
+        foodNutrientCache: deps.foodNutrientCache,
+        directClient: deps.directClient,
+        daySync: deps.daySync,
+        dayFoodInspectorModal: deps.dayFoodInspectorModal,
+        nutrientBreakdownModal: deps.nutrientBreakdownModal,
+        nutrientSpreadsheetView: deps.nutrientSpreadsheetView,
+      },
+      {
+        getTheme: () => this.theme,
+        getActiveMainTab: () => this.activeMainTab,
+        getDaySnapshot: (isoDate) => this.daySnapshots.get(isoDate),
+        getDayNutrientsMap: () => this.dayNutrientsMap,
+        getDayNutrientProfiles: () => this.dayNutrientProfiles,
+        getSheetScopedSelections: () => this.sheetScopedSelections,
+        getDayViewNutrients: () => this.dayViewNutrients,
+        getDayViewNutrientGroupOrder: () => this.dayViewNutrientGroupOrder,
+        setNutrientCacheCount: (count) => {
+          this.nutrientCacheCount = count;
+        },
+        resolveEffectiveCalorieTarget: (snapshot) => this.resolveEffectiveCalorieTarget(snapshot),
+        ensureWorkbenchView: () => this.ensureWorkbenchView(),
+        openMainTab: (tabId) => {
+          const next = openMainTabState(this.openMainTabs, tabId);
+          this.openMainTabs = next.openMainTabs;
+          this.activeMainTab = next.activeMainTab;
+          this.updatePinnedUI();
+        },
+        openPreferencesTab: (subTab) => this.openPreferencesTab(subTab),
+        createGoogleSheetFromWorkbook: (req) => this.createGoogleSheetFromWorkbook(req),
+        writeClipboardText: (text) => this.writeClipboardText(text),
+        renderDayView: () => this.renderDayView(),
+        renderNutrientSpreadsheetView: () => this.renderNutrientSpreadsheetView(),
+        renderPreferencesView: () => this.renderPreferencesView(),
+        showToast: (message, tone, duration, bottomOffset) =>
+          this.showToast(message, tone, duration, bottomOffset),
+      }
+    );
+
+    this.dayEntryCrudCoordinator = new DayEntryCrudCoordinator(
+      {
+        directClient: deps.directClient,
+        daySync: deps.daySync,
+        syncQueue: deps.syncQueue,
+        foodNutrientCache: deps.foodNutrientCache,
+        dayView: deps.dayView,
+        dayAddFoodModal: deps.dayAddFoodModal,
+        dayEditFoodModal: deps.dayEditFoodModal,
+        dayNoteModal: deps.dayNoteModal,
+        dayExerciseModal: deps.dayExerciseModal,
+        dayBiometricModal: deps.dayBiometricModal,
+      },
+      {
+        getTheme: () => this.theme,
+        getKnownDiaryGroups: () => this.knownDiaryGroups,
+        getExcludedFoodSources: () => this.excludedFoodSources,
+        getDaySnapshot: (isoDate) => this.daySnapshots.get(isoDate),
+        getDayNutrientProfiles: () => this.dayNutrientProfiles,
+        captureKnownDiaryGroups: (groups, persist) => this.captureKnownDiaryGroups(groups, persist),
+        resolveEffectiveCalorieTarget: (snapshot) => this.resolveEffectiveCalorieTarget(snapshot),
+        buildEmptyDaySnapshot: (isoDate) => this.buildEmptyDaySnapshot(isoDate),
+        commitOptimisticDayState: (isoDate, nextSnapshot, nextServings, extraProfiles) =>
+          this.commitOptimisticDayState(isoDate, nextSnapshot, nextServings, extraProfiles),
+        ensureDayEntriesAndProfilesForIso: (isoDate, date) =>
+          this.ensureDayEntriesAndProfilesForIso(isoDate, date),
+        ensureBiometricCatalogLoaded: () => this.ensureBiometricCatalogLoaded(),
+        resolveDefaultExerciseWeightLbs: (isoDate) => this.resolveDefaultExerciseWeightLbs(isoDate),
+        setLastKnownWeightLbs: (weightLbs) => {
+          this.lastKnownWeightLbs = weightLbs;
+        },
+        refreshNutrientCacheCount: () => this.refreshNutrientCacheCount(),
+        openFoodInspectorForRow: (isoDate, rowIndex) =>
+          this.openFoodInspectorForRow(isoDate, rowIndex),
+        requestDeleteFoodRows: (isoDate, rowIndices) =>
+          this.requestDeleteFoodRows(isoDate, rowIndices),
+        showToast: (message, tone, duration, bottomOffset) =>
+          this.showToast(message, tone, duration, bottomOffset),
+      }
+    );
+
+    this.dayTransferCoordinator = new DayTransferCoordinator(
+      {
+        directClient: deps.directClient,
+        daySync: deps.daySync,
+        syncQueue: deps.syncQueue,
+        foodNutrientCache: deps.foodNutrientCache,
+        dayView: deps.dayView,
+        dayDeleteConfirmModal: deps.dayDeleteConfirmModal,
+        dayTransferFoodModal: deps.dayTransferFoodModal,
+      },
+      {
+        getTheme: () => this.theme,
+        getKnownDiaryGroups: () => this.knownDiaryGroups,
+        getDaySnapshot: (isoDate) => this.daySnapshots.get(isoDate),
+        getDayNutrientProfiles: () => this.dayNutrientProfiles,
+        captureKnownDiaryGroups: (groups, persist) => this.captureKnownDiaryGroups(groups, persist),
+        buildEmptyDaySnapshot: (isoDate) => this.buildEmptyDaySnapshot(isoDate),
+        commitOptimisticDayState: (isoDate, nextSnapshot, nextServings, extraProfiles) =>
+          this.commitOptimisticDayState(isoDate, nextSnapshot, nextServings, extraProfiles),
+        ensureDayEntriesAndProfilesForIso: (isoDate, date) =>
+          this.ensureDayEntriesAndProfilesForIso(isoDate, date),
+        renderWorkbenchAndDayView: () => {
+          this.deps.workbenchShell.render(this.getLayoutState());
+          this.renderDayView();
+        },
+        showToast: (message, tone, duration, bottomOffset) =>
+          this.showToast(message, tone, duration, bottomOffset),
+      }
+    );
   }
 
   public async start(): Promise<void> {
@@ -862,7 +1018,9 @@ export class CronometerSidebarController {
           }
         }
         if (changes.detail_format !== undefined) {
-          this.detailFormat = changes.detail_format.newValue === 'pdf' ? 'pdf' : 'html';
+          this.formsExportCoordinator.setDetailFormatFromStorage(
+            changes.detail_format.newValue === 'pdf' ? 'pdf' : 'html'
+          );
           this.updateDetailFormatUI();
         }
         if (changes.sc_direct_mode !== undefined) {
@@ -1267,26 +1425,7 @@ export class CronometerSidebarController {
         : '';
     this.apiProfiles = mergeStoredApiProfiles(data.sc_api_profiles);
     this.deps.directClient.setApiProfiles(this.apiProfiles);
-    this.detailFormat = data.detail_format === 'pdf' ? 'pdf' : 'html';
-    if (data.summary_folder_name) this.summaryFolderName = data.summary_folder_name;
-    if (data.summary_folder_path) this.summaryFolderPath = sanitizeSummaryPath(data.summary_folder_path);
-
-    // Check both legacy CronometerSummaryFolderDB and CronometerCompanionDB so saved folders stay intact
-    const [legacyRecord, modernHandle] = await Promise.all([
-      this.deps.folderStore.getLegacySummaryFolder(),
-      this.deps.folderStore.getHandle(SUMMARY_FOLDER_KEY),
-    ]);
-    const resolvedHandle = modernHandle ?? legacyRecord.handle;
-    if (resolvedHandle) {
-      this.summaryFolderHandle = resolvedHandle;
-      this.summaryFolderName = resolvedHandle.name || this.summaryFolderName;
-      if (!modernHandle) {
-        void this.deps.folderStore.saveHandle(SUMMARY_FOLDER_KEY, resolvedHandle);
-      }
-    }
-    if (legacyRecord.path && !this.summaryFolderPath) {
-      this.summaryFolderPath = sanitizeSummaryPath(legacyRecord.path);
-    }
+    await this.formsExportCoordinator.hydrateFolderAndFormat(data);
 
     if (this.viewMode === 'workbench') {
       this.ensureSidebarBuilt();
@@ -1849,24 +1988,11 @@ export class CronometerSidebarController {
   }
 
   private async refreshNutrientCacheCount(): Promise<void> {
-    try {
-      this.nutrientCacheCount = await this.deps.foodNutrientCache.count();
-      this.renderPreferencesView();
-    } catch {
-      // Non-fatal cache count lookup
-    }
+    return this.nutrientsCoordinator.refreshNutrientCacheCount();
   }
 
   private invalidateAndRecomputeNutrients(): void {
-    this.dayNutrientsMap.clear();
-    const activeDay = parseDayMainTabId(this.activeMainTab);
-    const activeSheet = parseNutrientSheetMainTabId(this.activeMainTab);
-    if (activeDay) {
-      void this.loadDayNutrients(activeDay);
-    } else if (activeSheet) {
-      void this.loadDayNutrients(activeSheet.date);
-    }
-    this.renderNutrientSpreadsheetView();
+    this.nutrientsCoordinator.invalidateAndRecomputeNutrients();
   }
 
   private openNutrientBreakdownModal(
@@ -1875,60 +2001,12 @@ export class CronometerSidebarController {
     nutrientKey?: string,
     selectionContext?: DayViewNutrientSelectionContext
   ): void {
-    const date = parseIsoDateKey(isoDate);
-    if (!date) return;
-    const servings = selectionContext
-      ? selectionContext.servings
-      : (this.deps.daySync.getCapturedServings(isoDate) ?? []);
-    const profiles = this.dayNutrientProfiles.get(isoDate) ?? new Map<number, CachedFoodNutrientProfile>();
-    this.deps.nutrientBreakdownModal.open({
-      date,
+    this.nutrientsCoordinator.openNutrientBreakdownModal(
+      isoDate,
       groupId,
-      initialNutrientKey: nutrientKey,
-      servings,
-      profilesById: profiles,
-      nutrientPrefs: this.dayViewNutrients,
-      groupOrder: this.dayViewNutrientGroupOrder,
-      selectionLabel: selectionContext?.label,
-      theme: this.theme,
-      onOpenSpreadsheet: ({ date: targetDate, scope, focusNutrientKey, mode }) => {
-        this.openNutrientSpreadsheetTab(
-          targetDate,
-          scope,
-          focusNutrientKey,
-          mode,
-          selectionContext
-        );
-      },
-      onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req),
-    });
-  }
-
-  private formatOptimisticTime(hour: number | null, minute: number | null): string {
-    if (hour === null || minute === null || !Number.isFinite(hour) || !Number.isFinite(minute)) {
-      return '';
-    }
-    return `${String(Math.max(0, Math.min(23, Math.trunc(hour)))).padStart(2, '0')}:${String(
-      Math.max(0, Math.min(59, Math.trunc(minute)))
-    ).padStart(2, '0')}`;
-  }
-
-  private parseAmountLabelParts(
-    label: string,
-    fallbackQuantity: number
-  ): { weight: number | null; weightType: string } {
-    const trimmed = String(label || '').trim();
-    const match = trimmed.match(/^(-?\d+(?:[.,]\d+)?)\s*(.*)$/);
-    if (match) {
-      const num = Number.parseFloat(match[1].replace(/,/g, ''));
-      if (Number.isFinite(num)) {
-        return { weight: num, weightType: match[2].trim() || 'g' };
-      }
-    }
-    return {
-      weight: Number.isFinite(fallbackQuantity) ? fallbackQuantity : null,
-      weightType: 'g',
-    };
+      nutrientKey,
+      selectionContext
+    );
   }
 
   private buildEmptyDaySnapshot(isoDate: string): DayDiarySnapshot {
@@ -2004,90 +2082,6 @@ export class CronometerSidebarController {
     this.renderDayView();
     this.renderNutrientSpreadsheetView();
     this.deps.workbenchShell.render(this.getLayoutState());
-  }
-
-  /** Replaces a temporary `__pending_*` serving ID in the cached servings array once Cronometer confirms the real ID. */
-  private replaceTempServingIdInCache(
-    isoDate: string,
-    tempServingId: string,
-    realServingId: string
-  ): void {
-    const current = this.deps.daySync.getCapturedServings(isoDate);
-    if (!current) return;
-    let changed = false;
-    const next = current.map((s) => {
-      if (s.servingId === tempServingId) {
-        changed = true;
-        return { ...s, servingId: realServingId };
-      }
-      return s;
-    });
-    if (changed) {
-      this.deps.daySync.setCapturedServings(isoDate, next);
-    }
-  }
-
-  /** Replaces a temporary `__pending_*` note ID in the cached notes array once Cronometer confirms the real ID. */
-  private replaceTempNoteIdInCache(
-    isoDate: string,
-    tempNoteId: string,
-    realEntryId: string
-  ): void {
-    const current = this.deps.daySync.getCapturedNotes(isoDate);
-    if (!current) return;
-    let changed = false;
-    const next = current.map((n) => {
-      if (n.entryId === tempNoteId) {
-        changed = true;
-        return { ...n, entryId: realEntryId };
-      }
-      return n;
-    });
-    if (changed) {
-      this.deps.daySync.setCapturedNotes(isoDate, next);
-    }
-  }
-
-  /** Replaces a temporary `__pending_*` exercise ID in the cached exercises array once Cronometer confirms the real ID. */
-  private replaceTempExerciseIdInCache(
-    isoDate: string,
-    tempExerciseId: string,
-    realEntryId: string
-  ): void {
-    const current = this.deps.daySync.getCapturedExercises(isoDate);
-    if (!current) return;
-    let changed = false;
-    const next = current.map((ex) => {
-      if (ex.entryId === tempExerciseId) {
-        changed = true;
-        return { ...ex, entryId: realEntryId };
-      }
-      return ex;
-    });
-    if (changed) {
-      this.deps.daySync.setCapturedExercises(isoDate, next);
-    }
-  }
-
-  /** Replaces a temporary `__pending_*` biometric ID in the cached biometrics array once Cronometer confirms the real ID. */
-  private replaceTempBiometricIdInCache(
-    isoDate: string,
-    tempBiometricId: string,
-    realEntryId: string
-  ): void {
-    const current = this.deps.daySync.getCapturedBiometrics(isoDate);
-    if (!current) return;
-    let changed = false;
-    const next = current.map((bio) => {
-      if (bio.entryId === tempBiometricId) {
-        changed = true;
-        return { ...bio, entryId: realEntryId };
-      }
-      return bio;
-    });
-    if (changed) {
-      this.deps.daySync.setCapturedBiometrics(isoDate, next);
-    }
   }
 
   /** Lazily loads and caches Cronometer's biometric metric forest for catalog/unit lookups. */
@@ -2216,1037 +2210,31 @@ export class CronometerSidebarController {
   }
 
   private openAddFoodModal(date: CalendarDate, explicitGroupName?: string): void {
-    const iso = toIsoDateKey(date);
-    const snapshot = this.daySnapshots.get(iso) ?? null;
-    const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
-    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-    const isSamePageDate =
-      pageParts.year === date.year &&
-      pageParts.month === date.month &&
-      pageParts.day === date.day;
-    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
-    this.captureKnownDiaryGroups(domGroupNames, false);
-    const mealGroups = buildDayMealGroupOptions(
-      snapshot,
-      servings,
-      domGroupNames,
-      this.knownDiaryGroups
-    );
-    const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
-    const lastGroup = this.deps.directClient.getContext().lastGroup;
-    const loadedProfiles = new Map<number, CachedFoodNutrientProfile>();
-
-    // Priority: right-clicked group > currently selected empty group / selected row's group > last-used group > first group
-    const findGroupIndexByName = (name: string | null | undefined): number | null => {
-      const normalized = (name ?? '').trim().toLowerCase();
-      if (!normalized) return null;
-      const hit = mealGroups.find((g) => g.label.trim().toLowerCase() === normalized);
-      return hit ? hit.index : null;
-    };
-
-    const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
-    const defaultGroupIndex =
-      findGroupIndexByName(explicitGroupName) ??
-      findGroupIndexByName(selectedGroupName) ??
-      (typeof lastGroup === 'number' && mealGroups.some((g) => g.index === lastGroup)
-        ? lastGroup
-        : mealGroups[0]?.index ?? 0);
-
-    this.deps.dayAddFoodModal.open({
-      date,
-      theme: this.theme,
-      mealGroups,
-      defaultGroupIndex,
-      calorieTargetKcal: effectiveTarget.targetKcal,
-      excludedFoodSources: this.excludedFoodSources,
-      searchFoods: (query, opts) => this.deps.directClient.searchFoods(query, opts),
-      loadFoodDetail: async (foodId) => {
-        const bundle = await this.deps.directClient.fetchFoodDetailBundle(foodId);
-        if (bundle?.nutrientProfile) {
-          loadedProfiles.set(foodId, bundle.nutrientProfile);
-          void this.deps.foodNutrientCache.putMany([bundle.nutrientProfile]).then(() => {
-            void this.refreshNutrientCacheCount();
-          });
-        }
-        return bundle;
-      },
-      onSubmit: async (payload) => {
-        const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
-        const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-        const profile =
-          loadedProfiles.get(payload.foodId) ??
-          this.dayNutrientProfiles.get(iso)?.get(payload.foodId) ??
-          null;
-        const baseGrams = computeFoodServingGrams(payload.measure, payload.quantity);
-        const effectiveGrams = baseGrams > 0 ? baseGrams : payload.quantity;
-        const preview = computeFoodServingPreview(
-          profile,
-          payload.measure,
-          payload.quantity,
-          effectiveTarget.targetKcal
-        );
-        const groupLabel =
-          mealGroups.find((g) => g.index === payload.group)?.label ?? '';
-        const timeStr = this.formatOptimisticTime(payload.hour, payload.minute);
-        const tempServingId = createPendingServingId();
-
-        const optimisticItem: DayFoodItem = {
-          kind: 'food',
-          time: timeStr,
-          meal: groupLabel,
-          name: payload.foodName,
-          weight: payload.quantity,
-          weightType: payload.unitLabel,
-          calories: profile ? Math.round(preview.calories * 10) / 10 : null,
-          calorieType: currentSnapshot.calorieType || 'kcal',
-        };
-        const optimisticServing: DayServingRef = {
-          servingId: tempServingId,
-          foodId: payload.foodId,
-          measureId: payload.measureId,
-          quantity: effectiveGrams,
-          group: payload.group,
-          order: payload.order,
-          time: timeStr,
-          seconds: payload.second,
-          translationId: payload.translationId,
-        };
-
-        const knownRealIdsBeforeAdd = new Set(
-          currentServings
-            .map((s) => s.servingId)
-            .filter((id): id is string => Boolean(id) && !isPendingServingId(id))
-        );
-
-        const next = applyOptimisticAddFood(
-          currentSnapshot,
-          currentServings,
-          optimisticItem,
-          optimisticServing
-        );
-        this.commitOptimisticDayState(iso, next.snapshot, next.servings, [profile]);
-
-        this.deps.syncQueue.enqueue({
-          isoDate: iso,
-          label: `Adding ${payload.foodName}…`,
-          run: async (ctx) => {
-            await this.deps.directClient.addFoodServing({
-              date,
-              foodId: payload.foodId,
-              foodName: payload.foodName,
-              measure: payload.measure,
-              measureId: payload.measureId,
-              quantity: payload.quantity,
-              hour: payload.hour,
-              minute: payload.minute,
-              second: payload.second,
-              group: payload.group,
-              order: payload.order,
-              translationId: payload.translationId,
-            });
-            const serverServings = await this.deps.directClient.fetchDayInfoServings(date);
-            if (serverServings) {
-              const realId = matchReconciledServerServingId(
-                serverServings,
-                knownRealIdsBeforeAdd,
-                {
-                  foodId: payload.foodId,
-                  measureId: payload.measureId,
-                  group: payload.group,
-                  quantity: effectiveGrams,
-                }
-              );
-              if (realId) {
-                ctx.registerReconciledServingId(tempServingId, realId);
-                this.replaceTempServingIdInCache(iso, tempServingId, realId);
-              }
-            }
-          },
-        });
-
-        this.showToast(
-          `Added ${payload.quantity} ${payload.unitLabel} ${payload.foodName}.`,
-          'success',
-          2400
-        );
-      },
-    });
+    this.dayEntryCrudCoordinator.openAddFoodModal(date, explicitGroupName);
   }
 
   private openAddNoteModal(date: CalendarDate, explicitGroupName?: string): void {
-    const iso = toIsoDateKey(date);
-    const snapshot = this.daySnapshots.get(iso) ?? null;
-    const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
-    const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-    const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-    const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
-    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-    const isSamePageDate =
-      pageParts.year === date.year &&
-      pageParts.month === date.month &&
-      pageParts.day === date.day;
-    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
-    this.captureKnownDiaryGroups(domGroupNames, false);
-    const mealGroups = buildDayMealGroupOptions(
-      snapshot,
-      servings,
-      domGroupNames,
-      this.knownDiaryGroups
-    );
-    const lastGroup = this.deps.directClient.getContext().lastGroup;
-
-    const findGroupIndexByName = (name: string | null | undefined): number | null => {
-      const normalized = (name ?? '').trim().toLowerCase();
-      if (!normalized) return null;
-      const hit = mealGroups.find((g) => g.label.trim().toLowerCase() === normalized);
-      return hit ? hit.index : null;
-    };
-
-    const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
-    const defaultGroupIndex =
-      findGroupIndexByName(explicitGroupName) ??
-      findGroupIndexByName(selectedGroupName) ??
-      (typeof lastGroup === 'number' && mealGroups.some((g) => g.index === lastGroup)
-        ? lastGroup
-        : (mealGroups[0]?.index ?? 0));
-
-    const initialOrder =
-      computeNextGroupOrderForAllEntries(
-        servings,
-        exercises,
-        notes,
-        defaultGroupIndex,
-        1,
-        biometrics
-      )[0] ?? 1;
-
-    this.deps.dayNoteModal.open({
-      mode: 'add',
-      date,
-      theme: this.theme,
-      mealGroups,
-      initialGroupIndex: defaultGroupIndex,
-      initialOrder,
-      onSubmit: async (payload) => {
-        const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
-        const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-        const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-        const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
-        const targetOrder =
-          computeNextGroupOrderForAllEntries(
-            currentServings,
-            currentExercises,
-            currentNotes,
-            payload.group,
-            1,
-            currentBiometrics
-          )[0] ?? 1;
-        const groupLabel =
-          mealGroups.find((g) => g.index === payload.group)?.label ?? '';
-        const parsedTime = parseServingTimeParts(payload.time, 0);
-        const tempNoteId = createPendingServingId();
-
-        const optimisticItem: DayFoodItem = {
-          kind: 'note',
-          time: payload.time,
-          meal: groupLabel,
-          name: payload.text,
-          weight: null,
-          weightType: '',
-          calories: null,
-          calorieType: '',
-        };
-        const optimisticNote: DayNoteRef = {
-          entryId: tempNoteId,
-          userId: this.deps.directClient.getContext().userId ?? 0,
-          text: payload.text,
-          metadata: null,
-          group: payload.group,
-          order: targetOrder,
-          time: payload.time,
-          seconds: parsedTime?.second ?? 0,
-          shortVal: 0,
-        };
-
-        const next = applyOptimisticAddNote(
-          currentSnapshot,
-          currentNotes,
-          optimisticItem,
-          optimisticNote
-        );
-        this.deps.daySync.setCapturedNotes(iso, next.notes);
-        this.commitOptimisticDayState(iso, next.snapshot, currentServings);
-
-        this.deps.syncQueue.enqueue({
-          isoDate: iso,
-          label: 'Adding note…',
-          run: async (ctx) => {
-            const saved = await this.deps.directClient.saveDiaryNote({
-              date,
-              noteId: null,
-              text: payload.text,
-              group: payload.group,
-              order: targetOrder,
-              hour: parsedTime?.hour ?? null,
-              minute: parsedTime?.minute ?? null,
-              second: parsedTime?.second ?? null,
-              deleteExistingPhoto: false,
-            });
-            ctx.registerReconciledServingId(tempNoteId, saved.entryId);
-            this.replaceTempNoteIdInCache(iso, tempNoteId, saved.entryId);
-          },
-        });
-
-        this.showToast('Added diary note.', 'success', 2200);
-      },
-    });
+    this.dayEntryCrudCoordinator.openAddNoteModal(date, explicitGroupName);
   }
 
-  private async openEditNoteForRow(isoDate: string, rowIndex: number): Promise<void> {
-    const date = parseIsoDateKey(isoDate);
-    const snapshot = this.daySnapshots.get(isoDate);
-    if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
-    const item = snapshot.foods[rowIndex];
-    if ((item.kind ?? 'food') !== 'note') return;
-
-    const { servings, exercises, biometrics, notes, profilesById } =
-      await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
-
-    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-    const isSamePageDate =
-      pageParts.year === date.year &&
-      pageParts.month === date.month &&
-      pageParts.day === date.day;
-    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
-    this.captureKnownDiaryGroups(domGroupNames, false);
-    const mealGroups = buildDayMealGroupOptions(
-      snapshot,
-      servings,
-      domGroupNames,
-      this.knownDiaryGroups
-    );
-    const mealGroupIndexByName = new Map<string, number>();
-    for (const grp of mealGroups) {
-      mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
-    }
-
-    const matchedMap = matchDayRowsToOrderedEntries({
-      foods: snapshot.foods,
-      rowIndices: [rowIndex],
-      servings,
-      exercises,
-      biometrics,
-      notes,
-      profilesById,
-      mealGroupIndexByName,
-    });
-    const matchedEntry = matchedMap.get(rowIndex);
-    if (!matchedEntry || matchedEntry.kind !== 'note') {
-      this.showToast(
-        'Could not locate this note ID in Cronometer. Try clicking Refresh first.',
-        'error',
-        3600
-      );
-      return;
-    }
-    const matchedNote = matchedEntry.note;
-
-    this.deps.dayNoteModal.open({
-      mode: 'edit',
-      date,
-      theme: this.theme,
-      mealGroups,
-      initialGroupIndex: matchedNote.group,
-      initialOrder: matchedNote.order,
-      initialText: matchedNote.text || item.name,
-      initialTime: matchedNote.time || item.time || '',
-      entryId: matchedNote.entryId,
-      onRequestDelete: () => {
-        void this.requestDeleteFoodRows(isoDate, [rowIndex]);
-      },
-      onSubmit: async (payload) => {
-        const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
-        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-        const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
-        const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
-        const groupChanged = payload.group !== matchedNote.group;
-        const targetOrder = groupChanged
-          ? (computeNextGroupOrderForAllEntries(
-              currentServings,
-              currentExercises,
-              currentNotes,
-              payload.group,
-              1,
-              currentBiometrics
-            )[0] ?? 1)
-          : matchedNote.order;
-        const groupLabel =
-          mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
-        const parsedTime = parseServingTimeParts(payload.time, matchedNote.seconds ?? 0);
-
-        const next = applyOptimisticEditNote(currentSnapshot, currentNotes, {
-          rowIndex,
-          entryId: matchedNote.entryId,
-          updatedItem: {
-            time: payload.time,
-            meal: groupLabel,
-            name: payload.text,
-          },
-          updatedNote: {
-            text: payload.text,
-            group: payload.group,
-            order: targetOrder,
-            time: payload.time,
-            seconds: parsedTime?.second ?? 0,
-          },
-        });
-        this.deps.daySync.setCapturedNotes(isoDate, next.notes);
-        this.commitOptimisticDayState(isoDate, next.snapshot, currentServings);
-
-        this.deps.syncQueue.enqueue({
-          isoDate,
-          label: 'Updating note…',
-          run: async (ctx) => {
-            const realNoteId = ctx.resolveServingId(matchedNote.entryId);
-            await this.deps.directClient.saveDiaryNote({
-              date,
-              noteId: realNoteId,
-              text: payload.text,
-              group: payload.group,
-              order: targetOrder,
-              hour: parsedTime?.hour ?? null,
-              minute: parsedTime?.minute ?? null,
-              second: parsedTime?.second ?? null,
-              deleteExistingPhoto: false,
-            });
-          },
-        });
-
-        this.showToast('Updated diary note.', 'success', 2200);
-      },
-    });
+  private openEditNoteForRow(isoDate: string, rowIndex: number): Promise<void> {
+    return this.dayEntryCrudCoordinator.openEditNoteForRow(isoDate, rowIndex);
   }
 
   private openAddExerciseModal(date: CalendarDate, explicitGroupName?: string): void {
-    const iso = toIsoDateKey(date);
-    const snapshot = this.daySnapshots.get(iso) ?? null;
-    const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
-    const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-    const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-    const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
-    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-    const isSamePageDate =
-      pageParts.year === date.year &&
-      pageParts.month === date.month &&
-      pageParts.day === date.day;
-    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
-    this.captureKnownDiaryGroups(domGroupNames, false);
-    const mealGroups = buildDayMealGroupOptions(
-      snapshot,
-      servings,
-      domGroupNames,
-      this.knownDiaryGroups
-    );
-    const lastGroup = this.deps.directClient.getContext().lastGroup;
-
-    const findGroupIndexByName = (name: string | null | undefined): number | null => {
-      const normalized = (name ?? '').trim().toLowerCase();
-      if (!normalized) return null;
-      const hit = mealGroups.find((g) => g.label.trim().toLowerCase() === normalized);
-      return hit ? hit.index : null;
-    };
-
-    const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
-    const defaultGroupIndex =
-      findGroupIndexByName(explicitGroupName) ??
-      findGroupIndexByName(selectedGroupName) ??
-      (typeof lastGroup === 'number' && mealGroups.some((g) => g.index === lastGroup)
-        ? lastGroup
-        : (mealGroups[0]?.index ?? 0));
-
-    const initialOrder =
-      computeNextGroupOrderForAllEntries(
-        servings,
-        exercises,
-        notes,
-        defaultGroupIndex,
-        1,
-        biometrics
-      )[0] ?? 1;
-
-    this.deps.dayExerciseModal.open({
-      mode: 'add',
-      date,
-      theme: this.theme,
-      mealGroups,
-      initialGroupIndex: defaultGroupIndex,
-      initialOrder,
-      defaultWeightLbs: this.resolveDefaultExerciseWeightLbs(iso),
-      loadCatalog: () => this.deps.directClient.fetchExerciseCatalog(),
-      loadRecent: () => this.deps.directClient.fetchRecentExercises(),
-      onSubmit: async (payload) => {
-        const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
-        const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-        const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-        const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
-        const targetOrder =
-          computeNextGroupOrderForAllEntries(
-            currentServings,
-            currentExercises,
-            currentNotes,
-            payload.group,
-            1,
-            currentBiometrics
-          )[0] ?? 1;
-        const groupLabel =
-          mealGroups.find((g) => g.index === payload.group)?.label ?? '';
-        const parsedTime = parseServingTimeParts(payload.time, 0);
-        const tempExerciseId = createPendingServingId();
-        const burnedMag = Math.max(0, Math.abs(payload.burnedKcal));
-        const negativeCalories = burnedMag === 0 ? 0 : -burnedMag;
-        if (payload.weightLbs > 0) {
-          this.lastKnownWeightLbs = payload.weightLbs;
-        }
-
-        const optimisticItem: DayFoodItem = {
-          kind: 'exercise',
-          time: payload.time,
-          meal: groupLabel,
-          name: payload.name,
-          weight: payload.minutes,
-          weightType: 'min',
-          calories: negativeCalories === 0 ? 0 : Math.round(negativeCalories * 10) / 10,
-          calorieType: currentSnapshot.calorieType || 'kcal',
-        };
-        const optimisticExercise: DayExerciseRef = {
-          entryId: tempExerciseId,
-          userId: this.deps.directClient.getContext().userId ?? 0,
-          activityId: payload.activityId,
-          categoryId: payload.activitySpecId,
-          extraInt: payload.calorieOverride ? 1 : 0,
-          calories: negativeCalories,
-          field7: 0,
-          field8: 0,
-          minutes: payload.minutes,
-          name: payload.name,
-          group: payload.group,
-          order: targetOrder,
-          source: null,
-          time: payload.time,
-          seconds: parsedTime?.second ?? 0,
-          weight: payload.weightLbs,
-          shortVal: 0,
-        };
-
-        const next = applyOptimisticAddExercise(
-          currentSnapshot,
-          currentExercises,
-          optimisticItem,
-          optimisticExercise
-        );
-        this.deps.daySync.setCapturedExercises(iso, next.exercises);
-        this.commitOptimisticDayState(iso, next.snapshot, currentServings);
-
-        this.deps.syncQueue.enqueue({
-          isoDate: iso,
-          label: `Adding ${payload.name}…`,
-          run: async (ctx) => {
-            const added = await this.deps.directClient.addExercise({
-              date,
-              activityId: payload.activityId,
-              activitySpecId: payload.activitySpecId,
-              calorieOverride: payload.calorieOverride,
-              calories: negativeCalories,
-              minutes: payload.minutes,
-              name: payload.name,
-              group: payload.group,
-              order: targetOrder,
-              hour: parsedTime?.hour ?? null,
-              minute: parsedTime?.minute ?? null,
-              second: parsedTime?.second ?? null,
-              weightLbs: payload.weightLbs,
-            });
-            ctx.registerReconciledServingId(tempExerciseId, added.entryId);
-            this.replaceTempExerciseIdInCache(iso, tempExerciseId, added.entryId);
-          },
-        });
-
-        this.showToast(
-          `Added ${formatCompactMetric(payload.minutes)} min ${payload.name}.`,
-          'success',
-          2400
-        );
-      },
-    });
+    this.dayEntryCrudCoordinator.openAddExerciseModal(date, explicitGroupName);
   }
 
-  private async openEditExerciseForRow(isoDate: string, rowIndex: number): Promise<void> {
-    const date = parseIsoDateKey(isoDate);
-    const snapshot = this.daySnapshots.get(isoDate);
-    if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
-    const item = snapshot.foods[rowIndex];
-    if ((item.kind ?? 'food') !== 'exercise') return;
-
-    const { servings, exercises, biometrics, notes, profilesById } =
-      await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
-
-    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-    const isSamePageDate =
-      pageParts.year === date.year &&
-      pageParts.month === date.month &&
-      pageParts.day === date.day;
-    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
-    this.captureKnownDiaryGroups(domGroupNames, false);
-    const mealGroups = buildDayMealGroupOptions(
-      snapshot,
-      servings,
-      domGroupNames,
-      this.knownDiaryGroups
-    );
-    const mealGroupIndexByName = new Map<string, number>();
-    for (const grp of mealGroups) {
-      mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
-    }
-
-    const matchedMap = matchDayRowsToOrderedEntries({
-      foods: snapshot.foods,
-      rowIndices: [rowIndex],
-      servings,
-      exercises,
-      biometrics,
-      notes,
-      profilesById,
-      mealGroupIndexByName,
-    });
-    const matchedEntry = matchedMap.get(rowIndex);
-    if (!matchedEntry || matchedEntry.kind !== 'exercise') {
-      this.showToast(
-        'Could not locate this exercise ID in Cronometer. Try clicking Refresh first.',
-        'error',
-        3600
-      );
-      return;
-    }
-    const matchedExercise = matchedEntry.exercise;
-    const effectiveWeight =
-      Number.isFinite(matchedExercise.weight) && matchedExercise.weight > 0
-        ? matchedExercise.weight
-        : this.resolveDefaultExerciseWeightLbs(isoDate);
-
-    this.deps.dayExerciseModal.open({
-      mode: 'edit',
-      date,
-      theme: this.theme,
-      mealGroups,
-      initialGroupIndex: matchedExercise.group,
-      initialOrder: matchedExercise.order,
-      defaultWeightLbs: effectiveWeight,
-      loadCatalog: () => this.deps.directClient.fetchExerciseCatalog(),
-      loadRecent: () => this.deps.directClient.fetchRecentExercises(),
-      entryId: matchedExercise.entryId,
-      initialActivityId: matchedExercise.activityId,
-      initialActivitySpecId: matchedExercise.categoryId,
-      initialName: matchedExercise.name || item.name,
-      initialMinutes: matchedExercise.minutes > 0 ? matchedExercise.minutes : (item.weight ?? 30),
-      initialBurnedKcal: Math.abs(matchedExercise.calories || item.calories || 0),
-      initialCalorieOverride: matchedExercise.extraInt !== 0,
-      initialTime: matchedExercise.time || item.time || '',
-      onRequestDelete: () => {
-        void this.requestDeleteFoodRows(isoDate, [rowIndex]);
-      },
-      onSubmit: async (payload) => {
-        const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
-        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-        const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
-        const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
-        const groupChanged = payload.group !== matchedExercise.group;
-        const targetOrder = groupChanged
-          ? (computeNextGroupOrderForAllEntries(
-              currentServings,
-              currentExercises,
-              currentNotes,
-              payload.group,
-              1,
-              currentBiometrics
-            )[0] ?? 1)
-          : matchedExercise.order;
-        const groupLabel =
-          mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
-        const parsedTime = parseServingTimeParts(payload.time, matchedExercise.seconds ?? 0);
-        const burnedMag = Math.max(0, Math.abs(payload.burnedKcal));
-        const negativeCalories = burnedMag === 0 ? 0 : -burnedMag;
-        const weightLbs = payload.weightLbs > 0 ? payload.weightLbs : effectiveWeight;
-        if (weightLbs > 0) {
-          this.lastKnownWeightLbs = weightLbs;
-        }
-
-        const next = applyOptimisticEditExercise(currentSnapshot, currentExercises, {
-          rowIndex,
-          entryId: matchedExercise.entryId,
-          updatedItem: {
-            time: payload.time,
-            meal: groupLabel,
-            name: payload.name,
-            weight: payload.minutes,
-            weightType: item.weightType || 'min',
-            calories: negativeCalories === 0 ? 0 : Math.round(negativeCalories * 10) / 10,
-            calorieType: item.calorieType || currentSnapshot.calorieType || 'kcal',
-          },
-          updatedExercise: {
-            activityId: payload.activityId,
-            categoryId: payload.activitySpecId,
-            extraInt: payload.calorieOverride ? 1 : 0,
-            calories: negativeCalories,
-            minutes: payload.minutes,
-            name: payload.name,
-            group: payload.group,
-            order: targetOrder,
-            time: payload.time,
-            seconds: parsedTime?.second ?? 0,
-            weight: weightLbs,
-          },
-        });
-        this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
-        this.commitOptimisticDayState(isoDate, next.snapshot, currentServings);
-
-        this.deps.syncQueue.enqueue({
-          isoDate,
-          label: `Updating ${payload.name}…`,
-          run: async (ctx) => {
-            const realEntryId = ctx.resolveServingId(matchedExercise.entryId);
-            await this.deps.directClient.editExercise({
-              date,
-              entryId: realEntryId,
-              activityId: payload.activityId,
-              activitySpecId: payload.activitySpecId,
-              calorieOverride: payload.calorieOverride,
-              calories: negativeCalories,
-              minutes: payload.minutes,
-              name: payload.name,
-              group: payload.group,
-              order: targetOrder,
-              hour: parsedTime?.hour ?? null,
-              minute: parsedTime?.minute ?? null,
-              second: parsedTime?.second ?? null,
-              weightLbs,
-              field7: matchedExercise.field7,
-              field8: matchedExercise.field8,
-              source: matchedExercise.source,
-              shortVal: matchedExercise.shortVal ?? 0,
-            });
-          },
-        });
-
-        this.showToast(`Updated ${payload.name}.`, 'success', 2200);
-      },
-    });
+  private openEditExerciseForRow(isoDate: string, rowIndex: number): Promise<void> {
+    return this.dayEntryCrudCoordinator.openEditExerciseForRow(isoDate, rowIndex);
   }
 
   private openAddBiometricModal(date: CalendarDate, explicitGroupName?: string): void {
-    const iso = toIsoDateKey(date);
-    const snapshot = this.daySnapshots.get(iso) ?? null;
-    const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
-    const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-    const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-    const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
-    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-    const isSamePageDate =
-      pageParts.year === date.year &&
-      pageParts.month === date.month &&
-      pageParts.day === date.day;
-    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
-    this.captureKnownDiaryGroups(domGroupNames, false);
-    const mealGroups = buildDayMealGroupOptions(
-      snapshot,
-      servings,
-      domGroupNames,
-      this.knownDiaryGroups
-    );
-    const lastGroup = this.deps.directClient.getContext().lastGroup;
-
-    const findGroupIndexByName = (name: string | null | undefined): number | null => {
-      const normalized = (name ?? '').trim().toLowerCase();
-      if (!normalized) return null;
-      const hit = mealGroups.find((g) => g.label.trim().toLowerCase() === normalized);
-      return hit ? hit.index : null;
-    };
-
-    const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
-    const defaultGroupIndex =
-      findGroupIndexByName(explicitGroupName) ??
-      findGroupIndexByName(selectedGroupName) ??
-      (typeof lastGroup === 'number' && mealGroups.some((g) => g.index === lastGroup)
-        ? lastGroup
-        : (mealGroups[0]?.index ?? 0));
-
-    const initialOrder =
-      computeNextGroupOrderForAllEntries(
-        servings,
-        exercises,
-        notes,
-        defaultGroupIndex,
-        1,
-        biometrics
-      )[0] ?? 1;
-
-    this.deps.dayBiometricModal.open({
-      mode: 'add',
-      date,
-      theme: this.theme,
-      mealGroups,
-      initialGroupIndex: defaultGroupIndex,
-      initialOrder,
-      loadCatalog: async () => {
-        const catalog = await this.ensureBiometricCatalogLoaded();
-        return catalog;
-      },
-      loadRecent: () => this.deps.directClient.fetchRecentBiometrics(),
-      onSubmit: async (payload) => {
-        const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
-        const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-        const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-        const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
-        const targetOrder =
-          computeNextGroupOrderForAllEntries(
-            currentServings,
-            currentExercises,
-            currentNotes,
-            payload.group,
-            1,
-            currentBiometrics
-          )[0] ?? 1;
-        const groupLabel =
-          mealGroups.find((g) => g.index === payload.group)?.label ?? '';
-        const parsedTime = parseServingTimeParts(payload.time, 0);
-        const tempBiometricId = createPendingServingId();
-        const displayUnit = normalizeBiometricUnitLabel(payload.unitName);
-
-        const optimisticItem: DayFoodItem = {
-          kind: 'biometric',
-          time: payload.time,
-          meal: groupLabel,
-          name: payload.metricName,
-          weight: payload.amount,
-          weightType: displayUnit,
-          calories: null,
-          calorieType: '',
-        };
-        const optimisticBiometric: DayBiometricRef = {
-          entryId: tempBiometricId,
-          userId: this.deps.directClient.getContext().userId ?? 0,
-          metricId: payload.metricId,
-          unitId: payload.unitId,
-          amount: payload.amount,
-          group: payload.group,
-          order: targetOrder,
-          time: payload.time,
-          seconds: parsedTime?.second ?? 0,
-          meta: null,
-          externalId: null,
-          source: null,
-          shortVal: 0,
-          extraIntObj: null,
-          field9: 0,
-          field10: 0,
-        };
-
-        const next = applyOptimisticAddBiometric(
-          currentSnapshot,
-          currentBiometrics,
-          optimisticItem,
-          optimisticBiometric
-        );
-        this.deps.daySync.setCapturedBiometrics(iso, next.biometrics);
-        this.commitOptimisticDayState(iso, next.snapshot, currentServings);
-
-        this.deps.syncQueue.enqueue({
-          isoDate: iso,
-          label: `Adding ${payload.metricName}…`,
-          run: async (ctx) => {
-            const added = await this.deps.directClient.addBiometric({
-              date,
-              metricId: payload.metricId,
-              unitId: payload.unitId,
-              amount: payload.amount,
-              group: payload.group,
-              order: targetOrder,
-              hour: parsedTime?.hour ?? null,
-              minute: parsedTime?.minute ?? null,
-              second: parsedTime?.second ?? null,
-            });
-            ctx.registerReconciledServingId(tempBiometricId, added.entryId);
-            this.replaceTempBiometricIdInCache(iso, tempBiometricId, added.entryId);
-          },
-        });
-
-        this.showToast(
-          `Added ${payload.metricName} (${formatCompactMetric(payload.amount)}${displayUnit ? ` ${displayUnit}` : ''}).`,
-          'success',
-          2400
-        );
-      },
-    });
+    this.dayEntryCrudCoordinator.openAddBiometricModal(date, explicitGroupName);
   }
 
-  private async openEditBiometricForRow(isoDate: string, rowIndex: number): Promise<void> {
-    const date = parseIsoDateKey(isoDate);
-    const snapshot = this.daySnapshots.get(isoDate);
-    if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
-    const item = snapshot.foods[rowIndex];
-    if ((item.kind ?? 'food') !== 'biometric') return;
-
-    const { servings, exercises, biometrics, notes, profilesById, biometricCatalog } =
-      await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
-
-    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-    const isSamePageDate =
-      pageParts.year === date.year &&
-      pageParts.month === date.month &&
-      pageParts.day === date.day;
-    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
-    this.captureKnownDiaryGroups(domGroupNames, false);
-    const mealGroups = buildDayMealGroupOptions(
-      snapshot,
-      servings,
-      domGroupNames,
-      this.knownDiaryGroups
-    );
-    const mealGroupIndexByName = new Map<string, number>();
-    for (const grp of mealGroups) {
-      mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
-    }
-
-    const matchedMap = matchDayRowsToOrderedEntries({
-      foods: snapshot.foods,
-      rowIndices: [rowIndex],
-      servings,
-      exercises,
-      biometrics,
-      notes,
-      profilesById,
-      biometricCatalog,
-      mealGroupIndexByName,
-    });
-    const matchedEntry = matchedMap.get(rowIndex);
-    if (!matchedEntry || matchedEntry.kind !== 'biometric') {
-      this.showToast(
-        'Could not locate this biometric ID in Cronometer. Try clicking Refresh first.',
-        'error',
-        3600
-      );
-      return;
-    }
-    const matchedBiometric = matchedEntry.biometric;
-    const catalogMetric = biometricCatalog?.metricsById[matchedBiometric.metricId] ?? null;
-    const catalogUnit =
-      catalogMetric?.units.find((u) => u.unitId === matchedBiometric.unitId) ?? null;
-    const resolvedMetricName = catalogMetric?.name || item.name || `Biometric #${matchedBiometric.metricId}`;
-    const resolvedUnitName = normalizeBiometricUnitLabel(
-      catalogUnit?.name || item.weightType || ''
-    );
-
-    this.deps.dayBiometricModal.open({
-      mode: 'edit',
-      date,
-      theme: this.theme,
-      mealGroups,
-      initialGroupIndex: matchedBiometric.group,
-      initialOrder: matchedBiometric.order,
-      loadCatalog: async () => {
-        const catalog = await this.ensureBiometricCatalogLoaded();
-        return catalog;
-      },
-      loadRecent: () => this.deps.directClient.fetchRecentBiometrics(),
-      entryId: matchedBiometric.entryId,
-      initialMetricId: matchedBiometric.metricId,
-      initialMetricName: resolvedMetricName,
-      initialUnitId: matchedBiometric.unitId,
-      initialUnitName: resolvedUnitName,
-      initialAmount: matchedBiometric.amount,
-      initialTime: matchedBiometric.time || item.time || '',
-      onRequestDelete: () => {
-        void this.requestDeleteFoodRows(isoDate, [rowIndex]);
-      },
-      onSubmit: async (payload) => {
-        const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
-        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-        const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
-        const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
-        const groupChanged = payload.group !== matchedBiometric.group;
-        const targetOrder = groupChanged
-          ? (computeNextGroupOrderForAllEntries(
-              currentServings,
-              currentExercises,
-              currentNotes,
-              payload.group,
-              1,
-              currentBiometrics
-            )[0] ?? 1)
-          : matchedBiometric.order;
-        const groupLabel =
-          mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
-        const parsedTime = parseServingTimeParts(payload.time, matchedBiometric.seconds ?? 0);
-        const displayUnit = normalizeBiometricUnitLabel(payload.unitName);
-
-        const next = applyOptimisticEditBiometric(currentSnapshot, currentBiometrics, {
-          rowIndex,
-          entryId: matchedBiometric.entryId,
-          updatedItem: {
-            time: payload.time,
-            meal: groupLabel,
-            name: payload.metricName,
-            weight: payload.amount,
-            weightType: displayUnit,
-          },
-          updatedBiometric: {
-            metricId: payload.metricId,
-            unitId: payload.unitId,
-            amount: payload.amount,
-            group: payload.group,
-            order: targetOrder,
-            time: payload.time,
-            seconds: parsedTime?.second ?? 0,
-          },
-        });
-        this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
-        this.commitOptimisticDayState(isoDate, next.snapshot, currentServings);
-
-        this.deps.syncQueue.enqueue({
-          isoDate,
-          label: `Updating ${payload.metricName}…`,
-          run: async (ctx) => {
-            const realEntryId = ctx.resolveServingId(matchedBiometric.entryId);
-            await this.deps.directClient.editBiometric({
-              date,
-              entryId: realEntryId,
-              metricId: payload.metricId,
-              unitId: payload.unitId,
-              amount: payload.amount,
-              group: payload.group,
-              order: targetOrder,
-              hour: parsedTime?.hour ?? null,
-              minute: parsedTime?.minute ?? null,
-              second: parsedTime?.second ?? null,
-              meta: matchedBiometric.meta,
-              externalId: matchedBiometric.externalId,
-              source: matchedBiometric.source,
-              shortVal: matchedBiometric.shortVal ?? 0,
-              extraIntObj: matchedBiometric.extraIntObj,
-              field9: matchedBiometric.field9,
-              field10: matchedBiometric.field10,
-            });
-          },
-        });
-
-        this.showToast(`Updated ${payload.metricName}.`, 'success', 2200);
-      },
-    });
+  private openEditBiometricForRow(isoDate: string, rowIndex: number): Promise<void> {
+    return this.dayEntryCrudCoordinator.openEditBiometricForRow(isoDate, rowIndex);
   }
 
   private async ensureDayEntriesAndProfilesForIso(
@@ -3317,2141 +2305,66 @@ export class CronometerSidebarController {
     };
   }
 
-  private async ensureServingsAndProfilesForIso(
-    isoDate: string,
-    date: CalendarDate
-  ): Promise<{
-    servings: DayServingRef[];
-    profilesById: Map<number, CachedFoodNutrientProfile>;
-  }> {
-    const { servings, profilesById } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
-    return { servings, profilesById };
+  private openEditFoodForRow(isoDate: string, rowIndex: number): Promise<void> {
+    return this.dayEntryCrudCoordinator.openEditFoodForRow(isoDate, rowIndex);
   }
 
-  private async openEditFoodForRow(isoDate: string, rowIndex: number): Promise<void> {
-    const date = parseIsoDateKey(isoDate);
-    const snapshot = this.daySnapshots.get(isoDate);
-    if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
-    const item = snapshot.foods[rowIndex];
-    if ((item.kind ?? 'food') !== 'food') return;
-
-    const { servings, profilesById } = await this.ensureServingsAndProfilesForIso(isoDate, date);
-    const matchedServing =
-      matchSelectedFoodRowsToServings(snapshot.foods, new Set([rowIndex]), servings, profilesById)[0] ??
-      null;
-
-    if (!matchedServing) {
-      this.showToast(
-        'Could not locate this serving ID in Cronometer. Try clicking Refresh first.',
-        'error',
-        3600
-      );
-      return;
-    }
-
-    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-    const isSamePageDate =
-      pageParts.year === date.year &&
-      pageParts.month === date.month &&
-      pageParts.day === date.day;
-    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
-    this.captureKnownDiaryGroups(domGroupNames, false);
-    const mealGroups = buildDayMealGroupOptions(
-      snapshot,
-      servings,
-      domGroupNames,
-      this.knownDiaryGroups
-    );
-    const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
-    const loadedProfiles = new Map<number, CachedFoodNutrientProfile>();
-
-    this.deps.dayEditFoodModal.open({
-      date,
-      theme: this.theme,
-      item,
-      serving: matchedServing,
-      mealGroups,
-      calorieTargetKcal: effectiveTarget.targetKcal,
-      loadFoodDetail: async (foodId) => {
-        const bundle = await this.deps.directClient.fetchFoodDetailBundle(foodId);
-        if (bundle?.nutrientProfile) {
-          loadedProfiles.set(foodId, bundle.nutrientProfile);
-          void this.deps.foodNutrientCache.putMany([bundle.nutrientProfile]).then(() => {
-            void this.refreshNutrientCacheCount();
-          });
-        }
-        return bundle;
-      },
-      onInspectNutrients: () => {
-        void this.openFoodInspectorForRow(isoDate, rowIndex);
-      },
-      onRequestDelete: () => {
-        void this.requestDeleteFoodRows(isoDate, [rowIndex]);
-      },
-      onSubmit: async (payload) => {
-        const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
-        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-        const profile =
-          loadedProfiles.get(payload.foodId) ??
-          this.dayNutrientProfiles.get(isoDate)?.get(payload.foodId) ??
-          profilesById.get(payload.foodId) ??
-          null;
-        const baseGrams = computeFoodServingGrams(payload.measure, payload.quantity);
-        const effectiveGrams = baseGrams > 0 ? baseGrams : payload.quantity;
-        const preview = computeFoodServingPreview(
-          profile,
-          payload.measure,
-          payload.quantity,
-          effectiveTarget.targetKcal
-        );
-        const groupLabel =
-          mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
-        const timeStr = this.formatOptimisticTime(payload.hour, payload.minute);
-        const scaledCalories = profile
-          ? Math.round(preview.calories * 10) / 10
-          : item.calories !== null && matchedServing.quantity > 0
-            ? Math.round(item.calories * (effectiveGrams / matchedServing.quantity) * 10) / 10
-            : item.calories;
-
-        const next = applyOptimisticEditFood(currentSnapshot, currentServings, {
-          rowIndex,
-          servingId: payload.servingId,
-          updatedItem: {
-            time: timeStr,
-            meal: groupLabel,
-            weight: payload.quantity,
-            weightType: payload.unitLabel,
-            calories: scaledCalories,
-          },
-          updatedServing: {
-            measureId: payload.measureId,
-            quantity: effectiveGrams,
-            group: payload.group,
-            order: payload.order,
-            time: timeStr,
-            seconds: payload.second ?? 0,
-            translationId: payload.translationId,
-          },
-        });
-        this.commitOptimisticDayState(isoDate, next.snapshot, next.servings, [profile]);
-
-        this.deps.syncQueue.enqueue({
-          isoDate,
-          label: `Updating ${payload.foodName}…`,
-          run: async (ctx) => {
-            const realServingId = ctx.resolveServingId(payload.servingId);
-            await this.deps.directClient.editFoodServing({
-              date,
-              servingId: realServingId,
-              foodId: payload.foodId,
-              foodName: payload.foodName,
-              measure: payload.measure,
-              measureId: payload.measureId,
-              quantity: payload.quantity,
-              hour: payload.hour,
-              minute: payload.minute,
-              second: payload.second,
-              group: payload.group,
-              order: payload.order,
-              translationId: payload.translationId,
-              shortVal: payload.shortVal,
-              flag1: payload.flag1,
-              flag2: payload.flag2,
-            });
-          },
-        });
-
-        this.showToast(
-          `Updated ${payload.foodName} (${payload.quantity} ${payload.unitLabel}).`,
-          'success',
-          2400
-        );
-      },
-    });
+  private requestDeleteFoodRows(isoDate: string, rowIndices: number[]): Promise<void> {
+    return this.dayTransferCoordinator.requestDeleteFoodRows(isoDate, rowIndices);
   }
 
-  private async resolveMatchedEditableEntries(
-    isoDate: string,
-    date: CalendarDate,
-    rowIndices: number[]
-  ): Promise<{
-    servings: DayServingRef[];
-    exercises: DayExerciseRef[];
-    biometrics: DayBiometricRef[];
-    notes: DayNoteRef[];
-    biometricCatalog: BiometricCatalogData | null;
-    mealGroups: ReturnType<typeof buildDayMealGroupOptions>;
-    paired: Array<{
-      rowIndex: number;
-      item: DayDiarySnapshot['foods'][number];
-      entry: DayOrderedEntryRef;
-    }>;
-  } | null> {
-    const snapshot = this.daySnapshots.get(isoDate);
-    if (!snapshot) return null;
-
-    const validIndices = Array.from(
-      new Set(
-        rowIndices.filter((idx) => {
-          if (!Number.isInteger(idx) || idx < 0 || idx >= snapshot.foods.length) return false;
-          const kind = snapshot.foods[idx].kind ?? 'food';
-          return kind === 'food' || kind === 'exercise' || kind === 'biometric' || kind === 'note';
-        })
-      )
-    ).sort((a, b) => a - b);
-    if (validIndices.length === 0) return null;
-
-    const { servings, exercises, biometrics, notes, profilesById, biometricCatalog } =
-      await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
-
-    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-    const isSamePageDate =
-      pageParts.year === date.year &&
-      pageParts.month === date.month &&
-      pageParts.day === date.day;
-    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
-    this.captureKnownDiaryGroups(domGroupNames, false);
-    const mealGroups = buildDayMealGroupOptions(
-      snapshot,
-      servings,
-      domGroupNames,
-      this.knownDiaryGroups
-    );
-    const mealGroupIndexByName = new Map<string, number>();
-    for (const grp of mealGroups) {
-      mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
-    }
-
-    const matchedMap = matchDayRowsToOrderedEntries({
-      foods: snapshot.foods,
-      rowIndices: validIndices,
-      servings,
-      exercises,
-      biometrics,
-      notes,
-      profilesById,
-      biometricCatalog,
-      mealGroupIndexByName,
-    });
-
-    const paired: Array<{
-      rowIndex: number;
-      item: DayDiarySnapshot['foods'][number];
-      entry: DayOrderedEntryRef;
-    }> = [];
-    const seenKeys = new Set<string>();
-    for (const rowIndex of validIndices) {
-      const entry = matchedMap.get(rowIndex);
-      if (!entry) continue;
-      if (seenKeys.has(entry.key)) continue;
-      seenKeys.add(entry.key);
-      paired.push({ rowIndex, item: snapshot.foods[rowIndex], entry });
-    }
-
-    if (paired.length === 0) {
-      this.showToast(
-        'Could not match selected diary items with Cronometer. Try clicking Refresh first.',
-        'error',
-        3600
-      );
-      return null;
-    }
-
-    return { servings, exercises, biometrics, notes, biometricCatalog, mealGroups, paired };
-  }
-
-  private async requestDeleteFoodRows(isoDate: string, rowIndices: number[]): Promise<void> {
-    const date = parseIsoDateKey(isoDate);
-    const snapshot = this.daySnapshots.get(isoDate);
-    if (!date || !snapshot) return;
-
-    const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
-    if (!resolved || resolved.paired.length === 0) return;
-
-    const foodsToDelete: DayServingRef[] = [];
-    const exercisesToDelete: DayExerciseRef[] = [];
-    const biometricsToDelete: DayBiometricRef[] = [];
-    const notesToDelete: DayNoteRef[] = [];
-    const deleteRowIndices: number[] = [];
-
-    for (const { rowIndex, entry } of resolved.paired) {
-      deleteRowIndices.push(rowIndex);
-      if (entry.kind === 'food') {
-        foodsToDelete.push(entry.serving);
-      } else if (entry.kind === 'exercise') {
-        exercisesToDelete.push(entry.exercise);
-      } else if (entry.kind === 'biometric') {
-        biometricsToDelete.push(entry.biometric);
-      } else {
-        notesToDelete.push(entry.note);
-      }
-    }
-
-    const totalCount =
-      foodsToDelete.length +
-      exercisesToDelete.length +
-      biometricsToDelete.length +
-      notesToDelete.length;
-    if (totalCount === 0) return;
-
-    const onlyFoods =
-      exercisesToDelete.length === 0 &&
-      biometricsToDelete.length === 0 &&
-      notesToDelete.length === 0;
-    const onlyExercises =
-      foodsToDelete.length === 0 &&
-      biometricsToDelete.length === 0 &&
-      notesToDelete.length === 0;
-    const onlyBiometrics =
-      foodsToDelete.length === 0 &&
-      exercisesToDelete.length === 0 &&
-      notesToDelete.length === 0;
-    const onlyNotes =
-      foodsToDelete.length === 0 &&
-      exercisesToDelete.length === 0 &&
-      biometricsToDelete.length === 0;
-
-    const heading = onlyFoods
-      ? totalCount === 1
-        ? 'Delete Food Serving?'
-        : `Delete ${totalCount} Food Servings?`
-      : onlyExercises
-        ? totalCount === 1
-          ? 'Delete Exercise?'
-          : `Delete ${totalCount} Exercises?`
-        : onlyBiometrics
-          ? totalCount === 1
-            ? 'Delete Biometric?'
-            : `Delete ${totalCount} Biometrics?`
-          : onlyNotes
-            ? totalCount === 1
-              ? 'Delete Note?'
-              : `Delete ${totalCount} Notes?`
-            : `Delete ${totalCount} Diary Items?`;
-
-    const confirmItems: DayDeleteConfirmItem[] = resolved.paired.map(({ item, entry }) => {
-      if (entry.kind === 'note') {
-        return {
-          foodName: item.name || entry.note.text || 'Note',
-          amountLabel: 'Note',
-          caloriesLabel: item.time || entry.note.time || '',
-          groupLabel: item.meal.trim(),
-        };
-      }
-      if (entry.kind === 'exercise') {
-        const mins = item.weight ?? entry.exercise.minutes;
-        const kcal = item.calories ?? entry.exercise.calories;
-        return {
-          foodName: item.name || entry.exercise.name || 'Exercise',
-          amountLabel: `${formatCompactMetric(mins)} ${item.weightType || 'min'}`,
-          caloriesLabel: `${formatCompactMetric(kcal)} ${item.calorieType || 'kcal'}`,
-          groupLabel: item.meal.trim(),
-        };
-      }
-      if (entry.kind === 'biometric') {
-        const catalogMetric = resolved.biometricCatalog?.metricsById[entry.biometric.metricId];
-        const catalogUnit =
-          catalogMetric?.units.find((u) => u.unitId === entry.biometric.unitId) ?? null;
-        const val = item.weight ?? entry.biometric.amount;
-        const unitLabel = item.weightType || catalogUnit?.name || '';
-        return {
-          foodName: item.name || catalogMetric?.name || 'Biometric',
-          amountLabel: `${formatCompactMetric(val)}${unitLabel ? ` ${unitLabel}` : ''}`,
-          caloriesLabel: item.time || entry.biometric.time || '',
-          groupLabel: item.meal.trim(),
-        };
-      }
-      const amountLabel =
-        item.weight !== null
-          ? `${formatCompactMetric(item.weight)}${item.weightType ? ` ${item.weightType}` : ''}`
-          : '';
-      const caloriesLabel =
-        item.calories !== null
-          ? `${formatCompactMetric(item.calories)}${item.calorieType ? ` ${item.calorieType}` : ' kcal'}`
-          : '';
-      return {
-        foodName: item.name || 'Food',
-        amountLabel,
-        caloriesLabel,
-        groupLabel: item.meal.trim(),
-      };
-    });
-
-    this.deps.dayDeleteConfirmModal.open({
-      date,
-      theme: this.theme,
-      heading,
-      items: confirmItems,
-      onConfirm: async () => {
-        const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
-        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
-        const currentExercises =
-          this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
-        const currentBiometrics =
-          this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
-        const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
-
-        const next = applyOptimisticDeleteEntries(
-          currentSnapshot,
-          {
-            servings: currentServings,
-            exercises: currentExercises,
-            biometrics: currentBiometrics,
-            notes: currentNotes,
-          },
-          {
-            rowIndices: deleteRowIndices,
-            servingIds: foodsToDelete.map((s) => s.servingId),
-            exerciseIds: exercisesToDelete.map((ex) => ex.entryId),
-            biometricIds: biometricsToDelete.map((b) => b.entryId),
-            noteIds: notesToDelete.map((n) => n.entryId),
-          }
-        );
-        this.deps.dayView.runSelectCommand?.('none');
-        this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
-        this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
-        this.deps.daySync.setCapturedNotes(isoDate, next.notes);
-        this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
-
-        this.deps.syncQueue.enqueue({
-          isoDate,
-          label:
-            totalCount === 1
-              ? `Deleting ${confirmItems[0].foodName}…`
-              : onlyFoods
-                ? `Deleting ${totalCount} servings…`
-                : onlyExercises
-                  ? `Deleting ${totalCount} exercises…`
-                  : onlyBiometrics
-                    ? `Deleting ${totalCount} biometrics…`
-                    : onlyNotes
-                      ? `Deleting ${totalCount} notes…`
-                      : `Deleting ${totalCount} items…`,
-          run: async (ctx) => {
-            for (const serving of foodsToDelete) {
-              const realId = ctx.resolveServingId(serving.servingId);
-              await this.deps.directClient.removeFoodServing(realId);
-            }
-            for (const exercise of exercisesToDelete) {
-              const realId = ctx.resolveServingId(exercise.entryId);
-              await this.deps.directClient.removeExercise(realId);
-            }
-            for (const biometric of biometricsToDelete) {
-              const realId = ctx.resolveServingId(biometric.entryId);
-              await this.deps.directClient.removeMeasurement(realId);
-            }
-            for (const note of notesToDelete) {
-              const realId = ctx.resolveServingId(note.entryId);
-              await this.deps.directClient.removeDiaryNote(realId);
-            }
-          },
-        });
-
-        const deletedSummary =
-          totalCount === 1
-            ? confirmItems[0].foodName
-            : onlyFoods
-              ? `${totalCount} food servings`
-              : onlyExercises
-                ? `${totalCount} exercises`
-                : onlyBiometrics
-                  ? `${totalCount} biometrics`
-                  : onlyNotes
-                    ? `${totalCount} notes`
-                    : `${totalCount} diary items`;
-        this.showToast(`Deleted ${deletedSummary}.`, 'success', 2400);
-      },
-    });
-  }
-
-  private formatFoodRowAmountLabel(item: DayDiarySnapshot['foods'][number]): string {
-    if ((item.kind ?? 'food') === 'note') return 'Note';
-    return item.weight !== null
-      ? `${formatCompactMetric(item.weight)}${item.weightType ? ` ${item.weightType}` : ''}`
-      : '';
-  }
-
-  private resolveMealGroupOptionByName(
-    mealGroups: ReturnType<typeof buildDayMealGroupOptions>,
-    groupName?: string | null
-  ): ReturnType<typeof buildDayMealGroupOptions>[number] | null {
-    const clean = (groupName ?? '').trim().toLowerCase();
-    if (!clean) return null;
-    return mealGroups.find((g) => g.label.trim().toLowerCase() === clean) ?? null;
-  }
-
-  private async copyFoodRowsToClipboard(
+  private copyFoodRowsToClipboard(
     isoDate: string,
     rowIndices: number[],
     sourceGroupName?: string
   ): Promise<void> {
-    const date = parseIsoDateKey(isoDate);
-    if (!date) return;
-    const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
-    if (!resolved || resolved.paired.length === 0) return;
-
-    const entries: DayClipboardEntry[] = resolved.paired.map(({ item, entry }) => {
-      if (entry.kind === 'note') {
-        const noteEntry: NoteClipboardEntry = {
-          kind: 'note',
-          text: entry.note.text || item.name || '',
-          metadata: entry.note.metadata ?? null,
-          group: entry.note.group,
-          groupLabel: item.meal.trim() || sourceGroupName?.trim() || '',
-          time: entry.note.time || item.time || '',
-          seconds: entry.note.seconds ?? 0,
-        };
-        return noteEntry;
-      }
-      if (entry.kind === 'exercise') {
-        const exerciseEntry: ExerciseClipboardEntry = {
-          kind: 'exercise',
-          activityId: entry.exercise.activityId,
-          activitySpecId: entry.exercise.categoryId,
-          calorieOverride: entry.exercise.extraInt !== 0,
-          calories: entry.exercise.calories,
-          minutes: entry.exercise.minutes,
-          name: entry.exercise.name || item.name || 'Exercise',
-          weightLbs: entry.exercise.weight,
-          group: entry.exercise.group,
-          groupLabel: item.meal.trim() || sourceGroupName?.trim() || '',
-          time: entry.exercise.time || item.time || '',
-          seconds: entry.exercise.seconds ?? 0,
-          source: entry.exercise.source,
-          shortVal: entry.exercise.shortVal ?? null,
-          field7: entry.exercise.field7,
-          field8: entry.exercise.field8,
-        };
-        return exerciseEntry;
-      }
-      if (entry.kind === 'biometric') {
-        const catalogMetric = resolved.biometricCatalog?.metricsById[entry.biometric.metricId];
-        const catalogUnit =
-          catalogMetric?.units.find((u) => u.unitId === entry.biometric.unitId) ?? null;
-        const bioEntry: BiometricClipboardEntry = {
-          kind: 'biometric',
-          metricId: entry.biometric.metricId,
-          metricName: item.name || catalogMetric?.name || `Biometric #${entry.biometric.metricId}`,
-          unitId: entry.biometric.unitId,
-          unitName: normalizeBiometricUnitLabel(item.weightType || catalogUnit?.name || ''),
-          amount: entry.biometric.amount,
-          group: entry.biometric.group,
-          groupLabel: item.meal.trim() || sourceGroupName?.trim() || '',
-          time: entry.biometric.time || item.time || '',
-          seconds: entry.biometric.seconds ?? 0,
-          meta: entry.biometric.meta,
-          externalId: entry.biometric.externalId,
-          source: entry.biometric.source,
-          shortVal: entry.biometric.shortVal ?? null,
-          extraIntObj: entry.biometric.extraIntObj ?? null,
-          field9: entry.biometric.field9 ?? 0,
-          field10: entry.biometric.field10 ?? 0,
-        };
-        return bioEntry;
-      }
-      const foodEntry: FoodClipboardEntry = {
-        kind: 'food',
-        foodId: entry.serving.foodId,
-        foodName: item.name || `Food #${entry.serving.foodId}`,
-        measureId: entry.serving.measureId,
-        quantity: entry.serving.quantity,
-        amountLabel: this.formatFoodRowAmountLabel(item),
-        group: entry.serving.group,
-        groupLabel: item.meal.trim() || sourceGroupName?.trim() || '',
-        time: entry.serving.time || item.time || '',
-        seconds: entry.serving.seconds ?? 0,
-        translationId: entry.serving.translationId ?? 0,
-      };
-      return foodEntry;
-    });
-
-    const distinctGroups = new Set(entries.map((e) => e.group));
-    const singleGroupIndex = distinctGroups.size === 1 ? entries[0].group : null;
-    const singleGroupLabel =
-      singleGroupIndex !== null ? entries[0].groupLabel || sourceGroupName?.trim() || '' : '';
-
-    this.foodClipboard = {
-      sourceIsoDate: isoDate,
-      sourceGroupIndex: singleGroupIndex,
-      sourceGroupLabel: singleGroupLabel,
-      entries,
-      copiedAtMs: Date.now(),
-    };
-
-    this.deps.workbenchShell.render(this.getLayoutState());
-    this.renderDayView();
-
-    const summary = buildClipboardSummaryLabel(this.foodClipboard);
-    this.showToast(`Copied ${summary}. Press Ctrl+V to paste.`, 'success', 2600);
-  }
-
-  private async pasteFoodClipboard(isoDate: string, targetGroupName?: string): Promise<void> {
-    const clipboard = this.foodClipboard;
-    if (!clipboard || clipboard.entries.length === 0) {
-      this.showToast('Diary clipboard is empty.', 'info', 2200);
-      return;
-    }
-    const targetDate = parseIsoDateKey(isoDate);
-    if (!targetDate) return;
-
-    let workingSnapshot = this.daySnapshots.get(isoDate) ?? this.buildEmptyDaySnapshot(isoDate);
-    let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
-    let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? [];
-    let workingBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? [];
-    let workingNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? [];
-    if (
-      (workingServings.length === 0 && workingSnapshot.foodCount > 0) ||
-      (workingExercises.length === 0 && workingSnapshot.exerciseCount > 0) ||
-      (workingBiometrics.length === 0 && (workingSnapshot.biometricCount ?? 0) > 0) ||
-      (workingNotes.length === 0 && workingSnapshot.noteCount > 0)
-    ) {
-      const fetched = await this.deps.directClient.fetchDayInfoEntries(targetDate);
-      if (fetched) {
-        this.deps.daySync.setCapturedServings(isoDate, fetched.servings);
-        this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
-        this.deps.daySync.setCapturedBiometrics(isoDate, fetched.biometrics);
-        this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
-        workingServings = fetched.servings;
-        workingExercises = fetched.exercises;
-        workingBiometrics = fetched.biometrics;
-        workingNotes = fetched.notes;
-      }
-    }
-
-    const mealGroups = buildDayMealGroupOptions(
-      workingSnapshot,
-      workingServings,
-      this.knownDiaryGroups
-    );
-    const explicitGroup = this.resolveMealGroupOptionByName(mealGroups, targetGroupName);
-
-    const sourceProfiles = this.dayNutrientProfiles.get(clipboard.sourceIsoDate);
-    const targetProfiles = this.dayNutrientProfiles.get(isoDate);
-    const missingProfileIds = Array.from(
-      new Set(
-        clipboard.entries
-          .filter((e): e is FoodClipboardEntry => e.kind === 'food')
-          .map((e) => e.foodId)
-          .filter((id) => !sourceProfiles?.has(id) && !targetProfiles?.has(id))
-      )
-    );
-    const cachedLookup =
-      missingProfileIds.length > 0
-        ? await this.deps.foodNutrientCache.getMany(missingProfileIds)
-        : new Map<number, CachedFoodNutrientProfile>();
-
-    const runningOrders = new Map<number, number>();
-    const nextOrderForGroup = (groupIdx: number): number => {
-      if (!runningOrders.has(groupIdx)) {
-        const first =
-          computeNextGroupOrderForAllEntries(
-            workingServings,
-            workingExercises,
-            workingNotes,
-            groupIdx,
-            1,
-            workingBiometrics
-          )[0] ?? 1;
-        runningOrders.set(groupIdx, first);
-        return first;
-      }
-      const next = (runningOrders.get(groupIdx) ?? 1) + 1;
-      runningOrders.set(groupIdx, next);
-      return next;
-    };
-
-    const now = new Date();
-    const extraProfiles: CachedFoodNutrientProfile[] = [];
-    type PlannedPasteFood = {
-      kind: 'food';
-      tempId: string;
-      entry: FoodClipboardEntry;
-      targetGroupIndex: number;
-      order: number;
-      hms: { hour: number; minute: number; second: number };
-    };
-    type PlannedPasteExercise = {
-      kind: 'exercise';
-      tempId: string;
-      entry: ExerciseClipboardEntry;
-      targetGroupIndex: number;
-      order: number;
-      hms: { hour: number; minute: number; second: number } | null;
-      timeStr: string;
-    };
-    type PlannedPasteBiometric = {
-      kind: 'biometric';
-      tempId: string;
-      entry: BiometricClipboardEntry;
-      targetGroupIndex: number;
-      order: number;
-      hms: { hour: number; minute: number; second: number } | null;
-      timeStr: string;
-    };
-    type PlannedPasteNote = {
-      kind: 'note';
-      tempId: string;
-      entry: NoteClipboardEntry;
-      targetGroupIndex: number;
-      order: number;
-      hms: { hour: number; minute: number; second: number } | null;
-      timeStr: string;
-    };
-    const plannedAdds: Array<
-      PlannedPasteFood | PlannedPasteExercise | PlannedPasteBiometric | PlannedPasteNote
-    > = [];
-
-    for (const entry of clipboard.entries) {
-      const targetGroupIndex = explicitGroup
-        ? explicitGroup.index
-        : mealGroups.some((g) => g.index === entry.group)
-          ? entry.group
-          : (mealGroups[0]?.index ?? entry.group);
-      const targetGroupLabel =
-        explicitGroup?.label ||
-        mealGroups.find((g) => g.index === targetGroupIndex)?.label ||
-        entry.groupLabel ||
-        '';
-      const order = nextOrderForGroup(targetGroupIndex);
-      const tempId = createPendingServingId();
-
-      if (entry.kind === 'note') {
-        const hasOrigTime = Boolean(parseServingTimeParts(entry.time, entry.seconds));
-        const hms = hasOrigTime
-          ? resolvePastedTimestamp({
-              originalTime: entry.time,
-              originalSeconds: entry.seconds,
-              sourceIsoDate: clipboard.sourceIsoDate,
-              targetIsoDate: isoDate,
-              sourceGroupIndex: entry.group,
-              targetGroupIndex,
-              preserveOriginalTime: true,
-              now,
-            })
-          : null;
-        const timeStr = hms ? this.formatOptimisticTime(hms.hour, hms.minute) : '';
-        const step = applyOptimisticAddNote(
-          workingSnapshot,
-          workingNotes,
-          {
-            kind: 'note',
-            time: timeStr,
-            meal: targetGroupLabel,
-            name: entry.text,
-            weight: null,
-            weightType: '',
-            calories: null,
-            calorieType: '',
-          },
-          {
-            entryId: tempId,
-            userId: this.deps.directClient.getContext().userId ?? 0,
-            text: entry.text,
-            metadata: null,
-            group: targetGroupIndex,
-            order,
-            time: timeStr,
-            seconds: hms?.second ?? 0,
-            shortVal: 0,
-          }
-        );
-        workingSnapshot = step.snapshot;
-        workingNotes = step.notes;
-        plannedAdds.push({
-          kind: 'note',
-          tempId,
-          entry,
-          targetGroupIndex,
-          order,
-          hms,
-          timeStr,
-        });
-        continue;
-      }
-
-      if (entry.kind === 'exercise') {
-        const hasOrigTime = Boolean(parseServingTimeParts(entry.time, entry.seconds));
-        const hms = hasOrigTime
-          ? resolvePastedTimestamp({
-              originalTime: entry.time,
-              originalSeconds: entry.seconds,
-              sourceIsoDate: clipboard.sourceIsoDate,
-              targetIsoDate: isoDate,
-              sourceGroupIndex: entry.group,
-              targetGroupIndex,
-              preserveOriginalTime: true,
-              now,
-            })
-          : null;
-        const timeStr = hms ? this.formatOptimisticTime(hms.hour, hms.minute) : '';
-        const negativeCalories =
-          entry.calories === 0 ? 0 : -Math.abs(entry.calories);
-        const step = applyOptimisticAddExercise(
-          workingSnapshot,
-          workingExercises,
-          {
-            kind: 'exercise',
-            time: timeStr,
-            meal: targetGroupLabel,
-            name: entry.name,
-            weight: entry.minutes,
-            weightType: 'min',
-            calories: negativeCalories === 0 ? 0 : Math.round(negativeCalories * 10) / 10,
-            calorieType: workingSnapshot.calorieType || 'kcal',
-          },
-          {
-            entryId: tempId,
-            userId: this.deps.directClient.getContext().userId ?? 0,
-            activityId: entry.activityId,
-            categoryId: entry.activitySpecId,
-            extraInt: entry.calorieOverride ? 1 : 0,
-            calories: negativeCalories,
-            field7: 0,
-            field8: 0,
-            minutes: entry.minutes,
-            name: entry.name,
-            group: targetGroupIndex,
-            order,
-            source: null,
-            time: timeStr,
-            seconds: hms?.second ?? 0,
-            weight: entry.weightLbs,
-            shortVal: 0,
-          }
-        );
-        workingSnapshot = step.snapshot;
-        workingExercises = step.exercises;
-        plannedAdds.push({
-          kind: 'exercise',
-          tempId,
-          entry,
-          targetGroupIndex,
-          order,
-          hms,
-          timeStr,
-        });
-        continue;
-      }
-
-      if (entry.kind === 'biometric') {
-        const hasOrigTime = Boolean(parseServingTimeParts(entry.time, entry.seconds));
-        const hms = hasOrigTime
-          ? resolvePastedTimestamp({
-              originalTime: entry.time,
-              originalSeconds: entry.seconds,
-              sourceIsoDate: clipboard.sourceIsoDate,
-              targetIsoDate: isoDate,
-              sourceGroupIndex: entry.group,
-              targetGroupIndex,
-              preserveOriginalTime: true,
-              now,
-            })
-          : null;
-        const timeStr = hms ? this.formatOptimisticTime(hms.hour, hms.minute) : '';
-        const step = applyOptimisticAddBiometric(
-          workingSnapshot,
-          workingBiometrics,
-          {
-            kind: 'biometric',
-            time: timeStr,
-            meal: targetGroupLabel,
-            name: entry.metricName,
-            weight: entry.amount,
-            weightType: normalizeBiometricUnitLabel(entry.unitName),
-            calories: null,
-            calorieType: '',
-          },
-          {
-            entryId: tempId,
-            userId: this.deps.directClient.getContext().userId ?? 0,
-            metricId: entry.metricId,
-            unitId: entry.unitId,
-            amount: entry.amount,
-            group: targetGroupIndex,
-            order,
-            time: timeStr,
-            seconds: hms?.second ?? 0,
-            meta: entry.meta,
-            externalId: null,
-            source: null,
-            shortVal: 0,
-            extraIntObj: entry.extraIntObj,
-            field9: entry.field9,
-            field10: entry.field10,
-          }
-        );
-        workingSnapshot = step.snapshot;
-        workingBiometrics = step.biometrics;
-        plannedAdds.push({
-          kind: 'biometric',
-          tempId,
-          entry,
-          targetGroupIndex,
-          order,
-          hms,
-          timeStr,
-        });
-        continue;
-      }
-
-      const hms = resolvePastedTimestamp({
-        originalTime: entry.time,
-        originalSeconds: entry.seconds,
-        sourceIsoDate: clipboard.sourceIsoDate,
-        targetIsoDate: isoDate,
-        sourceGroupIndex: entry.group,
-        targetGroupIndex,
-        preserveOriginalTime: true,
-        now,
-      });
-      const profile =
-        targetProfiles?.get(entry.foodId) ??
-        sourceProfiles?.get(entry.foodId) ??
-        cachedLookup.get(entry.foodId) ??
-        null;
-      if (profile) extraProfiles.push(profile);
-
-      const preview = profile
-        ? computeFoodServingPreview(profile, null, entry.quantity)
-        : null;
-      const amountParts = this.parseAmountLabelParts(entry.amountLabel, entry.quantity);
-      const timeStr = this.formatOptimisticTime(hms.hour, hms.minute);
-
-      const step = applyOptimisticAddFood(
-        workingSnapshot,
-        workingServings,
-        {
-          kind: 'food',
-          time: timeStr,
-          meal: targetGroupLabel,
-          name: entry.foodName,
-          weight: amountParts.weight,
-          weightType: amountParts.weightType,
-          calories: preview ? Math.round(preview.calories * 10) / 10 : null,
-          calorieType: workingSnapshot.calorieType || 'kcal',
-        },
-        {
-          servingId: tempId,
-          foodId: entry.foodId,
-          measureId: entry.measureId,
-          quantity: entry.quantity,
-          group: targetGroupIndex,
-          order,
-          time: timeStr,
-          seconds: hms.second,
-          translationId: entry.translationId,
-        }
-      );
-      workingSnapshot = step.snapshot;
-      workingServings = step.servings;
-      plannedAdds.push({
-        kind: 'food',
-        tempId,
-        entry,
-        targetGroupIndex,
-        order,
-        hms,
-      });
-    }
-
-    const knownRealIdsBeforePaste = new Set(
-      (this.deps.daySync.getCapturedServings(isoDate) ?? [])
-        .map((s) => s.servingId)
-        .filter((id): id is string => Boolean(id) && !isPendingServingId(id))
-    );
-
-    this.deps.daySync.setCapturedExercises(isoDate, workingExercises);
-    this.deps.daySync.setCapturedBiometrics(isoDate, workingBiometrics);
-    this.deps.daySync.setCapturedNotes(isoDate, workingNotes);
-    this.commitOptimisticDayState(isoDate, workingSnapshot, workingServings, extraProfiles);
-
-    const plannedFoods = plannedAdds.filter((a): a is PlannedPasteFood => a.kind === 'food');
-    const pasteSummary = buildClipboardSummaryLabel(clipboard);
-
-    this.deps.syncQueue.enqueue({
+    return this.dayTransferCoordinator.copyFoodRowsToClipboard(
       isoDate,
-      label: `Pasting ${pasteSummary}…`,
-      run: async (ctx) => {
-        const reconciledIds = new Set(knownRealIdsBeforePaste);
-        for (const add of plannedAdds) {
-          if (add.kind === 'note') {
-            const saved = await this.deps.directClient.saveDiaryNote({
-              date: targetDate,
-              noteId: null,
-              text: add.entry.text,
-              group: add.targetGroupIndex,
-              order: add.order,
-              hour: add.hms?.hour ?? null,
-              minute: add.hms?.minute ?? null,
-              second: add.hms?.second ?? null,
-              deleteExistingPhoto: false,
-            });
-            ctx.registerReconciledServingId(add.tempId, saved.entryId);
-            this.replaceTempNoteIdInCache(isoDate, add.tempId, saved.entryId);
-          } else if (add.kind === 'exercise') {
-            const added = await this.deps.directClient.addExercise({
-              date: targetDate,
-              activityId: add.entry.activityId,
-              activitySpecId: add.entry.activitySpecId,
-              calorieOverride: add.entry.calorieOverride,
-              calories: add.entry.calories === 0 ? 0 : -Math.abs(add.entry.calories),
-              minutes: add.entry.minutes,
-              name: add.entry.name,
-              group: add.targetGroupIndex,
-              order: add.order,
-              hour: add.hms?.hour ?? null,
-              minute: add.hms?.minute ?? null,
-              second: add.hms?.second ?? null,
-              weightLbs: add.entry.weightLbs,
-            });
-            ctx.registerReconciledServingId(add.tempId, added.entryId);
-            this.replaceTempExerciseIdInCache(isoDate, add.tempId, added.entryId);
-          } else if (add.kind === 'biometric') {
-            const added = await this.deps.directClient.addBiometric({
-              date: targetDate,
-              metricId: add.entry.metricId,
-              unitId: add.entry.unitId,
-              amount: add.entry.amount,
-              group: add.targetGroupIndex,
-              order: add.order,
-              hour: add.hms?.hour ?? null,
-              minute: add.hms?.minute ?? null,
-              second: add.hms?.second ?? null,
-              meta: add.entry.meta,
-              extraIntObj: add.entry.extraIntObj,
-              field9: add.entry.field9,
-              field10: add.entry.field10,
-            });
-            ctx.registerReconciledServingId(add.tempId, added.entryId);
-            this.replaceTempBiometricIdInCache(isoDate, add.tempId, added.entryId);
-          } else {
-            await this.deps.directClient.addFoodServing({
-              date: targetDate,
-              foodId: add.entry.foodId,
-              foodName: add.entry.foodName,
-              measure: null,
-              measureId: add.entry.measureId,
-              quantity: add.entry.quantity,
-              hour: add.hms.hour,
-              minute: add.hms.minute,
-              second: add.hms.second,
-              group: add.targetGroupIndex,
-              order: add.order,
-              translationId: add.entry.translationId,
-            });
-          }
-        }
-        if (plannedFoods.length > 0) {
-          const serverServings = await this.deps.directClient.fetchDayInfoServings(targetDate);
-          if (serverServings) {
-            for (const add of plannedFoods) {
-              const realId = matchReconciledServerServingId(serverServings, reconciledIds, {
-                foodId: add.entry.foodId,
-                measureId: add.entry.measureId,
-                group: add.targetGroupIndex,
-                quantity: add.entry.quantity,
-              });
-              if (realId) {
-                reconciledIds.add(realId);
-                ctx.registerReconciledServingId(add.tempId, realId);
-                this.replaceTempServingIdInCache(isoDate, add.tempId, realId);
-              }
-            }
-          }
-        }
-      },
-    });
-
-    const destLabel = explicitGroup
-      ? ` into ${explicitGroup.label}`
-      : ` on ${formatShortDisplayDate(targetDate)}`;
-    this.showToast(`Pasted ${pasteSummary}${destLabel}.`, 'success', 2400);
+      rowIndices,
+      sourceGroupName
+    );
   }
 
-  private async openMoveFoodRowsModal(isoDate: string, rowIndices: number[]): Promise<void> {
-    const date = parseIsoDateKey(isoDate);
-    const snapshot = this.daySnapshots.get(isoDate) ?? null;
-    if (!date || !snapshot) return;
-
-    const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
-    if (!resolved || resolved.paired.length === 0) return;
-
-    const foodCount = resolved.paired.filter((p) => p.entry.kind === 'food').length;
-    const exerciseCount = resolved.paired.filter((p) => p.entry.kind === 'exercise').length;
-    const biometricCount = resolved.paired.filter((p) => p.entry.kind === 'biometric').length;
-    const noteCount = resolved.paired.filter((p) => p.entry.kind === 'note').length;
-    const onlyFoods = exerciseCount === 0 && biometricCount === 0 && noteCount === 0;
-    const onlyExercises = foodCount === 0 && biometricCount === 0 && noteCount === 0;
-    const onlyBiometrics = foodCount === 0 && exerciseCount === 0 && noteCount === 0;
-    const onlyNotes = foodCount === 0 && exerciseCount === 0 && biometricCount === 0;
-    const itemNounSingular = onlyFoods
-      ? 'food'
-      : onlyExercises
-        ? 'exercise'
-        : onlyBiometrics
-          ? 'biometric'
-          : onlyNotes
-            ? 'note'
-            : 'item';
-    const itemNounPlural = onlyFoods
-      ? 'foods'
-      : onlyExercises
-        ? 'exercises'
-        : onlyBiometrics
-          ? 'biometrics'
-          : onlyNotes
-            ? 'notes'
-            : 'items';
-
-    const distinctGroups = new Set(resolved.paired.map((p) => p.entry.group));
-    const currentGroupIndex = distinctGroups.size === 1 ? resolved.paired[0].entry.group : null;
-
-    const previewItems: DayTransferPreviewItem[] = resolved.paired.map(({ item, entry }) => ({
-      foodName:
-        item.name ||
-        (entry.kind === 'note'
-          ? 'Note'
-          : entry.kind === 'exercise'
-            ? 'Exercise'
-            : entry.kind === 'biometric'
-              ? 'Biometric'
-              : 'Food'),
-      amountLabel: this.formatFoodRowAmountLabel(item),
-      groupLabel: item.meal.trim(),
-    }));
-
-    this.deps.dayTransferFoodModal.openMoveToGroup({
-      date,
-      theme: this.theme,
-      items: previewItems,
-      mealGroups: resolved.mealGroups,
-      currentGroupIndex,
-      itemNounSingular,
-      itemNounPlural,
-      onConfirm: async (targetGroupIndex, targetGroupLabel) => {
-        const toMove = resolved.paired.filter((p) => p.entry.group !== targetGroupIndex);
-        if (toMove.length === 0) {
-          this.showToast(
-            `Selected ${resolved.paired.length === 1 ? itemNounSingular : itemNounPlural} already in ${targetGroupLabel}.`,
-            'info',
-            2400
-          );
-          return;
-        }
-        const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
-        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
-        const currentExercises =
-          this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
-        const currentBiometrics =
-          this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
-        const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
-
-        const orders = computeNextGroupOrderForAllEntries(
-          currentServings,
-          currentExercises,
-          currentNotes,
-          targetGroupIndex,
-          toMove.length,
-          currentBiometrics
-        );
-        const orderChanges: UnifiedOrderChange[] = toMove.map(({ entry }, i) => ({
-          entry,
-          newGroup: targetGroupIndex,
-          newOrder: orders[i],
-        }));
-
-        const next = applyOptimisticMoveOrReorderEntries(
-          currentSnapshot,
-          {
-            servings: currentServings,
-            exercises: currentExercises,
-            biometrics: currentBiometrics,
-            notes: currentNotes,
-          },
-          {
-            movedRowIndices: toMove.map((p) => p.rowIndex),
-            targetGroupLabel,
-            targetRowIndex: null,
-            position: 'end',
-            orderChanges,
-          }
-        );
-        this.deps.dayView.runSelectCommand?.('none');
-        this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
-        this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
-        this.deps.daySync.setCapturedNotes(isoDate, next.notes);
-        this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
-
-        this.deps.syncQueue.enqueue({
-          isoDate,
-          label:
-            toMove.length === 1
-              ? `Moving ${toMove[0].item.name} to ${targetGroupLabel}…`
-              : `Moving ${toMove.length} ${itemNounPlural} to ${targetGroupLabel}…`,
-          run: async (ctx) => {
-            const orderPayload: UpdateOrdersEntryInput[] = [];
-            for (const change of orderChanges) {
-              const entry = change.entry;
-              if (entry.kind === 'food') {
-                const s = entry.serving;
-                const parsedTime = parseServingTimeParts(s.time, s.seconds ?? 0);
-                orderPayload.push({
-                  kind: 'serving',
-                  servingId: ctx.resolveServingId(s.servingId),
-                  foodId: s.foodId,
-                  measureId: s.measureId,
-                  quantity: s.quantity,
-                  group: change.newGroup,
-                  order: change.newOrder,
-                  hour: parsedTime?.hour ?? null,
-                  minute: parsedTime?.minute ?? null,
-                  second: parsedTime?.second ?? null,
-                  translationId: s.translationId ?? 0,
-                  shortVal: s.shortVal ?? 0,
-                  flag1: s.flag1,
-                  flag2: s.flag2,
-                });
-              } else if (entry.kind === 'exercise') {
-                const ex = entry.exercise;
-                const parsedTime = parseServingTimeParts(ex.time, ex.seconds ?? 0);
-                orderPayload.push({
-                  kind: 'exercise',
-                  entryId: ctx.resolveServingId(ex.entryId),
-                  activityId: ex.activityId,
-                  categoryId: ex.categoryId,
-                  extraInt: ex.extraInt,
-                  calories: ex.calories,
-                  field7: ex.field7,
-                  field8: ex.field8,
-                  minutes: ex.minutes,
-                  name: ex.name,
-                  group: change.newGroup,
-                  order: change.newOrder,
-                  source: ex.source,
-                  hour: parsedTime?.hour ?? null,
-                  minute: parsedTime?.minute ?? null,
-                  second: parsedTime?.second ?? null,
-                  weight: ex.weight,
-                  shortVal: ex.shortVal ?? 0,
-                });
-              } else if (entry.kind === 'biometric') {
-                const bio = entry.biometric;
-                const parsedTime = parseServingTimeParts(bio.time, bio.seconds ?? 0);
-                orderPayload.push({
-                  kind: 'biometric',
-                  entryId: ctx.resolveServingId(bio.entryId),
-                  metricId: bio.metricId,
-                  unitId: bio.unitId,
-                  amount: bio.amount,
-                  group: change.newGroup,
-                  order: change.newOrder,
-                  hour: parsedTime?.hour ?? null,
-                  minute: parsedTime?.minute ?? null,
-                  second: parsedTime?.second ?? null,
-                  meta: bio.meta,
-                  externalId: bio.externalId,
-                  source: bio.source,
-                  shortVal: bio.shortVal ?? 0,
-                  extraIntObj: bio.extraIntObj,
-                  field9: bio.field9,
-                  field10: bio.field10,
-                });
-              } else {
-                const n = entry.note;
-                const parsedTime = parseServingTimeParts(n.time, n.seconds ?? 0);
-                orderPayload.push({
-                  kind: 'note',
-                  entryId: ctx.resolveServingId(n.entryId),
-                  metadata: n.metadata,
-                  text: n.text,
-                  group: change.newGroup,
-                  order: change.newOrder,
-                  hour: parsedTime?.hour ?? null,
-                  minute: parsedTime?.minute ?? null,
-                  second: parsedTime?.second ?? null,
-                  shortVal: n.shortVal ?? 0,
-                });
-              }
-            }
-            await this.deps.directClient.updateDiaryOrders(date, orderPayload);
-          },
-        });
-
-        this.showToast(
-          toMove.length === 1
-            ? `Moved ${toMove[0].item.name} to ${targetGroupLabel}.`
-            : `Moved ${toMove.length} ${itemNounPlural} to ${targetGroupLabel}.`,
-          'success',
-          2400
-        );
-      },
-    });
+  private pasteFoodClipboard(isoDate: string, targetGroupName?: string): Promise<void> {
+    return this.dayTransferCoordinator.pasteFoodClipboard(isoDate, targetGroupName);
   }
 
-  private async openCopyFoodsToDateModal(
+  private openMoveFoodRowsModal(isoDate: string, rowIndices: number[]): Promise<void> {
+    return this.dayTransferCoordinator.openMoveFoodRowsModal(isoDate, rowIndices);
+  }
+
+  private openCopyFoodsToDateModal(
     isoDate: string,
     scope: 'selection' | 'group' | 'day',
     rowIndices?: number[],
     groupName?: string
   ): Promise<void> {
-    const sourceDate = parseIsoDateKey(isoDate);
-    const snapshot = this.daySnapshots.get(isoDate) ?? null;
-    if (!sourceDate || !snapshot) return;
-
-    let targetIndices = rowIndices ?? [];
-    if (scope === 'day') {
-      targetIndices = [];
-      for (let i = 0; i < snapshot.foods.length; i++) {
-        const kind = snapshot.foods[i].kind ?? 'food';
-        if (kind === 'food' || kind === 'exercise' || kind === 'biometric' || kind === 'note') {
-          targetIndices.push(i);
-        }
-      }
-    }
-    if (targetIndices.length === 0) {
-      this.showToast('No food, exercise, biometric, or note items to copy.', 'info', 2400);
-      return;
-    }
-
-    const resolved = await this.resolveMatchedEditableEntries(isoDate, sourceDate, targetIndices);
-    if (!resolved || resolved.paired.length === 0) return;
-
-    const foodCount = resolved.paired.filter((p) => p.entry.kind === 'food').length;
-    const exerciseCount = resolved.paired.filter((p) => p.entry.kind === 'exercise').length;
-    const biometricCount = resolved.paired.filter((p) => p.entry.kind === 'biometric').length;
-    const noteCount = resolved.paired.filter((p) => p.entry.kind === 'note').length;
-    const onlyFoods = exerciseCount === 0 && biometricCount === 0 && noteCount === 0;
-    const onlyExercises = foodCount === 0 && biometricCount === 0 && noteCount === 0;
-    const onlyBiometrics = foodCount === 0 && exerciseCount === 0 && noteCount === 0;
-    const onlyNotes = foodCount === 0 && exerciseCount === 0 && biometricCount === 0;
-    const itemNounSingular = onlyFoods
-      ? 'food'
-      : onlyExercises
-        ? 'exercise'
-        : onlyBiometrics
-          ? 'biometric'
-          : onlyNotes
-            ? 'note'
-            : 'item';
-    const itemNounPlural = onlyFoods
-      ? 'foods'
-      : onlyExercises
-        ? 'exercises'
-        : onlyBiometrics
-          ? 'biometrics'
-          : onlyNotes
-            ? 'notes'
-            : 'items';
-
-    const scopeLabel =
-      scope === 'day'
-        ? 'Entire Day'
-        : scope === 'group' && groupName
-          ? groupName
-          : resolved.paired.length === 1
-            ? resolved.paired[0].item.name
-            : onlyFoods
-              ? `${resolved.paired.length} Selected Foods`
-              : onlyExercises
-                ? `${resolved.paired.length} Selected Exercises`
-                : onlyBiometrics
-                  ? `${resolved.paired.length} Selected Biometrics`
-                  : onlyNotes
-                    ? `${resolved.paired.length} Selected Notes`
-                    : `${resolved.paired.length} Selected Items`;
-
-    const previewItems: DayTransferPreviewItem[] = resolved.paired.map(({ item, entry }) => ({
-      foodName:
-        item.name ||
-        (entry.kind === 'note'
-          ? 'Note'
-          : entry.kind === 'exercise'
-            ? 'Exercise'
-            : entry.kind === 'biometric'
-              ? 'Biometric'
-              : 'Food'),
-      amountLabel: this.formatFoodRowAmountLabel(item),
-      groupLabel: item.meal.trim(),
-    }));
-
-    this.deps.dayTransferFoodModal.openCopyToDate({
-      sourceDate,
-      theme: this.theme,
-      scopeLabel,
-      items: previewItems,
-      mealGroups: resolved.mealGroups,
-      defaultTargetGroupIndex: null,
-      itemNounSingular,
-      itemNounPlural,
-      onConfirm: async ({
-        targetDate,
-        targetGroupIndex,
-        targetGroupLabel,
-        preserveOriginalTime,
-      }) => {
-        const targetIso = toIsoDateKey(targetDate);
-        const now = new Date();
-        const cachedTargetSnapshot = this.daySnapshots.get(targetIso) ?? null;
-        const cachedTargetServings = this.deps.daySync.getCapturedServings(targetIso) ?? [];
-        const cachedTargetExercises = this.deps.daySync.getCapturedExercises(targetIso) ?? [];
-        const cachedTargetBiometrics = this.deps.daySync.getCapturedBiometrics(targetIso) ?? [];
-        const cachedTargetNotes = this.deps.daySync.getCapturedNotes(targetIso) ?? [];
-        const sourceProfiles = this.dayNutrientProfiles.get(isoDate);
-
-        type PlannedCopyFood = {
-          kind: 'food';
-          tempId: string;
-          item: DayFoodItem;
-          serving: DayServingRef;
-          destGroup: number;
-          destGroupLabel: string;
-          hms: { hour: number; minute: number; second: number };
-        };
-        type PlannedCopyExercise = {
-          kind: 'exercise';
-          tempId: string;
-          item: DayFoodItem;
-          exercise: DayExerciseRef;
-          destGroup: number;
-          destGroupLabel: string;
-          hms: { hour: number; minute: number; second: number } | null;
-        };
-        type PlannedCopyBiometric = {
-          kind: 'biometric';
-          tempId: string;
-          item: DayFoodItem;
-          biometric: DayBiometricRef;
-          destGroup: number;
-          destGroupLabel: string;
-          hms: { hour: number; minute: number; second: number } | null;
-        };
-        type PlannedCopyNote = {
-          kind: 'note';
-          tempId: string;
-          item: DayFoodItem;
-          note: DayNoteRef;
-          destGroup: number;
-          destGroupLabel: string;
-          hms: { hour: number; minute: number; second: number } | null;
-        };
-
-        const plannedCopies: Array<
-          PlannedCopyFood | PlannedCopyExercise | PlannedCopyBiometric | PlannedCopyNote
-        > = resolved.paired.map(({ item, entry }) => {
-          const destGroup = targetGroupIndex !== null ? targetGroupIndex : entry.group;
-          const destGroupLabel =
-            targetGroupIndex !== null
-              ? targetGroupLabel
-              : item.meal.trim() ||
-                resolved.mealGroups.find((g) => g.index === destGroup)?.label ||
-                '';
-
-          if (entry.kind === 'note') {
-            const origTime = entry.note.time || item.time || '';
-            const hasOrigTime = Boolean(parseServingTimeParts(origTime, entry.note.seconds ?? 0));
-            const hms = hasOrigTime
-              ? resolvePastedTimestamp({
-                  originalTime: origTime,
-                  originalSeconds: entry.note.seconds ?? 0,
-                  sourceIsoDate: isoDate,
-                  targetIsoDate: targetIso,
-                  sourceGroupIndex: entry.note.group,
-                  targetGroupIndex: destGroup,
-                  preserveOriginalTime,
-                  now,
-                })
-              : null;
-            return {
-              kind: 'note',
-              tempId: createPendingServingId(),
-              item,
-              note: entry.note,
-              destGroup,
-              destGroupLabel,
-              hms,
-            };
-          }
-
-          if (entry.kind === 'exercise') {
-            const origTime = entry.exercise.time || item.time || '';
-            const hasOrigTime = Boolean(
-              parseServingTimeParts(origTime, entry.exercise.seconds ?? 0)
-            );
-            const hms = hasOrigTime
-              ? resolvePastedTimestamp({
-                  originalTime: origTime,
-                  originalSeconds: entry.exercise.seconds ?? 0,
-                  sourceIsoDate: isoDate,
-                  targetIsoDate: targetIso,
-                  sourceGroupIndex: entry.exercise.group,
-                  targetGroupIndex: destGroup,
-                  preserveOriginalTime,
-                  now,
-                })
-              : null;
-            return {
-              kind: 'exercise',
-              tempId: createPendingServingId(),
-              item,
-              exercise: entry.exercise,
-              destGroup,
-              destGroupLabel,
-              hms,
-            };
-          }
-
-          if (entry.kind === 'biometric') {
-            const origTime = entry.biometric.time || item.time || '';
-            const hasOrigTime = Boolean(
-              parseServingTimeParts(origTime, entry.biometric.seconds ?? 0)
-            );
-            const hms = hasOrigTime
-              ? resolvePastedTimestamp({
-                  originalTime: origTime,
-                  originalSeconds: entry.biometric.seconds ?? 0,
-                  sourceIsoDate: isoDate,
-                  targetIsoDate: targetIso,
-                  sourceGroupIndex: entry.biometric.group,
-                  targetGroupIndex: destGroup,
-                  preserveOriginalTime,
-                  now,
-                })
-              : null;
-            return {
-              kind: 'biometric',
-              tempId: createPendingServingId(),
-              item,
-              biometric: entry.biometric,
-              destGroup,
-              destGroupLabel,
-              hms,
-            };
-          }
-
-          const hms = resolvePastedTimestamp({
-            originalTime: entry.serving.time || item.time || '',
-            originalSeconds: entry.serving.seconds ?? 0,
-            sourceIsoDate: isoDate,
-            targetIsoDate: targetIso,
-            sourceGroupIndex: entry.serving.group,
-            targetGroupIndex: destGroup,
-            preserveOriginalTime,
-            now,
-          });
-          return {
-            kind: 'food',
-            tempId: createPendingServingId(),
-            item,
-            serving: entry.serving,
-            destGroup,
-            destGroupLabel,
-            hms,
-          };
-        });
-
-        // If target date is already cached/open, update it optimistically right away!
-        if (cachedTargetSnapshot) {
-          let workingSnapshot = cachedTargetSnapshot;
-          let workingServings = cachedTargetServings;
-          let workingExercises = cachedTargetExercises;
-          let workingBiometrics = cachedTargetBiometrics;
-          let workingNotes = cachedTargetNotes;
-          const extraProfiles: CachedFoodNutrientProfile[] = [];
-          const localRunningOrders = new Map<number, number>();
-          const nextLocalOrder = (groupIdx: number): number => {
-            if (!localRunningOrders.has(groupIdx)) {
-              const first =
-                computeNextGroupOrderForAllEntries(
-                  workingServings,
-                  workingExercises,
-                  workingNotes,
-                  groupIdx,
-                  1,
-                  workingBiometrics
-                )[0] ?? 1;
-              localRunningOrders.set(groupIdx, first);
-              return first;
-            }
-            const next = (localRunningOrders.get(groupIdx) ?? 1) + 1;
-            localRunningOrders.set(groupIdx, next);
-            return next;
-          };
-
-          for (const cp of plannedCopies) {
-            if (cp.kind === 'note') {
-              const timeStr = cp.hms ? this.formatOptimisticTime(cp.hms.hour, cp.hms.minute) : '';
-              const step = applyOptimisticAddNote(
-                workingSnapshot,
-                workingNotes,
-                {
-                  ...cp.item,
-                  kind: 'note',
-                  time: timeStr,
-                  meal: cp.destGroupLabel,
-                },
-                {
-                  entryId: cp.tempId,
-                  userId: this.deps.directClient.getContext().userId ?? 0,
-                  text: cp.note.text || cp.item.name,
-                  metadata: null,
-                  group: cp.destGroup,
-                  order: nextLocalOrder(cp.destGroup),
-                  time: timeStr,
-                  seconds: cp.hms?.second ?? 0,
-                  shortVal: 0,
-                }
-              );
-              workingSnapshot = step.snapshot;
-              workingNotes = step.notes;
-              continue;
-            }
-
-            if (cp.kind === 'exercise') {
-              const timeStr = cp.hms ? this.formatOptimisticTime(cp.hms.hour, cp.hms.minute) : '';
-              const negativeCalories =
-                cp.exercise.calories === 0 ? 0 : -Math.abs(cp.exercise.calories);
-              const step = applyOptimisticAddExercise(
-                workingSnapshot,
-                workingExercises,
-                {
-                  ...cp.item,
-                  kind: 'exercise',
-                  time: timeStr,
-                  meal: cp.destGroupLabel,
-                },
-                {
-                  entryId: cp.tempId,
-                  userId: this.deps.directClient.getContext().userId ?? 0,
-                  activityId: cp.exercise.activityId,
-                  categoryId: cp.exercise.categoryId,
-                  extraInt: cp.exercise.extraInt,
-                  calories: negativeCalories,
-                  field7: 0,
-                  field8: 0,
-                  minutes: cp.exercise.minutes,
-                  name: cp.exercise.name || cp.item.name,
-                  group: cp.destGroup,
-                  order: nextLocalOrder(cp.destGroup),
-                  source: null,
-                  time: timeStr,
-                  seconds: cp.hms?.second ?? 0,
-                  weight: cp.exercise.weight,
-                  shortVal: 0,
-                }
-              );
-              workingSnapshot = step.snapshot;
-              workingExercises = step.exercises;
-              continue;
-            }
-
-            if (cp.kind === 'biometric') {
-              const timeStr = cp.hms ? this.formatOptimisticTime(cp.hms.hour, cp.hms.minute) : '';
-              const step = applyOptimisticAddBiometric(
-                workingSnapshot,
-                workingBiometrics,
-                {
-                  ...cp.item,
-                  kind: 'biometric',
-                  time: timeStr,
-                  meal: cp.destGroupLabel,
-                },
-                {
-                  entryId: cp.tempId,
-                  userId: this.deps.directClient.getContext().userId ?? 0,
-                  metricId: cp.biometric.metricId,
-                  unitId: cp.biometric.unitId,
-                  amount: cp.biometric.amount,
-                  group: cp.destGroup,
-                  order: nextLocalOrder(cp.destGroup),
-                  time: timeStr,
-                  seconds: cp.hms?.second ?? 0,
-                  meta: cp.biometric.meta,
-                  externalId: null,
-                  source: null,
-                  shortVal: 0,
-                  extraIntObj: cp.biometric.extraIntObj,
-                  field9: cp.biometric.field9,
-                  field10: cp.biometric.field10,
-                }
-              );
-              workingSnapshot = step.snapshot;
-              workingBiometrics = step.biometrics;
-              continue;
-            }
-
-            const p = sourceProfiles?.get(cp.serving.foodId);
-            if (p) extraProfiles.push(p);
-            const timeStr = this.formatOptimisticTime(cp.hms.hour, cp.hms.minute);
-            const step = applyOptimisticAddFood(
-              workingSnapshot,
-              workingServings,
-              {
-                ...cp.item,
-                time: timeStr,
-                meal: cp.destGroupLabel,
-              },
-              {
-                servingId: cp.tempId,
-                foodId: cp.serving.foodId,
-                measureId: cp.serving.measureId,
-                quantity: cp.serving.quantity,
-                group: cp.destGroup,
-                order: nextLocalOrder(cp.destGroup),
-                time: timeStr,
-                seconds: cp.hms.second,
-                translationId: cp.serving.translationId ?? 0,
-              }
-            );
-            workingSnapshot = step.snapshot;
-            workingServings = step.servings;
-          }
-          this.deps.daySync.setCapturedExercises(targetIso, workingExercises);
-          this.deps.daySync.setCapturedBiometrics(targetIso, workingBiometrics);
-          this.deps.daySync.setCapturedNotes(targetIso, workingNotes);
-          this.commitOptimisticDayState(targetIso, workingSnapshot, workingServings, extraProfiles);
-        }
-
-        const knownRealIdsBeforeCopy = new Set(
-          cachedTargetServings
-            .map((s) => s.servingId)
-            .filter((id): id is string => Boolean(id) && !isPendingServingId(id))
-        );
-        const plannedFoodCopies = plannedCopies.filter(
-          (cp): cp is PlannedCopyFood => cp.kind === 'food'
-        );
-
-        this.deps.syncQueue.enqueue({
-          isoDate: targetIso,
-          label:
-            plannedCopies.length === 1
-              ? `Copying ${plannedCopies[0].item.name} to ${formatShortDisplayDate(targetDate)}…`
-              : `Copying ${plannedCopies.length} ${itemNounPlural} to ${formatShortDisplayDate(targetDate)}…`,
-          run: async (ctx) => {
-            const fetchedTarget = await this.deps.directClient.fetchDayInfoEntries(targetDate);
-            const targetServings =
-              fetchedTarget?.servings ?? this.deps.daySync.getCapturedServings(targetIso) ?? [];
-            const targetExercises =
-              fetchedTarget?.exercises ?? this.deps.daySync.getCapturedExercises(targetIso) ?? [];
-            const targetBiometrics =
-              fetchedTarget?.biometrics ?? this.deps.daySync.getCapturedBiometrics(targetIso) ?? [];
-            const targetNotes =
-              fetchedTarget?.notes ?? this.deps.daySync.getCapturedNotes(targetIso) ?? [];
-
-            const reconciledIds = new Set(knownRealIdsBeforeCopy);
-            for (const s of targetServings) {
-              if (s.servingId && !isPendingServingId(s.servingId)) {
-                reconciledIds.add(s.servingId);
-              }
-            }
-
-            const runningOrders = new Map<number, number>();
-            const nextOrderForGroup = (groupIdx: number): number => {
-              if (!runningOrders.has(groupIdx)) {
-                const first =
-                  computeNextGroupOrderForAllEntries(
-                    targetServings,
-                    targetExercises,
-                    targetNotes,
-                    groupIdx,
-                    1,
-                    targetBiometrics
-                  )[0] ?? 1;
-                runningOrders.set(groupIdx, first);
-                return first;
-              }
-              const next = (runningOrders.get(groupIdx) ?? 1) + 1;
-              runningOrders.set(groupIdx, next);
-              return next;
-            };
-
-            for (const cp of plannedCopies) {
-              const order = nextOrderForGroup(cp.destGroup);
-              if (cp.kind === 'note') {
-                const saved = await this.deps.directClient.saveDiaryNote({
-                  date: targetDate,
-                  noteId: null,
-                  text: cp.note.text || cp.item.name,
-                  group: cp.destGroup,
-                  order,
-                  hour: cp.hms?.hour ?? null,
-                  minute: cp.hms?.minute ?? null,
-                  second: cp.hms?.second ?? null,
-                  deleteExistingPhoto: false,
-                });
-                ctx.registerReconciledServingId(cp.tempId, saved.entryId);
-                this.replaceTempNoteIdInCache(targetIso, cp.tempId, saved.entryId);
-              } else if (cp.kind === 'exercise') {
-                const added = await this.deps.directClient.addExercise({
-                  date: targetDate,
-                  activityId: cp.exercise.activityId,
-                  activitySpecId: cp.exercise.categoryId,
-                  calorieOverride: cp.exercise.extraInt !== 0,
-                  calories:
-                    cp.exercise.calories === 0 ? 0 : -Math.abs(cp.exercise.calories),
-                  minutes: cp.exercise.minutes,
-                  name: cp.exercise.name || cp.item.name,
-                  group: cp.destGroup,
-                  order,
-                  hour: cp.hms?.hour ?? null,
-                  minute: cp.hms?.minute ?? null,
-                  second: cp.hms?.second ?? null,
-                  weightLbs: cp.exercise.weight,
-                });
-                ctx.registerReconciledServingId(cp.tempId, added.entryId);
-                this.replaceTempExerciseIdInCache(targetIso, cp.tempId, added.entryId);
-              } else if (cp.kind === 'biometric') {
-                const added = await this.deps.directClient.addBiometric({
-                  date: targetDate,
-                  metricId: cp.biometric.metricId,
-                  unitId: cp.biometric.unitId,
-                  amount: cp.biometric.amount,
-                  group: cp.destGroup,
-                  order,
-                  hour: cp.hms?.hour ?? null,
-                  minute: cp.hms?.minute ?? null,
-                  second: cp.hms?.second ?? null,
-                  meta: cp.biometric.meta,
-                  extraIntObj: cp.biometric.extraIntObj,
-                  field9: cp.biometric.field9,
-                  field10: cp.biometric.field10,
-                });
-                ctx.registerReconciledServingId(cp.tempId, added.entryId);
-                this.replaceTempBiometricIdInCache(targetIso, cp.tempId, added.entryId);
-              } else {
-                await this.deps.directClient.addFoodServing({
-                  date: targetDate,
-                  foodId: cp.serving.foodId,
-                  foodName: cp.item.name || `Food #${cp.serving.foodId}`,
-                  measure: null,
-                  measureId: cp.serving.measureId,
-                  quantity: cp.serving.quantity,
-                  hour: cp.hms.hour,
-                  minute: cp.hms.minute,
-                  second: cp.hms.second,
-                  group: cp.destGroup,
-                  order,
-                  translationId: cp.serving.translationId ?? 0,
-                });
-              }
-            }
-
-            if (plannedFoodCopies.length > 0) {
-              const refreshed = await this.deps.directClient.fetchDayInfoServings(targetDate);
-              if (refreshed) {
-                for (const cp of plannedFoodCopies) {
-                  const realId = matchReconciledServerServingId(refreshed, reconciledIds, {
-                    foodId: cp.serving.foodId,
-                    measureId: cp.serving.measureId,
-                    group: cp.destGroup,
-                    quantity: cp.serving.quantity,
-                  });
-                  if (realId) {
-                    reconciledIds.add(realId);
-                    ctx.registerReconciledServingId(cp.tempId, realId);
-                    this.replaceTempServingIdInCache(targetIso, cp.tempId, realId);
-                  }
-                }
-              }
-            }
-          },
-        });
-
-        const destGroupSuffix = targetGroupIndex !== null ? ` (${targetGroupLabel})` : '';
-        this.showToast(
-          `Copied ${plannedCopies.length} ${plannedCopies.length === 1 ? itemNounSingular : itemNounPlural} to ${formatShortDisplayDate(targetDate)}${destGroupSuffix}.`,
-          'success',
-          2600
-        );
-      },
-    });
+    return this.dayTransferCoordinator.openCopyFoodsToDateModal(
+      isoDate,
+      scope,
+      rowIndices,
+      groupName
+    );
   }
 
-  private async reorderOrMoveFoodRows(
+  private reorderOrMoveFoodRows(
     isoDate: string,
     draggedRowIndices: number[],
     targetGroupName: string,
     targetRowIndex: number | null,
     position: DropInsertPosition
   ): Promise<void> {
-    const date = parseIsoDateKey(isoDate);
-    const snapshot = this.daySnapshots.get(isoDate) ?? null;
-    if (!date || !snapshot || draggedRowIndices.length === 0) return;
-
-    const { servings, exercises, biometrics, notes, profilesById, biometricCatalog } =
-      await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
-    const allEntries = buildDayOrderedEntryRefs(servings, exercises, notes, biometrics);
-    if (allEntries.length === 0) {
-      this.showToast(
-        'Could not locate diary entry order in Cronometer. Try clicking Refresh first.',
-        'error',
-        3400
-      );
-      return;
-    }
-
-    const mealGroups = buildDayMealGroupOptions(snapshot, servings, this.knownDiaryGroups);
-    const targetGroupOpt = this.resolveMealGroupOptionByName(mealGroups, targetGroupName);
-    const mealGroupIndexByName = new Map<string, number>();
-    for (const grp of mealGroups) {
-      mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
-    }
-
-    const indicesToMatch =
-      targetRowIndex !== null ? [...draggedRowIndices, targetRowIndex] : [...draggedRowIndices];
-    const matchedMap = matchDayRowsToOrderedEntries({
-      foods: snapshot.foods,
-      rowIndices: indicesToMatch,
-      servings,
-      exercises,
-      biometrics,
-      notes,
-      profilesById,
-      biometricCatalog,
-      mealGroupIndexByName,
-    });
-
-    const draggedKeys: string[] = [];
-    for (const rowIdx of draggedRowIndices) {
-      const entry = matchedMap.get(rowIdx);
-      if (entry) draggedKeys.push(entry.key);
-    }
-    if (draggedKeys.length === 0) return;
-
-    let targetKey: string | null = null;
-    let targetGroupIndex: number | null = targetGroupOpt?.index ?? null;
-    if (targetRowIndex !== null && targetRowIndex >= 0 && targetRowIndex < snapshot.foods.length) {
-      const targetEntry = matchedMap.get(targetRowIndex);
-      if (targetEntry) {
-        targetKey = targetEntry.key;
-        if (targetGroupIndex === null) {
-          targetGroupIndex = targetEntry.group;
-        }
-      }
-    }
-    if (targetGroupIndex === null) return;
-
-    const changes = computeUnifiedReorderedGroupUpdates({
-      allEntries,
-      draggedKeys,
-      targetGroupIndex,
-      targetKey,
-      dropPosition: position,
-    });
-    if (changes.length === 0) return;
-
-    const destLabel = targetGroupOpt?.label || targetGroupName || 'group';
-    const next = applyOptimisticMoveOrReorderEntries(
-      snapshot,
-      { servings, exercises, biometrics, notes },
-      {
-        movedRowIndices: draggedRowIndices,
-        targetGroupLabel: destLabel,
-        targetRowIndex,
-        position,
-        orderChanges: changes,
-      }
-    );
-    this.deps.dayView.runSelectCommand?.('none');
-    this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
-    this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
-    this.deps.daySync.setCapturedNotes(isoDate, next.notes);
-    this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
-
-    this.deps.syncQueue.enqueue({
+    return this.dayTransferCoordinator.reorderOrMoveFoodRows(
       isoDate,
-      label:
-        draggedKeys.length === 1
-          ? `Reordering in ${destLabel}…`
-          : `Reordering ${draggedKeys.length} entries in ${destLabel}…`,
-      run: async (ctx) => {
-        const orderPayload: UpdateOrdersEntryInput[] = [];
-        for (const change of changes) {
-          const entry = change.entry;
-          if (entry.kind === 'food') {
-            const s = entry.serving;
-            const parsedTime = parseServingTimeParts(s.time, s.seconds ?? 0);
-            orderPayload.push({
-              kind: 'serving',
-              servingId: ctx.resolveServingId(s.servingId),
-              foodId: s.foodId,
-              measureId: s.measureId,
-              quantity: s.quantity,
-              group: change.newGroup,
-              order: change.newOrder,
-              hour: parsedTime?.hour ?? null,
-              minute: parsedTime?.minute ?? null,
-              second: parsedTime?.second ?? null,
-              translationId: s.translationId ?? 0,
-              shortVal: s.shortVal ?? 0,
-              flag1: s.flag1,
-              flag2: s.flag2,
-            });
-          } else if (entry.kind === 'exercise') {
-            const ex = entry.exercise;
-            const parsedTime = parseServingTimeParts(ex.time, ex.seconds ?? 0);
-            orderPayload.push({
-              kind: 'exercise',
-              entryId: ctx.resolveServingId(ex.entryId),
-              activityId: ex.activityId,
-              categoryId: ex.categoryId,
-              extraInt: ex.extraInt,
-              calories: ex.calories,
-              field7: ex.field7,
-              field8: ex.field8,
-              minutes: ex.minutes,
-              name: ex.name,
-              group: change.newGroup,
-              order: change.newOrder,
-              source: ex.source,
-              hour: parsedTime?.hour ?? null,
-              minute: parsedTime?.minute ?? null,
-              second: parsedTime?.second ?? null,
-              weight: ex.weight,
-              shortVal: ex.shortVal ?? 0,
-            });
-          } else if (entry.kind === 'biometric') {
-            const bio = entry.biometric;
-            const parsedTime = parseServingTimeParts(bio.time, bio.seconds ?? 0);
-            orderPayload.push({
-              kind: 'biometric',
-              entryId: ctx.resolveServingId(bio.entryId),
-              metricId: bio.metricId,
-              unitId: bio.unitId,
-              amount: bio.amount,
-              group: change.newGroup,
-              order: change.newOrder,
-              hour: parsedTime?.hour ?? null,
-              minute: parsedTime?.minute ?? null,
-              second: parsedTime?.second ?? null,
-              meta: bio.meta,
-              externalId: bio.externalId,
-              source: bio.source,
-              shortVal: bio.shortVal ?? 0,
-              extraIntObj: bio.extraIntObj,
-              field9: bio.field9,
-              field10: bio.field10,
-            });
-          } else {
-            const n = entry.note;
-            const parsedTime = parseServingTimeParts(n.time, n.seconds ?? 0);
-            orderPayload.push({
-              kind: 'note',
-              entryId: ctx.resolveServingId(n.entryId),
-              metadata: n.metadata,
-              text: n.text,
-              group: change.newGroup,
-              order: change.newOrder,
-              hour: parsedTime?.hour ?? null,
-              minute: parsedTime?.minute ?? null,
-              second: parsedTime?.second ?? null,
-              shortVal: n.shortVal ?? 0,
-            });
-          }
-        }
-        await this.deps.directClient.updateDiaryOrders(date, orderPayload);
-      },
-    });
+      draggedRowIndices,
+      targetGroupName,
+      targetRowIndex,
+      position
+    );
   }
 
   private async openFoodInspectorForRow(isoDate: string, rowIndex: number): Promise<void> {
-    const date = parseIsoDateKey(isoDate);
-    const snapshot = this.daySnapshots.get(isoDate);
-    if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
-    const item = snapshot.foods[rowIndex];
-    if ((item.kind ?? 'food') !== 'food') return;
-
-    const seq = ++this.foodInspectorSeq;
-    const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
-    let servings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
-    let profilesById =
-      this.dayNutrientProfiles.get(isoDate) ?? new Map<number, CachedFoodNutrientProfile>();
-
-    const resolveMatch = (): {
-      serving: ReturnType<typeof matchSelectedFoodRowsToServings>[number] | null;
-      profile: CachedFoodNutrientProfile | null;
-    } => {
-      const matched = matchSelectedFoodRowsToServings(
-        snapshot.foods,
-        new Set([rowIndex]),
-        servings,
-        profilesById
-      )[0] ?? null;
-      const profile = matched ? (profilesById.get(matched.foodId) ?? null) : null;
-      return { serving: matched, profile };
-    };
-
-    const initial = resolveMatch();
-    const needsFetch = !initial.serving || !initial.profile;
-
-    this.deps.dayFoodInspectorModal.open({
-      date,
-      theme: this.theme,
-      item,
-      serving: initial.serving,
-      profile: initial.profile,
-      loading: needsFetch,
-      nutrientPrefs: this.dayViewNutrients,
-      groupOrder: this.dayViewNutrientGroupOrder,
-      calorieTargetKcal: effectiveTarget.targetKcal,
-      onCopyTsv: (tsv, foodName) => {
-        void this.writeClipboardText(tsv);
-        this.showToast(`Copied nutrients for ${foodName} to clipboard.`, 'success', 2400);
-      },
-      onOpenNutrientPreferences: () => this.openPreferencesTab('nutrients'),
-    });
-
-    if (!needsFetch) return;
-
-    try {
-      if (servings.length === 0) {
-        const fetchedServings = await this.deps.directClient.fetchDayInfoServings(date);
-        if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
-        if (fetchedServings) {
-          this.deps.daySync.setCapturedServings(isoDate, fetchedServings);
-          servings = fetchedServings;
-        }
-      }
-
-      const uniqueFoodIds = Array.from(
-        new Set(servings.map((s) => s.foodId).filter((id) => Number.isInteger(id) && id > 0))
-      );
-      if (uniqueFoodIds.length > 0 && profilesById.size === 0) {
-        const cached = await this.deps.foodNutrientCache.getMany(uniqueFoodIds);
-        if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
-        profilesById = cached;
-      }
-
-      const afterServings = resolveMatch();
-      let resolvedProfile = afterServings.profile;
-
-      if (afterServings.serving && !resolvedProfile) {
-        const fetchedProfile = await this.deps.directClient.fetchFoodNutrientProfile(
-          afterServings.serving.foodId
-        );
-        if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
-        if (fetchedProfile) {
-          resolvedProfile = fetchedProfile;
-          const nextMap = new Map(profilesById);
-          nextMap.set(fetchedProfile.foodId, fetchedProfile);
-          this.dayNutrientProfiles.set(isoDate, nextMap);
-          await this.deps.foodNutrientCache.putMany([fetchedProfile]);
-          void this.refreshNutrientCacheCount();
-        }
-      }
-
-      this.deps.dayFoodInspectorModal.update({
-        serving: afterServings.serving,
-        profile: resolvedProfile,
-        loading: false,
-      });
-    } catch (err) {
-      if (seq !== this.foodInspectorSeq || !this.deps.dayFoodInspectorModal.isOpen()) return;
-      const message = err instanceof Error ? err.message : String(err);
-      this.deps.dayFoodInspectorModal.update({
-        loading: false,
-        errorMessage: `Could not load nutrient profile: ${message}`,
-      });
-    }
+    return this.nutrientsCoordinator.openFoodInspectorForRow(isoDate, rowIndex);
   }
 
   private openNutrientSpreadsheetTab(
@@ -5461,147 +2374,20 @@ export class CronometerSidebarController {
     mode: NutrientBreakdownMode = 'grouped',
     selectionContext?: DayViewNutrientSelectionContext
   ): void {
-    this.ensureWorkbenchView();
-    const tabId = toNutrientSheetMainTabId(date, scope);
-    if (selectionContext) {
-      this.sheetScopedSelections.set(tabId, selectionContext);
-    } else {
-      this.sheetScopedSelections.delete(tabId);
-    }
-    this.deps.nutrientSpreadsheetView.configureTab(tabId, {
+    this.nutrientsCoordinator.openNutrientSpreadsheetTab(
+      date,
       scope,
+      focusNutrientKey,
       mode,
-      sortKey: focusNutrientKey,
-      sortDir: 'desc',
-    });
-    const next = openMainTabState(this.openMainTabs, tabId);
-    this.openMainTabs = next.openMainTabs;
-    this.activeMainTab = next.activeMainTab;
-    this.updatePinnedUI();
-    const iso = toIsoDateKey(date);
-    if (!this.dayNutrientProfiles.has(iso)) {
-      void this.loadDayNutrients(date);
-    }
+      selectionContext
+    );
   }
 
-  /**
-   * Resolves the day's servings (from captured GWT-RPC `getDayInfo` or on-demand RPC),
-   * loads food nutrient profiles cache-first from IndexedDB (fetching only uncached IDs
-   * in bounded parallel batches), and updates the Day View nutrient cards.
-   */
   private async loadDayNutrients(
     date: CalendarDate,
     options: { forceFetchDayInfo?: boolean } = {}
   ): Promise<void> {
-    const iso = toIsoDateKey(date);
-    const seq = (this.dayNutrientsSeq.get(iso) ?? 0) + 1;
-    this.dayNutrientsSeq.set(iso, seq);
-
-    const existing = this.dayNutrientsMap.get(iso);
-    let servings = options.forceFetchDayInfo
-      ? null
-      : this.deps.daySync.getCapturedServings(iso);
-
-    if (servings === null) {
-      this.dayNutrientsMap.set(iso, {
-        loading: true,
-        computation: existing?.computation ?? null,
-      });
-      this.renderDayView();
-
-      const fetched = await this.deps.directClient.fetchDayInfoServings(date);
-      if (this.dayNutrientsSeq.get(iso) !== seq) return;
-      if (fetched !== null) {
-        this.deps.daySync.setCapturedServings(iso, fetched);
-        servings = fetched;
-      } else {
-        // Re-check passive cache in case getDayInfo completed while awaiting
-        servings = this.deps.daySync.getCapturedServings(iso);
-      }
-    }
-
-    if (servings === null) {
-      const snapshot = this.daySnapshots.get(iso);
-      if (snapshot && snapshot.foodCount === 0) {
-        servings = [];
-      } else {
-        this.dayNutrientsMap.set(iso, {
-          loading: false,
-          computation: existing?.computation ?? null,
-          servingsUnavailable: true,
-        });
-        this.renderDayView();
-        return;
-      }
-    }
-
-    const uniqueFoodIds = Array.from(
-      new Set(servings.map((s) => s.foodId).filter((id) => Number.isInteger(id) && id > 0))
-    );
-
-    try {
-      const profiles = await this.deps.foodNutrientCache.getMany(uniqueFoodIds);
-      if (this.dayNutrientsSeq.get(iso) !== seq) return;
-
-      const missingIds = uniqueFoodIds.filter((id) => !profiles.has(id));
-      if (missingIds.length > 0) {
-        this.dayNutrientsMap.set(iso, {
-          loading: true,
-          fetchingCount: missingIds.length,
-          computation: existing?.computation ?? null,
-        });
-        this.renderDayView();
-
-        const newlyFetched: CachedFoodNutrientProfile[] = [];
-        const concurrency = Math.min(6, missingIds.length);
-        let cursor = 0;
-
-        const worker = async (): Promise<void> => {
-          while (cursor < missingIds.length) {
-            const idx = cursor++;
-            const foodId = missingIds[idx];
-            const profile = await this.deps.directClient.fetchFoodNutrientProfile(foodId);
-            if (profile) {
-              profiles.set(profile.foodId, profile);
-              newlyFetched.push(profile);
-            }
-          }
-        };
-
-        await Promise.all(Array.from({ length: concurrency }, () => worker()));
-        if (this.dayNutrientsSeq.get(iso) !== seq) return;
-
-        if (newlyFetched.length > 0) {
-          await this.deps.foodNutrientCache.putMany(newlyFetched);
-          void this.refreshNutrientCacheCount();
-        }
-      }
-
-      if (this.dayNutrientsSeq.get(iso) !== seq) return;
-      this.dayNutrientProfiles.set(iso, profiles);
-      const computation = computeDayNutrientSummary(
-        servings,
-        profiles,
-        this.dayViewNutrients,
-        this.dayViewNutrientGroupOrder
-      );
-      this.dayNutrientsMap.set(iso, {
-        loading: false,
-        computation,
-      });
-      this.renderDayView();
-      this.renderNutrientSpreadsheetView();
-    } catch (err) {
-      if (this.dayNutrientsSeq.get(iso) !== seq) return;
-      const message = err instanceof Error ? err.message : String(err);
-      this.dayNutrientsMap.set(iso, {
-        loading: false,
-        computation: existing?.computation ?? null,
-        error: `Could not calculate nutrients: ${message}`,
-      });
-      this.renderDayView();
-      this.renderNutrientSpreadsheetView();
-    }
+    return this.nutrientsCoordinator.loadDayNutrients(date, options);
   }
 
   private selectMainTab(tabId: MainTabId): void {
@@ -5699,8 +2485,8 @@ export class CronometerSidebarController {
       endings: this.endings,
       calorieTargetKcal: effectiveTarget.targetKcal,
       calorieTargetIsOverride: effectiveTarget.isOverride,
-      clipboardCount: this.foodClipboard?.entries.length ?? 0,
-      clipboardSummary: buildClipboardSummaryLabel(this.foodClipboard),
+      clipboardCount: this.dayTransferCoordinator.getClipboardCount(),
+      clipboardSummary: this.dayTransferCoordinator.getClipboardSummary(),
       resolveLucideSvg: (name) => this.deps.iconCatalog.getLucideInnerSvg(name),
     });
   }
@@ -5751,9 +2537,9 @@ export class CronometerSidebarController {
       activeSubTab: this.activePreferencesSubTab,
       savedPreferences: this.getCurrentUserPreferences(),
       h2Status: this.h2Status,
-      cloudSyncBusy: this.cloudSyncBusy,
-      lastCloudSyncNote: this.lastCloudSyncNote,
-      lastCloudTargetLabel: this.getLastCloudTargetLabel(),
+      cloudSyncBusy: this.cloudPrefsCoordinator.isCloudSyncBusy(),
+      lastCloudSyncNote: this.cloudPrefsCoordinator.getLastCloudSyncNote(),
+      lastCloudTargetLabel: this.cloudPrefsCoordinator.getLastCloudTargetLabel(),
       apiProfiles: this.apiProfiles,
       watchTarget: this.watchTarget,
       shortcodes: this.shortcodes,
@@ -5766,74 +2552,11 @@ export class CronometerSidebarController {
     });
   }
 
-  private getLastCloudTargetLabel(): string | null {
-    const parts: string[] = [];
-    if (this.cloudExportProvider && this.cloudExportPath) {
-      parts.push(`Last export: ${formatCloudDriveLabel(this.cloudExportProvider)} / ${this.cloudExportPath}`);
-    }
-    if (this.cloudImportProvider && this.cloudImportPath) {
-      parts.push(`Last import: ${formatCloudDriveLabel(this.cloudImportProvider)} / ${this.cloudImportPath}`);
-    }
-    if (parts.length > 0) return parts.join('  •  ');
-    if (this.h2Status.connected && this.h2Status.connectedCloudDrives.length > 0) {
-      const defaultDrive = this.resolveSelectedCloudProvider();
-      if (defaultDrive) {
-        return `Default cloud location: ${formatCloudDriveLabel(defaultDrive)} / ${this.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH}`;
-      }
-    }
-    return null;
-  }
-
-  private async refreshH2BridgeStatus(forceReconnect = false): Promise<void> {
-    const localOrigin = this.getLocalExtensionOrigin();
-    this.h2Status = { ...this.h2Status, checking: true, extensionOrigin: localOrigin };
-    this.renderPreferencesView();
-
-    try {
-      const response = await this.deps.messageBus.sendRuntimeMessage<H2BridgeStatusResponse>({
-        action: 'h2_bridge_status',
-        forceReconnect,
-      });
-      if (response?.success && response.status) {
-        this.h2Status = {
-          ...response.status,
-          checking: false,
-          extensionOrigin: response.status.extensionOrigin ?? localOrigin,
-        };
-      } else {
-        this.h2Status = createDisconnectedH2Status(
-          localOrigin,
-          'UNREACHABLE',
-          response?.error ?? 'Clockie H2 Bridge did not respond.'
-        );
-      }
-    } catch (err) {
-      this.h2Status = createDisconnectedH2Status(
-        localOrigin,
-        'UNREACHABLE',
-        err instanceof Error ? err.message : String(err)
-      );
-    }
-
-    if (this.h2Status.connected && this.h2Status.connectedCloudDrives.length > 0) {
-      const selected = this.resolveSelectedCloudProvider();
-      if (selected && selected !== this.cloudDriveProvider) {
-        this.cloudDriveProvider = selected;
-        void this.deps.storage.set({ sc_cloud_drive_provider: selected });
-      }
-    }
-
-    this.renderPreferencesView();
-  }
-
-  private async saveUserPreferences(nextPrefs: UserPreferences): Promise<string> {
-    const { canUseCloudDrive } = this.getEffectiveCloudDriveState();
-    const cleanPath = (nextPrefs.cloudPrefsPath || this.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH).trim();
-    const safePath =
-      canUseCloudDrive && nextPrefs.useCloudDrive
-        ? normalizeCloudRelativePath(cleanPath || DEFAULT_CLOUD_PREFS_PATH)
-        : cleanPath || DEFAULT_CLOUD_PREFS_PATH;
-
+  /** Normalizes and applies the shared preference fields to controller state and returns their storage payload. */
+  private applyCorePreferences(
+    nextPrefs: UserPreferences,
+    safePath: string
+  ): Record<string, unknown> {
     this.directMode = nextPrefs.directMode;
     this.directAutoRefresh = nextPrefs.directAutoRefresh;
     this.onlyShowErrorMessages = nextPrefs.onlyShowErrorMessages;
@@ -5868,7 +2591,7 @@ export class CronometerSidebarController {
     this.theme = nextPrefs.theme;
     this.cloudPrefsPath = safePath;
 
-    const toStore: Record<string, unknown> = {
+    return {
       sc_direct_mode: this.directMode,
       sc_direct_autorefresh: this.directAutoRefresh,
       sc_only_show_errors: this.onlyShowErrorMessages,
@@ -5891,549 +2614,45 @@ export class CronometerSidebarController {
       sc_theme: this.theme,
       sc_cloud_prefs_path: this.cloudPrefsPath,
     };
+  }
 
-    if (canUseCloudDrive) {
-      this.useCloudDriveExplicit = nextPrefs.useCloudDrive;
-      toStore.sc_use_cloud_drive = nextPrefs.useCloudDrive;
-      const resolvedProvider = this.resolveSelectedCloudProvider(nextPrefs.cloudDriveProvider);
-      this.cloudDriveProvider = resolvedProvider;
-      toStore.sc_cloud_drive_provider = resolvedProvider;
-    }
+  private async refreshH2BridgeStatus(forceReconnect = false): Promise<void> {
+    return this.cloudPrefsCoordinator.refreshH2BridgeStatus(forceReconnect);
+  }
 
-    await this.deps.storage.set(toStore);
-    this.invalidateAndRecomputeNutrients();
-    this.updatePinnedUI();
-    return 'Preferences saved.';
+  private async saveUserPreferences(nextPrefs: UserPreferences): Promise<string> {
+    return this.cloudPrefsCoordinator.saveUserPreferences(nextPrefs);
   }
 
   private async chooseGoogleSheetsExportFolder(
     draftPrefs: UserPreferences
   ): Promise<{ folderPath: string; folderId: string } | null> {
-    if (!this.h2Status.connected) {
-      await this.refreshH2BridgeStatus(false);
-    }
-    if (!this.h2Status.connected || !this.h2Status.connectedCloudDrives.includes('gdrive')) {
-      throw new H2BridgeError(
-        'Google Drive is not currently connected in Clockie H2 Bridge. Connect Google Drive in Clockie H2 and click Refresh Status.'
-      );
-    }
-
-    const selection = await this.deps.cloudFileModal.open({
-      mode: 'pick-folder',
-      title: 'Choose Google Sheets Export Folder (Google Drive)',
-      theme: draftPrefs.theme,
-      connectedDrives: ['gdrive'],
-      initialProvider: 'gdrive',
-      initialFolderPath: draftPrefs.googleSheetsExportFolderPath,
-      initialFolderId: draftPrefs.googleSheetsExportFolderId || undefined,
-      initialFileName: '',
-      listFolder: (p, base, folderId) => this.listCloudFolder(p, base, folderId),
-      createFolder: (p, relPath) => this.createCloudFolder(p, relPath),
-    });
-
-    if (!selection) return null;
-
-    const folderPath = normalizeCloudFolderPath(selection.relativePath);
-    const rawId = String(selection.folderId ?? '').trim();
-    const folderId = isValidGoogleDriveFolderId(rawId) ? rawId : '';
-    return { folderPath, folderId };
+    return this.cloudPrefsCoordinator.chooseGoogleSheetsExportFolder(draftPrefs);
   }
 
   private async createGoogleSheetFromWorkbook(
     req: CreateGoogleSheetRequest
   ): Promise<CreateGoogleSheetResult> {
-    if (!this.h2Status.connected || this.h2Status.capabilities.googleDriveConvert !== true) {
-      await this.refreshH2BridgeStatus(false);
-    }
-
-    const canDirectConvert =
-      this.h2Status.connected &&
-      this.h2Status.connectedCloudDrives.includes('gdrive') &&
-      this.h2Status.capabilities.googleDriveConvert === true &&
-      this.h2Status.accessMode !== 'readonly';
-
-    if (canDirectConvert) {
-      const explicitParentFolderId =
-        this.googleSheetsExportFolderId && this.googleSheetsExportFolderId !== 'root'
-          ? this.googleSheetsExportFolderId
-          : undefined;
-      // Clockie H2 v1.8 rejects combining parentFolderId with folder slashes in relativePath
-      // to avoid placement ambiguity: pass leaf-only title when targeting by parentFolderId.
-      const relativePath = explicitParentFolderId
-        ? req.title
-        : this.googleSheetsExportFolderPath
-          ? joinCloudPath(this.googleSheetsExportFolderPath, req.title)
-          : req.title;
-
-      const res = await this.deps.messageBus.sendRuntimeMessage<H2BridgeSaveResponse>({
-        action: 'h2_bridge_save_binary_file',
-        provider: 'gdrive',
-        relativePath,
-        contentBase64: uint8ToBase64(req.xlsxBytes),
-        mimeType: XLSX_MIME_TYPE,
-        targetMimeType: GOOGLE_SHEET_MIME_TYPE,
-        parentFolderId: explicitParentFolderId,
-      });
-
-      if (!res?.success) {
-        throw new H2BridgeError(
-          res?.error ?? 'Clockie H2 Bridge could not create the Google Sheet in Drive.',
-          { reasonCode: res?.reasonCode }
-        );
-      }
-
-      const sheetUrl =
-        res.result?.webViewLink ||
-        (res.result?.fileId
-          ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(res.result.fileId)}/edit`
-          : '');
-
-      if (sheetUrl) {
-        await this.deps.messageBus.sendRuntimeMessage<OpenTabUrlResponse>({
-          action: 'open_tab_url',
-          url: sheetUrl,
-        });
-      }
-
-      const targetLabel = this.googleSheetsExportFolderPath
-        ? `Google Drive / ${this.googleSheetsExportFolderPath}`
-        : 'Google Drive';
-      this.showToast(`Created Google Sheet in ${targetLabel}.`, 'success', 3200);
-      return {
-        mode: 'created',
-        url: sheetUrl,
-        message: `Created populated Google Sheet “${req.title}” in ${targetLabel}.`,
-      };
-    }
-
-    // Fallback (H2 v1.7 / disconnected / read-only): copy TSV to clipboard and open a new Sheet
-    // in the chosen Drive folder (when configured) via background chrome.tabs.create.
-    let copied = true;
-    try {
-      await navigator.clipboard.writeText(req.tsv);
-    } catch {
-      copied = false;
-    }
-
-    const fallbackUrl = buildGoogleSheetsCreateUrl(this.googleSheetsExportFolderId);
-    const openRes = await this.deps.messageBus.sendRuntimeMessage<OpenTabUrlResponse>({
-      action: 'open_tab_url',
-      url: fallbackUrl,
-    });
-
-    if (!openRes?.success && !copied) {
-      throw new H2BridgeError(
-        openRes?.error ?? 'Could not open Google Sheets or copy TSV to clipboard.'
-      );
-    }
-
-    const folderNote = this.googleSheetsExportFolderPath
-      ? ` in ${this.googleSheetsExportFolderPath}`
-      : this.googleSheetsExportFolderId
-        ? ' in your chosen Drive folder'
-        : '';
-
-    const message = copied
-      ? `Copied TSV and opened a new Google Sheet${folderNote} — press Ctrl+V to paste.`
-      : `Opened a new Google Sheet${folderNote} (clipboard was blocked — use Download .xlsx if needed).`;
-
-    return {
-      mode: 'fallback',
-      url: fallbackUrl,
-      message,
-    };
-  }
-
-  private async listCloudFolder(
-    provider: CloudDriveProvider,
-    basePath: string,
-    baseFolderId?: string
-  ): Promise<H2ListFolderResult> {
-    const res = await this.deps.messageBus.sendRuntimeMessage<H2BridgeListFolderResponse>({
-      action: 'h2_bridge_list_folder',
-      provider,
-      basePath,
-      baseFolderId,
-    });
-    if (!res?.success || !res.result) {
-      throw new H2BridgeError(res?.error ?? 'Could not list cloud folder contents.', {
-        reasonCode: res?.reasonCode,
-      });
-    }
-    return res.result;
-  }
-
-  private async createCloudFolder(
-    provider: CloudDriveProvider,
-    relativePath: string
-  ): Promise<H2CreateFolderResult> {
-    const res = await this.deps.messageBus.sendRuntimeMessage<H2BridgeCreateFolderResponse>({
-      action: 'h2_bridge_create_folder',
-      provider,
-      relativePath,
-    });
-    if (!res?.success || !res.result) {
-      throw new H2BridgeError(res?.error ?? 'Could not create cloud folder.', {
-        reasonCode: res?.reasonCode,
-      });
-    }
-    return res.result;
+    return this.cloudPrefsCoordinator.createGoogleSheetFromWorkbook(req);
   }
 
   private async exportPreferencesJson(draftPrefs: UserPreferences): Promise<string | null> {
-    const useCloud =
-      this.h2Status.connected &&
-      this.h2Status.connectedCloudDrives.length > 0 &&
-      draftPrefs.useCloudDrive;
-
-    if (!useCloud) {
-      return this.exportUnifiedPreferencesLocal(draftPrefs);
-    }
-
-    if (this.h2Status.accessMode === 'readonly') {
-      throw new H2BridgeError('Clockie H2 Bridge is currently in read-only mode.', {
-        reasonCode: 'READONLY_ACCESS',
-      });
-    }
-
-    const initialProvider = this.resolveSelectedCloudProvider(
-      this.cloudExportProvider || draftPrefs.cloudDriveProvider
-    );
-    if (!initialProvider) {
-      throw new H2BridgeError('No connected Clockie H2 cloud drive is available.');
-    }
-
-    const rememberedPath = this.cloudExportPath || this.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH;
-    const { folderPath } = splitCloudFilePath(rememberedPath);
-    const freshFileName = formatConfigExportFileName();
-
-    const selection = await this.deps.cloudFileModal.open({
-      mode: 'save',
-      theme: draftPrefs.theme,
-      connectedDrives: this.h2Status.connectedCloudDrives,
-      initialProvider,
-      initialFolderPath: folderPath,
-      initialFileName: freshFileName,
-      listFolder: (p, base, folderId) => this.listCloudFolder(p, base, folderId),
-      createFolder: (p, relPath) => this.createCloudFolder(p, relPath),
-    });
-
-    if (!selection) return null;
-
-    const safePath = normalizeCloudRelativePath(selection.relativePath);
-    const bundle = buildUnifiedPreferencesExport({
-      preferences: {
-        ...draftPrefs,
-        cloudDriveProvider: selection.provider,
-        cloudPrefsPath: safePath,
-      },
-      apiProfiles: this.apiProfiles,
-      shortcodes: this.shortcodes,
-      mappings: this.mappings,
-      drinks: this.drinks,
-      endings: this.endings,
-      exclusions: this.exclusions,
-    });
-
-    this.cloudSyncBusy = true;
-    this.renderPreferencesView();
-    try {
-      const res = await this.deps.messageBus.sendRuntimeMessage<H2BridgeSaveResponse>({
-        action: 'h2_bridge_save_file',
-        provider: selection.provider,
-        relativePath: safePath,
-        fileId: selection.fileId,
-        content: JSON.stringify(bundle, null, 2),
-        expectedRevision: selection.existingRevision ?? undefined,
-        mimeType: 'application/json',
-      });
-
-      if (!res?.success) {
-        if (res?.reasonCode === 'CONFLICT') {
-          throw new H2BridgeError(
-            'That cloud file changed while the dialog was open (revision conflict). Please click Export JSON again to confirm overwriting the latest version.',
-            { reasonCode: 'CONFLICT', currentRevision: res.currentRevision }
-          );
-        }
-        throw new H2BridgeError(res?.error ?? 'Failed to export preferences to cloud drive.', {
-          reasonCode: res?.reasonCode,
-        });
-      }
-
-      this.cloudExportProvider = selection.provider;
-      this.cloudExportPath = safePath;
-      this.cloudDriveProvider = selection.provider;
-      this.cloudPrefsPath = safePath;
-      await this.deps.storage.set({
-        sc_cloud_export_provider: selection.provider,
-        sc_cloud_export_path: safePath,
-        sc_cloud_drive_provider: selection.provider,
-        sc_cloud_prefs_path: safePath,
-      });
-
-      const timeLabel = new Date().toLocaleTimeString();
-      const driveLabel = formatCloudDriveLabel(selection.provider);
-      this.lastCloudSyncNote = `Exported to ${driveLabel} (${safePath}) at ${timeLabel}.`;
-      this.showToast(`Preferences exported to ${driveLabel}.`, 'success', 2600);
-      return `Exported to ${driveLabel} (${safePath}).`;
-    } finally {
-      this.cloudSyncBusy = false;
-      this.renderPreferencesView();
-    }
-  }
-
-  private async exportUnifiedPreferencesLocal(draftPrefs: UserPreferences): Promise<string | null> {
-    const bundle = buildUnifiedPreferencesExport({
-      preferences: draftPrefs,
-      apiProfiles: this.apiProfiles,
-      shortcodes: this.shortcodes,
-      mappings: this.mappings,
-      drinks: this.drinks,
-      endings: this.endings,
-      exclusions: this.exclusions,
-    });
-    const jsonText = JSON.stringify(bundle, null, 2);
-    const suggestedName = formatConfigExportFileName();
-
-    const showSaveFilePicker = getShowSaveFilePicker();
-    if (showSaveFilePicker) {
-      try {
-        const handle = await showSaveFilePicker({
-          suggestedName,
-          types: [
-            {
-              description: 'JSON Files',
-              accept: { 'application/json': ['.json'] },
-            },
-          ],
-        });
-        const writable = await handle.createWritable();
-        await writable.write(jsonText);
-        await writable.close();
-        const savedName = handle.name || suggestedName;
-        this.showToast(`Exported ${savedName}.`, 'success', 2400);
-        return `Exported ${savedName}.`;
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          return null;
-        }
-        // Fall through to browser download if the native picker is blocked by permissions
-      }
-    }
-
-    const blob = new Blob([jsonText], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    try {
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = suggestedName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    } finally {
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-    this.showToast(`Exported ${suggestedName}.`, 'success', 2400);
-    return `Exported ${suggestedName}.`;
+    return this.cloudPrefsCoordinator.exportPreferencesJson(draftPrefs);
   }
 
   private async importPreferencesFromCloud(draftPrefs: UserPreferences): Promise<string | null> {
-    if (!this.h2Status.connected || this.h2Status.connectedCloudDrives.length === 0) {
-      throw new H2BridgeError('No connected Clockie H2 cloud drive is available.');
-    }
-
-    const initialProvider = this.resolveSelectedCloudProvider(
-      this.cloudImportProvider || this.cloudExportProvider || draftPrefs.cloudDriveProvider
-    );
-    if (!initialProvider) {
-      throw new H2BridgeError('No connected Clockie H2 cloud drive is available.');
-    }
-
-    const rememberedPath =
-      this.cloudImportPath || this.cloudExportPath || this.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH;
-    const { folderPath, fileName } = splitCloudFilePath(rememberedPath);
-
-    const selection = await this.deps.cloudFileModal.open({
-      mode: 'open',
-      theme: draftPrefs.theme,
-      connectedDrives: this.h2Status.connectedCloudDrives,
-      initialProvider,
-      initialFolderPath: folderPath,
-      initialFileName: fileName,
-      listFolder: (p, base, folderId) => this.listCloudFolder(p, base, folderId),
-      createFolder: (p, relPath) => this.createCloudFolder(p, relPath),
-    });
-
-    if (!selection) return null;
-
-    const safePath = normalizeCloudRelativePath(selection.relativePath);
-    this.cloudSyncBusy = true;
-    this.renderPreferencesView();
-    try {
-      const res = await this.deps.messageBus.sendRuntimeMessage<H2BridgeReadResponse>({
-        action: 'h2_bridge_read_file',
-        provider: selection.provider,
-        relativePath: safePath,
-        fileId: selection.fileId,
-      });
-      if (!res?.success || !res.result) {
-        throw new H2BridgeError(res?.error ?? `Could not read ${safePath} from cloud drive.`, {
-          reasonCode: res?.reasonCode,
-        });
-      }
-
-      const summary = await this.importUnifiedPreferencesJson(res.result.content, {
-        preserveCloudTarget: { provider: selection.provider, path: safePath },
-      });
-
-      this.cloudImportProvider = selection.provider;
-      this.cloudImportPath = safePath;
-      await this.deps.storage.set({
-        sc_cloud_import_provider: selection.provider,
-        sc_cloud_import_path: safePath,
-      });
-
-      const timeLabel = new Date().toLocaleTimeString();
-      const driveLabel = formatCloudDriveLabel(selection.provider);
-      this.lastCloudSyncNote = `Imported from ${driveLabel} (${safePath}) at ${timeLabel}.`;
-      this.showToast(`Imported preferences from ${driveLabel}.`, 'success', 2600);
-      return `Imported from ${driveLabel} (${safePath}). ${summary}`;
-    } finally {
-      this.cloudSyncBusy = false;
-      this.renderPreferencesView();
-    }
+    return this.cloudPrefsCoordinator.importPreferencesFromCloud(draftPrefs);
   }
 
   private async importUnifiedPreferencesJson(
     rawText: string,
     options: { preserveCloudTarget?: { provider: CloudDriveProvider; path: string } } = {}
   ): Promise<string> {
-    if (typeof rawText !== 'string' || !rawText.trim()) {
-      throw new ValidationError('Imported JSON content is empty.');
-    }
-    const { snapshot, importedSections } = parseUnifiedPreferencesImport(rawText, {
-      preferences: this.getCurrentUserPreferences(),
-      apiProfiles: this.apiProfiles,
-      shortcodes: this.shortcodes,
-      mappings: this.mappings,
-      drinks: this.drinks,
-      endings: this.endings,
-      exclusions: this.exclusions,
-    });
-
-    this.directMode = snapshot.preferences.directMode;
-    this.directAutoRefresh = snapshot.preferences.directAutoRefresh;
-    this.onlyShowErrorMessages = snapshot.preferences.onlyShowErrorMessages;
-    this.hideCookiePreferencesButton = snapshot.preferences.hideCookiePreferencesButton;
-    this.hideSupportButton = snapshot.preferences.hideSupportButton;
-    this.calendarPinnedMode = snapshot.preferences.calendarPinnedMode;
-    this.calendarPinnedYearOffset = snapshot.preferences.calendarPinnedYearOffset;
-    this.calendarPinnedFixedMonth = snapshot.preferences.calendarPinnedFixedMonth;
-    this.calendarPinnedFixedYear = snapshot.preferences.calendarPinnedFixedYear;
-    this.dayViewColors = normalizeDayViewColors(snapshot.preferences.dayViewColors);
-    this.dayViewColumnWidths = normalizeDayViewColumnWidths(snapshot.preferences.dayViewColumnWidths);
-    this.dayViewIcons = normalizeDayViewIcons(snapshot.preferences.dayViewIcons);
-    this.dayViewNutrients = normalizeDayViewNutrients(snapshot.preferences.dayViewNutrients);
-    this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
-      snapshot.preferences.dayViewNutrientGroupOrder
-    );
-    this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
-      snapshot.preferences.googleSheetsExportFolderPath
-    );
-    const importedFolderId = String(snapshot.preferences.googleSheetsExportFolderId ?? '').trim();
-    this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(importedFolderId)
-      ? importedFolderId
-      : '';
-    this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
-      snapshot.preferences.dailyCalorieTargetOverride,
-      null
-    );
-    this.excludedFoodSources = normalizeExcludedFoodSources(
-      snapshot.preferences.excludedFoodSources,
-      []
-    );
-    this.overrideDiaryChevronToDayView = Boolean(
-      snapshot.preferences.overrideDiaryChevronToDayView
-    );
-    this.syncAllDiaryChevronTooltips();
-    this.preloadConfiguredLucideIcons();
-    this.theme = snapshot.preferences.theme;
-    this.useCloudDriveExplicit = snapshot.preferences.useCloudDrive;
-    this.cloudDriveProvider =
-      options.preserveCloudTarget?.provider ?? snapshot.preferences.cloudDriveProvider;
-    this.cloudPrefsPath =
-      options.preserveCloudTarget?.path ??
-      (snapshot.preferences.cloudPrefsPath || DEFAULT_CLOUD_PREFS_PATH);
-    this.apiProfiles = snapshot.apiProfiles;
-    this.deps.directClient.setApiProfiles(this.apiProfiles);
-    this.shortcodes = snapshot.shortcodes;
-    this.mappings = snapshot.mappings;
-    this.drinks = snapshot.drinks;
-    this.endings = snapshot.endings;
-    this.exclusions = snapshot.exclusions;
-
-    await this.deps.storage.set({
-      sc_direct_mode: this.directMode,
-      sc_direct_autorefresh: this.directAutoRefresh,
-      sc_only_show_errors: this.onlyShowErrorMessages,
-      sc_hide_cookie_button: this.hideCookiePreferencesButton,
-      sc_hide_support_button: this.hideSupportButton,
-      sc_cal_pinned_mode: this.calendarPinnedMode,
-      sc_cal_pinned_year_offset: this.calendarPinnedYearOffset,
-      sc_cal_pinned_fixed_month: this.calendarPinnedFixedMonth,
-      sc_cal_pinned_fixed_year: this.calendarPinnedFixedYear,
-      sc_day_view_colors: this.dayViewColors,
-      sc_day_view_column_widths: this.dayViewColumnWidths,
-      sc_day_view_icons: this.dayViewIcons,
-      sc_day_view_nutrients: this.dayViewNutrients,
-      sc_day_view_nutrient_group_order: this.dayViewNutrientGroupOrder,
-      sc_google_sheets_folder_path: this.googleSheetsExportFolderPath,
-      sc_google_sheets_folder_id: this.googleSheetsExportFolderId,
-      sc_daily_calorie_target_override: this.dailyCalorieTargetOverride,
-      sc_excluded_food_sources: this.excludedFoodSources,
-      sc_override_diary_chevron: this.overrideDiaryChevronToDayView,
-      sc_theme: this.theme,
-      sc_use_cloud_drive: this.useCloudDriveExplicit,
-      sc_cloud_drive_provider: this.cloudDriveProvider,
-      sc_cloud_prefs_path: this.cloudPrefsPath,
-      sc_api_profiles: this.apiProfiles,
-      shortcodes: this.shortcodes,
-      mappings: this.mappings,
-      drinks: this.drinks,
-      endings: this.endings,
-      exclusions: this.exclusions,
-      exclusions_migrated_v1: true,
-    });
-
-    this.deps.preferencesView.resetDraft(this.getCurrentUserPreferences());
-    this.invalidateAndRecomputeNutrients();
-    this.updatePinnedUI();
-    this.renderAllViews();
-    return `Imported: ${importedSections.join(', ')}.`;
+    return this.cloudPrefsCoordinator.importUnifiedPreferencesJson(rawText, options);
   }
 
   private async applyConfigSectionJson(section: ConfigSectionKey, rawJson: string): Promise<void> {
-    const parsed: unknown = JSON.parse(rawJson);
-    if (section === 'shortcodes') {
-      this.shortcodes = validateShortcodesMap(parsed);
-      await this.deps.storage.set({ shortcodes: this.shortcodes });
-    } else if (section === 'mappings') {
-      this.mappings = validateStringMap(parsed, 'mappings.json');
-      await this.deps.storage.set({ mappings: this.mappings });
-    } else if (section === 'drinks') {
-      this.drinks = validateStringArray(parsed, 'drinks.json');
-      await this.deps.storage.set({ drinks: this.drinks });
-    } else if (section === 'endings') {
-      this.endings = validateStringArray(parsed, 'endings.json', { preserveWhitespace: true });
-      await this.deps.storage.set({ endings: this.endings });
-    } else if (section === 'exclusions') {
-      this.exclusions = mergeUniqueExclusions(validateStringArray(parsed, 'exclusions.json'));
-      await this.deps.storage.saveExclusions(this.exclusions);
-    }
-
-    this.showToast(`Sync success! Synced ${section}.json.`, 'success');
-    this.renderAllViews();
-    this.renderPreferencesView();
+    return this.cloudPrefsCoordinator.applyConfigSectionJson(section, rawJson);
   }
 
   private postWatchModeToSniffer(active: boolean): void {
@@ -6576,8 +2795,8 @@ export class CronometerSidebarController {
       daySingleBiometricSelected: this.daySingleBiometricSelected,
       daySingleNoteSelected: this.daySingleNoteSelected,
       daySelectedEditableCount: this.daySelectedEditableCount,
-      dayClipboardCount: this.foodClipboard?.entries.length ?? 0,
-      dayClipboardSummary: buildClipboardSummaryLabel(this.foodClipboard),
+      dayClipboardCount: this.dayTransferCoordinator.getClipboardCount(),
+      dayClipboardSummary: this.dayTransferCoordinator.getClipboardSummary(),
       dayHasFoods: Boolean(activeSnapshot && activeSnapshot.foodCount > 0),
       dayHasCopyableItems: Boolean(
         activeSnapshot &&
@@ -6872,148 +3091,23 @@ export class CronometerSidebarController {
   }
 
   private renderGlossary(): void {
-    const container = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-list');
-    const headingEl = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-list-heading') ?? null;
-    const input = this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-input');
-    if (!container) return;
-
-    renderGlossaryList({
-      container,
-      headingEl,
-      shortcodes: this.shortcodes,
-      inputVal: input?.value ?? '',
-      onRunCode: (code) => {
-        void this.runSingleCode(code);
-      },
-    });
+    this.formsExportCoordinator.renderGlossary();
   }
 
   private renderManageList(): void {
-    const container = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-manage-list');
-    if (!container) return;
-    const codeFilter =
-      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-form-code')?.value ?? '';
-    const nameFilter =
-      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-form-name')?.value ?? '';
-
-    renderManageShortcodesList({
-      container,
-      shortcodes: this.shortcodes,
-      codeFilter,
-      nameFilter,
-      editingKey: this.editingShortcodeKey,
-      pendingDeleteKey: this.pendingDeleteShortcode,
-      onEdit: (key) => {
-        this.pendingDeleteShortcode = null;
-        this.startEditShortcode(key);
-      },
-      onRequestDelete: (key) => {
-        this.pendingDeleteShortcode = key;
-        this.renderManageList();
-      },
-      onConfirmDelete: (key) => {
-        delete this.shortcodes[key];
-        this.pendingDeleteShortcode = null;
-        if (this.editingShortcodeKey === key) this.resetShortcodeForm();
-        void this.deps.storage.set({ shortcodes: this.shortcodes });
-        this.renderAllViews();
-      },
-    });
+    this.formsExportCoordinator.renderManageList();
   }
 
   private renderMappings(): void {
-    const container = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-mapping-list');
-    if (!container) return;
-    const sourceFilter =
-      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source')?.value ?? '';
-
-    renderMappingsList({
-      container,
-      mappings: this.mappings,
-      sourceFilter,
-      editingKey: this.editingMappingKey,
-      pendingDeleteKey: this.pendingDeleteMapping,
-      onEdit: (key) => {
-        this.pendingDeleteMapping = null;
-        this.startEditMapping(key);
-      },
-      onRequestDelete: (key) => {
-        this.pendingDeleteMapping = key;
-        this.renderMappings();
-      },
-      onConfirmDelete: (key) => {
-        delete this.mappings[key];
-        this.pendingDeleteMapping = null;
-        if (this.editingMappingKey === key) this.resetMappingForm();
-        void this.deps.storage.set({ mappings: this.mappings });
-        this.renderAllViews();
-      },
-    });
+    this.formsExportCoordinator.renderMappings();
   }
 
   private renderDrinks(): void {
-    const container = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-drink-list');
-    if (!container) return;
-    const filterVal =
-      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-drink-name')?.value.trim() ??
-      '';
-
-    renderSimpleStringList({
-      container,
-      items: this.drinks,
-      filterVal,
-      emptyText: 'No drinks matched.',
-      editingValue: this.editingDrinkVal,
-      pendingDeleteValue: this.pendingDeleteDrink,
-      onEdit: (val) => {
-        this.pendingDeleteDrink = null;
-        this.startEditDrink(val);
-      },
-      onRequestDelete: (val) => {
-        this.pendingDeleteDrink = val;
-        this.renderDrinks();
-      },
-      onConfirmDelete: (val) => {
-        this.drinks = this.drinks.filter((d) => d !== val);
-        this.pendingDeleteDrink = null;
-        if (this.editingDrinkVal === val) this.resetDrinkForm();
-        void this.deps.storage.set({ drinks: this.drinks });
-        this.renderAllViews();
-      },
-    });
+    this.formsExportCoordinator.renderDrinks();
   }
 
   private renderEndings(): void {
-    const container = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-ending-list');
-    if (!container) return;
-    // Preserve spaces in endings filter (e.g. ", raw")
-    const filterVal =
-      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-ending-name')?.value ?? '';
-
-    renderSimpleStringList({
-      container,
-      items: this.endings,
-      filterVal,
-      emptyText: 'No endings matched.',
-      monospacePill: true,
-      editingValue: this.editingEndingVal,
-      pendingDeleteValue: this.pendingDeleteEnding,
-      onEdit: (val) => {
-        this.pendingDeleteEnding = null;
-        this.startEditEnding(val);
-      },
-      onRequestDelete: (val) => {
-        this.pendingDeleteEnding = val;
-        this.renderEndings();
-      },
-      onConfirmDelete: (val) => {
-        this.endings = this.endings.filter((e) => e !== val);
-        this.pendingDeleteEnding = null;
-        if (this.editingEndingVal === val) this.resetEndingForm();
-        void this.deps.storage.set({ endings: this.endings });
-        this.renderAllViews();
-      },
-    });
+    this.formsExportCoordinator.renderEndings();
   }
 
   private async maybeSoftRefreshAfterDirect(): Promise<void> {
@@ -7092,7 +3186,7 @@ export class CronometerSidebarController {
 
           const preferredGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
           const preferredOpt = preferredGroupName
-            ? this.resolveMealGroupOptionByName(mealGroups, preferredGroupName)
+            ? resolveMealGroupOptionByName(mealGroups, preferredGroupName)
             : null;
           const lastGroup = this.deps.directClient.getContext().lastGroup;
           const lastGroupOpt =
@@ -7209,7 +3303,7 @@ export class CronometerSidebarController {
                 });
                 if (realId) {
                   ctx.registerReconciledServingId(tempServingId, realId);
-                  this.replaceTempServingIdInCache(iso, tempServingId, realId);
+                  replaceTempEntryIdInCache(this.deps.daySync, 'serving', iso, tempServingId, realId);
                 }
               }
             },
@@ -7263,671 +3357,94 @@ export class CronometerSidebarController {
 
   // --- Manage Shortcodes Form & Lookahead ---
 
-  private setShortcodeEditChrome(isEditing: boolean): void {
-    if (!this.sidebarEl) return;
-    const header = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-header');
-    const badge = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-badge');
-    const saveBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-save');
-    const cancelBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-cancel');
-    if (header) header.textContent = isEditing ? 'Edit Shortcode' : 'Add New Shortcode';
-    if (badge) badge.style.display = isEditing ? 'inline-block' : 'none';
-    if (saveBtn) saveBtn.textContent = isEditing ? 'Save Changes' : 'Create Shortcode';
-    if (cancelBtn) cancelBtn.style.display = isEditing ? 'block' : 'none';
-  }
-
-  private startEditShortcode(key: string): void {
-    const data = this.shortcodes[key];
-    if (!data || !this.sidebarEl) return;
-    this.editingShortcodeKey = key;
-
-    const codeIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-code');
-    const nameIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-name');
-    const qtyIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-qty');
-    const unitIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-unit');
-    const errEl = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-code-error');
-
-    if (codeIn) codeIn.value = key;
-    if (nameIn) nameIn.value = data.foodName;
-    if (qtyIn) qtyIn.value = String(data.defaultQuantity ?? data.baseQuantity ?? 1);
-    if (unitIn) unitIn.value = data.unit;
-    if (errEl) errEl.style.display = 'none';
-
-    this.setShortcodeEditChrome(true);
-    codeIn?.focus();
-    this.renderManageList();
-  }
+  // --- Delegated Forms, Folder, Diary & Water Export Workflows ---
 
   private resetShortcodeForm(): void {
-    this.editingShortcodeKey = null;
-    if (!this.sidebarEl) return;
-
-    const codeIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-code');
-    const nameIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-name');
-    const qtyIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-qty');
-    const unitIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-unit');
-    const errEl = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-code-error');
-
-    if (codeIn) codeIn.value = '';
-    if (nameIn) nameIn.value = '';
-    if (qtyIn) qtyIn.value = '1';
-    if (unitIn) unitIn.value = 'g';
-    if (errEl) errEl.style.display = 'none';
-
-    this.setShortcodeEditChrome(false);
-    this.renderManageList();
+    this.formsExportCoordinator.resetShortcodeForm();
   }
 
   private updateShortcodeLookahead(): void {
-    if (!this.sidebarEl) return;
-    const codeInput = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-code');
-    const errorEl = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-code-error');
-    if (!codeInput) return;
-
-    const val = codeInput.value.trim().toLowerCase();
-    if (errorEl) {
-      errorEl.style.display = val && !/^[a-z]+$/.test(val) ? 'block' : 'none';
-    }
-
-    if (!val) {
-      if (this.editingShortcodeKey) {
-        this.resetShortcodeForm();
-      } else {
-        this.renderManageList();
-      }
-      return;
-    }
-
-    const matched = this.shortcodes[val];
-    if (matched) {
-      if (this.editingShortcodeKey !== val) {
-        this.editingShortcodeKey = val;
-        const nameIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-name');
-        const qtyIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-qty');
-        const unitIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-unit');
-        if (nameIn) nameIn.value = matched.foodName;
-        if (qtyIn) qtyIn.value = String(matched.defaultQuantity ?? matched.baseQuantity ?? 1);
-        if (unitIn) unitIn.value = matched.unit;
-        this.setShortcodeEditChrome(true);
-      }
-    } else if (this.editingShortcodeKey) {
-      this.editingShortcodeKey = null;
-      this.setShortcodeEditChrome(false);
-    }
-
-    this.renderManageList();
+    this.formsExportCoordinator.updateShortcodeLookahead();
   }
 
   private async submitShortcodeForm(): Promise<void> {
-    if (!this.sidebarEl) return;
-    const rawKey =
-      this.sidebarEl
-        .querySelector<HTMLInputElement>('#cronometer-sc-form-code')
-        ?.value.trim()
-        .toLowerCase() ?? '';
-    const foodName =
-      this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-name')?.value.trim() ??
-      '';
-    const qtyRaw =
-      this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-qty')?.value ?? '1';
-    const unit =
-      this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-unit')?.value.trim() ||
-      'g';
-
-    if (!rawKey || !foodName) {
-      this.showToast('Please provide both a code trigger and a food name query.', 'error');
-      return;
-    }
-    if (!/^[a-z]+$/.test(rawKey)) {
-      const errorEl = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-code-error');
-      if (errorEl) errorEl.style.display = 'block';
-      return;
-    }
-
-    const parsedQty = Number.parseFloat(qtyRaw);
-    const defaultQuantity = Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1;
-
-    if (this.editingShortcodeKey && this.editingShortcodeKey !== rawKey) {
-      delete this.shortcodes[this.editingShortcodeKey];
-    }
-
-    this.shortcodes[rawKey] = {
-      foodName,
-      baseQuantity: defaultQuantity,
-      defaultQuantity,
-      unit,
-    };
-
-    await this.deps.storage.set({ shortcodes: this.shortcodes });
-    this.resetShortcodeForm();
-    this.showToast('Shortcut saved!', 'success');
-    this.renderAllViews();
-  }
-
-  // --- Mappings Form & Lookahead ---
-
-  private setMappingEditChrome(isEditing: boolean): void {
-    if (!this.sidebarEl) return;
-    const header = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-mapping-header');
-    const badge = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-mapping-badge');
-    const saveBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-mapping-save');
-    const cancelBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-mapping-cancel');
-    if (header) header.textContent = isEditing ? 'Edit Mapping' : 'Add New Mapping';
-    if (badge) badge.style.display = isEditing ? 'inline-block' : 'none';
-    if (saveBtn) saveBtn.textContent = isEditing ? 'Save Changes' : 'Create Mapping';
-    if (cancelBtn) cancelBtn.style.display = isEditing ? 'block' : 'none';
-  }
-
-  private startEditMapping(key: string): void {
-    if (!this.sidebarEl) return;
-    this.editingMappingKey = key;
-    const srcIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source');
-    const dstIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-target');
-    if (srcIn) srcIn.value = key;
-    if (dstIn) dstIn.value = this.mappings[key] || '';
-    this.setMappingEditChrome(true);
-    srcIn?.focus();
-    this.renderMappings();
+    return this.formsExportCoordinator.submitShortcodeForm();
   }
 
   private resetMappingForm(): void {
-    this.editingMappingKey = null;
-    if (!this.sidebarEl) return;
-    const srcIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source');
-    const dstIn = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-target');
-    if (srcIn) srcIn.value = '';
-    if (dstIn) dstIn.value = '';
-    this.setMappingEditChrome(false);
-    this.renderMappings();
+    this.formsExportCoordinator.resetMappingForm();
   }
 
   private updateMappingLookahead(): void {
-    if (!this.sidebarEl) return;
-    const sourceInput = this.sidebarEl.querySelector<HTMLInputElement>(
-      '#cronometer-sc-mapping-source'
-    );
-    if (!sourceInput) return;
-    const val = sourceInput.value.trim().toLowerCase();
-
-    if (!val) {
-      if (this.editingMappingKey) {
-        this.resetMappingForm();
-      } else {
-        this.renderMappings();
-      }
-      return;
-    }
-
-    const matchedKey = Object.keys(this.mappings).find((k) => k.toLowerCase() === val);
-    if (matchedKey) {
-      if (!this.editingMappingKey || this.editingMappingKey.toLowerCase() !== val) {
-        this.editingMappingKey = matchedKey;
-        const dstIn = this.sidebarEl.querySelector<HTMLInputElement>(
-          '#cronometer-sc-mapping-target'
-        );
-        if (dstIn) dstIn.value = this.mappings[matchedKey];
-        this.setMappingEditChrome(true);
-      }
-    } else if (this.editingMappingKey) {
-      this.editingMappingKey = null;
-      this.setMappingEditChrome(false);
-    }
-
-    this.renderMappings();
+    this.formsExportCoordinator.updateMappingLookahead();
   }
 
   private async submitMappingForm(): Promise<void> {
-    if (!this.sidebarEl) return;
-    const rawSource =
-      this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source')?.value.trim() ??
-      '';
-    const targetName =
-      this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-target')?.value.trim() ??
-      '';
-
-    if (!rawSource || !targetName) {
-      this.showToast('Please provide both a source and a target mapping name.', 'error');
-      return;
-    }
-
-    if (this.editingMappingKey && this.editingMappingKey.toLowerCase() !== rawSource.toLowerCase()) {
-      delete this.mappings[this.editingMappingKey];
-    }
-
-    this.mappings[rawSource] = targetName;
-    await this.deps.storage.set({ mappings: this.mappings });
-    this.resetMappingForm();
-    this.showToast('Mapping saved!', 'success');
-    this.renderAllViews();
-  }
-
-  // --- Drinks Form & Lookahead ---
-
-  private setDrinkEditChrome(isEditing: boolean): void {
-    if (!this.sidebarEl) return;
-    const header = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-drink-header');
-    const badge = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-drink-badge');
-    const saveBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-drink-save');
-    const cancelBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-drink-cancel');
-    if (header) header.textContent = isEditing ? 'Edit Excluded Drink' : 'Add New Drink Filter';
-    if (badge) badge.style.display = isEditing ? 'inline-block' : 'none';
-    if (saveBtn) saveBtn.textContent = isEditing ? 'Save Changes' : 'Add Drink';
-    if (cancelBtn) cancelBtn.style.display = isEditing ? 'block' : 'none';
-  }
-
-  private startEditDrink(val: string): void {
-    if (!this.sidebarEl) return;
-    this.editingDrinkVal = val;
-    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-drink-name');
-    if (inp) inp.value = val;
-    this.setDrinkEditChrome(true);
-    this.renderDrinks();
+    return this.formsExportCoordinator.submitMappingForm();
   }
 
   private resetDrinkForm(): void {
-    this.editingDrinkVal = null;
-    if (!this.sidebarEl) return;
-    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-drink-name');
-    if (inp) inp.value = '';
-    this.setDrinkEditChrome(false);
-    this.renderDrinks();
+    this.formsExportCoordinator.resetDrinkForm();
   }
 
   private updateDrinkLookahead(): void {
-    if (!this.sidebarEl) return;
-    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-drink-name');
-    if (!inp) return;
-    const val = inp.value.trim().toLowerCase();
-
-    if (!val) {
-      if (this.editingDrinkVal) {
-        this.resetDrinkForm();
-      } else {
-        this.renderDrinks();
-      }
-      return;
-    }
-
-    const matched = this.drinks.find((d) => d.toLowerCase() === val);
-    if (matched) {
-      if (!this.editingDrinkVal || this.editingDrinkVal.toLowerCase() !== val) {
-        this.editingDrinkVal = matched;
-        this.setDrinkEditChrome(true);
-      }
-    } else if (this.editingDrinkVal) {
-      this.editingDrinkVal = null;
-      this.setDrinkEditChrome(false);
-    }
-
-    this.renderDrinks();
+    this.formsExportCoordinator.updateDrinkLookahead();
   }
 
   private async submitDrinkForm(): Promise<void> {
-    const drinkName =
-      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-drink-name')?.value.trim() ??
-      '';
-    if (!drinkName) {
-      this.showToast('Please provide a drink name to exclude.', 'error');
-      return;
-    }
-
-    if (this.editingDrinkVal && this.editingDrinkVal !== drinkName) {
-      this.drinks = this.drinks.filter((d) => d !== this.editingDrinkVal);
-    } else if (!this.editingDrinkVal && this.drinks.includes(drinkName)) {
-      this.showToast(`The drink '${drinkName}' is already excluded.`, 'warning');
-      return;
-    }
-
-    if (!this.drinks.includes(drinkName)) this.drinks.push(drinkName);
-    await this.deps.storage.set({ drinks: this.drinks });
-    this.resetDrinkForm();
-    this.showToast('Drink excluded!', 'success');
-    this.renderAllViews();
-  }
-
-  // --- Trim Endings Form & Lookahead (deliberately preserves leading/trailing spaces) ---
-
-  private setEndingEditChrome(isEditing: boolean): void {
-    if (!this.sidebarEl) return;
-    const header = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-ending-header');
-    const badge = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-ending-badge');
-    const saveBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-ending-save');
-    const cancelBtn = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-ending-cancel');
-    if (header) header.textContent = isEditing ? 'Edit Trim Ending' : 'Add Endings To Trim';
-    if (badge) badge.style.display = isEditing ? 'inline-block' : 'none';
-    if (saveBtn) saveBtn.textContent = isEditing ? 'Save Changes' : 'Add Ending';
-    if (cancelBtn) cancelBtn.style.display = isEditing ? 'block' : 'none';
-  }
-
-  private startEditEnding(val: string): void {
-    if (!this.sidebarEl) return;
-    this.editingEndingVal = val;
-    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-ending-name');
-    if (inp) inp.value = val;
-    this.setEndingEditChrome(true);
-    this.renderEndings();
+    return this.formsExportCoordinator.submitDrinkForm();
   }
 
   private resetEndingForm(): void {
-    this.editingEndingVal = null;
-    if (!this.sidebarEl) return;
-    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-ending-name');
-    if (inp) inp.value = '';
-    this.setEndingEditChrome(false);
-    this.renderEndings();
+    this.formsExportCoordinator.resetEndingForm();
   }
 
   private updateEndingLookahead(): void {
-    if (!this.sidebarEl) return;
-    const inp = this.sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-ending-name');
-    if (!inp) return;
-    const val = inp.value.toLowerCase();
-
-    if (!val) {
-      if (this.editingEndingVal) {
-        this.resetEndingForm();
-      } else {
-        this.renderEndings();
-      }
-      return;
-    }
-
-    const matched = this.endings.find((e) => e.toLowerCase() === val);
-    if (matched) {
-      if (!this.editingEndingVal || this.editingEndingVal.toLowerCase() !== val) {
-        this.editingEndingVal = matched;
-        this.setEndingEditChrome(true);
-      }
-    } else if (this.editingEndingVal) {
-      this.editingEndingVal = null;
-      this.setEndingEditChrome(false);
-    }
-
-    this.renderEndings();
+    this.formsExportCoordinator.updateEndingLookahead();
   }
 
   private async submitEndingForm(): Promise<void> {
-    // Do NOT trim: endings like ", raw" or " (raw)" intentionally include leading spaces
-    const endingName =
-      this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-ending-name')?.value ?? '';
-    if (!endingName) {
-      this.showToast('Please provide an ending string to trim.', 'error');
-      return;
-    }
-
-    if (this.editingEndingVal && this.editingEndingVal !== endingName) {
-      this.endings = this.endings.filter((e) => e !== this.editingEndingVal);
-    } else if (!this.editingEndingVal && this.endings.includes(endingName)) {
-      this.showToast(`The ending '${endingName}' is already registered.`, 'warning');
-      return;
-    }
-
-    if (!this.endings.includes(endingName)) this.endings.push(endingName);
-    await this.deps.storage.set({ endings: this.endings });
-    this.resetEndingForm();
-    this.showToast('Ending registered!', 'success');
-    this.renderAllViews();
+    return this.formsExportCoordinator.submitEndingForm();
   }
 
-  // --- Summary Folder, Format & Diary Export ---
-
-  private async persistSummaryFolder(
-    handle: DirectoryHandleLike | null,
-    customPath?: string
-  ): Promise<void> {
-    if (handle) {
-      this.summaryFolderHandle = handle;
-      this.summaryFolderName = handle.name;
-    }
-    if (customPath !== undefined) {
-      this.summaryFolderPath = sanitizeSummaryPath(customPath);
-    } else if (!this.summaryFolderPath && handle) {
-      this.summaryFolderPath = handle.name;
-    } else {
-      this.summaryFolderPath = sanitizeSummaryPath(this.summaryFolderPath);
-    }
-
-    await Promise.all([
-      handle ? this.deps.folderStore.saveHandle(SUMMARY_FOLDER_KEY, handle) : Promise.resolve(),
-      this.deps.folderStore.saveLegacySummaryFolder(handle, this.summaryFolderPath),
-      this.deps.storage.set({
-        summary_folder_name: this.summaryFolderName,
-        summary_folder_path: this.summaryFolderPath,
-      }),
-    ]);
-
-    this.updateSummaryFolderUI();
-  }
-
-  private async pickSummaryFolder(): Promise<DirectoryHandleLike | null> {
-    try {
-      const handle = await this.deps.folderStore.pickAndSaveFolder(SUMMARY_FOLDER_KEY, 'readwrite');
-      await this.persistSummaryFolder(handle);
-      this.showToast(`Folder selected: ${handle.name}`, 'success');
-      return handle;
-    } catch (err) {
-      if ((err as { name?: string })?.name !== 'AbortError') {
-        this.showToast(err instanceof Error ? err.message : 'Failed to select folder.', 'error');
-      }
-      return null;
-    }
+  private async pickSummaryFolder(): Promise<void> {
+    await this.formsExportCoordinator.pickSummaryFolder();
   }
 
   private toggleFolderLabelEditor(show: boolean): void {
-    const editor = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-summary-path-editor');
-    const input = this.sidebarEl?.querySelector<HTMLInputElement>(
-      '#cronometer-sc-summary-path-input'
-    );
-    if (!editor || !input) return;
-    editor.style.display = show ? 'flex' : 'none';
-    if (show) {
-      input.value = this.summaryFolderPath || this.summaryFolderName || '';
-      input.focus();
-      input.select();
-    }
+    this.formsExportCoordinator.toggleFolderLabelEditor(show);
   }
 
   private async saveCustomFolderLabel(): Promise<void> {
-    const input = this.sidebarEl?.querySelector<HTMLInputElement>(
-      '#cronometer-sc-summary-path-input'
-    );
-    const trimmed = input?.value.trim() ?? '';
-    if (trimmed) {
-      await this.persistSummaryFolder(this.summaryFolderHandle, trimmed);
-      this.showToast('Folder path updated!', 'success');
-    }
-    this.toggleFolderLabelEditor(false);
+    return this.formsExportCoordinator.saveCustomFolderLabel();
   }
 
   private updateSummaryFolderUI(): void {
-    const nameEl = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-summary-folder-name');
-    if (!nameEl) return;
-    const displayStr =
-      sanitizeSummaryPath(this.summaryFolderPath) || sanitizeSummaryPath(this.summaryFolderName);
-    if (displayStr) {
-      nameEl.textContent = displayStr;
-      nameEl.style.color = '#38bdf8';
-    } else {
-      nameEl.textContent = 'No folder selected';
-      nameEl.style.color = '#94a3b8';
-    }
+    this.formsExportCoordinator.updateSummaryFolderUI();
   }
 
   private setDetailFormat(format: DetailExportFormat): void {
-    this.detailFormat = format;
-    void this.deps.storage.set({ detail_format: format });
-    this.updateDetailFormatUI();
+    this.formsExportCoordinator.setDetailFormat(format);
   }
 
   private updateDetailFormatUI(): void {
-    const htmlBtn = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-fmt-html');
-    const pdfBtn = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-fmt-pdf');
-    if (!htmlBtn || !pdfBtn) return;
-
-    if (this.detailFormat === 'pdf') {
-      pdfBtn.style.backgroundColor = '#3b82f6';
-      pdfBtn.style.color = '#ffffff';
-      htmlBtn.style.backgroundColor = 'transparent';
-      htmlBtn.style.color = '#94a3b8';
-    } else {
-      htmlBtn.style.backgroundColor = '#3b82f6';
-      htmlBtn.style.color = '#ffffff';
-      pdfBtn.style.backgroundColor = 'transparent';
-      pdfBtn.style.color = '#94a3b8';
-    }
+    this.formsExportCoordinator.updateDetailFormatUI();
   }
 
   private async runDiarySummary(writeToFile: boolean): Promise<void> {
-    const rows = scrapeDiaryRows(FULL_DIARY_SELECTOR, this.mappings, this.endings);
-    if (rows.length === 0) {
-      this.showToast(
-        'No diary entries found. Please ensure you are on the Cronometer diary page.',
-        'warning'
-      );
-      return;
-    }
-
-    const summary = buildDiarySummary(rows, this.drinks, scrapeMacroTargets());
-    const container = this.sidebarEl?.querySelector<HTMLElement>(
-      '#cronometer-sc-summary-result-container'
-    );
-    const textarea = this.sidebarEl?.querySelector<HTMLTextAreaElement>(
-      '#cronometer-sc-summary-textarea'
-    );
-    if (container && textarea) {
-      container.style.display = 'flex';
-      textarea.value = summary.text;
-    }
-
-    await this.writeClipboardText(summary.text, textarea ?? undefined);
-    this.showToast('Summary generated and copied to clipboard!', 'success', 1000);
-
-    if (!writeToFile) return;
-
-    try {
-      const handle = await this.deps.folderStore.ensureWritableHandle(
-        SUMMARY_FOLDER_KEY,
-        this.summaryFolderHandle
-      );
-      await this.persistSummaryFolder(handle);
-
-      const dateStr = getCronometerPageDateStr();
-      const written = await this.deps.detailExporter.writeSummaryFiles({
-        summaryText: summary.text,
-        dateStr,
-        handle,
-        detailFormat: this.detailFormat,
-        hooks: {
-          hideOverlayForCapture: () => {
-            if (this.sidebarEl) this.sidebarEl.style.display = 'none';
-            if (this.toggleBtn) this.toggleBtn.style.display = 'none';
-            if (this.layoutStyleEl) {
-              this.layoutStyleEl.textContent =
-                'html { width: 100% !important; margin-left: 0px !important; margin-right: 0px !important; }';
-            }
-          },
-          restoreOverlayAfterCapture: () => {
-            if (this.sidebarEl) this.sidebarEl.style.display = 'flex';
-            if (this.toggleBtn) this.toggleBtn.style.display = 'flex';
-            this.updatePinnedUI();
-          },
-        },
-      });
-
-      const msg = written.detailFileName
-        ? `✓ Written ${written.summaryFileName} & ${written.detailFileName}!`
-        : `✓ Written ${written.summaryFileName}! Opening print dialog...`;
-      this.showToast(msg, 'success', 2500);
-    } catch (err) {
-      if ((err as { name?: string })?.name !== 'AbortError') {
-        this.showToast(
-          `Write error: ${err instanceof Error ? err.message : String(err)}`,
-          'error'
-        );
-      }
-    }
+    return this.formsExportCoordinator.runDiarySummary(writeToFile);
   }
 
-  // --- Water Adjustment Workflow ---
-
   private async runWaterSummary(): Promise<void> {
-    const rows = scrapeDiaryRows(SELECTED_DIARY_SELECTOR, this.mappings, this.endings);
-    if (rows.length === 0) {
-      this.showToast(
-        'No selected diary entries found. Please select rows on the Cronometer diary page.',
-        'warning'
-      );
-      return;
-    }
-
-    const summary = buildDiarySummary(rows, this.drinks, scrapeMacroTargets());
-    this.lastCalculatedWaterWeight = summary.weightEaten;
-    this.updateWaterDifferenceUI();
-
-    const container = this.sidebarEl?.querySelector<HTMLElement>(
-      '#cronometer-sc-water-result-container'
-    );
-    const textarea = this.sidebarEl?.querySelector<HTMLTextAreaElement>(
-      '#cronometer-sc-water-textarea'
-    );
-    if (container && textarea) {
-      container.style.display = 'flex';
-      textarea.value = summary.text;
-
-      await this.writeClipboardText(summary.text, textarea);
-      this.showToast('Summary generated and copied to clipboard!', 'success', 1000, '160px');
-
-      // Jump cursor directly into the actual finished weight input just like v1.3.0
-      this.schedule(() => {
-        this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-water-input')?.focus();
-      }, 50);
-    }
+    return this.formsExportCoordinator.runWaterSummary();
   }
 
   private updateWaterDifferenceUI(): void {
-    const input = this.sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-water-input');
-    const diffEl = this.sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-water-diff');
-    const logBtn = this.sidebarEl?.querySelector<HTMLButtonElement>('#cronometer-sc-btn-log-water');
-    if (!input || !diffEl) return;
-
-    const inputVal = Number.parseFloat(input.value);
-    if (!Number.isFinite(inputVal)) {
-      diffEl.textContent = '';
-      if (logBtn) logBtn.style.display = 'none';
-      return;
-    }
-
-    this.currentWaterDiff = inputVal - this.lastCalculatedWaterWeight;
-    const sign = this.currentWaterDiff > 0 ? '+' : '';
-    diffEl.textContent = `Difference: ${sign}${this.currentWaterDiff.toFixed(1)} g`;
-    if (logBtn) {
-      logBtn.style.display = this.currentWaterDiff !== 0 ? 'block' : 'none';
-    }
+    this.formsExportCoordinator.updateWaterDifferenceUI();
   }
 
   private async logWaterAdjustment(): Promise<void> {
-    const isPositive = this.currentWaterDiff > 0;
-    const foodName = isPositive ? 'positive adjustment' : 'negative adjustment';
-    const amount = Math.round(Math.abs(this.currentWaterDiff));
-    if (amount === 0) {
-      this.showToast('Difference rounds to 0g; nothing to log.', 'warning');
-      return;
-    }
-
-    const logBtn = this.sidebarEl?.querySelector<HTMLButtonElement>('#cronometer-sc-btn-log-water');
-    const originalText = logBtn?.textContent || 'Log';
-    if (logBtn) logBtn.textContent = 'Logging...';
-
-    try {
-      const usedDirect = await this.runAutomation({ foodName, unit: 'g' }, amount);
-      if (usedDirect) {
-        await this.maybeSoftRefreshAfterDirect();
-      }
-      this.showToast(`Logged ${foodName}!`, 'success');
-    } catch {
-      this.showToast('Failed to log', 'error');
-    } finally {
-      if (logBtn) logBtn.textContent = originalText;
-    }
+    return this.formsExportCoordinator.logWaterAdjustment();
   }
 
   private async writeClipboardText(
