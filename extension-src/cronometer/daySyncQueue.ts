@@ -249,6 +249,162 @@ export function applyOptimisticDeleteFoods(
   };
 }
 
+/** Inserts an optimistically added diary note at the end of its target meal group in `snapshot.foods`. */
+export function applyOptimisticAddNote(
+  snapshot: DayDiarySnapshot,
+  notes: readonly DayNoteRef[],
+  newItem: DayFoodItem,
+  newNote: DayNoteRef
+): { snapshot: DayDiarySnapshot; notes: DayNoteRef[] } {
+  const nextFoods = [...snapshot.foods];
+  const targetMeal = newItem.meal.trim().toLowerCase();
+
+  let insertIdx = nextFoods.length;
+  if (targetMeal) {
+    let lastMatchIdx = -1;
+    for (let i = 0; i < nextFoods.length; i++) {
+      if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+        lastMatchIdx = i;
+      }
+    }
+    const snapshotGroups = snapshot.groups ?? [];
+    if (lastMatchIdx >= 0) {
+      insertIdx = lastMatchIdx + 1;
+    } else if (snapshotGroups.length > 0) {
+      const targetGroupPos = snapshotGroups.findIndex(
+        (g) => g.trim().toLowerCase() === targetMeal
+      );
+      if (targetGroupPos >= 0) {
+        for (let i = 0; i < nextFoods.length; i++) {
+          const itemGroupPos = snapshotGroups.findIndex(
+            (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+          );
+          if (itemGroupPos > targetGroupPos) {
+            insertIdx = i;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  nextFoods.splice(insertIdx, 0, { ...newItem, kind: 'note' });
+
+  const nextGroups = [...(snapshot.groups ?? [])];
+  if (
+    newItem.meal.trim() &&
+    !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)
+  ) {
+    nextGroups.push(newItem.meal.trim());
+  }
+
+  return {
+    snapshot: rebuildDaySnapshotTotals({
+      ...snapshot,
+      groups: nextGroups,
+      foods: nextFoods,
+    }),
+    notes: [...notes, newNote],
+  };
+}
+
+/** Updates an optimistically edited note row and its matching DayNoteRef in place (moving groups if needed). */
+export function applyOptimisticEditNote(
+  snapshot: DayDiarySnapshot,
+  notes: readonly DayNoteRef[],
+  params: {
+    rowIndex: number;
+    entryId: string;
+    updatedItem: Partial<DayFoodItem>;
+    updatedNote: Partial<DayNoteRef>;
+  }
+): { snapshot: DayDiarySnapshot; notes: DayNoteRef[] } {
+  const nextFoods = [...snapshot.foods];
+  if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
+    const prev = nextFoods[params.rowIndex];
+    const merged: DayFoodItem = { ...prev, ...params.updatedItem, kind: 'note' };
+    const mealChanged =
+      prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
+
+    if (!mealChanged) {
+      nextFoods[params.rowIndex] = merged;
+    } else {
+      nextFoods.splice(params.rowIndex, 1);
+      const targetMeal = merged.meal.trim().toLowerCase();
+      let insertIdx = nextFoods.length;
+      let lastMatchIdx = -1;
+      for (let i = 0; i < nextFoods.length; i++) {
+        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+          lastMatchIdx = i;
+        }
+      }
+      if (lastMatchIdx >= 0) {
+        insertIdx = lastMatchIdx + 1;
+      } else {
+        const snapshotGroups = snapshot.groups ?? [];
+        const targetGroupPos = snapshotGroups.findIndex(
+          (g) => g.trim().toLowerCase() === targetMeal
+        );
+        if (targetGroupPos >= 0) {
+          for (let i = 0; i < nextFoods.length; i++) {
+            const itemGroupPos = snapshotGroups.findIndex(
+              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+            );
+            if (itemGroupPos > targetGroupPos) {
+              insertIdx = i;
+              break;
+            }
+          }
+        }
+      }
+      nextFoods.splice(insertIdx, 0, merged);
+    }
+  }
+
+  const nextNotes = notes.map((n) =>
+    n.entryId === params.entryId ? { ...n, ...params.updatedNote } : n
+  );
+
+  return {
+    snapshot: rebuildDaySnapshotTotals({
+      ...snapshot,
+      foods: nextFoods,
+    }),
+    notes: nextNotes,
+  };
+}
+
+/** Removes any mix of optimistically deleted food and note rows from the day snapshot and entry caches. */
+export function applyOptimisticDeleteEntries(
+  snapshot: DayDiarySnapshot,
+  entries: {
+    servings: readonly DayServingRef[];
+    notes: readonly DayNoteRef[];
+  },
+  params: {
+    rowIndices: readonly number[];
+    servingIds: readonly string[];
+    noteIds: readonly string[];
+  }
+): { snapshot: DayDiarySnapshot; servings: DayServingRef[]; notes: DayNoteRef[] } {
+  const removeRowSet = new Set(params.rowIndices);
+  const removeServingSet = new Set(params.servingIds);
+  const removeNoteSet = new Set(params.noteIds);
+  const nextFoods = snapshot.foods.filter((_, idx) => !removeRowSet.has(idx));
+  const nextServings = entries.servings.filter(
+    (s) => !s.servingId || !removeServingSet.has(s.servingId)
+  );
+  const nextNotes = entries.notes.filter((n) => !n.entryId || !removeNoteSet.has(n.entryId));
+  return {
+    snapshot: rebuildDaySnapshotTotals({
+      ...snapshot,
+      foods: nextFoods,
+    }),
+    servings: nextServings,
+    notes: nextNotes,
+  };
+}
+
 /**
  * Optimistically moves or reorders dragged/selected food rows inside `snapshot.foods`
  * and updates the corresponding `group`/`order` fields on `servings`.

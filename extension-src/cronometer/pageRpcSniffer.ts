@@ -96,6 +96,7 @@ class CronometerPageRpcSniffer {
     this.patchedWindows.add(targetWin);
     this.patchFetch(targetWin);
     this.patchXmlHttpRequest(targetWin);
+    this.patchFormSubmissions(targetWin);
   }
 
   private tryPatchIframe(iframe: HTMLIFrameElement): void {
@@ -353,6 +354,75 @@ class CronometerPageRpcSniffer {
     return `trace-${Date.now()}-${this.traceCounter}`;
   }
 
+  private serializeRequestBody(body: unknown): string | undefined {
+    if (typeof body === 'string') return body;
+    if (body instanceof URLSearchParams) return body.toString();
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      const lines: string[] = [];
+      body.forEach((value, key) => {
+        if (typeof value === 'string') {
+          lines.push(`${key}=${value}`);
+        } else if (value && typeof value === 'object' && 'size' in value) {
+          const fileLike = value as File;
+          lines.push(`${key}=[File: ${fileLike.name || 'empty'} (${fileLike.size} B)]`);
+        }
+      });
+      return lines.join('\n');
+    }
+    return undefined;
+  }
+
+  private patchFormSubmissions(targetWin: Window): void {
+    const winWithForm = targetWin as Window & { HTMLFormElement?: typeof HTMLFormElement };
+    const formProto = winWithForm.HTMLFormElement?.prototype;
+    const self = this;
+
+    const emitFormTrace = (form: HTMLFormElement): void => {
+      if (!self.watchActive) return;
+      try {
+        const rawAction = form.getAttribute('action') || form.action || '';
+        if (!rawAction) return;
+        const absoluteUrl = new URL(rawAction, window.location.origin).toString();
+        if (!isCronometerApiUrl(absoluteUrl)) return;
+        const method = (form.method || 'POST').toUpperCase();
+        const requestBody = self.serializeRequestBody(new FormData(form));
+        self.broadcastTrace({
+          id: self.nextTraceId(),
+          timestamp: new Date().toISOString(),
+          transport: 'form',
+          method,
+          url: absoluteUrl,
+          requestHeaders: form.enctype ? { 'content-type': form.enctype } : {},
+          requestBody: requestBody?.slice(0, MAX_SNIFFER_PREVIEW_CHARS),
+        });
+      } catch {
+        // Passive sniffer must never disrupt form submission
+      }
+    };
+
+    if (formProto && typeof formProto.submit === 'function') {
+      const originalSubmit = formProto.submit;
+      formProto.submit = function patchedFormSubmit(this: HTMLFormElement): void {
+        emitFormTrace(this);
+        return originalSubmit.call(this);
+      };
+    }
+
+    try {
+      targetWin.document?.addEventListener(
+        'submit',
+        (ev) => {
+          if (ev.target instanceof HTMLFormElement) {
+            emitFormTrace(ev.target);
+          }
+        },
+        true
+      );
+    } catch {
+      // Ignore documents without submit support
+    }
+  }
+
   private patchFetch(targetWin: Window): void {
     if (typeof targetWin.fetch !== 'function') return;
     const originalFetch = targetWin.fetch.bind(targetWin);
@@ -381,7 +451,7 @@ class CronometerPageRpcSniffer {
               ? (input as Request).url
               : String((input as URL)?.href ?? '');
         method = (init?.method || (isReqLike ? (input as Request).method : 'GET')).toUpperCase();
-        requestBody = typeof init?.body === 'string' ? init.body : undefined;
+        requestBody = self.serializeRequestBody(init?.body);
         const reqHeaders = isReqLike ? (input as Request).headers : undefined;
         const perm =
           self.readHeader(init?.headers, 'x-gwt-permutation') ??
@@ -522,7 +592,7 @@ class CronometerPageRpcSniffer {
       if (this.__scUrl) {
         self.inspectRequest(this.__scUrl, body, this.__scPermutation);
 
-        const rawBody = typeof body === 'string' ? body : undefined;
+        const rawBody = self.serializeRequestBody(body);
         const xhrRpcMethod =
           this.__scUrl.includes('/cronometer/app') && rawBody
             ? extractGwtRpcMethodName(rawBody)

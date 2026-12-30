@@ -442,7 +442,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.349";
+  var APP_VERSION = "1.350";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -2275,6 +2275,7 @@
   var DEFAULT_ARRAY_LIST_TYPE = "java.util.ArrayList/4159755760";
   var DEFAULT_EXERCISE_TYPE = "com.cronometer.shared.exercise.Exercise/2894167537";
   var DEFAULT_NOTE_TYPE = "com.cronometer.shared.notes.Note/252681293";
+  var DEFAULT_AUTH_SCOPE_TYPE = "com.cronometer.shared.user.AuthScope/2065601159";
   function extractHitTranslationId(hit) {
     if (!hit) return 0;
     const candidates = [hit.translationId, hit.foodTranslationId, hit.synonymId];
@@ -2848,6 +2849,198 @@
     dataTail.push(params.userId);
     return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
   }
+  var GWT_BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789$_";
+  function encodeGwtBase64Long(value) {
+    if (!Number.isInteger(value) || value < 0 || !Number.isSafeInteger(value)) {
+      throw new ValidationError("GWT base-64 long requires a non-negative safe integer.", "noteId");
+    }
+    if (value === 0) return "A";
+    let remaining = BigInt(value);
+    let out = "";
+    while (remaining > 0n) {
+      const digit = Number(remaining & 63n);
+      out = GWT_BASE64_ALPHABET[digit] + out;
+      remaining >>= 6n;
+    }
+    return out;
+  }
+  function decodeGwtBase64Long(encoded) {
+    const clean = String(encoded ?? "").trim();
+    if (!clean || clean.length > 11) {
+      throw new ValidationError("Invalid GWT base-64 long identifier.", "entryId");
+    }
+    let acc = 0n;
+    for (let i = 0; i < clean.length; i++) {
+      const idx = GWT_BASE64_ALPHABET.indexOf(clean[i]);
+      if (idx < 0) {
+        throw new ValidationError(`Invalid GWT base-64 character "${clean[i]}".`, "entryId");
+      }
+      acc = acc << 6n | BigInt(idx);
+    }
+    const num = Number(acc);
+    if (!Number.isSafeInteger(num) || num < 0) {
+      throw new ValidationError("Decoded GWT base-64 long exceeds safe integer bounds.", "entryId");
+    }
+    return num;
+  }
+  function buildGenerateAuthTokenPayload(params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const authScopeType = params.authScopeType || DEFAULT_AUTH_SCOPE_TYPE;
+    const expirySeconds = typeof params.expirySeconds === "number" && Number.isInteger(params.expirySeconds) && params.expirySeconds > 0 ? params.expirySeconds : 500;
+    const scopeOrdinal = typeof params.scopeOrdinal === "number" && Number.isInteger(params.scopeOrdinal) && params.scopeOrdinal >= 0 ? params.scopeOrdinal : 5;
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      "generateAuthorizationToken",
+      "java.lang.String/2004016611",
+      "I",
+      authScopeType,
+      params.authToken
+    ];
+    const dataTail = [
+      1,
+      2,
+      3,
+      4,
+      4,
+      5,
+      6,
+      6,
+      7,
+      8,
+      params.userId,
+      expirySeconds,
+      7,
+      scopeOrdinal
+    ];
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  function parseGenerateAuthTokenResponse(responseText) {
+    if (typeof responseText !== "string" || !responseText.startsWith("//OK")) return null;
+    const match = responseText.match(/\["([0-9a-f]{16,128})"\]/i);
+    return match ? match[1] : null;
+  }
+  function buildRemoveNotePayload(params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    const cleanNoteId = String(params.noteEntryId ?? "").trim();
+    if (!cleanNoteId || !/^[A-Za-z0-9_$+-]{1,32}$/.test(cleanNoteId)) {
+      throw new ValidationError("Invalid or missing Cronometer noteId.", "noteEntryId");
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      "removeNote",
+      "java.lang.String/2004016611",
+      "J",
+      "I",
+      params.authToken
+    ];
+    const dataTail = [
+      1,
+      2,
+      3,
+      4,
+      3,
+      5,
+      6,
+      7,
+      8,
+      cleanNoteId,
+      params.userId
+    ];
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  function buildSaveNoteFormFields(params) {
+    const cleanNonce = String(params.nonce ?? "").trim();
+    if (!/^[0-9a-f]{16,128}$/i.test(cleanNonce)) {
+      throw new ValidationError("Invalid or missing /photoupload authorization nonce.", "nonce");
+    }
+    if (!Number.isInteger(params.noteId) || params.noteId < 0) {
+      throw new ValidationError("noteId must be 0 (new note) or a positive integer.", "noteId");
+    }
+    const cleanDay = String(params.dayIso ?? "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDay)) {
+      throw new ValidationError("Note day must follow YYYY-MM-DD format.", "dayIso");
+    }
+    const cleanText = String(params.noteText ?? "").trim();
+    if (!cleanText) {
+      throw new ValidationError("Note text cannot be empty.", "noteText");
+    }
+    let timeField = "";
+    if (typeof params.hour === "number" && Number.isFinite(params.hour) && typeof params.minute === "number" && Number.isFinite(params.minute)) {
+      const pad22 = (n) => String(n).padStart(2, "0");
+      const hh = Math.max(0, Math.min(23, Math.trunc(params.hour)));
+      const mm = Math.max(0, Math.min(59, Math.trunc(params.minute)));
+      const ss = Math.max(0, Math.min(59, Math.trunc(params.second ?? 0)));
+      timeField = `${pad22(hh)}:${pad22(mm)}:${pad22(ss)}`;
+    }
+    return {
+      nonce: cleanNonce,
+      action: "diaryImage",
+      noteId: String(params.noteId),
+      day: cleanDay,
+      order: String(packGroupOrder(params.group, params.order)),
+      noteText: cleanText,
+      deleteExistingPhoto: params.deleteExistingPhoto ? "true" : "false",
+      time: timeField,
+      source: "web"
+    };
+  }
+  function parsePhotoUploadNoteResponse(rawText) {
+    if (typeof rawText !== "string" || !rawText.trim()) return null;
+    let candidate = rawText.trim();
+    const preMatch = candidate.match(/<pre[^>]*>([\s\S]*?)<\/pre>/i);
+    if (preMatch) {
+      candidate = preMatch[1].trim();
+    }
+    const firstBrace = candidate.indexOf("{");
+    const lastBrace = candidate.lastIndexOf("}");
+    if (firstBrace < 0 || lastBrace <= firstBrace) return null;
+    try {
+      const obj = JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+      const noteId = typeof obj.noteId === "number" ? obj.noteId : Number(obj.noteId);
+      if (!Number.isInteger(noteId) || noteId <= 0) return null;
+      const packedOrder = typeof obj.order === "number" ? obj.order : Number(obj.order ?? 0);
+      const { group, order } = unpackGroupOrder(Number.isFinite(packedOrder) ? packedOrder : 0);
+      const rawTime = typeof obj.time === "string" ? obj.time.trim() : "";
+      let time = "";
+      let seconds = 0;
+      const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+      if (timeMatch) {
+        time = `${timeMatch[1].padStart(2, "0")}:${timeMatch[2]}`;
+        seconds = timeMatch[3] ? Number.parseInt(timeMatch[3], 10) : 0;
+      }
+      return {
+        noteId,
+        entryId: encodeGwtBase64Long(noteId),
+        text: typeof obj.text === "string" ? obj.text : "",
+        time,
+        seconds: Number.isFinite(seconds) ? seconds : 0,
+        day: typeof obj.day === "string" ? obj.day : "",
+        group,
+        order,
+        userId: typeof obj.userId === "number" && Number.isInteger(obj.userId) ? obj.userId : 0
+      };
+    } catch {
+      return null;
+    }
+  }
   function parseYyyyMmDdParts(dateStr, fallbackDate = /* @__PURE__ */ new Date()) {
     const match = String(dateStr || "").match(/^(\d{4})(\d{2})(\d{2})$/);
     if (match) {
@@ -2871,6 +3064,7 @@
     foodData: "Food Data",
     addServing: "Add Serving",
     dayData: "Day / Diary Data",
+    exercise: "Exercises (Search / Add / Edit / Delete)",
     all: "All Cronometer Calls"
   };
   var WATCH_TARGET_HINTS = {
@@ -2878,10 +3072,11 @@
     foodData: "Click a food you have not opened yet this session (or refresh first)",
     addServing: "Add any food serving to your diary in Cronometer",
     dayData: "Switch to another date in Cronometer to load a day",
+    exercise: "Search, add, edit, and delete an exercise in Cronometer \u2014 click Stop when done",
     all: "Perform actions in Cronometer \u2014 capturing all API & RPC calls"
   };
-  var MAX_RECENT_CAPTURES = 25;
-  var MAX_PREVIEW_LEN = 2500;
+  var MAX_RECENT_CAPTURES = 60;
+  var MAX_PREVIEW_LEN = 4e3;
   var SENSITIVE_HEADER_KEYS = /* @__PURE__ */ new Set(["authorization", "cookie", "set-cookie", "x-api-key"]);
   function createDefaultApiProfiles() {
     return {
@@ -2924,6 +3119,12 @@
         rpcMethod: "getDayInfo",
         updatedAt: null
       },
+      exercise: {
+        endpoints: [],
+        rpcMethods: [],
+        captureCount: 0,
+        updatedAt: null
+      },
       recentCaptures: []
     };
   }
@@ -2946,6 +3147,13 @@
       } : defaults.foodData,
       addServing: obj.addServing && typeof obj.addServing === "object" ? { ...defaults.addServing, ...obj.addServing } : defaults.addServing,
       dayData: obj.dayData && typeof obj.dayData === "object" ? { ...defaults.dayData, ...obj.dayData } : defaults.dayData,
+      exercise: obj.exercise && typeof obj.exercise === "object" ? {
+        ...defaults.exercise,
+        ...obj.exercise,
+        endpoints: Array.isArray(obj.exercise.endpoints) ? obj.exercise.endpoints.filter((e) => typeof e === "string") : defaults.exercise.endpoints,
+        rpcMethods: Array.isArray(obj.exercise.rpcMethods) ? obj.exercise.rpcMethods.filter((m) => typeof m === "string") : defaults.exercise.rpcMethods,
+        captureCount: typeof obj.exercise.captureCount === "number" && Number.isFinite(obj.exercise.captureCount) ? obj.exercise.captureCount : 0
+      } : defaults.exercise,
       recentCaptures: Array.isArray(obj.recentCaptures) ? obj.recentCaptures.filter((item) => Boolean(item && typeof item === "object" && typeof item.url === "string")).slice(0, MAX_RECENT_CAPTURES) : []
     };
   }
@@ -2988,7 +3196,11 @@
       }
     }
     const rawBody = trace.requestBody;
-    const safeBody = typeof rawBody === "string" ? (rawBody.startsWith("7|0|") ? redactGwtRpcBody(rawBody) : rawBody).slice(0, MAX_PREVIEW_LEN) : void 0;
+    let safeBody;
+    if (typeof rawBody === "string") {
+      const base = rawBody.startsWith("7|0|") ? redactGwtRpcBody(rawBody) : rawBody;
+      safeBody = base.replace(/(\bnonce\s*=\s*)[0-9a-f]{16,64}\b/gi, "$1<REDACTED_NONCE>").replace(/("nonce"\s*:\s*")[0-9a-f]{16,64}(")/gi, "$1<REDACTED_NONCE>$2").replace(/(name="nonce"\r?\n\r?\n)[0-9a-f]{16,64}/gi, "$1<REDACTED_NONCE>").slice(0, MAX_PREVIEW_LEN);
+    }
     return {
       ...trace,
       requestHeaders: safeHeaders,
@@ -2996,11 +3208,24 @@
       responsePreview: typeof trace.responsePreview === "string" ? trace.responsePreview.slice(0, MAX_PREVIEW_LEN) : void 0
     };
   }
+  var STATIC_ASSET_PATH_RE = /\.(?:js|mjs|cjs|css|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|otf|map|html?|xml|txt|webmanifest)$/i;
+  var STATIC_DIR_PREFIXES = ["/assets/", "/images/", "/img/", "/static/", "/fonts/", "/icons/"];
   function isCronometerApiUrl(url) {
     try {
       const parsed = new URL(url, "https://cronometer.com");
       if (!/(^|\.)cronometer\.com$/i.test(parsed.hostname)) return false;
-      return parsed.pathname.startsWith("/api/") || parsed.pathname.includes("/cronometer/app");
+      const pathname = parsed.pathname || "/";
+      if (pathname.startsWith("/api/") || pathname.includes("/cronometer/app") || pathname.includes("/photoupload")) {
+        return true;
+      }
+      if (pathname === "/" || STATIC_ASSET_PATH_RE.test(pathname)) {
+        return false;
+      }
+      const lowerPath = pathname.toLowerCase();
+      if (STATIC_DIR_PREFIXES.some((prefix) => lowerPath.startsWith(prefix))) {
+        return false;
+      }
+      return true;
     } catch {
       return false;
     }
@@ -3020,8 +3245,14 @@
     if (/\/api\/v\d+\/food\/\d+\/?$/i.test(pathname)) {
       return "foodData";
     }
+    if (/\/api\/v\d+\/(?:user\/\d+\/)?(?:exercise|exercises|activity|activities|workout)/i.test(pathname)) {
+      return "exercise";
+    }
     if (pathname.includes("/cronometer/app") && typeof trace.requestBody === "string") {
       const rpcMethod = extractGwtRpcMethodName(trace.requestBody);
+      if (rpcMethod && /exercise|activity|workout/i.test(rpcMethod) || /models\.Exercise\/|ExerciseEntry\/|RemoveExercise/i.test(trace.requestBody)) {
+        return "exercise";
+      }
       if (rpcMethod === "updateDiary" || trace.requestBody.includes("AddEntryChange/")) {
         return "addServing";
       }
@@ -3066,13 +3297,15 @@
     }
     const rpcMethod = rawTrace.rpcMethod ?? (rawTrace.requestBody ? extractGwtRpcMethodName(rawTrace.requestBody) : void 0);
     const classified = classifyCronometerTrace(rawTrace);
-    if (watchTarget !== "all" && classified !== watchTarget) {
+    const isExerciseSessionMatch = watchTarget === "exercise" && rpcMethod !== "keepAlive" && (classified === "exercise" || Boolean(rpcMethod) || rawTrace.transport === "form" || rawTrace.method.toUpperCase() !== "GET" || /\/api\//i.test(rawTrace.url));
+    if (watchTarget !== "all" && !isExerciseSessionMatch && classified !== watchTarget) {
       return { updated: false, matchedKind: null, nextProfiles: current, summary: "" };
     }
+    const effectiveMatchedTarget = watchTarget === "exercise" ? "exercise" : classified ?? void 0;
     const safeTrace = redactTrace({
       ...rawTrace,
       rpcMethod,
-      matchedTarget: classified ?? void 0
+      matchedTarget: effectiveMatchedTarget
     });
     const next = {
       ...current,
@@ -3080,11 +3313,31 @@
       foodData: { ...current.foodData },
       addServing: { ...current.addServing },
       dayData: { ...current.dayData },
+      exercise: {
+        ...current.exercise,
+        endpoints: [...current.exercise.endpoints],
+        rpcMethods: [...current.exercise.rpcMethods]
+      },
       recentCaptures: [safeTrace, ...current.recentCaptures].slice(0, MAX_RECENT_CAPTURES)
     };
     const nowIso = safeTrace.timestamp || (/* @__PURE__ */ new Date()).toISOString();
     let summary = `Captured ${safeTrace.method} ${safeTrace.rpcMethod ? `RPC ${safeTrace.rpcMethod}` : safeTrace.url}`;
-    if (classified === "foodSearch") {
+    if (watchTarget === "exercise" || classified === "exercise") {
+      const parsedUrl = new URL(rawTrace.url, "https://cronometer.com");
+      const endpoint = `${rawTrace.method.toUpperCase()} ${parsedUrl.pathname}`;
+      const endpoints = next.exercise.endpoints.includes(endpoint) ? next.exercise.endpoints : [...next.exercise.endpoints, endpoint].slice(-20);
+      const rpcMethods = rpcMethod && !next.exercise.rpcMethods.includes(rpcMethod) ? [...next.exercise.rpcMethods, rpcMethod].slice(-20) : next.exercise.rpcMethods;
+      next.exercise = {
+        endpoints,
+        rpcMethods,
+        captureCount: next.exercise.captureCount + 1,
+        updatedAt: nowIso,
+        sampleUrl: rawTrace.url,
+        sampleBodyRedacted: safeTrace.requestBody,
+        sampleResponsePreview: safeTrace.responsePreview
+      };
+      summary = `Captured Exercise trace (${rpcMethod ? `RPC ${rpcMethod}` : endpoint})`;
+    } else if (classified === "foodSearch") {
       const parsedUrl = new URL(rawTrace.url, "https://cronometer.com");
       const urlTemplate = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/user\/\d+\//i, "/user/{userId}/")}`;
       const staticParams = {};
@@ -3158,7 +3411,7 @@
     }
     return {
       updated: true,
-      matchedKind: classified,
+      matchedKind: effectiveMatchedTarget ?? null,
       nextProfiles: next,
       summary
     };
@@ -4686,20 +4939,6 @@
     }
     return parseServingTimeParts(params.originalTime, params.originalSeconds ?? 0) ?? nowHms;
   }
-  function computeSequentialGroupOrders(existingServings, targetGroupIndex, count) {
-    if (!Number.isInteger(count) || count <= 0) return [];
-    let maxOrder = 0;
-    for (const serving of existingServings) {
-      if (serving.group === targetGroupIndex && serving.order > maxOrder) {
-        maxOrder = serving.order;
-      }
-    }
-    const orders = [];
-    for (let i = 1; i <= count; i++) {
-      orders.push(maxOrder + i);
-    }
-    return orders;
-  }
   function normalizeExerciseMatchName(raw) {
     return String(raw ?? "").replace(/,\s*null\s*$/i, "").replace(/\s+/g, " ").trim().toLowerCase();
   }
@@ -4932,14 +5171,29 @@
   }
   function buildClipboardSummaryLabel(clipboard) {
     if (!clipboard || clipboard.entries.length === 0) return "";
-    const count = clipboard.entries.length;
-    const noun = count === 1 ? "food" : "foods";
+    let foodCount = 0;
+    let noteCount = 0;
+    for (const entry of clipboard.entries) {
+      if (entry.kind === "note") {
+        noteCount += 1;
+      } else {
+        foodCount += 1;
+      }
+    }
+    const parts = [];
+    if (foodCount > 0) {
+      parts.push(`${foodCount} ${foodCount === 1 ? "food" : "foods"}`);
+    }
+    if (noteCount > 0) {
+      parts.push(`${noteCount} ${noteCount === 1 ? "note" : "notes"}`);
+    }
+    const countLabel = parts.join(", ");
     const parsedDate = parseIsoDateKey(clipboard.sourceIsoDate);
     const datePart = parsedDate ? formatShortDisplayDate(parsedDate) : clipboard.sourceIsoDate;
     if (clipboard.sourceGroupLabel) {
-      return `${count} ${noun} from ${clipboard.sourceGroupLabel} (${datePart})`;
+      return `${countLabel} from ${clipboard.sourceGroupLabel} (${datePart})`;
     }
-    return `${count} ${noun} from ${datePart}`;
+    return `${countLabel} from ${datePart}`;
   }
   function shouldCaptureDayViewScroll(params) {
     if (params.isRestoring) return false;
@@ -5086,17 +5340,118 @@
       servings: nextServings
     };
   }
-  function applyOptimisticDeleteFoods(snapshot, servings, rowIndices, servingIds) {
-    const removeRowSet = new Set(rowIndices);
-    const removeIdSet = new Set(servingIds);
-    const nextFoods = snapshot.foods.filter((_, idx) => !removeRowSet.has(idx));
-    const nextServings = servings.filter((s) => !s.servingId || !removeIdSet.has(s.servingId));
+  function applyOptimisticAddNote(snapshot, notes, newItem, newNote) {
+    const nextFoods = [...snapshot.foods];
+    const targetMeal = newItem.meal.trim().toLowerCase();
+    let insertIdx = nextFoods.length;
+    if (targetMeal) {
+      let lastMatchIdx = -1;
+      for (let i = 0; i < nextFoods.length; i++) {
+        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+          lastMatchIdx = i;
+        }
+      }
+      const snapshotGroups = snapshot.groups ?? [];
+      if (lastMatchIdx >= 0) {
+        insertIdx = lastMatchIdx + 1;
+      } else if (snapshotGroups.length > 0) {
+        const targetGroupPos = snapshotGroups.findIndex(
+          (g) => g.trim().toLowerCase() === targetMeal
+        );
+        if (targetGroupPos >= 0) {
+          for (let i = 0; i < nextFoods.length; i++) {
+            const itemGroupPos = snapshotGroups.findIndex(
+              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+            );
+            if (itemGroupPos > targetGroupPos) {
+              insertIdx = i;
+              break;
+            }
+          }
+        }
+      }
+    }
+    nextFoods.splice(insertIdx, 0, { ...newItem, kind: "note" });
+    const nextGroups = [...snapshot.groups ?? []];
+    if (newItem.meal.trim() && !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)) {
+      nextGroups.push(newItem.meal.trim());
+    }
+    return {
+      snapshot: rebuildDaySnapshotTotals({
+        ...snapshot,
+        groups: nextGroups,
+        foods: nextFoods
+      }),
+      notes: [...notes, newNote]
+    };
+  }
+  function applyOptimisticEditNote(snapshot, notes, params) {
+    const nextFoods = [...snapshot.foods];
+    if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
+      const prev = nextFoods[params.rowIndex];
+      const merged = { ...prev, ...params.updatedItem, kind: "note" };
+      const mealChanged = prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
+      if (!mealChanged) {
+        nextFoods[params.rowIndex] = merged;
+      } else {
+        nextFoods.splice(params.rowIndex, 1);
+        const targetMeal = merged.meal.trim().toLowerCase();
+        let insertIdx = nextFoods.length;
+        let lastMatchIdx = -1;
+        for (let i = 0; i < nextFoods.length; i++) {
+          if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+            lastMatchIdx = i;
+          }
+        }
+        if (lastMatchIdx >= 0) {
+          insertIdx = lastMatchIdx + 1;
+        } else {
+          const snapshotGroups = snapshot.groups ?? [];
+          const targetGroupPos = snapshotGroups.findIndex(
+            (g) => g.trim().toLowerCase() === targetMeal
+          );
+          if (targetGroupPos >= 0) {
+            for (let i = 0; i < nextFoods.length; i++) {
+              const itemGroupPos = snapshotGroups.findIndex(
+                (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+              );
+              if (itemGroupPos > targetGroupPos) {
+                insertIdx = i;
+                break;
+              }
+            }
+          }
+        }
+        nextFoods.splice(insertIdx, 0, merged);
+      }
+    }
+    const nextNotes = notes.map(
+      (n) => n.entryId === params.entryId ? { ...n, ...params.updatedNote } : n
+    );
     return {
       snapshot: rebuildDaySnapshotTotals({
         ...snapshot,
         foods: nextFoods
       }),
-      servings: nextServings
+      notes: nextNotes
+    };
+  }
+  function applyOptimisticDeleteEntries(snapshot, entries, params) {
+    const removeRowSet = new Set(params.rowIndices);
+    const removeServingSet = new Set(params.servingIds);
+    const removeNoteSet = new Set(params.noteIds);
+    const nextFoods = snapshot.foods.filter((_, idx) => !removeRowSet.has(idx));
+    const nextServings = entries.servings.filter(
+      (s) => !s.servingId || !removeServingSet.has(s.servingId)
+    );
+    const nextNotes = entries.notes.filter((n) => !n.entryId || !removeNoteSet.has(n.entryId));
+    return {
+      snapshot: rebuildDaySnapshotTotals({
+        ...snapshot,
+        foods: nextFoods
+      }),
+      servings: nextServings,
+      notes: nextNotes
     };
   }
   function applyOptimisticMoveOrReorderFoods(snapshot, servings, params) {
@@ -5392,6 +5747,514 @@
       } else if (!active && this.beforeUnloadHandler) {
         window.removeEventListener("beforeunload", this.beforeUnloadHandler);
         this.beforeUnloadHandler = null;
+      }
+    }
+  };
+
+  // extension-src/cronometer/dayNoteModal.ts
+  var DAY_NOTE_MODAL_ID = "cronometer-sc-day-note-modal";
+  var DAY_NOTE_STYLE_ID = "cronometer-sc-day-note-style";
+  function formatLocalTimeHm(now = /* @__PURE__ */ new Date()) {
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+  function normalizeTimeToHm(raw) {
+    const trimmed = String(raw ?? "").trim();
+    const match = trimmed.match(/^(\d{1,2}):(\d{2})/);
+    if (!match) return "";
+    const hh = Number.parseInt(match[1], 10);
+    const mm = Number.parseInt(match[2], 10);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return "";
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+  function buildNoteModalCss() {
+    return `
+    #${DAY_NOTE_MODAL_ID} {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483644;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(15, 23, 42, 0.56);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      box-sizing: border-box;
+      user-select: text;
+    }
+
+    #${DAY_NOTE_MODAL_ID}[data-theme="light"] {
+      --dn-bg: #ffffff;
+      --dn-bg-subtle: #f8fafc;
+      --dn-border: #cbd5e1;
+      --dn-border-soft: #e2e8f0;
+      --dn-text: #0f172a;
+      --dn-text-muted: #475569;
+      --dn-accent: #2563eb;
+      --dn-accent-hover: #1d4ed8;
+      --dn-red: #dc2626;
+      --dn-red-bg: #fef2f2;
+      --dn-red-border: #fecaca;
+    }
+
+    #${DAY_NOTE_MODAL_ID}[data-theme="dark"] {
+      --dn-bg: #0f172a;
+      --dn-bg-subtle: #1e293b;
+      --dn-border: #334155;
+      --dn-border-soft: #1e293b;
+      --dn-text: #f8fafc;
+      --dn-text-muted: #94a3b8;
+      --dn-accent: #3b82f6;
+      --dn-accent-hover: #2563eb;
+      --dn-red: #ef4444;
+      --dn-red-bg: #450a0a;
+      --dn-red-border: #991b1b;
+    }
+
+    .sc-dn-dialog {
+      width: min(520px, 96vw);
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--dn-bg);
+      color: var(--dn-text);
+      border: 1px solid var(--dn-border);
+      border-radius: 10px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.34);
+      overflow: hidden;
+    }
+
+    .sc-dn-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--dn-border-soft);
+      background: var(--dn-bg-subtle);
+    }
+
+    .sc-dn-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--dn-text);
+      line-height: 1.3;
+    }
+
+    .sc-dn-subtitle {
+      font-size: 12px;
+      color: var(--dn-text-muted);
+      margin-top: 2px;
+    }
+
+    .sc-dn-close {
+      background: transparent;
+      border: 1px solid var(--dn-border);
+      border-radius: 6px;
+      color: var(--dn-text-muted);
+      width: 28px;
+      height: 28px;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .sc-dn-close:hover {
+      color: var(--dn-text);
+      border-color: var(--dn-accent);
+    }
+
+    .sc-dn-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .sc-dn-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .sc-dn-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .sc-dn-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--dn-text-muted);
+    }
+
+    .sc-dn-textarea,
+    .sc-dn-input,
+    .sc-dn-select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border: 1px solid var(--dn-border);
+      border-radius: 6px;
+      background: var(--dn-bg);
+      color: var(--dn-text);
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .sc-dn-textarea {
+      min-height: 112px;
+      resize: vertical;
+      line-height: 1.45;
+    }
+
+    .sc-dn-textarea:focus,
+    .sc-dn-input:focus,
+    .sc-dn-select:focus {
+      border-color: var(--dn-accent);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+    }
+
+    .sc-dn-time-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .sc-dn-hint {
+      font-size: 11.5px;
+      color: var(--dn-text-muted);
+    }
+
+    .sc-dn-error {
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--dn-red-border);
+      background: var(--dn-red-bg);
+      color: var(--dn-red);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .sc-dn-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--dn-border-soft);
+      background: var(--dn-bg-subtle);
+      flex-wrap: wrap;
+    }
+
+    .sc-dn-footer-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sc-dn-btn {
+      padding: 7px 13px;
+      border-radius: 6px;
+      border: 1px solid var(--dn-border);
+      background: var(--dn-bg);
+      color: var(--dn-text);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .sc-dn-btn:hover:not(:disabled) {
+      border-color: var(--dn-accent);
+    }
+
+    .sc-dn-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .sc-dn-btn-primary {
+      background: var(--dn-accent);
+      border-color: var(--dn-accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-dn-btn-primary:hover:not(:disabled) {
+      background: var(--dn-accent-hover);
+      border-color: var(--dn-accent-hover);
+    }
+
+    .sc-dn-btn-danger-outline {
+      background: transparent;
+      border-color: var(--dn-red-border);
+      color: var(--dn-red);
+    }
+
+    .sc-dn-btn-danger-outline:hover:not(:disabled) {
+      background: var(--dn-red-bg);
+      border-color: var(--dn-red);
+    }
+  `;
+  }
+  function ensureNoteModalStyles() {
+    if (document.getElementById(DAY_NOTE_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = DAY_NOTE_STYLE_ID;
+    style.textContent = buildNoteModalCss();
+    document.head.appendChild(style);
+  }
+  var DayNoteModal = class {
+    constructor() {
+      this.overlayEl = null;
+      this.ctx = null;
+      this.noteText = "";
+      this.selectedGroupIndex = 0;
+      this.timeStr = "";
+      this.submitting = false;
+      this.errorText = null;
+      this.keydownHandler = null;
+    }
+    open(ctx) {
+      this.close();
+      ensureNoteModalStyles();
+      this.ctx = ctx;
+      this.noteText = ctx.initialText ?? "";
+      this.selectedGroupIndex = ctx.initialGroupIndex;
+      this.timeStr = ctx.initialTime !== void 0 ? normalizeTimeToHm(ctx.initialTime) : ctx.mode === "add" ? formatLocalTimeHm() : "";
+      this.submitting = false;
+      this.errorText = null;
+      const div = document.createElement("div");
+      div.id = DAY_NOTE_MODAL_ID;
+      div.dataset.theme = ctx.theme;
+      div.setAttribute("role", "dialog");
+      div.setAttribute("aria-modal", "true");
+      div.setAttribute("aria-label", ctx.mode === "edit" ? "Edit Diary Note" : "Add Diary Note");
+      div.addEventListener("click", (ev) => {
+        if (ev.target === div && !this.submitting) {
+          this.close();
+        }
+      });
+      document.body.appendChild(div);
+      this.overlayEl = div;
+      this.keydownHandler = (ev) => {
+        if (!this.isOpen()) return;
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!this.submitting) this.close();
+        } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void this.handleSubmit();
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler, true);
+      this.render();
+      this.focusTextarea();
+    }
+    setTheme(theme) {
+      if (this.ctx) {
+        this.ctx = { ...this.ctx, theme };
+      }
+      if (this.overlayEl) {
+        this.overlayEl.dataset.theme = theme;
+      }
+    }
+    close() {
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
+      this.ctx = null;
+      this.submitting = false;
+      this.errorText = null;
+      if (this.overlayEl) {
+        this.overlayEl.remove();
+        this.overlayEl = null;
+      }
+    }
+    isOpen() {
+      return this.overlayEl !== null && this.ctx !== null;
+    }
+    dispose() {
+      this.close();
+      document.getElementById(DAY_NOTE_STYLE_ID)?.remove();
+    }
+    focusTextarea() {
+      const textarea = this.overlayEl?.querySelector("#sc-dn-text-input");
+      if (textarea) {
+        textarea.focus();
+        const end = textarea.value.length;
+        textarea.setSelectionRange(end, end);
+      }
+    }
+    render() {
+      if (!this.overlayEl || !this.ctx) return;
+      const ctx = this.ctx;
+      const isEdit = ctx.mode === "edit";
+      const title = isEdit ? "Edit Diary Note" : "Add Diary Note";
+      const groupOptions = ctx.mealGroups.some((g) => g.index === this.selectedGroupIndex) ? ctx.mealGroups : [
+        ...ctx.mealGroups,
+        {
+          index: this.selectedGroupIndex,
+          label: `Group ${this.selectedGroupIndex}`,
+          nextOrder: ctx.initialOrder
+        }
+      ];
+      const groupOptionsHtml = groupOptions.map(
+        (g) => `<option value="${g.index}" ${g.index === this.selectedGroupIndex ? "selected" : ""}>${escapeHtml(
+          g.label
+        )}</option>`
+      ).join("");
+      this.overlayEl.innerHTML = `
+      <div class="sc-dn-dialog">
+        <div class="sc-dn-header">
+          <div>
+            <div class="sc-dn-title">${escapeHtml(title)}</div>
+            <div class="sc-dn-subtitle">${escapeHtml(formatFullDisplayDate(ctx.date))}</div>
+          </div>
+          <button type="button" class="sc-dn-close" id="sc-dn-close-btn" aria-label="Close" ${this.submitting ? "disabled" : ""}>\xD7</button>
+        </div>
+
+        <form id="sc-dn-form" style="display: flex; flex-direction: column; min-height: 0;">
+          <div class="sc-dn-body">
+            <label class="sc-dn-field">
+              <span class="sc-dn-label">Note</span>
+              <textarea
+                id="sc-dn-text-input"
+                class="sc-dn-textarea"
+                placeholder="Write a diary note\u2026"
+                ${this.submitting ? "disabled" : ""}
+                required
+              >${escapeHtml(this.noteText)}</textarea>
+            </label>
+
+            <div class="sc-dn-grid">
+              <label class="sc-dn-field">
+                <span class="sc-dn-label">Meal Group</span>
+                <select id="sc-dn-group-select" class="sc-dn-select" ${this.submitting ? "disabled" : ""}>
+                  ${groupOptionsHtml}
+                </select>
+              </label>
+
+              <div class="sc-dn-field">
+                <label class="sc-dn-label" for="sc-dn-time-input">Time (optional)</label>
+                <div class="sc-dn-time-row">
+                  <input
+                    type="time"
+                    id="sc-dn-time-input"
+                    class="sc-dn-input"
+                    value="${escapeHtml(this.timeStr)}"
+                    ${this.submitting ? "disabled" : ""}
+                  />
+                  ${this.timeStr ? `<button type="button" class="sc-dn-btn" id="sc-dn-clear-time-btn" title="Clear timestamp" ${this.submitting ? "disabled" : ""}>Clear</button>` : ""}
+                </div>
+              </div>
+            </div>
+
+            <div class="sc-dn-hint">Press Ctrl+Enter to save or Esc to cancel.</div>
+            ${this.errorText ? `<div class="sc-dn-error">${escapeHtml(this.errorText)}</div>` : ""}
+          </div>
+
+          <div class="sc-dn-footer">
+            <div class="sc-dn-footer-group">
+              ${isEdit && ctx.onRequestDelete ? `<button type="button" class="sc-dn-btn sc-dn-btn-danger-outline" id="sc-dn-delete-btn" ${this.submitting ? "disabled" : ""}>Delete Note\u2026</button>` : ""}
+            </div>
+            <div class="sc-dn-footer-group">
+              <button type="button" class="sc-dn-btn" id="sc-dn-cancel-btn" ${this.submitting ? "disabled" : ""}>Cancel</button>
+              <button type="submit" class="sc-dn-btn sc-dn-btn-primary" id="sc-dn-save-btn" ${this.submitting ? "disabled" : ""}>
+                ${this.submitting ? "Saving\u2026" : isEdit ? "Save Changes" : "Add Note"}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+      this.bindEvents();
+    }
+    bindEvents() {
+      const root = this.overlayEl;
+      if (!root || !this.ctx) return;
+      const ctx = this.ctx;
+      root.querySelector("#sc-dn-close-btn")?.addEventListener("click", () => {
+        if (!this.submitting) this.close();
+      });
+      root.querySelector("#sc-dn-cancel-btn")?.addEventListener("click", () => {
+        if (!this.submitting) this.close();
+      });
+      root.querySelector("#sc-dn-delete-btn")?.addEventListener("click", () => {
+        if (this.submitting || !ctx.onRequestDelete) return;
+        const onDelete = ctx.onRequestDelete;
+        this.close();
+        onDelete();
+      });
+      const textInput = root.querySelector("#sc-dn-text-input");
+      textInput?.addEventListener("input", () => {
+        this.noteText = textInput.value;
+      });
+      const groupSelect = root.querySelector("#sc-dn-group-select");
+      groupSelect?.addEventListener("change", () => {
+        const nextGroup = Number.parseInt(groupSelect.value, 10);
+        if (Number.isInteger(nextGroup) && nextGroup >= 0) {
+          this.selectedGroupIndex = nextGroup;
+        }
+      });
+      const timeInput = root.querySelector("#sc-dn-time-input");
+      timeInput?.addEventListener("input", () => {
+        const hadTime = this.timeStr.length > 0;
+        this.timeStr = timeInput.value;
+        if (hadTime !== this.timeStr.length > 0) {
+          this.render();
+        }
+      });
+      root.querySelector("#sc-dn-clear-time-btn")?.addEventListener("click", () => {
+        this.timeStr = "";
+        this.render();
+      });
+      const form = root.querySelector("#sc-dn-form");
+      form?.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        void this.handleSubmit();
+      });
+    }
+    async handleSubmit() {
+      if (!this.ctx || this.submitting) return;
+      const ctx = this.ctx;
+      const trimmed = this.noteText.trim();
+      if (!trimmed) {
+        this.errorText = "Please enter note text before saving.";
+        this.render();
+        this.focusTextarea();
+        return;
+      }
+      const movedGroup = ctx.mode === "add" || this.selectedGroupIndex !== ctx.initialGroupIndex;
+      const targetGroupMeta = ctx.mealGroups.find((g) => g.index === this.selectedGroupIndex);
+      const nextOrder = movedGroup ? targetGroupMeta?.nextOrder ?? 1 : ctx.initialOrder;
+      this.submitting = true;
+      this.errorText = null;
+      this.render();
+      try {
+        await ctx.onSubmit({
+          mode: ctx.mode,
+          entryId: ctx.mode === "edit" ? ctx.entryId ?? null : null,
+          text: trimmed,
+          group: this.selectedGroupIndex,
+          order: nextOrder,
+          time: normalizeTimeToHm(this.timeStr)
+        });
+        this.close();
+      } catch (err) {
+        this.submitting = false;
+        this.errorText = err instanceof Error ? err.message : "Could not save diary note in Cronometer.";
+        this.render();
       }
     }
   };
@@ -5765,8 +6628,12 @@
       const defaultGroup = groups.find((g) => g.index !== options.currentGroupIndex) ?? groups[0] ?? null;
       let selectedGroupIndex = defaultGroup ? defaultGroup.index : 0;
       const count = options.items.length;
-      const title = count === 1 ? "Move food to group" : `Move ${count} foods to group`;
-      const previewHtml = this.buildPreviewListHtml(options.items);
+      const singular = options.itemNounSingular ?? "food";
+      const plural = options.itemNounPlural ?? "foods";
+      const capSingular = singular.charAt(0).toUpperCase() + singular.slice(1);
+      const capPlural = plural.charAt(0).toUpperCase() + plural.slice(1);
+      const title = count === 1 ? `Move ${singular} to group` : `Move ${count} ${plural} to group`;
+      const previewHtml = this.buildPreviewListHtml(options.items, singular, plural);
       const overlay = document.createElement("div");
       overlay.id = DAY_TRANSFER_FOOD_MODAL_ID;
       overlay.dataset.theme = options.theme;
@@ -5806,7 +6673,7 @@
 
         <div class="sc-dtf-footer">
           <button type="button" class="sc-dtf-btn" data-dtf-close>Cancel</button>
-          <button type="button" class="sc-dtf-btn sc-dtf-btn-primary" data-dtf-confirm>Move ${count === 1 ? "Food" : `${count} Foods`}</button>
+          <button type="button" class="sc-dtf-btn sc-dtf-btn-primary" data-dtf-confirm>Move ${count === 1 ? capSingular : `${count} ${capPlural}`}</button>
         </div>
       </div>
     `;
@@ -5852,7 +6719,7 @@
           this.submitting = false;
           if (confirmBtn) {
             confirmBtn.disabled = false;
-            confirmBtn.textContent = `Move ${count === 1 ? "Food" : `${count} Foods`}`;
+            confirmBtn.textContent = `Move ${count === 1 ? capSingular : `${count} ${capPlural}`}`;
           }
           if (errorEl) {
             errorEl.textContent = err instanceof Error ? err.message : String(err);
@@ -5881,8 +6748,12 @@
       const todayIso = toIsoDateKey(today);
       const initialDate = options.defaultTargetDate ?? (sourceIso !== todayIso ? today : options.sourceDate);
       const count = options.items.length;
+      const singular = options.itemNounSingular ?? "food";
+      const plural = options.itemNounPlural ?? "foods";
+      const capSingular = singular.charAt(0).toUpperCase() + singular.slice(1);
+      const capPlural = plural.charAt(0).toUpperCase() + plural.slice(1);
       const title = `Copy ${options.scopeLabel} to Date / Group`;
-      const previewHtml = this.buildPreviewListHtml(options.items);
+      const previewHtml = this.buildPreviewListHtml(options.items, singular, plural);
       const groupOptionsHtml = [
         `<option value="__keep__" ${options.defaultTargetGroupIndex === null ? "selected" : ""}>Keep original meal group(s)</option>`,
         ...options.mealGroups.map(
@@ -5897,7 +6768,7 @@
         <div class="sc-dtf-header">
           <div>
             <h3 class="sc-dtf-title">${escapeHtml2(title)}</h3>
-            <div class="sc-dtf-subtitle">From ${escapeHtml2(formatShortDisplayDate(options.sourceDate))} \xB7 ${count} ${count === 1 ? "food" : "foods"}</div>
+            <div class="sc-dtf-subtitle">From ${escapeHtml2(formatShortDisplayDate(options.sourceDate))} \xB7 ${count} ${count === 1 ? singular : plural}</div>
           </div>
           <button type="button" class="sc-dtf-close" data-dtf-close aria-label="Close">\xD7</button>
         </div>
@@ -5941,7 +6812,7 @@
 
         <div class="sc-dtf-footer">
           <button type="button" class="sc-dtf-btn" data-dtf-close>Cancel</button>
-          <button type="button" class="sc-dtf-btn sc-dtf-btn-green" data-dtf-confirm>Copy ${count === 1 ? "Food" : `${count} Foods`}</button>
+          <button type="button" class="sc-dtf-btn sc-dtf-btn-green" data-dtf-confirm>Copy ${count === 1 ? capSingular : `${count} ${capPlural}`}</button>
         </div>
       </div>
     `;
@@ -6002,7 +6873,7 @@
           this.submitting = false;
           if (confirmBtn) {
             confirmBtn.disabled = false;
-            confirmBtn.textContent = `Copy ${count === 1 ? "Food" : `${count} Foods`}`;
+            confirmBtn.textContent = `Copy ${count === 1 ? capSingular : `${count} ${capPlural}`}`;
           }
           if (errorEl) {
             errorEl.textContent = err instanceof Error ? err.message : String(err);
@@ -6069,7 +6940,7 @@
       };
       window.addEventListener("keydown", this.keydownHandler, true);
     }
-    buildPreviewListHtml(items) {
+    buildPreviewListHtml(items, singular = "food", plural = "foods") {
       const visibleItems = items.slice(0, 8);
       const remaining = items.length - visibleItems.length;
       const rowsHtml = visibleItems.map((item) => {
@@ -6081,7 +6952,7 @@
           </div>
         `;
       }).join("");
-      const extraHtml = remaining > 0 ? `<div class="sc-dtf-preview-row"><span class="sc-dtf-preview-meta">+ ${remaining} more ${remaining === 1 ? "food" : "foods"}\u2026</span></div>` : "";
+      const extraHtml = remaining > 0 ? `<div class="sc-dtf-preview-row"><span class="sc-dtf-preview-meta">+ ${remaining} more ${remaining === 1 ? singular : plural}\u2026</span></div>` : "";
       return `<div class="sc-dtf-preview-list">${rowsHtml}${extraHtml}</div>`;
     }
   };
@@ -8276,9 +9147,11 @@ ${clone.outerHTML}`;
       this.editMenuBtn = null;
       this.editDropdownEl = null;
       this.addFoodItemEl = null;
+      this.addNoteItemEl = null;
       this.selectTriggerEl = null;
       this.selectSubmenuEl = null;
       this.editFoodItemEl = null;
+      this.editFoodLabelEl = null;
       this.deleteFoodItemEl = null;
       this.copyFoodItemEl = null;
       this.pasteFoodItemEl = null;
@@ -8416,6 +9289,11 @@ ${clone.outerHTML}`;
         this.addFoodItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
         this.addFoodItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
       }
+      if (this.addNoteItemEl) {
+        this.addNoteItemEl.disabled = !isDayTabActive;
+        this.addNoteItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
+        this.addNoteItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
+      }
       if (!isDayTabActive && this.isSelectSubmenuOpen) {
         this.setSelectSubmenuOpen(false);
       }
@@ -8434,7 +9312,9 @@ ${clone.outerHTML}`;
         }
       }
       const selectedFoodCount = state.daySelectedFoodCount ?? (state.daySingleFoodSelected ? 1 : 0);
-      const hasSelectedFoods = isDayTabActive && selectedFoodCount > 0;
+      const selectedEditableCount = state.daySelectedEditableCount ?? selectedFoodCount;
+      const hasSelectedEditable = isDayTabActive && selectedEditableCount > 0;
+      const canEditSingle = isDayTabActive && (Boolean(state.daySingleFoodSelected) || Boolean(state.daySingleNoteSelected));
       const clipboardCount = state.dayClipboardCount ?? 0;
       const setMenuBtnEnabled = (el, enabled) => {
         if (!el) return;
@@ -8442,19 +9322,25 @@ ${clone.outerHTML}`;
         el.style.opacity = enabled ? "1" : "0.45";
         el.style.cursor = enabled ? "pointer" : "default";
       };
-      setMenuBtnEnabled(this.editFoodItemEl, isDayTabActive && Boolean(state.daySingleFoodSelected));
-      setMenuBtnEnabled(this.deleteFoodItemEl, hasSelectedFoods);
-      setMenuBtnEnabled(this.copyFoodItemEl, hasSelectedFoods);
+      setMenuBtnEnabled(this.editFoodItemEl, canEditSingle);
+      if (this.editFoodLabelEl) {
+        this.editFoodLabelEl.textContent = state.daySingleNoteSelected ? "Edit Note\u2026" : "Edit Serving\u2026";
+      }
+      setMenuBtnEnabled(this.deleteFoodItemEl, hasSelectedEditable);
+      setMenuBtnEnabled(this.copyFoodItemEl, hasSelectedEditable);
       setMenuBtnEnabled(this.pasteFoodItemEl, isDayTabActive && clipboardCount > 0);
       if (this.pasteFoodLabelEl) {
-        this.pasteFoodLabelEl.textContent = clipboardCount > 0 ? `Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"}` : "Paste Food(s)";
+        this.pasteFoodLabelEl.textContent = clipboardCount > 0 ? `Paste ${state.dayClipboardSummary || `${clipboardCount} ${clipboardCount === 1 ? "Item" : "Items"}`}` : "Paste Item(s)";
       }
       if (this.pasteFoodItemEl) {
-        this.pasteFoodItemEl.title = clipboardCount > 0 && state.dayClipboardSummary ? `Paste ${state.dayClipboardSummary}` : "Copy food rows first to paste";
+        this.pasteFoodItemEl.title = clipboardCount > 0 && state.dayClipboardSummary ? `Paste ${state.dayClipboardSummary}` : "Copy food or note rows first to paste";
       }
-      setMenuBtnEnabled(this.moveFoodGroupItemEl, hasSelectedFoods);
-      setMenuBtnEnabled(this.copyFoodToDateItemEl, hasSelectedFoods);
-      setMenuBtnEnabled(this.copyDayToDateItemEl, isDayTabActive && Boolean(state.dayHasFoods));
+      setMenuBtnEnabled(this.moveFoodGroupItemEl, hasSelectedEditable);
+      setMenuBtnEnabled(this.copyFoodToDateItemEl, hasSelectedEditable);
+      setMenuBtnEnabled(
+        this.copyDayToDateItemEl,
+        isDayTabActive && Boolean(state.dayHasCopyableItems ?? state.dayHasFoods)
+      );
       setMenuBtnEnabled(this.inspectFoodItemEl, isDayTabActive && Boolean(state.daySingleFoodSelected));
       setMenuBtnEnabled(
         this.defineIconItemEl,
@@ -8498,7 +9384,14 @@ ${clone.outerHTML}`;
         this.watchParentCheckEl.style.color = palette.accentBlue;
       }
       if (this.watchSubmenuEl) {
-        const targets = ["foodSearch", "foodData", "addServing", "dayData", "all"];
+        const targets = [
+          "foodSearch",
+          "foodData",
+          "addServing",
+          "dayData",
+          "exercise",
+          "all"
+        ];
         for (const target of targets) {
           const check = this.watchSubmenuEl.querySelector(
             `[data-wb-watch-check="${target}"]`
@@ -8526,9 +9419,11 @@ ${clone.outerHTML}`;
       this.editMenuBtn = null;
       this.editDropdownEl = null;
       this.addFoodItemEl = null;
+      this.addNoteItemEl = null;
       this.selectTriggerEl = null;
       this.selectSubmenuEl = null;
       this.editFoodItemEl = null;
+      this.editFoodLabelEl = null;
       this.deleteFoodItemEl = null;
       this.copyFoodItemEl = null;
       this.pasteFoodItemEl = null;
@@ -8765,7 +9660,7 @@ ${clone.outerHTML}`;
       }
       const label = WATCH_TARGET_LABELS[state.watchTarget];
       const hint = WATCH_TARGET_HINTS[state.watchTarget];
-      const countSuffix = state.watchTarget === "all" ? ` (${state.watchCaptureCount} captured)` : "";
+      const countSuffix = state.watchTarget === "all" || state.watchTarget === "exercise" ? ` (${state.watchCaptureCount} captured)` : "";
       const left = document.createElement("div");
       Object.assign(left.style, {
         display: "flex",
@@ -8885,6 +9780,17 @@ ${clone.outerHTML}`;
         }
       });
       editGroup.dropdown.appendChild(addFoodItem);
+      const addNoteItem = this.createMenuItem({
+        id: "cronometer-wb-menu-add-note",
+        label: "Add Note\u2026",
+        hint: "N",
+        onClick: () => {
+          if (addNoteItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onOpenAddNote?.();
+        }
+      });
+      editGroup.dropdown.appendChild(addNoteItem);
       editGroup.dropdown.appendChild(this.createDivider());
       const selectWrapper = document.createElement("div");
       selectWrapper.style.position = "relative";
@@ -8939,10 +9845,11 @@ ${clone.outerHTML}`;
           this.callbacks?.onEditSelectedFood?.();
         }
       });
+      const editFoodLabel = editFoodItem.querySelector("span > span:last-child");
       editGroup.dropdown.appendChild(editFoodItem);
       const deleteFoodItem = this.createMenuItem({
         id: "cronometer-wb-menu-delete-food",
-        label: "Delete Serving(s)\u2026",
+        label: "Delete Item(s)\u2026",
         hint: "Del",
         onClick: () => {
           if (deleteFoodItem.disabled) return;
@@ -8954,7 +9861,7 @@ ${clone.outerHTML}`;
       editGroup.dropdown.appendChild(this.createDivider());
       const copyFoodItem = this.createMenuItem({
         id: "cronometer-wb-menu-copy-food",
-        label: "Copy Food(s)",
+        label: "Copy Item(s)",
         hint: "Ctrl+C",
         onClick: () => {
           if (copyFoodItem.disabled) return;
@@ -8965,7 +9872,7 @@ ${clone.outerHTML}`;
       editGroup.dropdown.appendChild(copyFoodItem);
       const pasteFoodItem = this.createMenuItem({
         id: "cronometer-wb-menu-paste-food",
-        label: "Paste Food(s)",
+        label: "Paste Item(s)",
         hint: "Ctrl+V",
         onClick: () => {
           if (pasteFoodItem.disabled) return;
@@ -8973,7 +9880,7 @@ ${clone.outerHTML}`;
           this.callbacks?.onPasteFoods?.();
         }
       });
-      const pasteFoodLabel = pasteFoodItem.querySelector("span");
+      const pasteFoodLabel = pasteFoodItem.querySelector("span > span:last-child");
       editGroup.dropdown.appendChild(pasteFoodItem);
       const moveFoodGroupItem = this.createMenuItem({
         id: "cronometer-wb-menu-move-food-group",
@@ -9150,7 +10057,14 @@ ${clone.outerHTML}`;
         this.watchParentCheckEl.style.fontSize = "9px";
       }
       const watchSubmenu = this.createSubmenuContainer("cronometer-wb-watch-submenu", "220px");
-      const watchTargets = ["foodSearch", "foodData", "addServing", "dayData", "all"];
+      const watchTargets = [
+        "foodSearch",
+        "foodData",
+        "addServing",
+        "dayData",
+        "exercise",
+        "all"
+      ];
       for (const target of watchTargets) {
         watchSubmenu.appendChild(
           this.createMenuItem({
@@ -9216,9 +10130,11 @@ ${clone.outerHTML}`;
       this.editMenuBtn = editGroup.button;
       this.editDropdownEl = editGroup.dropdown;
       this.addFoodItemEl = addFoodItem;
+      this.addNoteItemEl = addNoteItem;
       this.selectTriggerEl = selectTrigger;
       this.selectSubmenuEl = selectSubmenu;
       this.editFoodItemEl = editFoodItem;
+      this.editFoodLabelEl = editFoodLabel;
       this.deleteFoodItemEl = deleteFoodItem;
       this.copyFoodItemEl = copyFoodItem;
       this.pasteFoodItemEl = pasteFoodItem;
@@ -10820,6 +11736,8 @@ ${clone.outerHTML}`;
       this.lastReportedSelectionCount = -1;
       this.lastReportedSingleFoodSelected = false;
       this.lastReportedSelectedFoodCount = -1;
+      this.lastReportedSingleNoteSelected = false;
+      this.lastReportedSelectedEditableCount = -1;
       this.scrollRestoring = false;
       this.restoreScrollRafId = null;
       this.mountedShellIso = null;
@@ -10874,7 +11792,7 @@ ${clone.outerHTML}`;
         this.clearActiveResize();
         this.closePatternModal();
         this.closeContextMenu();
-        this.notifySelectionChange(0, false, 0);
+        this.notifySelectionChange(0, false, 0, false, 0);
         return;
       }
       const nextIso = toIsoDateKey(state.date);
@@ -10916,6 +11834,18 @@ ${clone.outerHTML}`;
       if (getEntryKind(item) !== "food") return null;
       return { isoDate: this.activeIsoDate, rowIndex: idx, item };
     }
+    getSingleSelectedNoteRow() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size !== 1) return null;
+      const [onlyId] = Array.from(selection.selectedIds);
+      const idx = Number.parseInt(onlyId, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
+      const item = state.snapshot.foods[idx];
+      if (getEntryKind(item) !== "note") return null;
+      return { isoDate: this.activeIsoDate, rowIndex: idx, item };
+    }
     getSelectedFoodRowIndices() {
       const state = this.lastState;
       if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
@@ -10926,6 +11856,24 @@ ${clone.outerHTML}`;
         const idx = Number.parseInt(id, 10);
         if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
         if (getEntryKind(state.snapshot.foods[idx]) === "food") {
+          indices.push(idx);
+        }
+      }
+      if (indices.length === 0) return null;
+      indices.sort((a, b) => a - b);
+      return { isoDate: this.activeIsoDate, rowIndices: indices };
+    }
+    getSelectedEditableRowIndices() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size === 0) return null;
+      const indices = [];
+      for (const id of selection.selectedIds) {
+        const idx = Number.parseInt(id, 10);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
+        const kind = getEntryKind(state.snapshot.foods[idx]);
+        if (kind === "food" || kind === "note") {
           indices.push(idx);
         }
       }
@@ -11012,7 +11960,7 @@ ${clone.outerHTML}`;
         this.activeIsoDate = null;
         this.closePatternModal();
         this.closeContextMenu();
-        this.notifySelectionChange(0, false, 0);
+        this.notifySelectionChange(0, false, 0, false, 0);
       }
     }
     clearAllTabStates() {
@@ -11024,7 +11972,7 @@ ${clone.outerHTML}`;
       this.lastBannersHtml = "";
       this.closePatternModal();
       this.closeContextMenu();
-      this.notifySelectionChange(0, false, 0);
+      this.notifySelectionChange(0, false, 0, false, 0);
     }
     dispose() {
       this.cancelPendingScrollRestore();
@@ -11052,15 +12000,25 @@ ${clone.outerHTML}`;
       this.lastReportedSelectionCount = -1;
       this.lastReportedSingleFoodSelected = false;
       this.lastReportedSelectedFoodCount = -1;
+      this.lastReportedSingleNoteSelected = false;
+      this.lastReportedSelectedEditableCount = -1;
     }
-    notifySelectionChange(count, singleFoodSelected, selectedFoodCount = 0) {
-      if (this.lastReportedSelectionCount === count && this.lastReportedSingleFoodSelected === singleFoodSelected && this.lastReportedSelectedFoodCount === selectedFoodCount) {
+    notifySelectionChange(count, singleFoodSelected, selectedFoodCount = 0, singleNoteSelected = false, selectedEditableCount = selectedFoodCount) {
+      if (this.lastReportedSelectionCount === count && this.lastReportedSingleFoodSelected === singleFoodSelected && this.lastReportedSelectedFoodCount === selectedFoodCount && this.lastReportedSingleNoteSelected === singleNoteSelected && this.lastReportedSelectedEditableCount === selectedEditableCount) {
         return;
       }
       this.lastReportedSelectionCount = count;
       this.lastReportedSingleFoodSelected = singleFoodSelected;
       this.lastReportedSelectedFoodCount = selectedFoodCount;
-      this.callbacks?.onSelectionChange?.(count, singleFoodSelected, selectedFoodCount);
+      this.lastReportedSingleNoteSelected = singleNoteSelected;
+      this.lastReportedSelectedEditableCount = selectedEditableCount;
+      this.callbacks?.onSelectionChange?.(
+        count,
+        singleFoodSelected,
+        selectedFoodCount,
+        singleNoteSelected,
+        selectedEditableCount
+      );
     }
     clearActiveResize() {
       if (this.activeResizeCleanup) {
@@ -11153,6 +12111,8 @@ ${clone.outerHTML}`;
           active: false,
           selectedCount: 0,
           selectedFoodCount: 0,
+          selectedNoteCount: 0,
+          selectedEditableCount: 0,
           selectedItems: [],
           matchedServings: [],
           selectionLabel: null,
@@ -11166,6 +12126,8 @@ ${clone.outerHTML}`;
           active: false,
           selectedCount: 0,
           selectedFoodCount: 0,
+          selectedNoteCount: 0,
+          selectedEditableCount: 0,
           selectedItems: [],
           matchedServings: [],
           selectionLabel: null,
@@ -11176,18 +12138,23 @@ ${clone.outerHTML}`;
       const selectedIndices = /* @__PURE__ */ new Set();
       const selectedItems = [];
       let selectedFoodCount = 0;
+      let selectedNoteCount = 0;
       for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
         if (selection.selectedIds.has(String(idx))) {
           selectedIndices.add(idx);
           const item = snapshot.foods[idx];
           selectedItems.push(item);
-          if (getEntryKind(item) === "food") {
+          const kind = getEntryKind(item);
+          if (kind === "food") {
             selectedFoodCount += 1;
+          } else if (kind === "note") {
+            selectedNoteCount += 1;
           }
         }
       }
       const allFoods = selectedFoodCount === selectedItems.length;
-      const unitNoun = allFoods ? selectedItems.length === 1 ? "food" : "foods" : selectedItems.length === 1 ? "item" : "items";
+      const allNotes = selectedNoteCount === selectedItems.length;
+      const unitNoun = allFoods ? selectedItems.length === 1 ? "food" : "foods" : allNotes ? selectedItems.length === 1 ? "note" : "notes" : selectedItems.length === 1 ? "item" : "items";
       const selectionLabel = `Selection \xB7 ${selectedItems.length} ${unitNoun}`;
       const servings = state.servings ?? [];
       const profilesById = state.profilesById ?? /* @__PURE__ */ new Map();
@@ -11218,6 +12185,8 @@ ${clone.outerHTML}`;
         active: true,
         selectedCount: selectedItems.length,
         selectedFoodCount,
+        selectedNoteCount,
+        selectedEditableCount: selectedFoodCount + selectedNoteCount,
         selectedItems,
         matchedServings,
         selectionLabel,
@@ -11324,7 +12293,9 @@ ${clone.outerHTML}`;
         this.notifySelectionChange(
           scope.selectedCount,
           scope.selectedCount === 1 && scope.selectedFoodCount === 1,
-          scope.selectedFoodCount
+          scope.selectedFoodCount,
+          scope.selectedCount === 1 && scope.selectedNoteCount === 1,
+          scope.selectedEditableCount
         );
         return;
       }
@@ -11342,6 +12313,7 @@ ${clone.outerHTML}`;
         </div>
         <div class="sc-dv-actions">
           <button type="button" class="sc-dv-btn sc-dv-btn-add" data-dv-action="add-food" title="Add Food to ${escapeHtml(formatShortDisplayDate(date))} (A)">+ Add Food</button>
+          <button type="button" class="sc-dv-btn" data-dv-action="add-note" title="Add Note to ${escapeHtml(formatShortDisplayDate(date))} (N)">+ Add Note</button>
           <button type="button" class="sc-dv-btn" data-dv-action="refresh" ${state.loading ? "disabled" : ""}>Refresh</button>
           <button type="button" class="sc-dv-btn sc-dv-btn-primary" data-dv-action="open-cronometer">Cronometer Page</button>
           <button type="button" class="sc-dv-btn" data-dv-action="close" title="Close ${escapeHtml(formatShortDisplayDate(date))}">Close</button>
@@ -11404,7 +12376,9 @@ ${clone.outerHTML}`;
       this.notifySelectionChange(
         scope.selectedCount,
         scope.selectedCount === 1 && scope.selectedFoodCount === 1,
-        scope.selectedFoodCount
+        scope.selectedFoodCount,
+        scope.selectedCount === 1 && scope.selectedNoteCount === 1,
+        scope.selectedEditableCount
       );
     }
     formatCountHint(snapshot) {
@@ -11827,6 +12801,8 @@ ${clone.outerHTML}`;
           const action = btn.dataset.dvAction;
           if (action === "add-food") {
             this.callbacks?.onOpenAddFood?.(date);
+          } else if (action === "add-note") {
+            this.callbacks?.onOpenAddNote?.(date);
           } else if (action === "refresh") {
             this.callbacks?.onRefresh(date);
           } else if (action === "open-cronometer") {
@@ -11965,11 +12941,15 @@ ${clone.outerHTML}`;
           const idx = Number.parseInt(rowId, 10);
           if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) return;
           const entry = this.lastState.snapshot.foods[idx];
-          if (getEntryKind(entry) !== "food") return;
-          if (this.callbacks?.onEditFoodRow) {
-            this.callbacks.onEditFoodRow(this.activeIsoDate, idx);
-          } else {
-            this.callbacks?.onInspectFoodRow?.(this.activeIsoDate, idx);
+          const kind = getEntryKind(entry);
+          if (kind === "food") {
+            if (this.callbacks?.onEditFoodRow) {
+              this.callbacks.onEditFoodRow(this.activeIsoDate, idx);
+            } else {
+              this.callbacks?.onInspectFoodRow?.(this.activeIsoDate, idx);
+            }
+          } else if (kind === "note") {
+            this.callbacks?.onEditNoteRow?.(this.activeIsoDate, idx);
           }
         });
         rowEl.addEventListener("contextmenu", (ev) => {
@@ -12220,7 +13200,7 @@ ${clone.outerHTML}`;
       if (!this.lastState?.visible || !this.lastState.date || !this.lastState.snapshot || !this.activeIsoDate) {
         return;
       }
-      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal") || document.getElementById("cronometer-sc-day-add-food-modal") || document.getElementById("cronometer-sc-day-edit-food-modal") || document.getElementById("cronometer-sc-day-delete-confirm-modal") || document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) || document.getElementById("cronometer-sc-day-food-inspector-modal")) {
+      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal") || document.getElementById("cronometer-sc-day-add-food-modal") || document.getElementById("cronometer-sc-day-edit-food-modal") || document.getElementById("cronometer-sc-day-delete-confirm-modal") || document.getElementById(DAY_NOTE_MODAL_ID) || document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) || document.getElementById("cronometer-sc-day-food-inspector-modal")) {
         return;
       }
       const activeEl = document.activeElement;
@@ -12236,11 +13216,11 @@ ${clone.outerHTML}`;
       if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "c") {
         const highlighted = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
         if (!highlighted) {
-          const selectedFoods = this.getSelectedFoodRowIndices();
-          if (selectedFoods && selectedFoods.rowIndices.length > 0 && this.callbacks?.onCopyFoodRows) {
+          const selectedItems = this.getSelectedEditableRowIndices();
+          if (selectedItems && selectedItems.rowIndices.length > 0 && this.callbacks?.onCopyFoodRows) {
             ev.preventDefault();
             ev.stopPropagation();
-            this.callbacks.onCopyFoodRows(selectedFoods.isoDate, selectedFoods.rowIndices);
+            this.callbacks.onCopyFoodRows(selectedItems.isoDate, selectedItems.rowIndices);
             return;
           }
         }
@@ -12261,6 +13241,12 @@ ${clone.outerHTML}`;
         this.callbacks?.onOpenAddFood?.(this.lastState.date);
         return;
       }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "n") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.callbacks?.onOpenAddNote?.(this.lastState.date);
+        return;
+      }
       if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key === "Enter") {
         const singleFood = this.getSingleSelectedFoodRow();
         if (singleFood && this.callbacks?.onEditFoodRow) {
@@ -12269,13 +13255,20 @@ ${clone.outerHTML}`;
           this.callbacks.onEditFoodRow(singleFood.isoDate, singleFood.rowIndex);
           return;
         }
-      }
-      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === "Delete" || ev.key === "Backspace")) {
-        const selectedFoods = this.getSelectedFoodRowIndices();
-        if (selectedFoods && selectedFoods.rowIndices.length > 0 && this.callbacks?.onDeleteFoodRows) {
+        const singleNote = this.getSingleSelectedNoteRow();
+        if (singleNote && this.callbacks?.onEditNoteRow) {
           ev.preventDefault();
           ev.stopPropagation();
-          this.callbacks.onDeleteFoodRows(selectedFoods.isoDate, selectedFoods.rowIndices);
+          this.callbacks.onEditNoteRow(singleNote.isoDate, singleNote.rowIndex);
+          return;
+        }
+      }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === "Delete" || ev.key === "Backspace")) {
+        const selectedItems = this.getSelectedEditableRowIndices();
+        if (selectedItems && selectedItems.rowIndices.length > 0 && this.callbacks?.onDeleteFoodRows) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.callbacks.onDeleteFoodRows(selectedItems.isoDate, selectedItems.rowIndices);
           return;
         }
       }
@@ -12424,7 +13417,10 @@ ${clone.outerHTML}`;
       this.closeContextMenu();
       const theme = this.lastState?.theme ?? "light";
       const activeDate = this.lastState?.date ?? null;
-      const isFood = getEntryKind(entry) === "food";
+      const kind = getEntryKind(entry);
+      const isFood = kind === "food";
+      const isNote = kind === "note";
+      const isEditable = isFood || isNote;
       const groupLabel = entry.meal.trim();
       const menu = document.createElement("div");
       menu.id = "cronometer-wb-dv-context-menu";
@@ -12432,13 +13428,19 @@ ${clone.outerHTML}`;
       menu.setAttribute("role", "menu");
       menu.style.left = `${clientX}px`;
       menu.style.top = `${clientY}px`;
-      const selectedFoods = this.getSelectedFoodRowIndices();
-      const activeFoodIndices = isFood && selectedFoods && selectedFoods.isoDate === isoDate && selectedFoods.rowIndices.length > 1 && selectedFoods.rowIndices.includes(rowIndex) ? selectedFoods.rowIndices : isFood ? [rowIndex] : [];
-      const multiCount = activeFoodIndices.length;
+      const selectedEditable = this.getSelectedEditableRowIndices();
+      const activeEditableIndices = isEditable && selectedEditable && selectedEditable.isoDate === isoDate && selectedEditable.rowIndices.length > 1 && selectedEditable.rowIndices.includes(rowIndex) ? selectedEditable.rowIndices : isEditable ? [rowIndex] : [];
+      const multiCount = activeEditableIndices.length;
       const clipboardCount = this.lastState?.clipboardCount ?? 0;
+      const clipboardLabel = this.lastState?.clipboardSummary || `${clipboardCount} ${clipboardCount === 1 ? "Item" : "Items"}`;
       const editBtnHtml = isFood ? `
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-serving">
           <span>Edit Serving\u2026</span>
+          <span class="sc-dv-ctx-shortcut">Enter</span>
+        </button>
+      ` : isNote ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-note">
+          <span>Edit Note\u2026</span>
           <span class="sc-dv-ctx-shortcut">Enter</span>
         </button>
       ` : "";
@@ -12447,15 +13449,17 @@ ${clone.outerHTML}`;
           <span>Inspect Nutrients</span>
         </button>
       ` : "";
-      const transferActionsHtml = isFood ? `
+      const singleCopyLabel = isNote ? "Copy Note" : "Copy Food";
+      const singleDeleteLabel = isNote ? "Delete Note\u2026" : "Delete Serving\u2026";
+      const transferActionsHtml = isEditable ? `
         <div class="sc-dv-ctx-sep"></div>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-food">
-          <span>${multiCount > 1 ? `Copy ${multiCount} Selected Foods` : "Copy Food"}</span>
+          <span>${multiCount > 1 ? `Copy ${multiCount} Selected Items` : singleCopyLabel}</span>
           <span class="sc-dv-ctx-shortcut">Ctrl+C</span>
         </button>
         ${clipboardCount > 0 ? `
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food">
-          <span>${groupLabel ? `Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"} into ${escapeHtml(groupLabel)}` : `Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"}`}</span>
+          <span>${groupLabel ? `Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupLabel)}` : `Paste ${escapeHtml(clipboardLabel)}`}</span>
           <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
         </button>
             ` : ""}
@@ -12468,20 +13472,23 @@ ${clone.outerHTML}`;
       ` : clipboardCount > 0 ? `
         <div class="sc-dv-ctx-sep"></div>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food">
-          <span>${groupLabel ? `Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"} into ${escapeHtml(groupLabel)}` : `Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"}`}</span>
+          <span>${groupLabel ? `Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupLabel)}` : `Paste ${escapeHtml(clipboardLabel)}`}</span>
           <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
         </button>
         ` : "";
-      const deleteBtnHtml = activeFoodIndices.length > 0 ? `
+      const deleteBtnHtml = activeEditableIndices.length > 0 ? `
         <button type="button" class="sc-dv-ctx-item sc-dv-ctx-danger" role="menuitem" data-dv-ctx-action="delete-serving">
-          <span>${activeFoodIndices.length > 1 ? `Delete ${activeFoodIndices.length} Selected Servings\u2026` : "Delete Serving\u2026"}</span>
+          <span>${activeEditableIndices.length > 1 ? `Delete ${activeEditableIndices.length} Selected Items\u2026` : singleDeleteLabel}</span>
           <span class="sc-dv-ctx-shortcut">Del</span>
         </button>
       ` : "";
-      const addFoodHtml = activeDate ? `
+      const addEntriesHtml = activeDate ? `
         <div class="sc-dv-ctx-sep"></div>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food">
           <span>${groupLabel ? `Add Food to ${escapeHtml(groupLabel)}\u2026` : "Add Food\u2026"}</span>
+        </button>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note">
+          <span>${groupLabel ? `Add Note to ${escapeHtml(groupLabel)}\u2026` : "Add Note\u2026"}</span>
         </button>
       ` : "";
       menu.innerHTML = `
@@ -12492,7 +13499,7 @@ ${clone.outerHTML}`;
         <span>Define Icon</span>
       </button>
       ${transferActionsHtml}
-      ${addFoodHtml}
+      ${addEntriesHtml}
       ${deleteBtnHtml ? `<div class="sc-dv-ctx-sep"></div>${deleteBtnHtml}` : ""}
     `;
       const bindAction = (action, fn) => {
@@ -12505,27 +13512,28 @@ ${clone.outerHTML}`;
         });
       };
       bindAction("edit-serving", () => this.callbacks?.onEditFoodRow?.(isoDate, rowIndex));
+      bindAction("edit-note", () => this.callbacks?.onEditNoteRow?.(isoDate, rowIndex));
       bindAction("inspect-nutrients", () => this.callbacks?.onInspectFoodRow?.(isoDate, rowIndex));
       bindAction("define-icon", () => this.callbacks?.onDefineIcon?.(entry.name));
       bindAction("copy-food", () => {
-        if (activeFoodIndices.length > 0) {
-          this.callbacks?.onCopyFoodRows?.(isoDate, activeFoodIndices, groupLabel || void 0);
+        if (activeEditableIndices.length > 0) {
+          this.callbacks?.onCopyFoodRows?.(isoDate, activeEditableIndices, groupLabel || void 0);
         }
       });
       bindAction("paste-food", () => {
         this.callbacks?.onPasteFoodClipboard?.(isoDate, groupLabel || void 0);
       });
       bindAction("move-group", () => {
-        if (activeFoodIndices.length > 0) {
-          this.callbacks?.onMoveFoodRowsToGroup?.(isoDate, activeFoodIndices);
+        if (activeEditableIndices.length > 0) {
+          this.callbacks?.onMoveFoodRowsToGroup?.(isoDate, activeEditableIndices);
         }
       });
       bindAction("copy-to-date", () => {
-        if (activeFoodIndices.length > 0) {
+        if (activeEditableIndices.length > 0) {
           this.callbacks?.onCopyFoodRowsToDate?.(
             isoDate,
             "selection",
-            activeFoodIndices,
+            activeEditableIndices,
             groupLabel || void 0
           );
         }
@@ -12535,9 +13543,14 @@ ${clone.outerHTML}`;
           this.callbacks?.onOpenAddFood?.(activeDate, groupLabel || void 0);
         }
       });
+      bindAction("add-note", () => {
+        if (activeDate) {
+          this.callbacks?.onOpenAddNote?.(activeDate, groupLabel || void 0);
+        }
+      });
       bindAction("delete-serving", () => {
-        if (activeFoodIndices.length > 0) {
-          this.callbacks?.onDeleteFoodRows?.(isoDate, activeFoodIndices);
+        if (activeEditableIndices.length > 0) {
+          this.callbacks?.onDeleteFoodRows?.(isoDate, activeEditableIndices);
         }
       });
       this.mountContextMenu(menu, clientX, clientY);
@@ -12548,12 +13561,14 @@ ${clone.outerHTML}`;
       const isoDate = toIsoDateKey(date);
       const snapshot = this.lastState?.snapshot ?? null;
       const clipboardCount = this.lastState?.clipboardCount ?? 0;
-      const groupFoodIndices = [];
+      const clipboardLabel = this.lastState?.clipboardSummary || `${clipboardCount} ${clipboardCount === 1 ? "Item" : "Items"}`;
+      const groupEditableIndices = [];
       if (snapshot) {
         for (let i = 0; i < snapshot.foods.length; i++) {
           const entry = snapshot.foods[i];
-          if (getEntryKind(entry) === "food" && entry.meal.trim().toLowerCase() === groupName.trim().toLowerCase()) {
-            groupFoodIndices.push(i);
+          const kind = getEntryKind(entry);
+          if ((kind === "food" || kind === "note") && entry.meal.trim().toLowerCase() === groupName.trim().toLowerCase()) {
+            groupEditableIndices.push(i);
           }
         }
       }
@@ -12563,10 +13578,10 @@ ${clone.outerHTML}`;
       menu.setAttribute("role", "menu");
       menu.style.left = `${clientX}px`;
       menu.style.top = `${clientY}px`;
-      const hasGroupFoods = groupFoodIndices.length > 0;
+      const hasGroupItems = groupEditableIndices.length > 0;
       const pasteHtml = clipboardCount > 0 ? `
       <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food-group">
-        <span>Paste ${clipboardCount} ${clipboardCount === 1 ? "Food" : "Foods"} into ${escapeHtml(groupName)}</span>
+        <span>Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupName)}</span>
         <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
       </button>
     ` : "";
@@ -12575,12 +13590,15 @@ ${clone.outerHTML}`;
       <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food-group">
         <span>Add Food to ${escapeHtml(groupName)}\u2026</span>
       </button>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note-group">
+        <span>Add Note to ${escapeHtml(groupName)}\u2026</span>
+      </button>
       ${pasteHtml}
       <div class="sc-dv-ctx-sep"></div>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-group-foods" ${hasGroupFoods ? "" : "disabled"}>
-        <span>Copy All Foods in ${escapeHtml(groupName)}${hasGroupFoods ? ` (${groupFoodIndices.length})` : ""}</span>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-group-foods" ${hasGroupItems ? "" : "disabled"}>
+        <span>Copy All Items in ${escapeHtml(groupName)}${hasGroupItems ? ` (${groupEditableIndices.length})` : ""}</span>
       </button>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-group-to-date" ${hasGroupFoods ? "" : "disabled"}>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-group-to-date" ${hasGroupItems ? "" : "disabled"}>
         <span>Copy ${escapeHtml(groupName)} to Date\u2026</span>
       </button>
     `;
@@ -12597,17 +13615,20 @@ ${clone.outerHTML}`;
       bindGroupAction("add-food-group", () => {
         this.callbacks?.onOpenAddFood?.(date, groupName);
       });
+      bindGroupAction("add-note-group", () => {
+        this.callbacks?.onOpenAddNote?.(date, groupName);
+      });
       bindGroupAction("paste-food-group", () => {
         this.callbacks?.onPasteFoodClipboard?.(isoDate, groupName);
       });
       bindGroupAction("copy-group-foods", () => {
-        if (groupFoodIndices.length > 0) {
-          this.callbacks?.onCopyFoodRows?.(isoDate, groupFoodIndices, groupName);
+        if (groupEditableIndices.length > 0) {
+          this.callbacks?.onCopyFoodRows?.(isoDate, groupEditableIndices, groupName);
         }
       });
       bindGroupAction("copy-group-to-date", () => {
-        if (groupFoodIndices.length > 0) {
-          this.callbacks?.onCopyFoodRowsToDate?.(isoDate, "group", groupFoodIndices, groupName);
+        if (groupEditableIndices.length > 0) {
+          this.callbacks?.onCopyFoodRowsToDate?.(isoDate, "group", groupEditableIndices, groupName);
         }
       });
       this.mountContextMenu(menu, clientX, clientY);
@@ -12716,7 +13737,9 @@ ${clone.outerHTML}`;
       this.notifySelectionChange(
         scope.selectedCount,
         scope.selectedCount === 1 && scope.selectedFoodCount === 1,
-        scope.selectedFoodCount
+        scope.selectedFoodCount,
+        scope.selectedCount === 1 && scope.selectedNoteCount === 1,
+        scope.selectedEditableCount
       );
     }
     rerenderTableOnly() {
@@ -13772,6 +14795,171 @@ ${clone.outerHTML}`;
       }
     }
     /**
+     * Mints a short-lived authorization nonce via GWT-RPC `generateAuthorizationToken`
+     * required by Cronometer's `/photoupload` diary-note endpoint.
+     */
+    async generateAuthToken(expirySeconds = 500, scopeOrdinal = 5) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildGenerateAuthTokenPayload({
+        authToken,
+        userId,
+        expirySeconds,
+        scopeOrdinal,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      const nonce = response.ok ? parseGenerateAuthTokenResponse(responseText) : null;
+      if (!nonce) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer generateAuthorizationToken failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+      return nonce;
+    }
+    /**
+     * Adds (`noteId=0`) or edits (`noteId>0`) a diary note via Cronometer's
+     * `POST /photoupload` multipart endpoint, returning the authoritative numeric
+     * `noteId` and GWT base-64 `entryId` from Cronometer's JSON response.
+     */
+    async saveDiaryNote(params) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      let numericNoteId = 0;
+      if (typeof params.noteId === "number" && Number.isInteger(params.noteId) && params.noteId > 0) {
+        numericNoteId = params.noteId;
+      } else if (typeof params.noteId === "string" && params.noteId.trim().length > 0) {
+        const trimmedId = params.noteId.trim();
+        numericNoteId = /^\d+$/.test(trimmedId) ? Number.parseInt(trimmedId, 10) : decodeGwtBase64Long(trimmedId);
+      }
+      const nonce = await this.generateAuthToken(500, 5);
+      const fields = buildSaveNoteFormFields({
+        nonce,
+        noteId: numericNoteId,
+        dayIso: toIsoDateKey(params.date),
+        group: params.group,
+        order: params.order,
+        noteText: params.text,
+        hour: params.hour,
+        minute: params.minute,
+        second: params.second,
+        deleteExistingPhoto: params.deleteExistingPhoto ?? false
+      });
+      const formData = new FormData();
+      for (const [key, value] of Object.entries(fields)) {
+        formData.append(key, value);
+      }
+      formData.append("photofile", new Blob([], { type: "application/octet-stream" }), "");
+      const uploadUrl = "https://cronometer.com/photoupload";
+      const response = await fetch(uploadUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        body: formData
+      });
+      const responseText = await response.text();
+      const parsed = response.ok ? parsePhotoUploadNoteResponse(responseText) : null;
+      if (!parsed) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer saveDiaryNote failed (${response.status}): ${preview || "Unexpected /photoupload response"}`,
+          uploadUrl,
+          response.status
+        );
+      }
+      return {
+        noteId: parsed.noteId,
+        entryId: parsed.entryId,
+        text: parsed.text || params.text.trim(),
+        time: parsed.time,
+        seconds: parsed.seconds,
+        group: parsed.group,
+        order: parsed.order
+      };
+    }
+    /**
+     * Deletes an existing diary note via Cronometer's GWT-RPC `removeNote`.
+     */
+    async removeDiaryNote(entryId) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildRemoveNotePayload({
+        authToken,
+        userId,
+        noteEntryId: entryId,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer removeNote failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+    }
+    /**
      * Atomically updates the meal group and order of any mix of Serving, Exercise,
      * and Note entries via Cronometer's GWT-RPC `updateOrders` method.
      */
@@ -14640,6 +15828,8 @@ ${clone.outerHTML}`;
       this.daySelectedRowCount = 0;
       this.daySingleFoodSelected = false;
       this.daySelectedFoodCount = 0;
+      this.daySingleNoteSelected = false;
+      this.daySelectedEditableCount = 0;
       this.foodInspectorSeq = 0;
       this.useCloudDriveExplicit = null;
       this.cloudDriveProvider = "";
@@ -14749,6 +15939,9 @@ ${clone.outerHTML}`;
         onOpenAddFood: (date, preferredGroupName) => {
           this.openAddFoodModal(date, preferredGroupName);
         },
+        onOpenAddNote: (date, preferredGroupName) => {
+          this.openAddNoteModal(date, preferredGroupName);
+        },
         onOpenCronometerPage: () => this.openCronometerPageTab(),
         onCloseTab: (isoDate) => this.closeMainTab(`day:${isoDate}`),
         onColumnWidthsChange: (widths) => {
@@ -14766,6 +15959,9 @@ ${clone.outerHTML}`;
         },
         onEditFoodRow: (isoDate, rowIndex) => {
           void this.openEditFoodForRow(isoDate, rowIndex);
+        },
+        onEditNoteRow: (isoDate, rowIndex) => {
+          void this.openEditNoteForRow(isoDate, rowIndex);
         },
         onDeleteFoodRows: (isoDate, rowIndices) => {
           void this.requestDeleteFoodRows(isoDate, rowIndices);
@@ -14794,11 +15990,13 @@ ${clone.outerHTML}`;
         onDefineIcon: (entryName) => {
           this.openDefineIconForEntry(entryName);
         },
-        onSelectionChange: (selectedCount, singleFoodSelected, selectedFoodCount = 0) => {
-          if (this.daySelectedRowCount !== selectedCount || this.daySingleFoodSelected !== singleFoodSelected || this.daySelectedFoodCount !== selectedFoodCount) {
+        onSelectionChange: (selectedCount, singleFoodSelected, selectedFoodCount = 0, singleNoteSelected = false, selectedEditableCount = selectedFoodCount) => {
+          if (this.daySelectedRowCount !== selectedCount || this.daySingleFoodSelected !== singleFoodSelected || this.daySelectedFoodCount !== selectedFoodCount || this.daySingleNoteSelected !== singleNoteSelected || this.daySelectedEditableCount !== selectedEditableCount) {
             this.daySelectedRowCount = selectedCount;
             this.daySingleFoodSelected = singleFoodSelected;
             this.daySelectedFoodCount = selectedFoodCount;
+            this.daySingleNoteSelected = singleNoteSelected;
+            this.daySelectedEditableCount = selectedEditableCount;
             this.deps.workbenchShell.render(this.getLayoutState());
           }
         }
@@ -14827,21 +16025,32 @@ ${clone.outerHTML}`;
             this.openAddFoodModal(activeDay);
           }
         },
+        onOpenAddNote: () => {
+          const activeDay = parseDayMainTabId(this.activeMainTab);
+          if (activeDay) {
+            this.openAddNoteModal(activeDay);
+          }
+        },
         onSelectCommand: (cmd) => this.deps.dayView.runSelectCommand?.(cmd),
         onEditSelectedFood: () => {
-          const selected = this.deps.dayView.getSingleSelectedFoodRow?.();
-          if (selected) {
-            void this.openEditFoodForRow(selected.isoDate, selected.rowIndex);
+          const selectedFood = this.deps.dayView.getSingleSelectedFoodRow?.();
+          if (selectedFood) {
+            void this.openEditFoodForRow(selectedFood.isoDate, selectedFood.rowIndex);
+            return;
+          }
+          const selectedNote = this.deps.dayView.getSingleSelectedNoteRow?.();
+          if (selectedNote) {
+            void this.openEditNoteForRow(selectedNote.isoDate, selectedNote.rowIndex);
           }
         },
         onDeleteSelectedFoods: () => {
-          const selected = this.deps.dayView.getSelectedFoodRowIndices?.();
+          const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
           if (selected && selected.rowIndices.length > 0) {
             void this.requestDeleteFoodRows(selected.isoDate, selected.rowIndices);
           }
         },
         onCopySelectedFoods: () => {
-          const selected = this.deps.dayView.getSelectedFoodRowIndices?.();
+          const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
           if (selected && selected.rowIndices.length > 0) {
             void this.copyFoodRowsToClipboard(selected.isoDate, selected.rowIndices);
           }
@@ -14853,13 +16062,13 @@ ${clone.outerHTML}`;
           void this.pasteFoodClipboard(toIsoDateKey(activeDay), preferredGroup);
         },
         onMoveSelectedFoodsToGroup: () => {
-          const selected = this.deps.dayView.getSelectedFoodRowIndices?.();
+          const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
           if (selected && selected.rowIndices.length > 0) {
             void this.openMoveFoodRowsModal(selected.isoDate, selected.rowIndices);
           }
         },
         onCopySelectedFoodsToDate: () => {
-          const selected = this.deps.dayView.getSelectedFoodRowIndices?.();
+          const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
           if (selected && selected.rowIndices.length > 0) {
             void this.openCopyFoodsToDateModal(selected.isoDate, "selection", selected.rowIndices);
           }
@@ -15190,6 +16399,7 @@ ${clone.outerHTML}`;
       this.deps.dayView.dispose();
       this.deps.dayAddFoodModal.dispose();
       this.deps.dayEditFoodModal.dispose();
+      this.deps.dayNoteModal.dispose();
       this.deps.dayDeleteConfirmModal.dispose();
       this.deps.dayTransferFoodModal.dispose();
       this.deps.dayFoodInspectorModal.dispose();
@@ -15598,6 +16808,7 @@ ${clone.outerHTML}`;
       this.deps.preferencesView.resetDraft(this.getCurrentUserPreferences());
       this.deps.dayAddFoodModal.setTheme(this.theme);
       this.deps.dayEditFoodModal.setTheme(this.theme);
+      this.deps.dayNoteModal.setTheme(this.theme);
       this.deps.dayDeleteConfirmModal.setTheme(this.theme);
       this.deps.dayTransferFoodModal.setTheme(this.theme);
       this.deps.dayFoodInspectorModal.setTheme(this.theme);
@@ -15962,10 +17173,26 @@ ${clone.outerHTML}`;
         this.deps.daySync.setCapturedServings(isoDate, next);
       }
     }
+    /** Replaces a temporary `__pending_*` note ID in the cached notes array once Cronometer confirms the real ID. */
+    replaceTempNoteIdInCache(isoDate, tempNoteId, realEntryId) {
+      const current = this.deps.daySync.getCapturedNotes(isoDate);
+      if (!current) return;
+      let changed = false;
+      const next = current.map((n) => {
+        if (n.entryId === tempNoteId) {
+          changed = true;
+          return { ...n, entryId: realEntryId };
+        }
+        return n;
+      });
+      if (changed) {
+        this.deps.daySync.setCapturedNotes(isoDate, next);
+      }
+    }
     /**
      * Coalesced background reconciliation executed once the `DaySyncQueue` drains:
      * refreshes Cronometer's live diary silently (at most once per touched date) and
-     * reconciles authoritative servings + nutrients without flashing loading banners or resetting scroll.
+     * reconciles authoritative servings, exercises, notes, and nutrients without flashing loading banners.
      */
     async reconcileDatesAfterQueueDrain(touchedDates) {
       const liveParts = parseYyyyMmDdParts(getCronometerPageDateStr());
@@ -15985,16 +17212,19 @@ ${clone.outerHTML}`;
           }
         }
         if (this.deps.syncQueue.hasPendingWork(iso)) continue;
-        const fetchedServings = await this.deps.directClient.fetchDayInfoServings(date);
+        const fetchedEntries = await this.deps.directClient.fetchDayInfoEntries(date);
         if (this.deps.syncQueue.hasPendingWork(iso)) continue;
-        if (fetchedServings !== null) {
-          this.deps.daySync.setCapturedServings(iso, fetchedServings);
+        if (fetchedEntries !== null) {
+          this.deps.daySync.setCapturedServings(iso, fetchedEntries.servings);
+          this.deps.daySync.setCapturedExercises(iso, fetchedEntries.exercises);
+          this.deps.daySync.setCapturedNotes(iso, fetchedEntries.notes);
         }
         if (onSamePageDate) {
           const freshDom = this.deps.daySync.readCurrentPageDay(date);
           const currentSnap = this.daySnapshots.get(iso);
-          const expectedFoods = fetchedServings ? fetchedServings.length : currentSnap?.foodCount ?? 0;
-          if (freshDom.foodCount >= expectedFoods || expectedFoods === 0) {
+          const expectedFoods = fetchedEntries ? fetchedEntries.servings.length : currentSnap?.foodCount ?? 0;
+          const expectedNotes = fetchedEntries ? fetchedEntries.notes.length : currentSnap?.noteCount ?? 0;
+          if ((freshDom.foodCount >= expectedFoods || expectedFoods === 0) && (freshDom.noteCount >= expectedNotes || expectedNotes === 0)) {
             this.daySnapshots.set(iso, freshDom);
             this.captureKnownDiaryGroups(freshDom.groups, false);
             this.captureDetectedCalorieTarget(freshDom.calorieTargetKcal, false);
@@ -16139,6 +17369,214 @@ ${clone.outerHTML}`;
             "success",
             2400
           );
+        }
+      });
+    }
+    openAddNoteModal(date, explicitGroupName) {
+      const iso = toIsoDateKey(date);
+      const snapshot = this.daySnapshots.get(iso) ?? null;
+      const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
+      const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+      const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+      const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
+      const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+      this.captureKnownDiaryGroups(domGroupNames, false);
+      const mealGroups = buildDayMealGroupOptions(
+        snapshot,
+        servings,
+        domGroupNames,
+        this.knownDiaryGroups
+      );
+      const lastGroup = this.deps.directClient.getContext().lastGroup;
+      const findGroupIndexByName = (name) => {
+        const normalized = (name ?? "").trim().toLowerCase();
+        if (!normalized) return null;
+        const hit = mealGroups.find((g) => g.label.trim().toLowerCase() === normalized);
+        return hit ? hit.index : null;
+      };
+      const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
+      const defaultGroupIndex = findGroupIndexByName(explicitGroupName) ?? findGroupIndexByName(selectedGroupName) ?? (typeof lastGroup === "number" && mealGroups.some((g) => g.index === lastGroup) ? lastGroup : mealGroups[0]?.index ?? 0);
+      const initialOrder = computeNextGroupOrderForAllEntries(servings, exercises, notes, defaultGroupIndex, 1)[0] ?? 1;
+      this.deps.dayNoteModal.open({
+        mode: "add",
+        date,
+        theme: this.theme,
+        mealGroups,
+        initialGroupIndex: defaultGroupIndex,
+        initialOrder,
+        onSubmit: async (payload) => {
+          const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
+          const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
+          const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+          const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+          const targetOrder = computeNextGroupOrderForAllEntries(
+            currentServings,
+            currentExercises,
+            currentNotes,
+            payload.group,
+            1
+          )[0] ?? 1;
+          const groupLabel = mealGroups.find((g) => g.index === payload.group)?.label ?? "";
+          const parsedTime = parseServingTimeParts(payload.time, 0);
+          const tempNoteId = createPendingServingId();
+          const optimisticItem = {
+            kind: "note",
+            time: payload.time,
+            meal: groupLabel,
+            name: payload.text,
+            weight: null,
+            weightType: "",
+            calories: null,
+            calorieType: ""
+          };
+          const optimisticNote = {
+            entryId: tempNoteId,
+            userId: this.deps.directClient.getContext().userId ?? 0,
+            text: payload.text,
+            metadata: null,
+            group: payload.group,
+            order: targetOrder,
+            time: payload.time,
+            seconds: parsedTime?.second ?? 0,
+            shortVal: 0
+          };
+          const next = applyOptimisticAddNote(
+            currentSnapshot,
+            currentNotes,
+            optimisticItem,
+            optimisticNote
+          );
+          this.deps.daySync.setCapturedNotes(iso, next.notes);
+          this.commitOptimisticDayState(iso, next.snapshot, currentServings);
+          this.deps.syncQueue.enqueue({
+            isoDate: iso,
+            label: "Adding note\u2026",
+            run: async (ctx) => {
+              const saved = await this.deps.directClient.saveDiaryNote({
+                date,
+                noteId: null,
+                text: payload.text,
+                group: payload.group,
+                order: targetOrder,
+                hour: parsedTime?.hour ?? null,
+                minute: parsedTime?.minute ?? null,
+                second: parsedTime?.second ?? null,
+                deleteExistingPhoto: false
+              });
+              ctx.registerReconciledServingId(tempNoteId, saved.entryId);
+              this.replaceTempNoteIdInCache(iso, tempNoteId, saved.entryId);
+            }
+          });
+          this.showToast("Added diary note.", "success", 2200);
+        }
+      });
+    }
+    async openEditNoteForRow(isoDate, rowIndex) {
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.daySnapshots.get(isoDate);
+      if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
+      const item = snapshot.foods[rowIndex];
+      if ((item.kind ?? "food") !== "note") return;
+      const { servings, exercises, notes, profilesById } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
+      const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
+      const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+      this.captureKnownDiaryGroups(domGroupNames, false);
+      const mealGroups = buildDayMealGroupOptions(
+        snapshot,
+        servings,
+        domGroupNames,
+        this.knownDiaryGroups
+      );
+      const mealGroupIndexByName = /* @__PURE__ */ new Map();
+      for (const grp of mealGroups) {
+        mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
+      }
+      const matchedMap = matchDayRowsToOrderedEntries({
+        foods: snapshot.foods,
+        rowIndices: [rowIndex],
+        servings,
+        exercises,
+        notes,
+        profilesById,
+        mealGroupIndexByName
+      });
+      const matchedEntry = matchedMap.get(rowIndex);
+      if (!matchedEntry || matchedEntry.kind !== "note") {
+        this.showToast(
+          "Could not locate this note ID in Cronometer. Try clicking Refresh first.",
+          "error",
+          3600
+        );
+        return;
+      }
+      const matchedNote = matchedEntry.note;
+      this.deps.dayNoteModal.open({
+        mode: "edit",
+        date,
+        theme: this.theme,
+        mealGroups,
+        initialGroupIndex: matchedNote.group,
+        initialOrder: matchedNote.order,
+        initialText: matchedNote.text || item.name,
+        initialTime: matchedNote.time || item.time || "",
+        entryId: matchedNote.entryId,
+        onRequestDelete: () => {
+          void this.requestDeleteFoodRows(isoDate, [rowIndex]);
+        },
+        onSubmit: async (payload) => {
+          const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
+          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
+          const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
+          const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
+          const groupChanged = payload.group !== matchedNote.group;
+          const targetOrder = groupChanged ? computeNextGroupOrderForAllEntries(
+            currentServings,
+            currentExercises,
+            currentNotes,
+            payload.group,
+            1
+          )[0] ?? 1 : matchedNote.order;
+          const groupLabel = mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
+          const parsedTime = parseServingTimeParts(payload.time, matchedNote.seconds ?? 0);
+          const next = applyOptimisticEditNote(currentSnapshot, currentNotes, {
+            rowIndex,
+            entryId: matchedNote.entryId,
+            updatedItem: {
+              time: payload.time,
+              meal: groupLabel,
+              name: payload.text
+            },
+            updatedNote: {
+              text: payload.text,
+              group: payload.group,
+              order: targetOrder,
+              time: payload.time,
+              seconds: parsedTime?.second ?? 0
+            }
+          });
+          this.deps.daySync.setCapturedNotes(isoDate, next.notes);
+          this.commitOptimisticDayState(isoDate, next.snapshot, currentServings);
+          this.deps.syncQueue.enqueue({
+            isoDate,
+            label: "Updating note\u2026",
+            run: async (ctx) => {
+              const realNoteId = ctx.resolveServingId(matchedNote.entryId);
+              await this.deps.directClient.saveDiaryNote({
+                date,
+                noteId: realNoteId,
+                text: payload.text,
+                group: payload.group,
+                order: targetOrder,
+                hour: parsedTime?.hour ?? null,
+                minute: parsedTime?.minute ?? null,
+                second: parsedTime?.second ?? null,
+                deleteExistingPhoto: false
+              });
+            }
+          });
+          this.showToast("Updated diary note.", "success", 2200);
         }
       });
     }
@@ -16300,123 +17738,142 @@ ${clone.outerHTML}`;
         }
       });
     }
-    async requestDeleteFoodRows(isoDate, rowIndices) {
-      const date = parseIsoDateKey(isoDate);
-      const snapshot = this.daySnapshots.get(isoDate);
-      if (!date || !snapshot) return;
-      const validIndices = Array.from(
-        new Set(
-          rowIndices.filter(
-            (idx) => Number.isInteger(idx) && idx >= 0 && idx < snapshot.foods.length && (snapshot.foods[idx].kind ?? "food") === "food"
-          )
-        )
-      ).sort((a, b) => a - b);
-      if (validIndices.length === 0) return;
-      const { servings, profilesById } = await this.ensureServingsAndProfilesForIso(isoDate, date);
-      const matchedServings = matchSelectedFoodRowsToServings(
-        snapshot.foods,
-        new Set(validIndices),
-        servings,
-        profilesById
-      );
-      const uniqueServings = [];
-      const seenIds = /* @__PURE__ */ new Set();
-      for (const s of matchedServings) {
-        if (!s.servingId || seenIds.has(s.servingId)) continue;
-        seenIds.add(s.servingId);
-        uniqueServings.push(s);
-      }
-      if (uniqueServings.length === 0) {
-        this.showToast(
-          "Could not locate serving IDs in Cronometer. Try clicking Refresh first.",
-          "error",
-          3600
-        );
-        return;
-      }
-      const confirmItems = validIndices.map((idx) => {
-        const entry = snapshot.foods[idx];
-        const amountLabel = entry.weight !== null ? `${formatCompactMetric(entry.weight)}${entry.weightType ? ` ${entry.weightType}` : ""}` : "";
-        const caloriesLabel = entry.calories !== null ? `${formatCompactMetric(entry.calories)}${entry.calorieType ? ` ${entry.calorieType}` : " kcal"}` : "";
-        return {
-          foodName: entry.name || "Food",
-          amountLabel,
-          caloriesLabel,
-          groupLabel: entry.meal.trim()
-        };
-      });
-      this.deps.dayDeleteConfirmModal.open({
-        date,
-        theme: this.theme,
-        items: confirmItems,
-        onConfirm: async () => {
-          const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
-          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-          const servingIdsToDelete = uniqueServings.map((s) => s.servingId);
-          const next = applyOptimisticDeleteFoods(
-            currentSnapshot,
-            currentServings,
-            validIndices,
-            servingIdsToDelete
-          );
-          this.deps.dayView.runSelectCommand?.("none");
-          this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
-          this.deps.syncQueue.enqueue({
-            isoDate,
-            label: uniqueServings.length === 1 ? `Deleting ${confirmItems[0].foodName}\u2026` : `Deleting ${uniqueServings.length} servings\u2026`,
-            run: async (ctx) => {
-              for (const serving of uniqueServings) {
-                const realId = ctx.resolveServingId(serving.servingId);
-                await this.deps.directClient.removeFoodServing(realId);
-              }
-            }
-          });
-          this.showToast(
-            uniqueServings.length === 1 ? `Deleted ${confirmItems[0].foodName}.` : `Deleted ${uniqueServings.length} food servings.`,
-            "success",
-            2400
-          );
-        }
-      });
-    }
-    async resolvePairedServingsForFoodRows(isoDate, date, rowIndices) {
+    async resolveMatchedEditableEntries(isoDate, date, rowIndices) {
       const snapshot = this.daySnapshots.get(isoDate);
       if (!snapshot) return null;
       const validIndices = Array.from(
         new Set(
-          rowIndices.filter(
-            (idx) => Number.isInteger(idx) && idx >= 0 && idx < snapshot.foods.length && (snapshot.foods[idx].kind ?? "food") === "food"
-          )
+          rowIndices.filter((idx) => {
+            if (!Number.isInteger(idx) || idx < 0 || idx >= snapshot.foods.length) return false;
+            const kind = snapshot.foods[idx].kind ?? "food";
+            return kind === "food" || kind === "note";
+          })
         )
       ).sort((a, b) => a - b);
       if (validIndices.length === 0) return null;
-      const { servings, profilesById } = await this.ensureServingsAndProfilesForIso(isoDate, date);
-      const matched = matchSelectedFoodRowsToServings(
-        snapshot.foods,
-        new Set(validIndices),
+      const { servings, exercises, notes, profilesById } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
+      const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
+      const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+      this.captureKnownDiaryGroups(domGroupNames, false);
+      const mealGroups = buildDayMealGroupOptions(
+        snapshot,
         servings,
-        profilesById
+        domGroupNames,
+        this.knownDiaryGroups
       );
-      if (matched.length === 0) {
+      const mealGroupIndexByName = /* @__PURE__ */ new Map();
+      for (const grp of mealGroups) {
+        mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
+      }
+      const matchedMap = matchDayRowsToOrderedEntries({
+        foods: snapshot.foods,
+        rowIndices: validIndices,
+        servings,
+        exercises,
+        notes,
+        profilesById,
+        mealGroupIndexByName
+      });
+      const paired = [];
+      const seenKeys = /* @__PURE__ */ new Set();
+      for (const rowIndex of validIndices) {
+        const entry = matchedMap.get(rowIndex);
+        if (!entry || entry.kind !== "food" && entry.kind !== "note") continue;
+        if (seenKeys.has(entry.key)) continue;
+        seenKeys.add(entry.key);
+        paired.push({ rowIndex, item: snapshot.foods[rowIndex], entry });
+      }
+      if (paired.length === 0) {
         this.showToast(
-          "Could not match selected food servings with Cronometer. Try clicking Refresh first.",
+          "Could not match selected diary items with Cronometer. Try clicking Refresh first.",
           "error",
           3600
         );
         return null;
       }
-      const paired = [];
-      const seenIds = /* @__PURE__ */ new Set();
-      for (let i = 0; i < Math.min(validIndices.length, matched.length); i++) {
-        const serving = matched[i];
-        if (serving.servingId && seenIds.has(serving.servingId)) continue;
-        if (serving.servingId) seenIds.add(serving.servingId);
-        const rowIndex = validIndices[i];
-        paired.push({ rowIndex, item: snapshot.foods[rowIndex], serving });
+      return { servings, exercises, notes, mealGroups, paired };
+    }
+    async requestDeleteFoodRows(isoDate, rowIndices) {
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.daySnapshots.get(isoDate);
+      if (!date || !snapshot) return;
+      const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
+      if (!resolved || resolved.paired.length === 0) return;
+      const foodsToDelete = [];
+      const notesToDelete = [];
+      const deleteRowIndices = [];
+      for (const { rowIndex, entry } of resolved.paired) {
+        deleteRowIndices.push(rowIndex);
+        if (entry.kind === "food") {
+          foodsToDelete.push(entry.serving);
+        } else {
+          notesToDelete.push(entry.note);
+        }
       }
-      return { servings, paired };
+      const totalCount = foodsToDelete.length + notesToDelete.length;
+      if (totalCount === 0) return;
+      const heading = notesToDelete.length === 0 ? totalCount === 1 ? "Delete Food Serving?" : `Delete ${totalCount} Food Servings?` : foodsToDelete.length === 0 ? totalCount === 1 ? "Delete Note?" : `Delete ${totalCount} Notes?` : `Delete ${totalCount} Diary Items?`;
+      const confirmItems = resolved.paired.map(({ item, entry }) => {
+        if (entry.kind === "note") {
+          return {
+            foodName: item.name || entry.note.text || "Note",
+            amountLabel: "Note",
+            caloriesLabel: item.time || entry.note.time || "",
+            groupLabel: item.meal.trim()
+          };
+        }
+        const amountLabel = item.weight !== null ? `${formatCompactMetric(item.weight)}${item.weightType ? ` ${item.weightType}` : ""}` : "";
+        const caloriesLabel = item.calories !== null ? `${formatCompactMetric(item.calories)}${item.calorieType ? ` ${item.calorieType}` : " kcal"}` : "";
+        return {
+          foodName: item.name || "Food",
+          amountLabel,
+          caloriesLabel,
+          groupLabel: item.meal.trim()
+        };
+      });
+      this.deps.dayDeleteConfirmModal.open({
+        date,
+        theme: this.theme,
+        heading,
+        items: confirmItems,
+        onConfirm: async () => {
+          const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
+          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
+          const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
+          const next = applyOptimisticDeleteEntries(
+            currentSnapshot,
+            { servings: currentServings, notes: currentNotes },
+            {
+              rowIndices: deleteRowIndices,
+              servingIds: foodsToDelete.map((s) => s.servingId),
+              noteIds: notesToDelete.map((n) => n.entryId)
+            }
+          );
+          this.deps.dayView.runSelectCommand?.("none");
+          this.deps.daySync.setCapturedNotes(isoDate, next.notes);
+          this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
+          this.deps.syncQueue.enqueue({
+            isoDate,
+            label: totalCount === 1 ? `Deleting ${confirmItems[0].foodName}\u2026` : notesToDelete.length === 0 ? `Deleting ${totalCount} servings\u2026` : foodsToDelete.length === 0 ? `Deleting ${totalCount} notes\u2026` : `Deleting ${totalCount} items\u2026`,
+            run: async (ctx) => {
+              for (const serving of foodsToDelete) {
+                const realId = ctx.resolveServingId(serving.servingId);
+                await this.deps.directClient.removeFoodServing(realId);
+              }
+              for (const note of notesToDelete) {
+                const realId = ctx.resolveServingId(note.entryId);
+                await this.deps.directClient.removeDiaryNote(realId);
+              }
+            }
+          });
+          const deletedSummary = totalCount === 1 ? confirmItems[0].foodName : notesToDelete.length === 0 ? `${totalCount} food servings` : foodsToDelete.length === 0 ? `${totalCount} notes` : `${totalCount} diary items`;
+          this.showToast(`Deleted ${deletedSummary}.`, "success", 2400);
+        }
+      });
     }
     formatFoodRowAmountLabel(item) {
+      if ((item.kind ?? "food") === "note") return "Note";
       return item.weight !== null ? `${formatCompactMetric(item.weight)}${item.weightType ? ` ${item.weightType}` : ""}` : "";
     }
     resolveMealGroupOptionByName(mealGroups, groupName) {
@@ -16427,20 +17884,36 @@ ${clone.outerHTML}`;
     async copyFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName) {
       const date = parseIsoDateKey(isoDate);
       if (!date) return;
-      const resolved = await this.resolvePairedServingsForFoodRows(isoDate, date, rowIndices);
+      const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
       if (!resolved || resolved.paired.length === 0) return;
-      const entries = resolved.paired.map(({ item, serving }) => ({
-        foodId: serving.foodId,
-        foodName: item.name || `Food #${serving.foodId}`,
-        measureId: serving.measureId,
-        quantity: serving.quantity,
-        amountLabel: this.formatFoodRowAmountLabel(item),
-        group: serving.group,
-        groupLabel: item.meal.trim() || sourceGroupName?.trim() || "",
-        time: serving.time || item.time || "",
-        seconds: serving.seconds ?? 0,
-        translationId: serving.translationId ?? 0
-      }));
+      const entries = resolved.paired.map(({ item, entry }) => {
+        if (entry.kind === "note") {
+          const noteEntry = {
+            kind: "note",
+            text: entry.note.text || item.name || "",
+            metadata: entry.note.metadata ?? null,
+            group: entry.note.group,
+            groupLabel: item.meal.trim() || sourceGroupName?.trim() || "",
+            time: entry.note.time || item.time || "",
+            seconds: entry.note.seconds ?? 0
+          };
+          return noteEntry;
+        }
+        const foodEntry = {
+          kind: "food",
+          foodId: entry.serving.foodId,
+          foodName: item.name || `Food #${entry.serving.foodId}`,
+          measureId: entry.serving.measureId,
+          quantity: entry.serving.quantity,
+          amountLabel: this.formatFoodRowAmountLabel(item),
+          group: entry.serving.group,
+          groupLabel: item.meal.trim() || sourceGroupName?.trim() || "",
+          time: entry.serving.time || item.time || "",
+          seconds: entry.serving.seconds ?? 0,
+          translationId: entry.serving.translationId ?? 0
+        };
+        return foodEntry;
+      });
       const distinctGroups = new Set(entries.map((e) => e.group));
       const singleGroupIndex = distinctGroups.size === 1 ? entries[0].group : null;
       const singleGroupLabel = singleGroupIndex !== null ? entries[0].groupLabel || sourceGroupName?.trim() || "" : "";
@@ -16459,18 +17932,24 @@ ${clone.outerHTML}`;
     async pasteFoodClipboard(isoDate, targetGroupName) {
       const clipboard = this.foodClipboard;
       if (!clipboard || clipboard.entries.length === 0) {
-        this.showToast("Food clipboard is empty.", "info", 2200);
+        this.showToast("Diary clipboard is empty.", "info", 2200);
         return;
       }
       const targetDate = parseIsoDateKey(isoDate);
       if (!targetDate) return;
       let workingSnapshot = this.daySnapshots.get(isoDate) ?? this.buildEmptyDaySnapshot(isoDate);
       let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
-      if (workingServings.length === 0 && workingSnapshot.foodCount > 0) {
-        const fetched = await this.deps.directClient.fetchDayInfoServings(targetDate);
+      let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? [];
+      let workingNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? [];
+      if (workingServings.length === 0 && workingSnapshot.foodCount > 0 || workingNotes.length === 0 && workingSnapshot.noteCount > 0) {
+        const fetched = await this.deps.directClient.fetchDayInfoEntries(targetDate);
         if (fetched) {
-          this.deps.daySync.setCapturedServings(isoDate, fetched);
-          workingServings = fetched;
+          this.deps.daySync.setCapturedServings(isoDate, fetched.servings);
+          this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
+          this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
+          workingServings = fetched.servings;
+          workingExercises = fetched.exercises;
+          workingNotes = fetched.notes;
         }
       }
       const mealGroups = buildDayMealGroupOptions(
@@ -16483,14 +17962,20 @@ ${clone.outerHTML}`;
       const targetProfiles = this.dayNutrientProfiles.get(isoDate);
       const missingProfileIds = Array.from(
         new Set(
-          clipboard.entries.map((e) => e.foodId).filter((id) => !sourceProfiles?.has(id) && !targetProfiles?.has(id))
+          clipboard.entries.filter((e) => e.kind !== "note").map((e) => e.foodId).filter((id) => !sourceProfiles?.has(id) && !targetProfiles?.has(id))
         )
       );
       const cachedLookup = missingProfileIds.length > 0 ? await this.deps.foodNutrientCache.getMany(missingProfileIds) : /* @__PURE__ */ new Map();
       const runningOrders = /* @__PURE__ */ new Map();
       const nextOrderForGroup = (groupIdx) => {
         if (!runningOrders.has(groupIdx)) {
-          const [first] = computeSequentialGroupOrders(workingServings, groupIdx, 1);
+          const first = computeNextGroupOrderForAllEntries(
+            workingServings,
+            workingExercises,
+            workingNotes,
+            groupIdx,
+            1
+          )[0] ?? 1;
           runningOrders.set(groupIdx, first);
           return first;
         }
@@ -16505,6 +17990,58 @@ ${clone.outerHTML}`;
         const targetGroupIndex = explicitGroup ? explicitGroup.index : mealGroups.some((g) => g.index === entry.group) ? entry.group : mealGroups[0]?.index ?? entry.group;
         const targetGroupLabel = explicitGroup?.label || mealGroups.find((g) => g.index === targetGroupIndex)?.label || entry.groupLabel || "";
         const order = nextOrderForGroup(targetGroupIndex);
+        const tempId = createPendingServingId();
+        if (entry.kind === "note") {
+          const hasOrigTime = Boolean(parseServingTimeParts(entry.time, entry.seconds));
+          const hms2 = hasOrigTime ? resolvePastedTimestamp({
+            originalTime: entry.time,
+            originalSeconds: entry.seconds,
+            sourceIsoDate: clipboard.sourceIsoDate,
+            targetIsoDate: isoDate,
+            sourceGroupIndex: entry.group,
+            targetGroupIndex,
+            preserveOriginalTime: true,
+            now
+          }) : null;
+          const timeStr2 = hms2 ? this.formatOptimisticTime(hms2.hour, hms2.minute) : "";
+          const step2 = applyOptimisticAddNote(
+            workingSnapshot,
+            workingNotes,
+            {
+              kind: "note",
+              time: timeStr2,
+              meal: targetGroupLabel,
+              name: entry.text,
+              weight: null,
+              weightType: "",
+              calories: null,
+              calorieType: ""
+            },
+            {
+              entryId: tempId,
+              userId: this.deps.directClient.getContext().userId ?? 0,
+              text: entry.text,
+              metadata: null,
+              group: targetGroupIndex,
+              order,
+              time: timeStr2,
+              seconds: hms2?.second ?? 0,
+              shortVal: 0
+            }
+          );
+          workingSnapshot = step2.snapshot;
+          workingNotes = step2.notes;
+          plannedAdds.push({
+            kind: "note",
+            tempId,
+            entry,
+            targetGroupIndex,
+            order,
+            hms: hms2,
+            timeStr: timeStr2
+          });
+          continue;
+        }
         const hms = resolvePastedTimestamp({
           originalTime: entry.time,
           originalSeconds: entry.seconds,
@@ -16515,108 +18052,128 @@ ${clone.outerHTML}`;
           preserveOriginalTime: true,
           now
         });
-        const tempServingId = createPendingServingId();
         const profile = targetProfiles?.get(entry.foodId) ?? sourceProfiles?.get(entry.foodId) ?? cachedLookup.get(entry.foodId) ?? null;
         if (profile) extraProfiles.push(profile);
         const preview = profile ? computeFoodServingPreview(profile, null, entry.quantity) : null;
         const amountParts = this.parseAmountLabelParts(entry.amountLabel, entry.quantity);
         const timeStr = this.formatOptimisticTime(hms.hour, hms.minute);
-        const optimisticItem = {
-          kind: "food",
-          time: timeStr,
-          meal: targetGroupLabel,
-          name: entry.foodName,
-          weight: amountParts.weight,
-          weightType: amountParts.weightType,
-          calories: preview ? Math.round(preview.calories * 10) / 10 : null,
-          calorieType: workingSnapshot.calorieType || "kcal"
-        };
-        const optimisticServing = {
-          servingId: tempServingId,
-          foodId: entry.foodId,
-          measureId: entry.measureId,
-          quantity: entry.quantity,
-          group: targetGroupIndex,
-          order,
-          time: timeStr,
-          seconds: hms.second,
-          translationId: entry.translationId
-        };
         const step = applyOptimisticAddFood(
           workingSnapshot,
           workingServings,
-          optimisticItem,
-          optimisticServing
+          {
+            kind: "food",
+            time: timeStr,
+            meal: targetGroupLabel,
+            name: entry.foodName,
+            weight: amountParts.weight,
+            weightType: amountParts.weightType,
+            calories: preview ? Math.round(preview.calories * 10) / 10 : null,
+            calorieType: workingSnapshot.calorieType || "kcal"
+          },
+          {
+            servingId: tempId,
+            foodId: entry.foodId,
+            measureId: entry.measureId,
+            quantity: entry.quantity,
+            group: targetGroupIndex,
+            order,
+            time: timeStr,
+            seconds: hms.second,
+            translationId: entry.translationId
+          }
         );
         workingSnapshot = step.snapshot;
         workingServings = step.servings;
-        plannedAdds.push({ tempServingId, entry, targetGroupIndex, order, hms });
+        plannedAdds.push({
+          kind: "food",
+          tempId,
+          entry,
+          targetGroupIndex,
+          order,
+          hms
+        });
       }
       const knownRealIdsBeforePaste = new Set(
         (this.deps.daySync.getCapturedServings(isoDate) ?? []).map((s) => s.servingId).filter((id) => Boolean(id) && !isPendingServingId(id))
       );
+      this.deps.daySync.setCapturedNotes(isoDate, workingNotes);
       this.commitOptimisticDayState(isoDate, workingSnapshot, workingServings, extraProfiles);
+      const plannedFoods = plannedAdds.filter((a) => a.kind === "food");
+      const pasteSummary = buildClipboardSummaryLabel(clipboard);
       this.deps.syncQueue.enqueue({
         isoDate,
-        label: plannedAdds.length === 1 ? `Pasting ${plannedAdds[0].entry.foodName}\u2026` : `Pasting ${plannedAdds.length} foods\u2026`,
+        label: `Pasting ${pasteSummary}\u2026`,
         run: async (ctx) => {
           const reconciledIds = new Set(knownRealIdsBeforePaste);
           for (const add of plannedAdds) {
-            await this.deps.directClient.addFoodServing({
-              date: targetDate,
-              foodId: add.entry.foodId,
-              foodName: add.entry.foodName,
-              measure: null,
-              measureId: add.entry.measureId,
-              quantity: add.entry.quantity,
-              hour: add.hms.hour,
-              minute: add.hms.minute,
-              second: add.hms.second,
-              group: add.targetGroupIndex,
-              order: add.order,
-              translationId: add.entry.translationId
-            });
-          }
-          const serverServings = await this.deps.directClient.fetchDayInfoServings(targetDate);
-          if (serverServings) {
-            for (const add of plannedAdds) {
-              const realId = matchReconciledServerServingId(serverServings, reconciledIds, {
-                foodId: add.entry.foodId,
-                measureId: add.entry.measureId,
+            if (add.kind === "note") {
+              const saved = await this.deps.directClient.saveDiaryNote({
+                date: targetDate,
+                noteId: null,
+                text: add.entry.text,
                 group: add.targetGroupIndex,
-                quantity: add.entry.quantity
+                order: add.order,
+                hour: add.hms?.hour ?? null,
+                minute: add.hms?.minute ?? null,
+                second: add.hms?.second ?? null,
+                deleteExistingPhoto: false
               });
-              if (realId) {
-                reconciledIds.add(realId);
-                ctx.registerReconciledServingId(add.tempServingId, realId);
-                this.replaceTempServingIdInCache(isoDate, add.tempServingId, realId);
+              ctx.registerReconciledServingId(add.tempId, saved.entryId);
+              this.replaceTempNoteIdInCache(isoDate, add.tempId, saved.entryId);
+            } else {
+              await this.deps.directClient.addFoodServing({
+                date: targetDate,
+                foodId: add.entry.foodId,
+                foodName: add.entry.foodName,
+                measure: null,
+                measureId: add.entry.measureId,
+                quantity: add.entry.quantity,
+                hour: add.hms.hour,
+                minute: add.hms.minute,
+                second: add.hms.second,
+                group: add.targetGroupIndex,
+                order: add.order,
+                translationId: add.entry.translationId
+              });
+            }
+          }
+          if (plannedFoods.length > 0) {
+            const serverServings = await this.deps.directClient.fetchDayInfoServings(targetDate);
+            if (serverServings) {
+              for (const add of plannedFoods) {
+                const realId = matchReconciledServerServingId(serverServings, reconciledIds, {
+                  foodId: add.entry.foodId,
+                  measureId: add.entry.measureId,
+                  group: add.targetGroupIndex,
+                  quantity: add.entry.quantity
+                });
+                if (realId) {
+                  reconciledIds.add(realId);
+                  ctx.registerReconciledServingId(add.tempId, realId);
+                  this.replaceTempServingIdInCache(isoDate, add.tempId, realId);
+                }
               }
             }
           }
         }
       });
       const destLabel = explicitGroup ? ` into ${explicitGroup.label}` : ` on ${formatShortDisplayDate(targetDate)}`;
-      this.showToast(
-        `Pasted ${plannedAdds.length} ${plannedAdds.length === 1 ? "food" : "foods"}${destLabel}.`,
-        "success",
-        2400
-      );
+      this.showToast(`Pasted ${pasteSummary}${destLabel}.`, "success", 2400);
     }
     async openMoveFoodRowsModal(isoDate, rowIndices) {
       const date = parseIsoDateKey(isoDate);
       const snapshot = this.daySnapshots.get(isoDate) ?? null;
       if (!date || !snapshot) return;
-      const resolved = await this.resolvePairedServingsForFoodRows(isoDate, date, rowIndices);
+      const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
       if (!resolved || resolved.paired.length === 0) return;
-      const mealGroups = buildDayMealGroupOptions(
-        snapshot,
-        resolved.servings,
-        this.knownDiaryGroups
-      );
-      const distinctGroups = new Set(resolved.paired.map((p) => p.serving.group));
-      const currentGroupIndex = distinctGroups.size === 1 ? resolved.paired[0].serving.group : null;
-      const previewItems = resolved.paired.map(({ item }) => ({
-        foodName: item.name || "Food",
+      const foodCount = resolved.paired.filter((p) => p.entry.kind === "food").length;
+      const noteCount = resolved.paired.length - foodCount;
+      const itemNounSingular = noteCount === 0 ? "food" : foodCount === 0 ? "note" : "item";
+      const itemNounPlural = noteCount === 0 ? "foods" : foodCount === 0 ? "notes" : "items";
+      const distinctGroups = new Set(resolved.paired.map((p) => p.entry.group));
+      const currentGroupIndex = distinctGroups.size === 1 ? resolved.paired[0].entry.group : null;
+      const previewItems = resolved.paired.map(({ item, entry }) => ({
+        foodName: item.name || (entry.kind === "note" ? "Note" : "Food"),
         amountLabel: this.formatFoodRowAmountLabel(item),
         groupLabel: item.meal.trim()
       }));
@@ -16624,66 +18181,99 @@ ${clone.outerHTML}`;
         date,
         theme: this.theme,
         items: previewItems,
-        mealGroups,
+        mealGroups: resolved.mealGroups,
         currentGroupIndex,
+        itemNounSingular,
+        itemNounPlural,
         onConfirm: async (targetGroupIndex, targetGroupLabel) => {
-          const toMove = resolved.paired.filter((p) => p.serving.group !== targetGroupIndex);
+          const toMove = resolved.paired.filter((p) => p.entry.group !== targetGroupIndex);
           if (toMove.length === 0) {
-            this.showToast(`Selected food(s) are already in ${targetGroupLabel}.`, "info", 2400);
+            this.showToast(
+              `Selected ${resolved.paired.length === 1 ? itemNounSingular : itemNounPlural} already in ${targetGroupLabel}.`,
+              "info",
+              2400
+            );
             return;
           }
           const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
           const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
-          const orders = computeSequentialGroupOrders(
+          const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
+          const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
+          const orders = computeNextGroupOrderForAllEntries(
             currentServings,
+            currentExercises,
+            currentNotes,
             targetGroupIndex,
             toMove.length
           );
-          const orderChanges = toMove.map(({ serving }, i) => ({
-            serving,
+          const orderChanges = toMove.map(({ entry }, i) => ({
+            entry,
             newGroup: targetGroupIndex,
             newOrder: orders[i]
           }));
-          const next = applyOptimisticMoveOrReorderFoods(currentSnapshot, currentServings, {
-            movedRowIndices: toMove.map((p) => p.rowIndex),
-            targetGroupLabel,
-            targetRowIndex: null,
-            position: "end",
-            orderChanges
-          });
+          const next = applyOptimisticMoveOrReorderEntries(
+            currentSnapshot,
+            { servings: currentServings, exercises: currentExercises, notes: currentNotes },
+            {
+              movedRowIndices: toMove.map((p) => p.rowIndex),
+              targetGroupLabel,
+              targetRowIndex: null,
+              position: "end",
+              orderChanges
+            }
+          );
           this.deps.dayView.runSelectCommand?.("none");
+          this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
+          this.deps.daySync.setCapturedNotes(isoDate, next.notes);
           this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
           this.deps.syncQueue.enqueue({
             isoDate,
-            label: toMove.length === 1 ? `Moving ${toMove[0].item.name} to ${targetGroupLabel}\u2026` : `Moving ${toMove.length} foods to ${targetGroupLabel}\u2026`,
+            label: toMove.length === 1 ? `Moving ${toMove[0].item.name} to ${targetGroupLabel}\u2026` : `Moving ${toMove.length} ${itemNounPlural} to ${targetGroupLabel}\u2026`,
             run: async (ctx) => {
-              for (let i = 0; i < toMove.length; i++) {
-                const { item, serving } = toMove[i];
-                const parsedTime = parseServingTimeParts(serving.time, serving.seconds ?? 0);
-                const realServingId = ctx.resolveServingId(serving.servingId);
-                await this.deps.directClient.editFoodServing({
-                  date,
-                  servingId: realServingId,
-                  foodId: serving.foodId,
-                  foodName: item.name || `Food #${serving.foodId}`,
-                  measure: null,
-                  measureId: serving.measureId,
-                  quantity: serving.quantity,
-                  hour: parsedTime?.hour ?? null,
-                  minute: parsedTime?.minute ?? null,
-                  second: parsedTime?.second ?? null,
-                  group: targetGroupIndex,
-                  order: orders[i],
-                  translationId: serving.translationId ?? 0,
-                  shortVal: serving.shortVal ?? null,
-                  flag1: serving.flag1,
-                  flag2: serving.flag2
-                });
+              const orderPayload = [];
+              for (const change of orderChanges) {
+                const entry = change.entry;
+                if (entry.kind === "food") {
+                  const s = entry.serving;
+                  const parsedTime = parseServingTimeParts(s.time, s.seconds ?? 0);
+                  orderPayload.push({
+                    kind: "serving",
+                    servingId: ctx.resolveServingId(s.servingId),
+                    foodId: s.foodId,
+                    measureId: s.measureId,
+                    quantity: s.quantity,
+                    group: change.newGroup,
+                    order: change.newOrder,
+                    hour: parsedTime?.hour ?? null,
+                    minute: parsedTime?.minute ?? null,
+                    second: parsedTime?.second ?? null,
+                    translationId: s.translationId ?? 0,
+                    shortVal: s.shortVal ?? 0,
+                    flag1: s.flag1,
+                    flag2: s.flag2
+                  });
+                } else if (entry.kind === "note") {
+                  const n = entry.note;
+                  const parsedTime = parseServingTimeParts(n.time, n.seconds ?? 0);
+                  orderPayload.push({
+                    kind: "note",
+                    entryId: ctx.resolveServingId(n.entryId),
+                    metadata: n.metadata,
+                    text: n.text,
+                    group: change.newGroup,
+                    order: change.newOrder,
+                    hour: parsedTime?.hour ?? null,
+                    minute: parsedTime?.minute ?? null,
+                    second: parsedTime?.second ?? null,
+                    shortVal: n.shortVal ?? 0
+                  });
+                }
               }
+              await this.deps.directClient.updateDiaryOrders(date, orderPayload);
             }
           });
           this.showToast(
-            toMove.length === 1 ? `Moved ${toMove[0].item.name} to ${targetGroupLabel}.` : `Moved ${toMove.length} foods to ${targetGroupLabel}.`,
+            toMove.length === 1 ? `Moved ${toMove[0].item.name} to ${targetGroupLabel}.` : `Moved ${toMove.length} ${itemNounPlural} to ${targetGroupLabel}.`,
             "success",
             2400
           );
@@ -16698,25 +18288,25 @@ ${clone.outerHTML}`;
       if (scope === "day") {
         targetIndices = [];
         for (let i = 0; i < snapshot.foods.length; i++) {
-          if ((snapshot.foods[i].kind ?? "food") === "food") {
+          const kind = snapshot.foods[i].kind ?? "food";
+          if (kind === "food" || kind === "note") {
             targetIndices.push(i);
           }
         }
       }
       if (targetIndices.length === 0) {
-        this.showToast("No food items to copy.", "info", 2400);
+        this.showToast("No food or note items to copy.", "info", 2400);
         return;
       }
-      const resolved = await this.resolvePairedServingsForFoodRows(isoDate, sourceDate, targetIndices);
+      const resolved = await this.resolveMatchedEditableEntries(isoDate, sourceDate, targetIndices);
       if (!resolved || resolved.paired.length === 0) return;
-      const mealGroups = buildDayMealGroupOptions(
-        snapshot,
-        resolved.servings,
-        this.knownDiaryGroups
-      );
-      const scopeLabel = scope === "day" ? "Entire Day" : scope === "group" && groupName ? groupName : resolved.paired.length === 1 ? resolved.paired[0].item.name : `${resolved.paired.length} Selected Foods`;
-      const previewItems = resolved.paired.map(({ item }) => ({
-        foodName: item.name || "Food",
+      const foodCount = resolved.paired.filter((p) => p.entry.kind === "food").length;
+      const noteCount = resolved.paired.length - foodCount;
+      const itemNounSingular = noteCount === 0 ? "food" : foodCount === 0 ? "note" : "item";
+      const itemNounPlural = noteCount === 0 ? "foods" : foodCount === 0 ? "notes" : "items";
+      const scopeLabel = scope === "day" ? "Entire Day" : scope === "group" && groupName ? groupName : resolved.paired.length === 1 ? resolved.paired[0].item.name : noteCount === 0 ? `${resolved.paired.length} Selected Foods` : foodCount === 0 ? `${resolved.paired.length} Selected Notes` : `${resolved.paired.length} Selected Items`;
+      const previewItems = resolved.paired.map(({ item, entry }) => ({
+        foodName: item.name || (entry.kind === "note" ? "Note" : "Food"),
         amountLabel: this.formatFoodRowAmountLabel(item),
         groupLabel: item.meal.trim()
       }));
@@ -16725,8 +18315,10 @@ ${clone.outerHTML}`;
         theme: this.theme,
         scopeLabel,
         items: previewItems,
-        mealGroups,
+        mealGroups: resolved.mealGroups,
         defaultTargetGroupIndex: null,
+        itemNounSingular,
+        itemNounPlural,
         onConfirm: async ({
           targetDate,
           targetGroupIndex,
@@ -16737,37 +18329,72 @@ ${clone.outerHTML}`;
           const now = /* @__PURE__ */ new Date();
           const cachedTargetSnapshot = this.daySnapshots.get(targetIso) ?? null;
           const cachedTargetServings = this.deps.daySync.getCapturedServings(targetIso) ?? [];
+          const cachedTargetExercises = this.deps.daySync.getCapturedExercises(targetIso) ?? [];
+          const cachedTargetNotes = this.deps.daySync.getCapturedNotes(targetIso) ?? [];
           const sourceProfiles = this.dayNutrientProfiles.get(isoDate);
-          const plannedCopies = resolved.paired.map(({ item, serving }) => {
-            const destGroup = targetGroupIndex !== null ? targetGroupIndex : serving.group;
-            const destGroupLabel = targetGroupIndex !== null ? targetGroupLabel : item.meal.trim() || mealGroups.find((g) => g.index === destGroup)?.label || "";
-            const hms = resolvePastedTimestamp({
-              originalTime: serving.time || item.time || "",
-              originalSeconds: serving.seconds ?? 0,
-              sourceIsoDate: isoDate,
-              targetIsoDate: targetIso,
-              sourceGroupIndex: serving.group,
-              targetGroupIndex: destGroup,
-              preserveOriginalTime,
-              now
-            });
-            return {
-              tempServingId: createPendingServingId(),
-              item,
-              serving,
-              destGroup,
-              destGroupLabel,
-              hms
-            };
-          });
+          const plannedCopies = resolved.paired.map(
+            ({ item, entry }) => {
+              const destGroup = targetGroupIndex !== null ? targetGroupIndex : entry.group;
+              const destGroupLabel = targetGroupIndex !== null ? targetGroupLabel : item.meal.trim() || resolved.mealGroups.find((g) => g.index === destGroup)?.label || "";
+              if (entry.kind === "note") {
+                const origTime = entry.note.time || item.time || "";
+                const hasOrigTime = Boolean(parseServingTimeParts(origTime, entry.note.seconds ?? 0));
+                const hms2 = hasOrigTime ? resolvePastedTimestamp({
+                  originalTime: origTime,
+                  originalSeconds: entry.note.seconds ?? 0,
+                  sourceIsoDate: isoDate,
+                  targetIsoDate: targetIso,
+                  sourceGroupIndex: entry.note.group,
+                  targetGroupIndex: destGroup,
+                  preserveOriginalTime,
+                  now
+                }) : null;
+                return {
+                  kind: "note",
+                  tempId: createPendingServingId(),
+                  item,
+                  note: entry.note,
+                  destGroup,
+                  destGroupLabel,
+                  hms: hms2
+                };
+              }
+              const hms = resolvePastedTimestamp({
+                originalTime: entry.serving.time || item.time || "",
+                originalSeconds: entry.serving.seconds ?? 0,
+                sourceIsoDate: isoDate,
+                targetIsoDate: targetIso,
+                sourceGroupIndex: entry.serving.group,
+                targetGroupIndex: destGroup,
+                preserveOriginalTime,
+                now
+              });
+              return {
+                kind: "food",
+                tempId: createPendingServingId(),
+                item,
+                serving: entry.serving,
+                destGroup,
+                destGroupLabel,
+                hms
+              };
+            }
+          );
           if (cachedTargetSnapshot) {
             let workingSnapshot = cachedTargetSnapshot;
             let workingServings = cachedTargetServings;
+            let workingNotes = cachedTargetNotes;
             const extraProfiles = [];
             const localRunningOrders = /* @__PURE__ */ new Map();
             const nextLocalOrder = (groupIdx) => {
               if (!localRunningOrders.has(groupIdx)) {
-                const [first] = computeSequentialGroupOrders(workingServings, groupIdx, 1);
+                const first = computeNextGroupOrderForAllEntries(
+                  workingServings,
+                  cachedTargetExercises,
+                  workingNotes,
+                  groupIdx,
+                  1
+                )[0] ?? 1;
                 localRunningOrders.set(groupIdx, first);
                 return first;
               }
@@ -16776,6 +18403,33 @@ ${clone.outerHTML}`;
               return next;
             };
             for (const cp of plannedCopies) {
+              if (cp.kind === "note") {
+                const timeStr2 = cp.hms ? this.formatOptimisticTime(cp.hms.hour, cp.hms.minute) : "";
+                const step2 = applyOptimisticAddNote(
+                  workingSnapshot,
+                  workingNotes,
+                  {
+                    ...cp.item,
+                    kind: "note",
+                    time: timeStr2,
+                    meal: cp.destGroupLabel
+                  },
+                  {
+                    entryId: cp.tempId,
+                    userId: this.deps.directClient.getContext().userId ?? 0,
+                    text: cp.note.text || cp.item.name,
+                    metadata: null,
+                    group: cp.destGroup,
+                    order: nextLocalOrder(cp.destGroup),
+                    time: timeStr2,
+                    seconds: cp.hms?.second ?? 0,
+                    shortVal: 0
+                  }
+                );
+                workingSnapshot = step2.snapshot;
+                workingNotes = step2.notes;
+                continue;
+              }
               const p = sourceProfiles?.get(cp.serving.foodId);
               if (p) extraProfiles.push(p);
               const timeStr = this.formatOptimisticTime(cp.hms.hour, cp.hms.minute);
@@ -16788,7 +18442,7 @@ ${clone.outerHTML}`;
                   meal: cp.destGroupLabel
                 },
                 {
-                  servingId: cp.tempServingId,
+                  servingId: cp.tempId,
                   foodId: cp.serving.foodId,
                   measureId: cp.serving.measureId,
                   quantity: cp.serving.quantity,
@@ -16802,16 +18456,23 @@ ${clone.outerHTML}`;
               workingSnapshot = step.snapshot;
               workingServings = step.servings;
             }
+            this.deps.daySync.setCapturedNotes(targetIso, workingNotes);
             this.commitOptimisticDayState(targetIso, workingSnapshot, workingServings, extraProfiles);
           }
           const knownRealIdsBeforeCopy = new Set(
             cachedTargetServings.map((s) => s.servingId).filter((id) => Boolean(id) && !isPendingServingId(id))
           );
+          const plannedFoodCopies = plannedCopies.filter(
+            (cp) => cp.kind === "food"
+          );
           this.deps.syncQueue.enqueue({
             isoDate: targetIso,
-            label: plannedCopies.length === 1 ? `Copying ${plannedCopies[0].item.name} to ${formatShortDisplayDate(targetDate)}\u2026` : `Copying ${plannedCopies.length} foods to ${formatShortDisplayDate(targetDate)}\u2026`,
+            label: plannedCopies.length === 1 ? `Copying ${plannedCopies[0].item.name} to ${formatShortDisplayDate(targetDate)}\u2026` : `Copying ${plannedCopies.length} ${itemNounPlural} to ${formatShortDisplayDate(targetDate)}\u2026`,
             run: async (ctx) => {
-              let targetServings = await this.deps.directClient.fetchDayInfoServings(targetDate) ?? this.deps.daySync.getCapturedServings(targetIso) ?? [];
+              const fetchedTarget = await this.deps.directClient.fetchDayInfoEntries(targetDate);
+              const targetServings = fetchedTarget?.servings ?? this.deps.daySync.getCapturedServings(targetIso) ?? [];
+              const targetExercises = fetchedTarget?.exercises ?? this.deps.daySync.getCapturedExercises(targetIso) ?? [];
+              const targetNotes = fetchedTarget?.notes ?? this.deps.daySync.getCapturedNotes(targetIso) ?? [];
               const reconciledIds = new Set(knownRealIdsBeforeCopy);
               for (const s of targetServings) {
                 if (s.servingId && !isPendingServingId(s.servingId)) {
@@ -16821,7 +18482,13 @@ ${clone.outerHTML}`;
               const runningOrders = /* @__PURE__ */ new Map();
               const nextOrderForGroup = (groupIdx) => {
                 if (!runningOrders.has(groupIdx)) {
-                  const [first] = computeSequentialGroupOrders(targetServings, groupIdx, 1);
+                  const first = computeNextGroupOrderForAllEntries(
+                    targetServings,
+                    targetExercises,
+                    targetNotes,
+                    groupIdx,
+                    1
+                  )[0] ?? 1;
                   runningOrders.set(groupIdx, first);
                   return first;
                 }
@@ -16831,34 +18498,52 @@ ${clone.outerHTML}`;
               };
               for (const cp of plannedCopies) {
                 const order = nextOrderForGroup(cp.destGroup);
-                await this.deps.directClient.addFoodServing({
-                  date: targetDate,
-                  foodId: cp.serving.foodId,
-                  foodName: cp.item.name || `Food #${cp.serving.foodId}`,
-                  measure: null,
-                  measureId: cp.serving.measureId,
-                  quantity: cp.serving.quantity,
-                  hour: cp.hms.hour,
-                  minute: cp.hms.minute,
-                  second: cp.hms.second,
-                  group: cp.destGroup,
-                  order,
-                  translationId: cp.serving.translationId ?? 0
-                });
-              }
-              const refreshed = await this.deps.directClient.fetchDayInfoServings(targetDate);
-              if (refreshed) {
-                for (const cp of plannedCopies) {
-                  const realId = matchReconciledServerServingId(refreshed, reconciledIds, {
-                    foodId: cp.serving.foodId,
-                    measureId: cp.serving.measureId,
+                if (cp.kind === "note") {
+                  const saved = await this.deps.directClient.saveDiaryNote({
+                    date: targetDate,
+                    noteId: null,
+                    text: cp.note.text || cp.item.name,
                     group: cp.destGroup,
-                    quantity: cp.serving.quantity
+                    order,
+                    hour: cp.hms?.hour ?? null,
+                    minute: cp.hms?.minute ?? null,
+                    second: cp.hms?.second ?? null,
+                    deleteExistingPhoto: false
                   });
-                  if (realId) {
-                    reconciledIds.add(realId);
-                    ctx.registerReconciledServingId(cp.tempServingId, realId);
-                    this.replaceTempServingIdInCache(targetIso, cp.tempServingId, realId);
+                  ctx.registerReconciledServingId(cp.tempId, saved.entryId);
+                  this.replaceTempNoteIdInCache(targetIso, cp.tempId, saved.entryId);
+                } else {
+                  await this.deps.directClient.addFoodServing({
+                    date: targetDate,
+                    foodId: cp.serving.foodId,
+                    foodName: cp.item.name || `Food #${cp.serving.foodId}`,
+                    measure: null,
+                    measureId: cp.serving.measureId,
+                    quantity: cp.serving.quantity,
+                    hour: cp.hms.hour,
+                    minute: cp.hms.minute,
+                    second: cp.hms.second,
+                    group: cp.destGroup,
+                    order,
+                    translationId: cp.serving.translationId ?? 0
+                  });
+                }
+              }
+              if (plannedFoodCopies.length > 0) {
+                const refreshed = await this.deps.directClient.fetchDayInfoServings(targetDate);
+                if (refreshed) {
+                  for (const cp of plannedFoodCopies) {
+                    const realId = matchReconciledServerServingId(refreshed, reconciledIds, {
+                      foodId: cp.serving.foodId,
+                      measureId: cp.serving.measureId,
+                      group: cp.destGroup,
+                      quantity: cp.serving.quantity
+                    });
+                    if (realId) {
+                      reconciledIds.add(realId);
+                      ctx.registerReconciledServingId(cp.tempId, realId);
+                      this.replaceTempServingIdInCache(targetIso, cp.tempId, realId);
+                    }
                   }
                 }
               }
@@ -16866,7 +18551,7 @@ ${clone.outerHTML}`;
           });
           const destGroupSuffix = targetGroupIndex !== null ? ` (${targetGroupLabel})` : "";
           this.showToast(
-            `Copied ${plannedCopies.length} ${plannedCopies.length === 1 ? "food" : "foods"} to ${formatShortDisplayDate(targetDate)}${destGroupSuffix}.`,
+            `Copied ${plannedCopies.length} ${plannedCopies.length === 1 ? itemNounSingular : itemNounPlural} to ${formatShortDisplayDate(targetDate)}${destGroupSuffix}.`,
             "success",
             2600
           );
@@ -16999,7 +18684,7 @@ ${clone.outerHTML}`;
               const parsedTime = parseServingTimeParts(n.time, n.seconds ?? 0);
               orderPayload.push({
                 kind: "note",
-                entryId: n.entryId,
+                entryId: ctx.resolveServingId(n.entryId),
                 metadata: n.metadata,
                 text: n.text,
                 group: change.newGroup,
@@ -17959,7 +19644,7 @@ ${clone.outerHTML}`;
       this.watchCaptureCount += 1;
       this.deps.directClient.setApiProfiles(this.apiProfiles);
       void this.deps.storage.set({ sc_api_profiles: this.apiProfiles });
-      if (this.watchTarget !== "all") {
+      if (this.watchTarget !== "all" && this.watchTarget !== "exercise") {
         this.watchTarget = null;
         this.postWatchModeToSniffer(false);
         this.showToast(result.summary, "success", 4500);
@@ -18035,9 +19720,14 @@ ${clone.outerHTML}`;
         daySelectedRowCount: this.daySelectedRowCount,
         daySingleFoodSelected: this.daySingleFoodSelected,
         daySelectedFoodCount: this.daySelectedFoodCount,
+        daySingleNoteSelected: this.daySingleNoteSelected,
+        daySelectedEditableCount: this.daySelectedEditableCount,
         dayClipboardCount: this.foodClipboard?.entries.length ?? 0,
         dayClipboardSummary: buildClipboardSummaryLabel(this.foodClipboard),
         dayHasFoods: Boolean(activeSnapshot && activeSnapshot.foodCount > 0),
+        dayHasCopyableItems: Boolean(
+          activeSnapshot && (activeSnapshot.foodCount > 0 || activeSnapshot.noteCount > 0)
+        ),
         syncStatus: this.syncStatus
       };
     }
@@ -21282,7 +22972,7 @@ ${clone.outerHTML}`;
       if (!this.overlayEl || !this.ctx) return;
       const ctx = this.ctx;
       const count = ctx.items.length;
-      const heading = count === 1 ? "Delete Food Serving?" : `Delete ${count} Food Servings?`;
+      const heading = ctx.heading || (count === 1 ? "Delete Food Serving?" : `Delete ${count} Food Servings?`);
       const subtext = count === 1 ? `This will permanently remove this entry from ${formatFullDisplayDate(ctx.date)} in Cronometer.` : `This will permanently remove these ${count} entries from ${formatFullDisplayDate(ctx.date)} in Cronometer.`;
       const itemsHtml = ctx.items.map((item) => {
         const meta = [item.amountLabel, item.caloriesLabel, item.groupLabel].filter(Boolean).join(" \xB7 ");
@@ -28342,6 +30032,25 @@ ${clone.outerHTML}`;
               value: `${profiles.dayData.gwtStrongName} / ${profiles.dayData.gwtPermutation || "captured at runtime"}`
             }
           ]
+        },
+        {
+          key: "exercise",
+          title: WATCH_TARGET_LABELS.exercise,
+          updatedAt: profiles.exercise.updatedAt,
+          lines: [
+            {
+              label: "Captured calls",
+              value: `${profiles.exercise.captureCount} recorded (continuous until Stop)`
+            },
+            {
+              label: "RPC methods",
+              value: profiles.exercise.rpcMethods.join(", ") || "\u2014"
+            },
+            {
+              label: "Endpoints",
+              value: profiles.exercise.endpoints.slice(-4).join(", ") || "\u2014"
+            }
+          ]
         }
       ];
       const profilesHtml = profileCards.map((card) => {
@@ -28413,6 +30122,7 @@ ${clone.outerHTML}`;
           <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px;">
             <span style="font-size: 13px; font-weight: 600; color: ${palette.textPrimary};">Recent Captured Traces (${profiles.recentCaptures.length})</span>
             <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+              <button type="button" id="cronometer-prefs-api-copy-traces" ${profiles.recentCaptures.length === 0 ? "disabled" : ""} style="background: ${palette.accentBlue}; color: #ffffff; border: none; border-radius: 5px; padding: 5px 10px; font-size: 11px; font-weight: 600; cursor: ${profiles.recentCaptures.length === 0 ? "not-allowed" : "pointer"}; opacity: ${profiles.recentCaptures.length === 0 ? "0.55" : "1"};">Copy All Traces JSON</button>
               <button type="button" id="cronometer-prefs-api-copy-all" style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 5px 10px; font-size: 11px; font-weight: 500; cursor: pointer;">Copy All Profiles JSON</button>
               <button type="button" id="cronometer-prefs-api-clear" style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 5px 10px; font-size: 11px; font-weight: 500; cursor: pointer;">Clear Traces</button>
             </div>
@@ -28699,6 +30409,17 @@ ${clone.outerHTML}`;
           this.setStatusBanner("Cleared captured network traces.", "info");
         });
       });
+      root.querySelector("#cronometer-prefs-api-copy-traces")?.addEventListener("click", () => {
+        if (state.apiProfiles.recentCaptures.length === 0) return;
+        this.callbacks?.onCopyText(
+          JSON.stringify(state.apiProfiles.recentCaptures, null, 2),
+          `all ${state.apiProfiles.recentCaptures.length} captured traces`
+        );
+        this.setStatusBanner(
+          `Copied ${state.apiProfiles.recentCaptures.length} captured traces JSON.`,
+          "success"
+        );
+      });
       root.querySelector("#cronometer-prefs-api-copy-all")?.addEventListener("click", () => {
         this.callbacks?.onCopyText(JSON.stringify(state.apiProfiles, null, 2), "API profiles JSON");
         this.setStatusBanner("Copied all API profiles JSON.", "success");
@@ -28891,6 +30612,7 @@ ${clone.outerHTML}`;
     const dayView = new CronometerDayView();
     const dayAddFoodModal = new DayAddFoodModal();
     const dayEditFoodModal = new DayEditFoodModal();
+    const dayNoteModal = new DayNoteModal();
     const dayDeleteConfirmModal = new DayDeleteConfirmModal();
     const dayTransferFoodModal = new DayTransferFoodModal();
     const dayFoodInspectorModal = new DayFoodInspectorModal();
@@ -28914,6 +30636,7 @@ ${clone.outerHTML}`;
       dayView,
       dayAddFoodModal,
       dayEditFoodModal,
+      dayNoteModal,
       dayDeleteConfirmModal,
       dayTransferFoodModal,
       dayFoodInspectorModal,

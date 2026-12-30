@@ -18,19 +18,25 @@ import {
   createDefaultApiProfiles,
   CronometerApiProfiles,
 } from './apiProfiles.ts';
-import { CalendarDate } from './calendarPanel.ts';
+import { CalendarDate, toIsoDateKey } from './calendarPanel.ts';
 import { DayDiarySnapshot } from './daySyncController.ts';
 import { getCronometerPageDateStr } from './diaryExporter.ts';
 import {
   buildEditServingPayload,
+  buildGenerateAuthTokenPayload,
   buildGetDayInfoPayload,
+  buildRemoveNotePayload,
   buildRemoveServingPayload,
+  buildSaveNoteFormFields,
   buildUpdateDiaryPayload,
   buildUpdateOrdersPayload,
   CRONOMETER_MODULE_BASE,
+  decodeGwtBase64Long,
   extractHitTranslationId,
   FoodMeasure,
   FoodSearchHit,
+  parseGenerateAuthTokenResponse,
+  parsePhotoUploadNoteResponse,
   parseYyyyMmDdParts,
   RpcSessionContext,
   selectBestFoodSearchResult,
@@ -129,6 +135,29 @@ export interface ResolvedShortcodeFoodSelection {
   translationId: number;
 }
 
+export interface SaveDiaryNoteRequest {
+  date: CalendarDate;
+  /** Omit or pass 0 / null for Add Note; pass GWT base-64 entryId or positive numeric ID for Edit Note. */
+  noteId?: number | string | null;
+  text: string;
+  group: number;
+  order: number;
+  hour?: number | null;
+  minute?: number | null;
+  second?: number | null;
+  deleteExistingPhoto?: boolean;
+}
+
+export interface SaveDiaryNoteResult {
+  noteId: number;
+  entryId: string;
+  text: string;
+  time: string;
+  seconds: number;
+  group: number;
+  order: number;
+}
+
 export interface CronometerDirectClientPort {
   hasSessionContext(): boolean;
   getContext(): RpcSessionContext;
@@ -150,6 +179,8 @@ export interface CronometerDirectClientPort {
   addFoodServing(params: AddFoodServingRequest): Promise<DirectLogResult>;
   editFoodServing(params: EditFoodServingRequest): Promise<DirectLogResult>;
   removeFoodServing(servingId: string): Promise<void>;
+  saveDiaryNote(params: SaveDiaryNoteRequest): Promise<SaveDiaryNoteResult>;
+  removeDiaryNote(entryId: string): Promise<void>;
   updateDiaryOrders(date: CalendarDate, entries: readonly UpdateOrdersEntryInput[]): Promise<void>;
   fetchFoodNutrientProfile(foodId: number): Promise<CachedFoodNutrientProfile | null>;
   fetchDayInfoEntries(date: CalendarDate): Promise<ParsedDayInfoResponse | null>;
@@ -1044,6 +1075,195 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
       throw new NetworkError(
         `Cronometer removeServing failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
+        rpcUrl,
+        response.status
+      );
+    }
+  }
+
+  /**
+   * Mints a short-lived authorization nonce via GWT-RPC `generateAuthorizationToken`
+   * required by Cronometer's `/photoupload` diary-note endpoint.
+   */
+  public async generateAuthToken(expirySeconds = 500, scopeOrdinal = 5): Promise<string> {
+    if (this.disposed) {
+      throw new ValidationError('Direct API client has been disposed.');
+    }
+
+    if (!this.hasSessionContext()) {
+      this.requestContextFromSniffer();
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+    }
+
+    const { userId, authToken } = this.context;
+    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+    if (!userId || !authToken || !gwtPermutation) {
+      throw new ValidationError(
+        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
+      );
+    }
+
+    const addProfile = this.profiles.addServing;
+    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
+    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+
+    const rpcBody = buildGenerateAuthTokenPayload({
+      authToken,
+      userId,
+      expirySeconds,
+      scopeOrdinal,
+      moduleBase,
+      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+    });
+
+    const response = await fetch(rpcUrl, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'include',
+      headers: {
+        accept: '*/*',
+        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
+        'x-gwt-module-base': moduleBase,
+        'x-gwt-permutation': gwtPermutation,
+      },
+      body: rpcBody,
+    });
+
+    const responseText = await response.text();
+    const nonce = response.ok ? parseGenerateAuthTokenResponse(responseText) : null;
+    if (!nonce) {
+      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
+      throw new NetworkError(
+        `Cronometer generateAuthorizationToken failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
+        rpcUrl,
+        response.status
+      );
+    }
+    return nonce;
+  }
+
+  /**
+   * Adds (`noteId=0`) or edits (`noteId>0`) a diary note via Cronometer's
+   * `POST /photoupload` multipart endpoint, returning the authoritative numeric
+   * `noteId` and GWT base-64 `entryId` from Cronometer's JSON response.
+   */
+  public async saveDiaryNote(params: SaveDiaryNoteRequest): Promise<SaveDiaryNoteResult> {
+    if (this.disposed) {
+      throw new ValidationError('Direct API client has been disposed.');
+    }
+
+    let numericNoteId = 0;
+    if (typeof params.noteId === 'number' && Number.isInteger(params.noteId) && params.noteId > 0) {
+      numericNoteId = params.noteId;
+    } else if (typeof params.noteId === 'string' && params.noteId.trim().length > 0) {
+      const trimmedId = params.noteId.trim();
+      numericNoteId = /^\d+$/.test(trimmedId)
+        ? Number.parseInt(trimmedId, 10)
+        : decodeGwtBase64Long(trimmedId);
+    }
+
+    const nonce = await this.generateAuthToken(500, 5);
+    const fields = buildSaveNoteFormFields({
+      nonce,
+      noteId: numericNoteId,
+      dayIso: toIsoDateKey(params.date),
+      group: params.group,
+      order: params.order,
+      noteText: params.text,
+      hour: params.hour,
+      minute: params.minute,
+      second: params.second,
+      deleteExistingPhoto: params.deleteExistingPhoto ?? false,
+    });
+
+    const formData = new FormData();
+    for (const [key, value] of Object.entries(fields)) {
+      formData.append(key, value);
+    }
+    // Cronometer expects an empty photofile part when saving text-only notes
+    formData.append('photofile', new Blob([], { type: 'application/octet-stream' }), '');
+
+    const uploadUrl = 'https://cronometer.com/photoupload';
+    const response = await fetch(uploadUrl, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'include',
+      body: formData,
+    });
+
+    const responseText = await response.text();
+    const parsed = response.ok ? parsePhotoUploadNoteResponse(responseText) : null;
+    if (!parsed) {
+      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
+      throw new NetworkError(
+        `Cronometer saveDiaryNote failed (${response.status}): ${preview || 'Unexpected /photoupload response'}`,
+        uploadUrl,
+        response.status
+      );
+    }
+
+    return {
+      noteId: parsed.noteId,
+      entryId: parsed.entryId,
+      text: parsed.text || params.text.trim(),
+      time: parsed.time,
+      seconds: parsed.seconds,
+      group: parsed.group,
+      order: parsed.order,
+    };
+  }
+
+  /**
+   * Deletes an existing diary note via Cronometer's GWT-RPC `removeNote`.
+   */
+  public async removeDiaryNote(entryId: string): Promise<void> {
+    if (this.disposed) {
+      throw new ValidationError('Direct API client has been disposed.');
+    }
+
+    if (!this.hasSessionContext()) {
+      this.requestContextFromSniffer();
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+    }
+
+    const { userId, authToken } = this.context;
+    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+    if (!userId || !authToken || !gwtPermutation) {
+      throw new ValidationError(
+        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
+      );
+    }
+
+    const addProfile = this.profiles.addServing;
+    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
+    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+
+    const rpcBody = buildRemoveNotePayload({
+      authToken,
+      userId,
+      noteEntryId: entryId,
+      moduleBase,
+      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+    });
+
+    const response = await fetch(rpcUrl, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'include',
+      headers: {
+        accept: '*/*',
+        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
+        'x-gwt-module-base': moduleBase,
+        'x-gwt-permutation': gwtPermutation,
+      },
+      body: rpcBody,
+    });
+
+    const responseText = await response.text();
+    if (!response.ok || !responseText.startsWith('//OK')) {
+      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
+      throw new NetworkError(
+        `Cronometer removeNote failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
         rpcUrl,
         response.status
       );

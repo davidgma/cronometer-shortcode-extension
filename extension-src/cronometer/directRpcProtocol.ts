@@ -21,6 +21,7 @@ export const DEFAULT_SHORT_TYPE = 'java.lang.Short/551743396';
 export const DEFAULT_ARRAY_LIST_TYPE = 'java.util.ArrayList/4159755760';
 export const DEFAULT_EXERCISE_TYPE = 'com.cronometer.shared.exercise.Exercise/2894167537';
 export const DEFAULT_NOTE_TYPE = 'com.cronometer.shared.notes.Note/252681293';
+export const DEFAULT_AUTH_SCOPE_TYPE = 'com.cronometer.shared.user.AuthScope/2065601159';
 
 export interface RpcSessionContext {
   userId?: number;
@@ -976,6 +977,315 @@ export function buildUpdateOrdersPayload(params: UpdateOrdersParams): string {
 
   dataTail.push(params.userId);
   return `7|0|${stringTable.length}|${stringTable.join('|')}|${dataTail.join('|')}|`;
+}
+
+const GWT_BASE64_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789$_';
+
+/**
+ * Encodes a non-negative integer into GWT-RPC's standard 64-bit base-64 long
+ * string representation (`A-Z`, `a-z`, `0-9`, `$`, `_`), matching Cronometer's
+ * wire IDs (e.g. `43427813` -> `"Clqfl"`).
+ */
+export function encodeGwtBase64Long(value: number): string {
+  if (!Number.isInteger(value) || value < 0 || !Number.isSafeInteger(value)) {
+    throw new ValidationError('GWT base-64 long requires a non-negative safe integer.', 'noteId');
+  }
+  if (value === 0) return 'A';
+  let remaining = BigInt(value);
+  let out = '';
+  while (remaining > 0n) {
+    const digit = Number(remaining & 63n);
+    out = GWT_BASE64_ALPHABET[digit] + out;
+    remaining >>= 6n;
+  }
+  return out;
+}
+
+/**
+ * Decodes a GWT-RPC base-64 long ID (e.g. `"Clqfl"` -> `43427813`) back into a
+ * non-negative JavaScript safe integer for REST/multipart endpoints like `/photoupload`.
+ */
+export function decodeGwtBase64Long(encoded: string): number {
+  const clean = String(encoded ?? '').trim();
+  if (!clean || clean.length > 11) {
+    throw new ValidationError('Invalid GWT base-64 long identifier.', 'entryId');
+  }
+  let acc = 0n;
+  for (let i = 0; i < clean.length; i++) {
+    const idx = GWT_BASE64_ALPHABET.indexOf(clean[i]);
+    if (idx < 0) {
+      throw new ValidationError(`Invalid GWT base-64 character "${clean[i]}".`, 'entryId');
+    }
+    acc = (acc << 6n) | BigInt(idx);
+  }
+  const num = Number(acc);
+  if (!Number.isSafeInteger(num) || num < 0) {
+    throw new ValidationError('Decoded GWT base-64 long exceeds safe integer bounds.', 'entryId');
+  }
+  return num;
+}
+
+export interface GenerateAuthTokenParams {
+  authToken: string;
+  userId: number;
+  expirySeconds?: number;
+  scopeOrdinal?: number;
+  moduleBase?: string;
+  gwtStrongName?: string;
+  authScopeType?: string;
+}
+
+/**
+ * Builds a GWT-RPC v7 `generateAuthorizationToken` payload used by Cronometer to
+ * mint a short-lived 32-character hex `nonce` before posting to `/photoupload`.
+ */
+export function buildGenerateAuthTokenPayload(params: GenerateAuthTokenParams): string {
+  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
+  }
+  if (!Number.isInteger(params.userId) || params.userId <= 0) {
+    throw new ValidationError('Invalid Cronometer userId.', 'userId');
+  }
+
+  const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+  const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+  const authScopeType = params.authScopeType || DEFAULT_AUTH_SCOPE_TYPE;
+  const expirySeconds =
+    typeof params.expirySeconds === 'number' &&
+    Number.isInteger(params.expirySeconds) &&
+    params.expirySeconds > 0
+      ? params.expirySeconds
+      : 500;
+  const scopeOrdinal =
+    typeof params.scopeOrdinal === 'number' &&
+    Number.isInteger(params.scopeOrdinal) &&
+    params.scopeOrdinal >= 0
+      ? params.scopeOrdinal
+      : 5;
+
+  const stringTable = [
+    moduleBase,
+    gwtStrongName,
+    CRONOMETER_RPC_SERVICE,
+    'generateAuthorizationToken',
+    'java.lang.String/2004016611',
+    'I',
+    authScopeType,
+    params.authToken,
+  ];
+
+  const dataTail: Array<number | string> = [
+    1,
+    2,
+    3,
+    4,
+    4,
+    5,
+    6,
+    6,
+    7,
+    8,
+    params.userId,
+    expirySeconds,
+    7,
+    scopeOrdinal,
+  ];
+
+  return `7|0|${stringTable.length}|${stringTable.join('|')}|${dataTail.join('|')}|`;
+}
+
+/** Extracts the 32-char hex nonce from a `//OK[1,["<nonce>"],0,7]` GWT-RPC response. */
+export function parseGenerateAuthTokenResponse(responseText: string): string | null {
+  if (typeof responseText !== 'string' || !responseText.startsWith('//OK')) return null;
+  const match = responseText.match(/\["([0-9a-f]{16,128})"\]/i);
+  return match ? match[1] : null;
+}
+
+export interface RemoveNoteParams {
+  authToken: string;
+  userId: number;
+  noteEntryId: string;
+  moduleBase?: string;
+  gwtStrongName?: string;
+}
+
+/**
+ * Builds a GWT-RPC v7 `removeNote` payload matching Cronometer's
+ * `CronometerService.removeNote(String authToken, long noteId, int userId)` wire contract.
+ */
+export function buildRemoveNotePayload(params: RemoveNoteParams): string {
+  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
+  }
+  if (!Number.isInteger(params.userId) || params.userId <= 0) {
+    throw new ValidationError('Invalid Cronometer userId.', 'userId');
+  }
+  const cleanNoteId = String(params.noteEntryId ?? '').trim();
+  if (!cleanNoteId || !/^[A-Za-z0-9_$+-]{1,32}$/.test(cleanNoteId)) {
+    throw new ValidationError('Invalid or missing Cronometer noteId.', 'noteEntryId');
+  }
+
+  const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+  const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+
+  const stringTable = [
+    moduleBase,
+    gwtStrongName,
+    CRONOMETER_RPC_SERVICE,
+    'removeNote',
+    'java.lang.String/2004016611',
+    'J',
+    'I',
+    params.authToken,
+  ];
+
+  const dataTail: Array<number | string> = [
+    1,
+    2,
+    3,
+    4,
+    3,
+    5,
+    6,
+    7,
+    8,
+    cleanNoteId,
+    params.userId,
+  ];
+
+  return `7|0|${stringTable.length}|${stringTable.join('|')}|${dataTail.join('|')}|`;
+}
+
+export interface SaveNoteFormFieldsParams {
+  nonce: string;
+  /** Numeric decimal noteId (`0` for Add Note, positive integer for Edit Note). */
+  noteId: number;
+  dayIso: string;
+  group: number;
+  order: number;
+  noteText: string;
+  hour?: number | null;
+  minute?: number | null;
+  second?: number | null;
+  deleteExistingPhoto?: boolean;
+}
+
+/**
+ * Builds the exact multipart form fields expected by `POST https://cronometer.com/photoupload`
+ * for adding (`noteId=0`) or editing (`noteId>0`) a diary note while preserving attached photos.
+ */
+export function buildSaveNoteFormFields(params: SaveNoteFormFieldsParams): Record<string, string> {
+  const cleanNonce = String(params.nonce ?? '').trim();
+  if (!/^[0-9a-f]{16,128}$/i.test(cleanNonce)) {
+    throw new ValidationError('Invalid or missing /photoupload authorization nonce.', 'nonce');
+  }
+  if (!Number.isInteger(params.noteId) || params.noteId < 0) {
+    throw new ValidationError('noteId must be 0 (new note) or a positive integer.', 'noteId');
+  }
+  const cleanDay = String(params.dayIso ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDay)) {
+    throw new ValidationError('Note day must follow YYYY-MM-DD format.', 'dayIso');
+  }
+  const cleanText = String(params.noteText ?? '').trim();
+  if (!cleanText) {
+    throw new ValidationError('Note text cannot be empty.', 'noteText');
+  }
+
+  let timeField = '';
+  if (
+    typeof params.hour === 'number' &&
+    Number.isFinite(params.hour) &&
+    typeof params.minute === 'number' &&
+    Number.isFinite(params.minute)
+  ) {
+    const pad2 = (n: number): string => String(n).padStart(2, '0');
+    const hh = Math.max(0, Math.min(23, Math.trunc(params.hour)));
+    const mm = Math.max(0, Math.min(59, Math.trunc(params.minute)));
+    const ss = Math.max(0, Math.min(59, Math.trunc(params.second ?? 0)));
+    timeField = `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}`;
+  }
+
+  return {
+    nonce: cleanNonce,
+    action: 'diaryImage',
+    noteId: String(params.noteId),
+    day: cleanDay,
+    order: String(packGroupOrder(params.group, params.order)),
+    noteText: cleanText,
+    deleteExistingPhoto: params.deleteExistingPhoto ? 'true' : 'false',
+    time: timeField,
+    source: 'web',
+  };
+}
+
+export interface ParsedPhotoUploadNoteResponse {
+  noteId: number;
+  entryId: string;
+  text: string;
+  time: string;
+  seconds: number;
+  day: string;
+  group: number;
+  order: number;
+  userId: number;
+}
+
+/**
+ * Parses the JSON response returned by `POST https://cronometer.com/photoupload`
+ * (tolerating optional HTML `<pre>` wrappers used by legacy GWT form targets).
+ */
+export function parsePhotoUploadNoteResponse(
+  rawText: string
+): ParsedPhotoUploadNoteResponse | null {
+  if (typeof rawText !== 'string' || !rawText.trim()) return null;
+  let candidate = rawText.trim();
+  const preMatch = candidate.match(/<pre[^>]*>([\s\S]*?)<\/pre>/i);
+  if (preMatch) {
+    candidate = preMatch[1].trim();
+  }
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace < 0 || lastBrace <= firstBrace) return null;
+
+  try {
+    const obj = JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as {
+      noteId?: unknown;
+      text?: unknown;
+      time?: unknown;
+      day?: unknown;
+      order?: unknown;
+      userId?: unknown;
+    };
+    const noteId = typeof obj.noteId === 'number' ? obj.noteId : Number(obj.noteId);
+    if (!Number.isInteger(noteId) || noteId <= 0) return null;
+
+    const packedOrder = typeof obj.order === 'number' ? obj.order : Number(obj.order ?? 0);
+    const { group, order } = unpackGroupOrder(Number.isFinite(packedOrder) ? packedOrder : 0);
+
+    const rawTime = typeof obj.time === 'string' ? obj.time.trim() : '';
+    let time = '';
+    let seconds = 0;
+    const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (timeMatch) {
+      time = `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`;
+      seconds = timeMatch[3] ? Number.parseInt(timeMatch[3], 10) : 0;
+    }
+
+    return {
+      noteId,
+      entryId: encodeGwtBase64Long(noteId),
+      text: typeof obj.text === 'string' ? obj.text : '',
+      time,
+      seconds: Number.isFinite(seconds) ? seconds : 0,
+      day: typeof obj.day === 'string' ? obj.day : '',
+      group,
+      order,
+      userId: typeof obj.userId === 'number' && Number.isInteger(obj.userId) ? obj.userId : 0,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Parses YYYYMMDD (from diaryExporter) into numeric day/month/year parts. */

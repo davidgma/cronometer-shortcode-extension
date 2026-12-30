@@ -22,6 +22,7 @@ import type {
 } from './nutrientEngine.ts';
 
 export interface FoodClipboardEntry {
+  kind?: 'food';
   foodId: number;
   foodName: string;
   measureId: number;
@@ -41,12 +42,24 @@ export interface FoodClipboardEntry {
   translationId: number;
 }
 
+export interface NoteClipboardEntry {
+  kind: 'note';
+  text: string;
+  metadata: string | null;
+  group: number;
+  groupLabel: string;
+  time: string;
+  seconds: number;
+}
+
+export type DayClipboardEntry = FoodClipboardEntry | NoteClipboardEntry;
+
 export interface FoodClipboardState {
   sourceIsoDate: string;
   /** Non-null when all copied entries came from the same meal group. */
   sourceGroupIndex: number | null;
   sourceGroupLabel: string;
-  entries: FoodClipboardEntry[];
+  entries: DayClipboardEntry[];
   copiedAtMs: number;
 }
 
@@ -563,17 +576,32 @@ export function computeUnifiedReorderedGroupUpdates(params: {
   return changes;
 }
 
-/** Builds a concise human-readable description of the current food clipboard for menus/toasts. */
+/** Builds a concise human-readable description of the current diary clipboard for menus/toasts. */
 export function buildClipboardSummaryLabel(clipboard: FoodClipboardState | null): string {
   if (!clipboard || clipboard.entries.length === 0) return '';
-  const count = clipboard.entries.length;
-  const noun = count === 1 ? 'food' : 'foods';
+  let foodCount = 0;
+  let noteCount = 0;
+  for (const entry of clipboard.entries) {
+    if (entry.kind === 'note') {
+      noteCount += 1;
+    } else {
+      foodCount += 1;
+    }
+  }
+  const parts: string[] = [];
+  if (foodCount > 0) {
+    parts.push(`${foodCount} ${foodCount === 1 ? 'food' : 'foods'}`);
+  }
+  if (noteCount > 0) {
+    parts.push(`${noteCount} ${noteCount === 1 ? 'note' : 'notes'}`);
+  }
+  const countLabel = parts.join(', ');
   const parsedDate = parseIsoDateKey(clipboard.sourceIsoDate);
   const datePart = parsedDate ? formatShortDisplayDate(parsedDate) : clipboard.sourceIsoDate;
   if (clipboard.sourceGroupLabel) {
-    return `${count} ${noun} from ${clipboard.sourceGroupLabel} (${datePart})`;
+    return `${countLabel} from ${clipboard.sourceGroupLabel} (${datePart})`;
   }
-  return `${count} ${noun} from ${datePart}`;
+  return `${countLabel} from ${datePart}`;
 }
 
 /**

@@ -37,6 +37,7 @@ import {
   selectAllRows,
   selectRowsByPattern,
 } from './daySelection.ts';
+import { DAY_NOTE_MODAL_ID } from './dayNoteModal.ts';
 import {
   DropInsertPosition,
   shouldCaptureDayViewScroll,
@@ -149,6 +150,7 @@ const DEFAULT_MACROS: MacroTargetsSnapshot = {
 export interface DayViewCallbacks {
   onRefresh(date: CalendarDate): void;
   onOpenAddFood?(date: CalendarDate, preferredGroupName?: string): void;
+  onOpenAddNote?(date: CalendarDate, preferredGroupName?: string): void;
   onOpenCronometerPage(): void;
   onCloseTab(isoDate: string): void;
   onColumnWidthsChange(widths: DayViewColumnWidths): void;
@@ -161,6 +163,7 @@ export interface DayViewCallbacks {
   ): void;
   onInspectFoodRow?(isoDate: string, rowIndex: number): void;
   onEditFoodRow?(isoDate: string, rowIndex: number): void;
+  onEditNoteRow?(isoDate: string, rowIndex: number): void;
   onDeleteFoodRows?(isoDate: string, rowIndices: number[]): void;
   onCopyFoodRows?(isoDate: string, rowIndices: number[], sourceGroupName?: string): void;
   onPasteFoodClipboard?(isoDate: string, targetGroupName?: string): void;
@@ -182,7 +185,9 @@ export interface DayViewCallbacks {
   onSelectionChange?(
     selectedCount: number,
     singleFoodSelected: boolean,
-    selectedFoodCount?: number
+    selectedFoodCount?: number,
+    singleNoteSelected?: boolean,
+    selectedEditableCount?: number
   ): void;
 }
 
@@ -197,7 +202,9 @@ export interface DayViewPort {
   runSelectCommand?(cmd: DaySelectMenuCommand): void;
   getSingleSelectedEntryName?(): string | null;
   getSingleSelectedFoodRow?(): { isoDate: string; rowIndex: number; item: DayFoodItem } | null;
+  getSingleSelectedNoteRow?(): { isoDate: string; rowIndex: number; item: DayFoodItem } | null;
   getSelectedFoodRowIndices?(): { isoDate: string; rowIndices: number[] } | null;
+  getSelectedEditableRowIndices?(): { isoDate: string; rowIndices: number[] } | null;
   getPreferredAddFoodGroupName?(): string | null;
   clearTabState?(isoDate: string): void;
   clearAllTabStates?(): void;
@@ -212,6 +219,8 @@ interface ResolvedSelectionScope {
   active: boolean;
   selectedCount: number;
   selectedFoodCount: number;
+  selectedNoteCount: number;
+  selectedEditableCount: number;
   selectedItems: DayFoodItem[];
   matchedServings: DayServingRef[];
   selectionLabel: string | null;
@@ -1376,6 +1385,8 @@ export class CronometerDayView implements DayViewPort {
   private lastReportedSelectionCount = -1;
   private lastReportedSingleFoodSelected = false;
   private lastReportedSelectedFoodCount = -1;
+  private lastReportedSingleNoteSelected = false;
+  private lastReportedSelectedEditableCount = -1;
   private scrollRestoring = false;
   private restoreScrollRafId: number | null = null;
   private mountedShellIso: string | null = null;
@@ -1440,7 +1451,7 @@ export class CronometerDayView implements DayViewPort {
       this.clearActiveResize();
       this.closePatternModal();
       this.closeContextMenu();
-      this.notifySelectionChange(0, false, 0);
+      this.notifySelectionChange(0, false, 0, false, 0);
       return;
     }
 
@@ -1488,6 +1499,19 @@ export class CronometerDayView implements DayViewPort {
     return { isoDate: this.activeIsoDate, rowIndex: idx, item };
   }
 
+  public getSingleSelectedNoteRow(): { isoDate: string; rowIndex: number; item: DayFoodItem } | null {
+    const state = this.lastState;
+    if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+    const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+    if (selection.selectedIds.size !== 1) return null;
+    const [onlyId] = Array.from(selection.selectedIds);
+    const idx = Number.parseInt(onlyId, 10);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
+    const item = state.snapshot.foods[idx];
+    if (getEntryKind(item) !== 'note') return null;
+    return { isoDate: this.activeIsoDate, rowIndex: idx, item };
+  }
+
   public getSelectedFoodRowIndices(): { isoDate: string; rowIndices: number[] } | null {
     const state = this.lastState;
     if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
@@ -1498,6 +1522,25 @@ export class CronometerDayView implements DayViewPort {
       const idx = Number.parseInt(id, 10);
       if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
       if (getEntryKind(state.snapshot.foods[idx]) === 'food') {
+        indices.push(idx);
+      }
+    }
+    if (indices.length === 0) return null;
+    indices.sort((a, b) => a - b);
+    return { isoDate: this.activeIsoDate, rowIndices: indices };
+  }
+
+  public getSelectedEditableRowIndices(): { isoDate: string; rowIndices: number[] } | null {
+    const state = this.lastState;
+    if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+    const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+    if (selection.selectedIds.size === 0) return null;
+    const indices: number[] = [];
+    for (const id of selection.selectedIds) {
+      const idx = Number.parseInt(id, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
+      const kind = getEntryKind(state.snapshot.foods[idx]);
+      if (kind === 'food' || kind === 'note') {
         indices.push(idx);
       }
     }
@@ -1596,7 +1639,7 @@ export class CronometerDayView implements DayViewPort {
       this.activeIsoDate = null;
       this.closePatternModal();
       this.closeContextMenu();
-      this.notifySelectionChange(0, false, 0);
+      this.notifySelectionChange(0, false, 0, false, 0);
     }
   }
 
@@ -1609,7 +1652,7 @@ export class CronometerDayView implements DayViewPort {
     this.lastBannersHtml = '';
     this.closePatternModal();
     this.closeContextMenu();
-    this.notifySelectionChange(0, false, 0);
+    this.notifySelectionChange(0, false, 0, false, 0);
   }
 
   public dispose(): void {
@@ -1638,24 +1681,38 @@ export class CronometerDayView implements DayViewPort {
     this.lastReportedSelectionCount = -1;
     this.lastReportedSingleFoodSelected = false;
     this.lastReportedSelectedFoodCount = -1;
+    this.lastReportedSingleNoteSelected = false;
+    this.lastReportedSelectedEditableCount = -1;
   }
 
   private notifySelectionChange(
     count: number,
     singleFoodSelected: boolean,
-    selectedFoodCount = 0
+    selectedFoodCount = 0,
+    singleNoteSelected = false,
+    selectedEditableCount = selectedFoodCount
   ): void {
     if (
       this.lastReportedSelectionCount === count &&
       this.lastReportedSingleFoodSelected === singleFoodSelected &&
-      this.lastReportedSelectedFoodCount === selectedFoodCount
+      this.lastReportedSelectedFoodCount === selectedFoodCount &&
+      this.lastReportedSingleNoteSelected === singleNoteSelected &&
+      this.lastReportedSelectedEditableCount === selectedEditableCount
     ) {
       return;
     }
     this.lastReportedSelectionCount = count;
     this.lastReportedSingleFoodSelected = singleFoodSelected;
     this.lastReportedSelectedFoodCount = selectedFoodCount;
-    this.callbacks?.onSelectionChange?.(count, singleFoodSelected, selectedFoodCount);
+    this.lastReportedSingleNoteSelected = singleNoteSelected;
+    this.lastReportedSelectedEditableCount = selectedEditableCount;
+    this.callbacks?.onSelectionChange?.(
+      count,
+      singleFoodSelected,
+      selectedFoodCount,
+      singleNoteSelected,
+      selectedEditableCount
+    );
   }
 
   private clearActiveResize(): void {
@@ -1764,6 +1821,8 @@ export class CronometerDayView implements DayViewPort {
         active: false,
         selectedCount: 0,
         selectedFoodCount: 0,
+        selectedNoteCount: 0,
+        selectedEditableCount: 0,
         selectedItems: [],
         matchedServings: [],
         selectionLabel: null,
@@ -1778,6 +1837,8 @@ export class CronometerDayView implements DayViewPort {
         active: false,
         selectedCount: 0,
         selectedFoodCount: 0,
+        selectedNoteCount: 0,
+        selectedEditableCount: 0,
         selectedItems: [],
         matchedServings: [],
         selectionLabel: null,
@@ -1789,25 +1850,34 @@ export class CronometerDayView implements DayViewPort {
     const selectedIndices = new Set<number>();
     const selectedItems: DayFoodItem[] = [];
     let selectedFoodCount = 0;
+    let selectedNoteCount = 0;
     for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
       if (selection.selectedIds.has(String(idx))) {
         selectedIndices.add(idx);
         const item = snapshot.foods[idx];
         selectedItems.push(item);
-        if (getEntryKind(item) === 'food') {
+        const kind = getEntryKind(item);
+        if (kind === 'food') {
           selectedFoodCount += 1;
+        } else if (kind === 'note') {
+          selectedNoteCount += 1;
         }
       }
     }
 
     const allFoods = selectedFoodCount === selectedItems.length;
+    const allNotes = selectedNoteCount === selectedItems.length;
     const unitNoun = allFoods
       ? selectedItems.length === 1
         ? 'food'
         : 'foods'
-      : selectedItems.length === 1
-        ? 'item'
-        : 'items';
+      : allNotes
+        ? selectedItems.length === 1
+          ? 'note'
+          : 'notes'
+        : selectedItems.length === 1
+          ? 'item'
+          : 'items';
     const selectionLabel = `Selection · ${selectedItems.length} ${unitNoun}`;
 
     const servings = state.servings ?? [];
@@ -1848,6 +1918,8 @@ export class CronometerDayView implements DayViewPort {
       active: true,
       selectedCount: selectedItems.length,
       selectedFoodCount,
+      selectedNoteCount,
+      selectedEditableCount: selectedFoodCount + selectedNoteCount,
       selectedItems,
       matchedServings,
       selectionLabel,
@@ -1987,7 +2059,9 @@ export class CronometerDayView implements DayViewPort {
       this.notifySelectionChange(
         scope.selectedCount,
         scope.selectedCount === 1 && scope.selectedFoodCount === 1,
-        scope.selectedFoodCount
+        scope.selectedFoodCount,
+        scope.selectedCount === 1 && scope.selectedNoteCount === 1,
+        scope.selectedEditableCount
       );
       return;
     }
@@ -2006,6 +2080,7 @@ export class CronometerDayView implements DayViewPort {
         </div>
         <div class="sc-dv-actions">
           <button type="button" class="sc-dv-btn sc-dv-btn-add" data-dv-action="add-food" title="Add Food to ${escapeHtml(formatShortDisplayDate(date))} (A)">+ Add Food</button>
+          <button type="button" class="sc-dv-btn" data-dv-action="add-note" title="Add Note to ${escapeHtml(formatShortDisplayDate(date))} (N)">+ Add Note</button>
           <button type="button" class="sc-dv-btn" data-dv-action="refresh" ${state.loading ? 'disabled' : ''}>Refresh</button>
           <button type="button" class="sc-dv-btn sc-dv-btn-primary" data-dv-action="open-cronometer">Cronometer Page</button>
           <button type="button" class="sc-dv-btn" data-dv-action="close" title="Close ${escapeHtml(formatShortDisplayDate(date))}">Close</button>
@@ -2069,7 +2144,9 @@ export class CronometerDayView implements DayViewPort {
     this.notifySelectionChange(
       scope.selectedCount,
       scope.selectedCount === 1 && scope.selectedFoodCount === 1,
-      scope.selectedFoodCount
+      scope.selectedFoodCount,
+      scope.selectedCount === 1 && scope.selectedNoteCount === 1,
+      scope.selectedEditableCount
     );
   }
 
@@ -2610,6 +2687,8 @@ export class CronometerDayView implements DayViewPort {
         const action = btn.dataset.dvAction;
         if (action === 'add-food') {
           this.callbacks?.onOpenAddFood?.(date);
+        } else if (action === 'add-note') {
+          this.callbacks?.onOpenAddNote?.(date);
         } else if (action === 'refresh') {
           this.callbacks?.onRefresh(date);
         } else if (action === 'open-cronometer') {
@@ -2759,11 +2838,15 @@ export class CronometerDayView implements DayViewPort {
         const idx = Number.parseInt(rowId, 10);
         if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) return;
         const entry = this.lastState.snapshot.foods[idx];
-        if (getEntryKind(entry) !== 'food') return;
-        if (this.callbacks?.onEditFoodRow) {
-          this.callbacks.onEditFoodRow(this.activeIsoDate, idx);
-        } else {
-          this.callbacks?.onInspectFoodRow?.(this.activeIsoDate, idx);
+        const kind = getEntryKind(entry);
+        if (kind === 'food') {
+          if (this.callbacks?.onEditFoodRow) {
+            this.callbacks.onEditFoodRow(this.activeIsoDate, idx);
+          } else {
+            this.callbacks?.onInspectFoodRow?.(this.activeIsoDate, idx);
+          }
+        } else if (kind === 'note') {
+          this.callbacks?.onEditNoteRow?.(this.activeIsoDate, idx);
         }
       });
       rowEl.addEventListener('contextmenu', (ev) => {
@@ -3052,6 +3135,7 @@ export class CronometerDayView implements DayViewPort {
       document.getElementById('cronometer-sc-day-add-food-modal') ||
       document.getElementById('cronometer-sc-day-edit-food-modal') ||
       document.getElementById('cronometer-sc-day-delete-confirm-modal') ||
+      document.getElementById(DAY_NOTE_MODAL_ID) ||
       document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) ||
       document.getElementById('cronometer-sc-day-food-inspector-modal')
     ) {
@@ -3074,11 +3158,11 @@ export class CronometerDayView implements DayViewPort {
       // Never intercept Ctrl+C when the user has highlighted selectable text
       const highlighted = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
       if (!highlighted) {
-        const selectedFoods = this.getSelectedFoodRowIndices();
-        if (selectedFoods && selectedFoods.rowIndices.length > 0 && this.callbacks?.onCopyFoodRows) {
+        const selectedItems = this.getSelectedEditableRowIndices();
+        if (selectedItems && selectedItems.rowIndices.length > 0 && this.callbacks?.onCopyFoodRows) {
           ev.preventDefault();
           ev.stopPropagation();
-          this.callbacks.onCopyFoodRows(selectedFoods.isoDate, selectedFoods.rowIndices);
+          this.callbacks.onCopyFoodRows(selectedItems.isoDate, selectedItems.rowIndices);
           return;
         }
       }
@@ -3102,12 +3186,26 @@ export class CronometerDayView implements DayViewPort {
       return;
     }
 
+    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'n') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.callbacks?.onOpenAddNote?.(this.lastState.date);
+      return;
+    }
+
     if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key === 'Enter') {
       const singleFood = this.getSingleSelectedFoodRow();
       if (singleFood && this.callbacks?.onEditFoodRow) {
         ev.preventDefault();
         ev.stopPropagation();
         this.callbacks.onEditFoodRow(singleFood.isoDate, singleFood.rowIndex);
+        return;
+      }
+      const singleNote = this.getSingleSelectedNoteRow();
+      if (singleNote && this.callbacks?.onEditNoteRow) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.callbacks.onEditNoteRow(singleNote.isoDate, singleNote.rowIndex);
         return;
       }
     }
@@ -3119,11 +3217,11 @@ export class CronometerDayView implements DayViewPort {
       !ev.shiftKey &&
       (ev.key === 'Delete' || ev.key === 'Backspace')
     ) {
-      const selectedFoods = this.getSelectedFoodRowIndices();
-      if (selectedFoods && selectedFoods.rowIndices.length > 0 && this.callbacks?.onDeleteFoodRows) {
+      const selectedItems = this.getSelectedEditableRowIndices();
+      if (selectedItems && selectedItems.rowIndices.length > 0 && this.callbacks?.onDeleteFoodRows) {
         ev.preventDefault();
         ev.stopPropagation();
-        this.callbacks.onDeleteFoodRows(selectedFoods.isoDate, selectedFoods.rowIndices);
+        this.callbacks.onDeleteFoodRows(selectedItems.isoDate, selectedItems.rowIndices);
         return;
       }
     }
@@ -3312,7 +3410,10 @@ export class CronometerDayView implements DayViewPort {
     this.closeContextMenu();
     const theme = this.lastState?.theme ?? 'light';
     const activeDate = this.lastState?.date ?? null;
-    const isFood = getEntryKind(entry) === 'food';
+    const kind = getEntryKind(entry);
+    const isFood = kind === 'food';
+    const isNote = kind === 'note';
+    const isEditable = isFood || isNote;
     const groupLabel = entry.meal.trim();
 
     const menu = document.createElement('div');
@@ -3322,19 +3423,22 @@ export class CronometerDayView implements DayViewPort {
     menu.style.left = `${clientX}px`;
     menu.style.top = `${clientY}px`;
 
-    const selectedFoods = this.getSelectedFoodRowIndices();
-    const activeFoodIndices =
-      isFood &&
-      selectedFoods &&
-      selectedFoods.isoDate === isoDate &&
-      selectedFoods.rowIndices.length > 1 &&
-      selectedFoods.rowIndices.includes(rowIndex)
-        ? selectedFoods.rowIndices
-        : isFood
+    const selectedEditable = this.getSelectedEditableRowIndices();
+    const activeEditableIndices =
+      isEditable &&
+      selectedEditable &&
+      selectedEditable.isoDate === isoDate &&
+      selectedEditable.rowIndices.length > 1 &&
+      selectedEditable.rowIndices.includes(rowIndex)
+        ? selectedEditable.rowIndices
+        : isEditable
           ? [rowIndex]
           : [];
-    const multiCount = activeFoodIndices.length;
+    const multiCount = activeEditableIndices.length;
     const clipboardCount = this.lastState?.clipboardCount ?? 0;
+    const clipboardLabel =
+      this.lastState?.clipboardSummary ||
+      `${clipboardCount} ${clipboardCount === 1 ? 'Item' : 'Items'}`;
 
     const editBtnHtml = isFood
       ? `
@@ -3343,7 +3447,14 @@ export class CronometerDayView implements DayViewPort {
           <span class="sc-dv-ctx-shortcut">Enter</span>
         </button>
       `
-      : '';
+      : isNote
+        ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-note">
+          <span>Edit Note…</span>
+          <span class="sc-dv-ctx-shortcut">Enter</span>
+        </button>
+      `
+        : '';
 
     const inspectBtnHtml = isFood
       ? `
@@ -3353,18 +3464,21 @@ export class CronometerDayView implements DayViewPort {
       `
       : '';
 
-    const transferActionsHtml = isFood
+    const singleCopyLabel = isNote ? 'Copy Note' : 'Copy Food';
+    const singleDeleteLabel = isNote ? 'Delete Note…' : 'Delete Serving…';
+
+    const transferActionsHtml = isEditable
       ? `
         <div class="sc-dv-ctx-sep"></div>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-food">
-          <span>${multiCount > 1 ? `Copy ${multiCount} Selected Foods` : 'Copy Food'}</span>
+          <span>${multiCount > 1 ? `Copy ${multiCount} Selected Items` : singleCopyLabel}</span>
           <span class="sc-dv-ctx-shortcut">Ctrl+C</span>
         </button>
         ${
           clipboardCount > 0
             ? `
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food">
-          <span>${groupLabel ? `Paste ${clipboardCount} ${clipboardCount === 1 ? 'Food' : 'Foods'} into ${escapeHtml(groupLabel)}` : `Paste ${clipboardCount} ${clipboardCount === 1 ? 'Food' : 'Foods'}`}</span>
+          <span>${groupLabel ? `Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupLabel)}` : `Paste ${escapeHtml(clipboardLabel)}`}</span>
           <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
         </button>
             `
@@ -3381,31 +3495,34 @@ export class CronometerDayView implements DayViewPort {
         ? `
         <div class="sc-dv-ctx-sep"></div>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food">
-          <span>${groupLabel ? `Paste ${clipboardCount} ${clipboardCount === 1 ? 'Food' : 'Foods'} into ${escapeHtml(groupLabel)}` : `Paste ${clipboardCount} ${clipboardCount === 1 ? 'Food' : 'Foods'}`}</span>
+          <span>${groupLabel ? `Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupLabel)}` : `Paste ${escapeHtml(clipboardLabel)}`}</span>
           <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
         </button>
         `
         : '';
 
     const deleteBtnHtml =
-      activeFoodIndices.length > 0
+      activeEditableIndices.length > 0
         ? `
         <button type="button" class="sc-dv-ctx-item sc-dv-ctx-danger" role="menuitem" data-dv-ctx-action="delete-serving">
           <span>${
-            activeFoodIndices.length > 1
-              ? `Delete ${activeFoodIndices.length} Selected Servings…`
-              : 'Delete Serving…'
+            activeEditableIndices.length > 1
+              ? `Delete ${activeEditableIndices.length} Selected Items…`
+              : singleDeleteLabel
           }</span>
           <span class="sc-dv-ctx-shortcut">Del</span>
         </button>
       `
         : '';
 
-    const addFoodHtml = activeDate
+    const addEntriesHtml = activeDate
       ? `
         <div class="sc-dv-ctx-sep"></div>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food">
           <span>${groupLabel ? `Add Food to ${escapeHtml(groupLabel)}…` : 'Add Food…'}</span>
+        </button>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note">
+          <span>${groupLabel ? `Add Note to ${escapeHtml(groupLabel)}…` : 'Add Note…'}</span>
         </button>
       `
       : '';
@@ -3418,7 +3535,7 @@ export class CronometerDayView implements DayViewPort {
         <span>Define Icon</span>
       </button>
       ${transferActionsHtml}
-      ${addFoodHtml}
+      ${addEntriesHtml}
       ${deleteBtnHtml ? `<div class="sc-dv-ctx-sep"></div>${deleteBtnHtml}` : ''}
     `;
 
@@ -3433,27 +3550,28 @@ export class CronometerDayView implements DayViewPort {
     };
 
     bindAction('edit-serving', () => this.callbacks?.onEditFoodRow?.(isoDate, rowIndex));
+    bindAction('edit-note', () => this.callbacks?.onEditNoteRow?.(isoDate, rowIndex));
     bindAction('inspect-nutrients', () => this.callbacks?.onInspectFoodRow?.(isoDate, rowIndex));
     bindAction('define-icon', () => this.callbacks?.onDefineIcon?.(entry.name));
     bindAction('copy-food', () => {
-      if (activeFoodIndices.length > 0) {
-        this.callbacks?.onCopyFoodRows?.(isoDate, activeFoodIndices, groupLabel || undefined);
+      if (activeEditableIndices.length > 0) {
+        this.callbacks?.onCopyFoodRows?.(isoDate, activeEditableIndices, groupLabel || undefined);
       }
     });
     bindAction('paste-food', () => {
       this.callbacks?.onPasteFoodClipboard?.(isoDate, groupLabel || undefined);
     });
     bindAction('move-group', () => {
-      if (activeFoodIndices.length > 0) {
-        this.callbacks?.onMoveFoodRowsToGroup?.(isoDate, activeFoodIndices);
+      if (activeEditableIndices.length > 0) {
+        this.callbacks?.onMoveFoodRowsToGroup?.(isoDate, activeEditableIndices);
       }
     });
     bindAction('copy-to-date', () => {
-      if (activeFoodIndices.length > 0) {
+      if (activeEditableIndices.length > 0) {
         this.callbacks?.onCopyFoodRowsToDate?.(
           isoDate,
           'selection',
-          activeFoodIndices,
+          activeEditableIndices,
           groupLabel || undefined
         );
       }
@@ -3463,9 +3581,14 @@ export class CronometerDayView implements DayViewPort {
         this.callbacks?.onOpenAddFood?.(activeDate, groupLabel || undefined);
       }
     });
+    bindAction('add-note', () => {
+      if (activeDate) {
+        this.callbacks?.onOpenAddNote?.(activeDate, groupLabel || undefined);
+      }
+    });
     bindAction('delete-serving', () => {
-      if (activeFoodIndices.length > 0) {
-        this.callbacks?.onDeleteFoodRows?.(isoDate, activeFoodIndices);
+      if (activeEditableIndices.length > 0) {
+        this.callbacks?.onDeleteFoodRows?.(isoDate, activeEditableIndices);
       }
     });
 
@@ -3483,16 +3606,20 @@ export class CronometerDayView implements DayViewPort {
     const isoDate = toIsoDateKey(date);
     const snapshot = this.lastState?.snapshot ?? null;
     const clipboardCount = this.lastState?.clipboardCount ?? 0;
+    const clipboardLabel =
+      this.lastState?.clipboardSummary ||
+      `${clipboardCount} ${clipboardCount === 1 ? 'Item' : 'Items'}`;
 
-    const groupFoodIndices: number[] = [];
+    const groupEditableIndices: number[] = [];
     if (snapshot) {
       for (let i = 0; i < snapshot.foods.length; i++) {
         const entry = snapshot.foods[i];
+        const kind = getEntryKind(entry);
         if (
-          getEntryKind(entry) === 'food' &&
+          (kind === 'food' || kind === 'note') &&
           entry.meal.trim().toLowerCase() === groupName.trim().toLowerCase()
         ) {
-          groupFoodIndices.push(i);
+          groupEditableIndices.push(i);
         }
       }
     }
@@ -3504,12 +3631,12 @@ export class CronometerDayView implements DayViewPort {
     menu.style.left = `${clientX}px`;
     menu.style.top = `${clientY}px`;
 
-    const hasGroupFoods = groupFoodIndices.length > 0;
+    const hasGroupItems = groupEditableIndices.length > 0;
     const pasteHtml =
       clipboardCount > 0
         ? `
       <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food-group">
-        <span>Paste ${clipboardCount} ${clipboardCount === 1 ? 'Food' : 'Foods'} into ${escapeHtml(groupName)}</span>
+        <span>Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupName)}</span>
         <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
       </button>
     `
@@ -3520,12 +3647,15 @@ export class CronometerDayView implements DayViewPort {
       <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food-group">
         <span>Add Food to ${escapeHtml(groupName)}…</span>
       </button>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note-group">
+        <span>Add Note to ${escapeHtml(groupName)}…</span>
+      </button>
       ${pasteHtml}
       <div class="sc-dv-ctx-sep"></div>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-group-foods" ${hasGroupFoods ? '' : 'disabled'}>
-        <span>Copy All Foods in ${escapeHtml(groupName)}${hasGroupFoods ? ` (${groupFoodIndices.length})` : ''}</span>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-group-foods" ${hasGroupItems ? '' : 'disabled'}>
+        <span>Copy All Items in ${escapeHtml(groupName)}${hasGroupItems ? ` (${groupEditableIndices.length})` : ''}</span>
       </button>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-group-to-date" ${hasGroupFoods ? '' : 'disabled'}>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-group-to-date" ${hasGroupItems ? '' : 'disabled'}>
         <span>Copy ${escapeHtml(groupName)} to Date…</span>
       </button>
     `;
@@ -3544,17 +3674,20 @@ export class CronometerDayView implements DayViewPort {
     bindGroupAction('add-food-group', () => {
       this.callbacks?.onOpenAddFood?.(date, groupName);
     });
+    bindGroupAction('add-note-group', () => {
+      this.callbacks?.onOpenAddNote?.(date, groupName);
+    });
     bindGroupAction('paste-food-group', () => {
       this.callbacks?.onPasteFoodClipboard?.(isoDate, groupName);
     });
     bindGroupAction('copy-group-foods', () => {
-      if (groupFoodIndices.length > 0) {
-        this.callbacks?.onCopyFoodRows?.(isoDate, groupFoodIndices, groupName);
+      if (groupEditableIndices.length > 0) {
+        this.callbacks?.onCopyFoodRows?.(isoDate, groupEditableIndices, groupName);
       }
     });
     bindGroupAction('copy-group-to-date', () => {
-      if (groupFoodIndices.length > 0) {
-        this.callbacks?.onCopyFoodRowsToDate?.(isoDate, 'group', groupFoodIndices, groupName);
+      if (groupEditableIndices.length > 0) {
+        this.callbacks?.onCopyFoodRowsToDate?.(isoDate, 'group', groupEditableIndices, groupName);
       }
     });
 
@@ -3678,7 +3811,9 @@ export class CronometerDayView implements DayViewPort {
     this.notifySelectionChange(
       scope.selectedCount,
       scope.selectedCount === 1 && scope.selectedFoodCount === 1,
-      scope.selectedFoodCount
+      scope.selectedFoodCount,
+      scope.selectedCount === 1 && scope.selectedNoteCount === 1,
+      scope.selectedEditableCount
     );
   }
 

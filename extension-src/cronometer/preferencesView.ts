@@ -1232,6 +1232,25 @@ export class CronometerPreferencesView implements PreferencesViewPort {
           },
         ],
       },
+      {
+        key: 'exercise',
+        title: WATCH_TARGET_LABELS.exercise,
+        updatedAt: profiles.exercise.updatedAt,
+        lines: [
+          {
+            label: 'Captured calls',
+            value: `${profiles.exercise.captureCount} recorded (continuous until Stop)`,
+          },
+          {
+            label: 'RPC methods',
+            value: profiles.exercise.rpcMethods.join(', ') || '—',
+          },
+          {
+            label: 'Endpoints',
+            value: profiles.exercise.endpoints.slice(-4).join(', ') || '—',
+          },
+        ],
+      },
     ];
 
     const profilesHtml = profileCards
@@ -1328,6 +1347,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
           <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px;">
             <span style="font-size: 13px; font-weight: 600; color: ${palette.textPrimary};">Recent Captured Traces (${profiles.recentCaptures.length})</span>
             <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+              <button type="button" id="cronometer-prefs-api-copy-traces" ${profiles.recentCaptures.length === 0 ? 'disabled' : ''} style="background: ${palette.accentBlue}; color: #ffffff; border: none; border-radius: 5px; padding: 5px 10px; font-size: 11px; font-weight: 600; cursor: ${profiles.recentCaptures.length === 0 ? 'not-allowed' : 'pointer'}; opacity: ${profiles.recentCaptures.length === 0 ? '0.55' : '1'};">Copy All Traces JSON</button>
               <button type="button" id="cronometer-prefs-api-copy-all" style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 5px 10px; font-size: 11px; font-weight: 500; cursor: pointer;">Copy All Profiles JSON</button>
               <button type="button" id="cronometer-prefs-api-clear" style="background: ${palette.btnSecondaryBg}; color: ${palette.btnSecondaryText}; border: 1px solid ${palette.border}; border-radius: 5px; padding: 5px 10px; font-size: 11px; font-weight: 500; cursor: pointer;">Clear Traces</button>
             </div>
@@ -1687,6 +1707,18 @@ export class CronometerPreferencesView implements PreferencesViewPort {
       void this.callbacks?.onClearApiCaptures().then(() => {
         this.setStatusBanner('Cleared captured network traces.', 'info');
       });
+    });
+
+    root.querySelector('#cronometer-prefs-api-copy-traces')?.addEventListener('click', () => {
+      if (state.apiProfiles.recentCaptures.length === 0) return;
+      this.callbacks?.onCopyText(
+        JSON.stringify(state.apiProfiles.recentCaptures, null, 2),
+        `all ${state.apiProfiles.recentCaptures.length} captured traces`
+      );
+      this.setStatusBanner(
+        `Copied ${state.apiProfiles.recentCaptures.length} captured traces JSON.`,
+        'success'
+      );
     });
 
     root.querySelector('#cronometer-prefs-api-copy-all')?.addEventListener('click', () => {

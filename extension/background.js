@@ -113,7 +113,7 @@ function validateSafeUrl(rawUrl, options = {}) {
 
 // extension-src/shared/version.ts
 var APP_NAME = "Cronometer Shortcode Extension";
-var APP_VERSION = "1.349";
+var APP_VERSION = "1.350";
 var APP_AUTHOR = "David Ma";
 var APP_COPYRIGHT_YEAR = "2026";
 var APP_LICENSE_SPDX = "GPL-3.0-or-later";

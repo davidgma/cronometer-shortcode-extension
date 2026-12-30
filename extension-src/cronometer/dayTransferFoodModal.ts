@@ -35,6 +35,8 @@ export interface DayMoveFoodModalOptions {
   items: DayTransferPreviewItem[];
   mealGroups: DayMealGroupOption[];
   currentGroupIndex: number | null;
+  itemNounSingular?: string;
+  itemNounPlural?: string;
   onConfirm: (targetGroupIndex: number, targetGroupLabel: string) => Promise<void>;
 }
 
@@ -48,6 +50,8 @@ export interface DayCopyFoodModalOptions {
   defaultTargetGroupIndex: number | null;
   /** Default target date (defaults to today if sourceDate is not today, else sourceDate). */
   defaultTargetDate?: CalendarDate;
+  itemNounSingular?: string;
+  itemNounPlural?: string;
   onConfirm: (payload: {
     targetDate: CalendarDate;
     targetGroupIndex: number | null;
@@ -443,8 +447,12 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
     let selectedGroupIndex = defaultGroup ? defaultGroup.index : 0;
 
     const count = options.items.length;
-    const title = count === 1 ? 'Move food to group' : `Move ${count} foods to group`;
-    const previewHtml = this.buildPreviewListHtml(options.items);
+    const singular = options.itemNounSingular ?? 'food';
+    const plural = options.itemNounPlural ?? 'foods';
+    const capSingular = singular.charAt(0).toUpperCase() + singular.slice(1);
+    const capPlural = plural.charAt(0).toUpperCase() + plural.slice(1);
+    const title = count === 1 ? `Move ${singular} to group` : `Move ${count} ${plural} to group`;
+    const previewHtml = this.buildPreviewListHtml(options.items, singular, plural);
 
     const overlay = document.createElement('div');
     overlay.id = DAY_TRANSFER_FOOD_MODAL_ID;
@@ -490,7 +498,7 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
 
         <div class="sc-dtf-footer">
           <button type="button" class="sc-dtf-btn" data-dtf-close>Cancel</button>
-          <button type="button" class="sc-dtf-btn sc-dtf-btn-primary" data-dtf-confirm>Move ${count === 1 ? 'Food' : `${count} Foods`}</button>
+          <button type="button" class="sc-dtf-btn sc-dtf-btn-primary" data-dtf-confirm>Move ${count === 1 ? capSingular : `${count} ${capPlural}`}</button>
         </div>
       </div>
     `;
@@ -541,7 +549,7 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
         this.submitting = false;
         if (confirmBtn) {
           confirmBtn.disabled = false;
-          confirmBtn.textContent = `Move ${count === 1 ? 'Food' : `${count} Foods`}`;
+          confirmBtn.textContent = `Move ${count === 1 ? capSingular : `${count} ${capPlural}`}`;
         }
         if (errorEl) {
           errorEl.textContent = err instanceof Error ? err.message : String(err);
@@ -577,8 +585,12 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
       options.defaultTargetDate ?? (sourceIso !== todayIso ? today : options.sourceDate);
 
     const count = options.items.length;
+    const singular = options.itemNounSingular ?? 'food';
+    const plural = options.itemNounPlural ?? 'foods';
+    const capSingular = singular.charAt(0).toUpperCase() + singular.slice(1);
+    const capPlural = plural.charAt(0).toUpperCase() + plural.slice(1);
     const title = `Copy ${options.scopeLabel} to Date / Group`;
-    const previewHtml = this.buildPreviewListHtml(options.items);
+    const previewHtml = this.buildPreviewListHtml(options.items, singular, plural);
 
     const groupOptionsHtml = [
       `<option value="__keep__" ${options.defaultTargetGroupIndex === null ? 'selected' : ''}>Keep original meal group(s)</option>`,
@@ -597,7 +609,7 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
         <div class="sc-dtf-header">
           <div>
             <h3 class="sc-dtf-title">${escapeHtml(title)}</h3>
-            <div class="sc-dtf-subtitle">From ${escapeHtml(formatShortDisplayDate(options.sourceDate))} · ${count} ${count === 1 ? 'food' : 'foods'}</div>
+            <div class="sc-dtf-subtitle">From ${escapeHtml(formatShortDisplayDate(options.sourceDate))} · ${count} ${count === 1 ? singular : plural}</div>
           </div>
           <button type="button" class="sc-dtf-close" data-dtf-close aria-label="Close">×</button>
         </div>
@@ -641,7 +653,7 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
 
         <div class="sc-dtf-footer">
           <button type="button" class="sc-dtf-btn" data-dtf-close>Cancel</button>
-          <button type="button" class="sc-dtf-btn sc-dtf-btn-green" data-dtf-confirm>Copy ${count === 1 ? 'Food' : `${count} Foods`}</button>
+          <button type="button" class="sc-dtf-btn sc-dtf-btn-green" data-dtf-confirm>Copy ${count === 1 ? capSingular : `${count} ${capPlural}`}</button>
         </div>
       </div>
     `;
@@ -711,7 +723,7 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
         this.submitting = false;
         if (confirmBtn) {
           confirmBtn.disabled = false;
-          confirmBtn.textContent = `Copy ${count === 1 ? 'Food' : `${count} Foods`}`;
+          confirmBtn.textContent = `Copy ${count === 1 ? capSingular : `${count} ${capPlural}`}`;
         }
         if (errorEl) {
           errorEl.textContent = err instanceof Error ? err.message : String(err);
@@ -788,7 +800,11 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
     window.addEventListener('keydown', this.keydownHandler, true);
   }
 
-  private buildPreviewListHtml(items: DayTransferPreviewItem[]): string {
+  private buildPreviewListHtml(
+    items: DayTransferPreviewItem[],
+    singular = 'food',
+    plural = 'foods'
+  ): string {
     const visibleItems = items.slice(0, 8);
     const remaining = items.length - visibleItems.length;
     const rowsHtml = visibleItems
@@ -804,7 +820,7 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
       .join('');
     const extraHtml =
       remaining > 0
-        ? `<div class="sc-dtf-preview-row"><span class="sc-dtf-preview-meta">+ ${remaining} more ${remaining === 1 ? 'food' : 'foods'}…</span></div>`
+        ? `<div class="sc-dtf-preview-row"><span class="sc-dtf-preview-meta">+ ${remaining} more ${remaining === 1 ? singular : plural}…</span></div>`
         : '';
     return `<div class="sc-dtf-preview-list">${rowsHtml}${extraHtml}</div>`;
   }

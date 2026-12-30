@@ -27,6 +27,7 @@ export const WATCH_TARGET_LABELS: Record<ApiWatchTarget, string> = {
   foodData: 'Food Data',
   addServing: 'Add Serving',
   dayData: 'Day / Diary Data',
+  exercise: 'Exercises (Search / Add / Edit / Delete)',
   all: 'All Cronometer Calls',
 };
 
@@ -35,13 +36,14 @@ export const WATCH_TARGET_HINTS: Record<ApiWatchTarget, string> = {
   foodData: 'Click a food you have not opened yet this session (or refresh first)',
   addServing: 'Add any food serving to your diary in Cronometer',
   dayData: 'Switch to another date in Cronometer to load a day',
+  exercise: 'Search, add, edit, and delete an exercise in Cronometer — click Stop when done',
   all: 'Perform actions in Cronometer — capturing all API & RPC calls',
 };
 
 export interface CapturedNetworkTrace {
   id: string;
   timestamp: string;
-  transport: 'fetch' | 'xhr';
+  transport: 'fetch' | 'xhr' | 'form';
   method: string;
   url: string;
   status?: number;
@@ -98,12 +100,23 @@ export interface DayDataProfile {
   sampleResponsePreview?: string;
 }
 
+export interface ExerciseProfile {
+  endpoints: string[];
+  rpcMethods: string[];
+  captureCount: number;
+  updatedAt: string | null;
+  sampleUrl?: string;
+  sampleBodyRedacted?: string;
+  sampleResponsePreview?: string;
+}
+
 export interface CronometerApiProfiles {
   version: 1;
   foodSearch: FoodSearchProfile;
   foodData: FoodDataProfile;
   addServing: AddServingProfile;
   dayData: DayDataProfile;
+  exercise: ExerciseProfile;
   recentCaptures: CapturedNetworkTrace[];
 }
 
@@ -114,8 +127,8 @@ export interface ApplyTraceResult {
   summary: string;
 }
 
-const MAX_RECENT_CAPTURES = 25;
-const MAX_PREVIEW_LEN = 2500;
+const MAX_RECENT_CAPTURES = 60;
+const MAX_PREVIEW_LEN = 4000;
 const SENSITIVE_HEADER_KEYS = new Set(['authorization', 'cookie', 'set-cookie', 'x-api-key']);
 
 /** Returns the built-in default Cronometer API profiles. */
@@ -158,6 +171,12 @@ export function createDefaultApiProfiles(): CronometerApiProfiles {
       moduleBase: CRONOMETER_MODULE_BASE,
       gwtStrongName: DEFAULT_GWT_STRONG_NAME,
       rpcMethod: 'getDayInfo',
+      updatedAt: null,
+    },
+    exercise: {
+      endpoints: [],
+      rpcMethods: [],
+      captureCount: 0,
       updatedAt: null,
     },
     recentCaptures: [],
@@ -204,6 +223,23 @@ export function mergeStoredApiProfiles(raw: unknown): CronometerApiProfiles {
       obj.dayData && typeof obj.dayData === 'object'
         ? { ...defaults.dayData, ...obj.dayData }
         : defaults.dayData,
+    exercise:
+      obj.exercise && typeof obj.exercise === 'object'
+        ? {
+            ...defaults.exercise,
+            ...obj.exercise,
+            endpoints: Array.isArray(obj.exercise.endpoints)
+              ? obj.exercise.endpoints.filter((e): e is string => typeof e === 'string')
+              : defaults.exercise.endpoints,
+            rpcMethods: Array.isArray(obj.exercise.rpcMethods)
+              ? obj.exercise.rpcMethods.filter((m): m is string => typeof m === 'string')
+              : defaults.exercise.rpcMethods,
+            captureCount:
+              typeof obj.exercise.captureCount === 'number' && Number.isFinite(obj.exercise.captureCount)
+                ? obj.exercise.captureCount
+                : 0,
+          }
+        : defaults.exercise,
     recentCaptures: Array.isArray(obj.recentCaptures)
       ? obj.recentCaptures
           .filter((item): item is CapturedNetworkTrace => Boolean(item && typeof item === 'object' && typeof item.url === 'string'))
@@ -254,7 +290,7 @@ export function redactGwtRpcBody(body: string, explicitToken?: string): string {
   return result;
 }
 
-/** Returns a safe copy of a network trace with auth tokens and sensitive headers stripped. */
+/** Returns a safe copy of a network trace with auth tokens, nonces, and sensitive headers stripped. */
 export function redactTrace(trace: CapturedNetworkTrace): CapturedNetworkTrace {
   const safeHeaders: Record<string, string> = {};
   for (const [k, v] of Object.entries(trace.requestHeaders || {})) {
@@ -264,10 +300,15 @@ export function redactTrace(trace: CapturedNetworkTrace): CapturedNetworkTrace {
   }
 
   const rawBody = trace.requestBody;
-  const safeBody =
-    typeof rawBody === 'string'
-      ? (rawBody.startsWith('7|0|') ? redactGwtRpcBody(rawBody) : rawBody).slice(0, MAX_PREVIEW_LEN)
-      : undefined;
+  let safeBody: string | undefined;
+  if (typeof rawBody === 'string') {
+    const base = rawBody.startsWith('7|0|') ? redactGwtRpcBody(rawBody) : rawBody;
+    safeBody = base
+      .replace(/(\bnonce\s*=\s*)[0-9a-f]{16,64}\b/gi, '$1<REDACTED_NONCE>')
+      .replace(/("nonce"\s*:\s*")[0-9a-f]{16,64}(")/gi, '$1<REDACTED_NONCE>$2')
+      .replace(/(name="nonce"\r?\n\r?\n)[0-9a-f]{16,64}/gi, '$1<REDACTED_NONCE>')
+      .slice(0, MAX_PREVIEW_LEN);
+  }
 
   return {
     ...trace,
@@ -280,12 +321,31 @@ export function redactTrace(trace: CapturedNetworkTrace): CapturedNetworkTrace {
   };
 }
 
-/** Determines whether a URL belongs to Cronometer's API or GWT-RPC endpoints. */
+const STATIC_ASSET_PATH_RE =
+  /\.(?:js|mjs|cjs|css|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|otf|map|html?|xml|txt|webmanifest)$/i;
+const STATIC_DIR_PREFIXES = ['/assets/', '/images/', '/img/', '/static/', '/fonts/', '/icons/'];
+
+/** Determines whether a URL belongs to Cronometer's API, GWT-RPC, or form endpoints (excluding static assets). */
 export function isCronometerApiUrl(url: string): boolean {
   try {
     const parsed = new URL(url, 'https://cronometer.com');
     if (!/(^|\.)cronometer\.com$/i.test(parsed.hostname)) return false;
-    return parsed.pathname.startsWith('/api/') || parsed.pathname.includes('/cronometer/app');
+    const pathname = parsed.pathname || '/';
+    if (
+      pathname.startsWith('/api/') ||
+      pathname.includes('/cronometer/app') ||
+      pathname.includes('/photoupload')
+    ) {
+      return true;
+    }
+    if (pathname === '/' || STATIC_ASSET_PATH_RE.test(pathname)) {
+      return false;
+    }
+    const lowerPath = pathname.toLowerCase();
+    if (STATIC_DIR_PREFIXES.some((prefix) => lowerPath.startsWith(prefix))) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -312,8 +372,18 @@ export function classifyCronometerTrace(
     return 'foodData';
   }
 
+  if (/\/api\/v\d+\/(?:user\/\d+\/)?(?:exercise|exercises|activity|activities|workout)/i.test(pathname)) {
+    return 'exercise';
+  }
+
   if (pathname.includes('/cronometer/app') && typeof trace.requestBody === 'string') {
     const rpcMethod = extractGwtRpcMethodName(trace.requestBody);
+    if (
+      (rpcMethod && /exercise|activity|workout/i.test(rpcMethod)) ||
+      /models\.Exercise\/|ExerciseEntry\/|RemoveExercise/i.test(trace.requestBody)
+    ) {
+      return 'exercise';
+    }
     if (
       rpcMethod === 'updateDiary' ||
       trace.requestBody.includes('AddEntryChange/')
@@ -382,14 +452,28 @@ export function applyTraceToApiProfiles(
     (rawTrace.requestBody ? extractGwtRpcMethodName(rawTrace.requestBody) : undefined);
   const classified = classifyCronometerTrace(rawTrace);
 
-  if (watchTarget !== 'all' && classified !== watchTarget) {
+  // In Exercise watch mode, capture every relevant REST, RPC, or form call (excluding keepAlive noise)
+  // so multi-step Search / Estimate / Add / Edit / Delete workflows are recorded in one pass.
+  const isExerciseSessionMatch =
+    watchTarget === 'exercise' &&
+    rpcMethod !== 'keepAlive' &&
+    (classified === 'exercise' ||
+      Boolean(rpcMethod) ||
+      rawTrace.transport === 'form' ||
+      rawTrace.method.toUpperCase() !== 'GET' ||
+      /\/api\//i.test(rawTrace.url));
+
+  if (watchTarget !== 'all' && !isExerciseSessionMatch && classified !== watchTarget) {
     return { updated: false, matchedKind: null, nextProfiles: current, summary: '' };
   }
+
+  const effectiveMatchedTarget: ApiProfileKey | undefined =
+    watchTarget === 'exercise' ? 'exercise' : (classified ?? undefined);
 
   const safeTrace = redactTrace({
     ...rawTrace,
     rpcMethod,
-    matchedTarget: classified ?? undefined,
+    matchedTarget: effectiveMatchedTarget,
   });
 
   const next: CronometerApiProfiles = {
@@ -398,13 +482,38 @@ export function applyTraceToApiProfiles(
     foodData: { ...current.foodData },
     addServing: { ...current.addServing },
     dayData: { ...current.dayData },
+    exercise: {
+      ...current.exercise,
+      endpoints: [...current.exercise.endpoints],
+      rpcMethods: [...current.exercise.rpcMethods],
+    },
     recentCaptures: [safeTrace, ...current.recentCaptures].slice(0, MAX_RECENT_CAPTURES),
   };
 
   const nowIso = safeTrace.timestamp || new Date().toISOString();
   let summary = `Captured ${safeTrace.method} ${safeTrace.rpcMethod ? `RPC ${safeTrace.rpcMethod}` : safeTrace.url}`;
 
-  if (classified === 'foodSearch') {
+  if (watchTarget === 'exercise' || classified === 'exercise') {
+    const parsedUrl = new URL(rawTrace.url, 'https://cronometer.com');
+    const endpoint = `${rawTrace.method.toUpperCase()} ${parsedUrl.pathname}`;
+    const endpoints = next.exercise.endpoints.includes(endpoint)
+      ? next.exercise.endpoints
+      : [...next.exercise.endpoints, endpoint].slice(-20);
+    const rpcMethods =
+      rpcMethod && !next.exercise.rpcMethods.includes(rpcMethod)
+        ? [...next.exercise.rpcMethods, rpcMethod].slice(-20)
+        : next.exercise.rpcMethods;
+    next.exercise = {
+      endpoints,
+      rpcMethods,
+      captureCount: next.exercise.captureCount + 1,
+      updatedAt: nowIso,
+      sampleUrl: rawTrace.url,
+      sampleBodyRedacted: safeTrace.requestBody,
+      sampleResponsePreview: safeTrace.responsePreview,
+    };
+    summary = `Captured Exercise trace (${rpcMethod ? `RPC ${rpcMethod}` : endpoint})`;
+  } else if (classified === 'foodSearch') {
     const parsedUrl = new URL(rawTrace.url, 'https://cronometer.com');
     const urlTemplate = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/user\/\d+\//i, '/user/{userId}/')}`;
     const staticParams: Record<string, string> = {};
@@ -487,7 +596,7 @@ export function applyTraceToApiProfiles(
 
   return {
     updated: true,
-    matchedKind: classified,
+    matchedKind: effectiveMatchedTarget ?? null,
     nextProfiles: next,
     summary,
   };

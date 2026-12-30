@@ -209,9 +209,12 @@ export interface WorkbenchLayoutState {
   daySelectedRowCount?: number;
   daySingleFoodSelected?: boolean;
   daySelectedFoodCount?: number;
+  daySingleNoteSelected?: boolean;
+  daySelectedEditableCount?: number;
   dayClipboardCount?: number;
   dayClipboardSummary?: string;
   dayHasFoods?: boolean;
+  dayHasCopyableItems?: boolean;
   syncStatus?: DaySyncQueueStatus;
 }
 
@@ -227,6 +230,7 @@ export interface WorkbenchShellCallbacks {
   onCloseActiveMainTab(): void;
   onCloseAllMainTabs(): void;
   onOpenAddFood?(): void;
+  onOpenAddNote?(): void;
   onSelectCommand?(cmd: DaySelectMenuCommand): void;
   onEditSelectedFood?(): void;
   onDeleteSelectedFoods?(): void;
@@ -811,9 +815,11 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private editMenuBtn: HTMLButtonElement | null = null;
   private editDropdownEl: HTMLDivElement | null = null;
   private addFoodItemEl: HTMLButtonElement | null = null;
+  private addNoteItemEl: HTMLButtonElement | null = null;
   private selectTriggerEl: HTMLButtonElement | null = null;
   private selectSubmenuEl: HTMLDivElement | null = null;
   private editFoodItemEl: HTMLButtonElement | null = null;
+  private editFoodLabelEl: HTMLSpanElement | null = null;
   private deleteFoodItemEl: HTMLButtonElement | null = null;
   private copyFoodItemEl: HTMLButtonElement | null = null;
   private pasteFoodItemEl: HTMLButtonElement | null = null;
@@ -965,6 +971,11 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       this.addFoodItemEl.style.opacity = isDayTabActive ? '1' : '0.45';
       this.addFoodItemEl.style.cursor = isDayTabActive ? 'pointer' : 'default';
     }
+    if (this.addNoteItemEl) {
+      this.addNoteItemEl.disabled = !isDayTabActive;
+      this.addNoteItemEl.style.opacity = isDayTabActive ? '1' : '0.45';
+      this.addNoteItemEl.style.cursor = isDayTabActive ? 'pointer' : 'default';
+    }
     if (!isDayTabActive && this.isSelectSubmenuOpen) {
       this.setSelectSubmenuOpen(false);
     }
@@ -984,7 +995,11 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     }
 
     const selectedFoodCount = state.daySelectedFoodCount ?? (state.daySingleFoodSelected ? 1 : 0);
-    const hasSelectedFoods = isDayTabActive && selectedFoodCount > 0;
+    const selectedEditableCount = state.daySelectedEditableCount ?? selectedFoodCount;
+    const hasSelectedEditable = isDayTabActive && selectedEditableCount > 0;
+    const canEditSingle =
+      isDayTabActive &&
+      (Boolean(state.daySingleFoodSelected) || Boolean(state.daySingleNoteSelected));
     const clipboardCount = state.dayClipboardCount ?? 0;
 
     const setMenuBtnEnabled = (el: HTMLButtonElement | null, enabled: boolean): void => {
@@ -994,25 +1009,33 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       el.style.cursor = enabled ? 'pointer' : 'default';
     };
 
-    setMenuBtnEnabled(this.editFoodItemEl, isDayTabActive && Boolean(state.daySingleFoodSelected));
-    setMenuBtnEnabled(this.deleteFoodItemEl, hasSelectedFoods);
-    setMenuBtnEnabled(this.copyFoodItemEl, hasSelectedFoods);
+    setMenuBtnEnabled(this.editFoodItemEl, canEditSingle);
+    if (this.editFoodLabelEl) {
+      this.editFoodLabelEl.textContent = state.daySingleNoteSelected
+        ? 'Edit Note…'
+        : 'Edit Serving…';
+    }
+    setMenuBtnEnabled(this.deleteFoodItemEl, hasSelectedEditable);
+    setMenuBtnEnabled(this.copyFoodItemEl, hasSelectedEditable);
     setMenuBtnEnabled(this.pasteFoodItemEl, isDayTabActive && clipboardCount > 0);
     if (this.pasteFoodLabelEl) {
       this.pasteFoodLabelEl.textContent =
         clipboardCount > 0
-          ? `Paste ${clipboardCount} ${clipboardCount === 1 ? 'Food' : 'Foods'}`
-          : 'Paste Food(s)';
+          ? `Paste ${state.dayClipboardSummary || `${clipboardCount} ${clipboardCount === 1 ? 'Item' : 'Items'}`}`
+          : 'Paste Item(s)';
     }
     if (this.pasteFoodItemEl) {
       this.pasteFoodItemEl.title =
         clipboardCount > 0 && state.dayClipboardSummary
           ? `Paste ${state.dayClipboardSummary}`
-          : 'Copy food rows first to paste';
+          : 'Copy food or note rows first to paste';
     }
-    setMenuBtnEnabled(this.moveFoodGroupItemEl, hasSelectedFoods);
-    setMenuBtnEnabled(this.copyFoodToDateItemEl, hasSelectedFoods);
-    setMenuBtnEnabled(this.copyDayToDateItemEl, isDayTabActive && Boolean(state.dayHasFoods));
+    setMenuBtnEnabled(this.moveFoodGroupItemEl, hasSelectedEditable);
+    setMenuBtnEnabled(this.copyFoodToDateItemEl, hasSelectedEditable);
+    setMenuBtnEnabled(
+      this.copyDayToDateItemEl,
+      isDayTabActive && Boolean(state.dayHasCopyableItems ?? state.dayHasFoods)
+    );
     setMenuBtnEnabled(this.inspectFoodItemEl, isDayTabActive && Boolean(state.daySingleFoodSelected));
     setMenuBtnEnabled(
       this.defineIconItemEl,
@@ -1066,7 +1089,14 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     }
 
     if (this.watchSubmenuEl) {
-      const targets: ApiWatchTarget[] = ['foodSearch', 'foodData', 'addServing', 'dayData', 'all'];
+      const targets: ApiWatchTarget[] = [
+        'foodSearch',
+        'foodData',
+        'addServing',
+        'dayData',
+        'exercise',
+        'all',
+      ];
       for (const target of targets) {
         const check = this.watchSubmenuEl.querySelector<HTMLElement>(
           `[data-wb-watch-check="${target}"]`
@@ -1096,9 +1126,11 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.editMenuBtn = null;
     this.editDropdownEl = null;
     this.addFoodItemEl = null;
+    this.addNoteItemEl = null;
     this.selectTriggerEl = null;
     this.selectSubmenuEl = null;
     this.editFoodItemEl = null;
+    this.editFoodLabelEl = null;
     this.deleteFoodItemEl = null;
     this.copyFoodItemEl = null;
     this.pasteFoodItemEl = null;
@@ -1365,7 +1397,9 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     const label = WATCH_TARGET_LABELS[state.watchTarget];
     const hint = WATCH_TARGET_HINTS[state.watchTarget];
     const countSuffix =
-      state.watchTarget === 'all' ? ` (${state.watchCaptureCount} captured)` : '';
+      state.watchTarget === 'all' || state.watchTarget === 'exercise'
+        ? ` (${state.watchCaptureCount} captured)`
+        : '';
 
     const left = document.createElement('div');
     Object.assign(left.style, {
@@ -1498,6 +1532,18 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       },
     });
     editGroup.dropdown.appendChild(addFoodItem);
+
+    const addNoteItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-add-note',
+      label: 'Add Note…',
+      hint: 'N',
+      onClick: () => {
+        if (addNoteItem.disabled) return;
+        this.closeMenus();
+        this.callbacks?.onOpenAddNote?.();
+      },
+    });
+    editGroup.dropdown.appendChild(addNoteItem);
     editGroup.dropdown.appendChild(this.createDivider());
 
     const selectWrapper = document.createElement('div');
@@ -1557,11 +1603,12 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
         this.callbacks?.onEditSelectedFood?.();
       },
     });
+    const editFoodLabel = editFoodItem.querySelector<HTMLSpanElement>('span > span:last-child');
     editGroup.dropdown.appendChild(editFoodItem);
 
     const deleteFoodItem = this.createMenuItem({
       id: 'cronometer-wb-menu-delete-food',
-      label: 'Delete Serving(s)…',
+      label: 'Delete Item(s)…',
       hint: 'Del',
       onClick: () => {
         if (deleteFoodItem.disabled) return;
@@ -1575,7 +1622,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
     const copyFoodItem = this.createMenuItem({
       id: 'cronometer-wb-menu-copy-food',
-      label: 'Copy Food(s)',
+      label: 'Copy Item(s)',
       hint: 'Ctrl+C',
       onClick: () => {
         if (copyFoodItem.disabled) return;
@@ -1587,7 +1634,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
     const pasteFoodItem = this.createMenuItem({
       id: 'cronometer-wb-menu-paste-food',
-      label: 'Paste Food(s)',
+      label: 'Paste Item(s)',
       hint: 'Ctrl+V',
       onClick: () => {
         if (pasteFoodItem.disabled) return;
@@ -1595,7 +1642,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
         this.callbacks?.onPasteFoods?.();
       },
     });
-    const pasteFoodLabel = pasteFoodItem.querySelector<HTMLSpanElement>('span');
+    const pasteFoodLabel = pasteFoodItem.querySelector<HTMLSpanElement>('span > span:last-child');
     editGroup.dropdown.appendChild(pasteFoodItem);
 
     const moveFoodGroupItem = this.createMenuItem({
@@ -1794,7 +1841,14 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
     const watchSubmenu = this.createSubmenuContainer('cronometer-wb-watch-submenu', '220px');
 
-    const watchTargets: ApiWatchTarget[] = ['foodSearch', 'foodData', 'addServing', 'dayData', 'all'];
+    const watchTargets: ApiWatchTarget[] = [
+      'foodSearch',
+      'foodData',
+      'addServing',
+      'dayData',
+      'exercise',
+      'all',
+    ];
     for (const target of watchTargets) {
       watchSubmenu.appendChild(
         this.createMenuItem({
@@ -1868,9 +1922,11 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.editMenuBtn = editGroup.button;
     this.editDropdownEl = editGroup.dropdown;
     this.addFoodItemEl = addFoodItem;
+    this.addNoteItemEl = addNoteItem;
     this.selectTriggerEl = selectTrigger;
     this.selectSubmenuEl = selectSubmenu;
     this.editFoodItemEl = editFoodItem;
+    this.editFoodLabelEl = editFoodLabel;
     this.deleteFoodItemEl = deleteFoodItem;
     this.copyFoodItemEl = copyFoodItem;
     this.pasteFoodItemEl = pasteFoodItem;

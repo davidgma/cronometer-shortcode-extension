@@ -83,6 +83,7 @@ export interface DayDeleteConfirmItem {
 export interface DayDeleteConfirmModalContext {
   date: CalendarDate;
   theme: ThemeMode;
+  heading?: string;
   items: readonly DayDeleteConfirmItem[];
   onConfirm(): Promise<void>;
 }
@@ -1055,7 +1056,8 @@ export class DayDeleteConfirmModal implements DayDeleteConfirmModalPort {
     const ctx = this.ctx;
     const count = ctx.items.length;
     const heading =
-      count === 1 ? 'Delete Food Serving?' : `Delete ${count} Food Servings?`;
+      ctx.heading ||
+      (count === 1 ? 'Delete Food Serving?' : `Delete ${count} Food Servings?`);
     const subtext =
       count === 1
         ? `This will permanently remove this entry from ${formatFullDisplayDate(ctx.date)} in Cronometer.`

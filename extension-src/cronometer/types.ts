@@ -32,7 +32,7 @@ export type PreferencesSubTabId = 'general' | 'icons' | 'nutrients' | 'apiProfil
 export type SidebarPosition = 'left' | 'right';
 export type ViewMode = 'classic' | 'workbench';
 export type ThemeMode = 'light' | 'dark';
-export type ApiWatchTarget = 'foodSearch' | 'foodData' | 'addServing' | 'dayData' | 'all';
+export type ApiWatchTarget = 'foodSearch' | 'foodData' | 'addServing' | 'dayData' | 'exercise' | 'all';
 export type DetailExportFormat = 'html' | 'pdf';
 export type CalendarPinnedMode = 'relativeYear' | 'fixed';
 

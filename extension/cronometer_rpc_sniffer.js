@@ -95,11 +95,24 @@
     const method = parts[6]?.trim();
     return method && /^[A-Za-z_][A-Za-z0-9_]*$/.test(method) ? method : void 0;
   }
+  var STATIC_ASSET_PATH_RE = /\.(?:js|mjs|cjs|css|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|otf|map|html?|xml|txt|webmanifest)$/i;
+  var STATIC_DIR_PREFIXES = ["/assets/", "/images/", "/img/", "/static/", "/fonts/", "/icons/"];
   function isCronometerApiUrl(url) {
     try {
       const parsed = new URL(url, "https://cronometer.com");
       if (!/(^|\.)cronometer\.com$/i.test(parsed.hostname)) return false;
-      return parsed.pathname.startsWith("/api/") || parsed.pathname.includes("/cronometer/app");
+      const pathname = parsed.pathname || "/";
+      if (pathname.startsWith("/api/") || pathname.includes("/cronometer/app") || pathname.includes("/photoupload")) {
+        return true;
+      }
+      if (pathname === "/" || STATIC_ASSET_PATH_RE.test(pathname)) {
+        return false;
+      }
+      const lowerPath = pathname.toLowerCase();
+      if (STATIC_DIR_PREFIXES.some((prefix) => lowerPath.startsWith(prefix))) {
+        return false;
+      }
+      return true;
     } catch {
       return false;
     }
@@ -155,6 +168,7 @@
       this.patchedWindows.add(targetWin);
       this.patchFetch(targetWin);
       this.patchXmlHttpRequest(targetWin);
+      this.patchFormSubmissions(targetWin);
     }
     tryPatchIframe(iframe) {
       if (!this.boundIframes.has(iframe)) {
@@ -371,6 +385,68 @@
       this.traceCounter += 1;
       return `trace-${Date.now()}-${this.traceCounter}`;
     }
+    serializeRequestBody(body) {
+      if (typeof body === "string") return body;
+      if (body instanceof URLSearchParams) return body.toString();
+      if (typeof FormData !== "undefined" && body instanceof FormData) {
+        const lines = [];
+        body.forEach((value, key) => {
+          if (typeof value === "string") {
+            lines.push(`${key}=${value}`);
+          } else if (value && typeof value === "object" && "size" in value) {
+            const fileLike = value;
+            lines.push(`${key}=[File: ${fileLike.name || "empty"} (${fileLike.size} B)]`);
+          }
+        });
+        return lines.join("\n");
+      }
+      return void 0;
+    }
+    patchFormSubmissions(targetWin) {
+      const winWithForm = targetWin;
+      const formProto = winWithForm.HTMLFormElement?.prototype;
+      const self = this;
+      const emitFormTrace = (form) => {
+        if (!self.watchActive) return;
+        try {
+          const rawAction = form.getAttribute("action") || form.action || "";
+          if (!rawAction) return;
+          const absoluteUrl = new URL(rawAction, window.location.origin).toString();
+          if (!isCronometerApiUrl(absoluteUrl)) return;
+          const method = (form.method || "POST").toUpperCase();
+          const requestBody = self.serializeRequestBody(new FormData(form));
+          self.broadcastTrace({
+            id: self.nextTraceId(),
+            timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+            transport: "form",
+            method,
+            url: absoluteUrl,
+            requestHeaders: form.enctype ? { "content-type": form.enctype } : {},
+            requestBody: requestBody?.slice(0, MAX_SNIFFER_PREVIEW_CHARS)
+          });
+        } catch {
+        }
+      };
+      if (formProto && typeof formProto.submit === "function") {
+        const originalSubmit = formProto.submit;
+        formProto.submit = function patchedFormSubmit() {
+          emitFormTrace(this);
+          return originalSubmit.call(this);
+        };
+      }
+      try {
+        targetWin.document?.addEventListener(
+          "submit",
+          (ev) => {
+            if (ev.target instanceof HTMLFormElement) {
+              emitFormTrace(ev.target);
+            }
+          },
+          true
+        );
+      } catch {
+      }
+    }
     patchFetch(targetWin) {
       if (typeof targetWin.fetch !== "function") return;
       const originalFetch = targetWin.fetch.bind(targetWin);
@@ -385,7 +461,7 @@
           const isReqLike = typeof input === "object" && input !== null && "url" in input && typeof input.url === "string";
           url = typeof input === "string" ? input : isReqLike ? input.url : String(input?.href ?? "");
           method = (init?.method || (isReqLike ? input.method : "GET")).toUpperCase();
-          requestBody = typeof init?.body === "string" ? init.body : void 0;
+          requestBody = self.serializeRequestBody(init?.body);
           const reqHeaders = isReqLike ? input.headers : void 0;
           const perm = self.readHeader(init?.headers, "x-gwt-permutation") ?? (reqHeaders && typeof reqHeaders.get === "function" ? reqHeaders.get("x-gwt-permutation") ?? void 0 : void 0);
           self.inspectRequest(url, init?.body, perm);
@@ -480,7 +556,7 @@
       proto.send = function patchedSend(body) {
         if (this.__scUrl) {
           self.inspectRequest(this.__scUrl, body, this.__scPermutation);
-          const rawBody = typeof body === "string" ? body : void 0;
+          const rawBody = self.serializeRequestBody(body);
           const xhrRpcMethod = this.__scUrl.includes("/cronometer/app") && rawBody ? extractGwtRpcMethodName(rawBody) : void 0;
           if (xhrRpcMethod === "getDayInfo") {
             self.broadcastDayInfoEvent("day-info-started", rawBody);

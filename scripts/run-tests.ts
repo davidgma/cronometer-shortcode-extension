@@ -80,14 +80,21 @@ import { extractLastTokenPrefix } from '../extension-src/cronometer/listRenderer
 import { sanitizeSummaryPath } from '../extension-src/cronometer/cronometerSidebar.ts';
 import {
   buildEditServingPayload,
+  buildGenerateAuthTokenPayload,
   buildGetDayInfoPayload,
+  buildRemoveNotePayload,
   buildRemoveServingPayload,
+  buildSaveNoteFormFields,
   buildUpdateDiaryPayload,
   buildUpdateOrdersPayload,
+  decodeGwtBase64Long,
+  encodeGwtBase64Long,
   extractHitTranslationId,
   extractUserIdFromApiUrl,
   packGroupOrder,
+  parseGenerateAuthTokenResponse,
   parseGwtRpcContextFromBody,
+  parsePhotoUploadNoteResponse,
   parseYyyyMmDdParts,
   selectBestFoodSearchResult,
   selectBestMeasureId,
@@ -164,8 +171,11 @@ import {
 } from '../extension-src/cronometer/dayServingTransfer.ts';
 import {
   applyOptimisticAddFood,
+  applyOptimisticAddNote,
+  applyOptimisticDeleteEntries,
   applyOptimisticDeleteFoods,
   applyOptimisticEditFood,
+  applyOptimisticEditNote,
   applyOptimisticMoveOrReorderEntries,
   applyOptimisticMoveOrReorderFoods,
   createPendingServingId,
@@ -185,6 +195,7 @@ import {
   classifyCronometerTrace,
   createDefaultApiProfiles,
   extractGwtRpcMethodName,
+  isCronometerApiUrl,
   mergeStoredApiProfiles,
   redactGwtRpcBody,
   redactTrace,
@@ -4457,6 +4468,289 @@ async function runAll(): Promise<void> {
     const dvCss = buildDayViewCss();
     assert.ok(dvCss.includes('box-shadow: inset 0 4px 0 0 var(--dv-blue);'));
     assert.ok(dvCss.includes('box-shadow: inset 0 -4px 0 0 var(--dv-blue);'));
+  });
+
+  await test('Phase 1C-1 Notes CRUD protocol, GWT base-64 codec, optimistic note CRUD, mixed clipboard, and Exercise API watcher', () => {
+    // 1. GWT base-64 long codec verified against live Cronometer noteId captures
+    assert.equal(encodeGwtBase64Long(0), 'A');
+    assert.equal(decodeGwtBase64Long('A'), 0);
+    assert.equal(encodeGwtBase64Long(43427813), 'Clqfl');
+    assert.equal(decodeGwtBase64Long('Clqfl'), 43427813);
+    assert.equal(decodeGwtBase64Long(encodeGwtBase64Long(43427984)), 43427984);
+    assert.throws(() => encodeGwtBase64Long(-1), ValidationError);
+    assert.throws(() => decodeGwtBase64Long('bad!id'), ValidationError);
+
+    // 2. generateAuthorizationToken payload & response parser
+    const authTokenPayload = buildGenerateAuthTokenPayload({
+      authToken: 'a5a69986ecd95ef3d52ae26b32b8376d',
+      userId: 7862,
+      expirySeconds: 500,
+      scopeOrdinal: 5,
+    });
+    assert.equal(
+      authTokenPayload,
+      '7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|generateAuthorizationToken|java.lang.String/2004016611|I|com.cronometer.shared.user.AuthScope/2065601159|a5a69986ecd95ef3d52ae26b32b8376d|1|2|3|4|4|5|6|6|7|8|7862|500|7|5|'
+    );
+    assert.equal(
+      parseGenerateAuthTokenResponse('//OK[1,["3a6700614e5b4e4dccfe9428a3aa486c"],0,7]'),
+      '3a6700614e5b4e4dccfe9428a3aa486c'
+    );
+    assert.equal(parseGenerateAuthTokenResponse('//EX[1,2,3]'), null);
+
+    // 3. removeNote GWT-RPC payload
+    const removeNotePayload = buildRemoveNotePayload({
+      authToken: 'a5a69986ecd95ef3d52ae26b32b8376d',
+      noteEntryId: 'Clqfl',
+      userId: 7862,
+    });
+    assert.equal(
+      removeNotePayload,
+      '7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|removeNote|java.lang.String/2004016611|J|I|a5a69986ecd95ef3d52ae26b32b8376d|1|2|3|4|3|5|6|7|8|Clqfl|7862|'
+    );
+
+    // 4. /photoupload FormData fields (Add & Edit) + JSON/<pre> response parser
+    const addFields = buildSaveNoteFormFields({
+      nonce: 'f963176766d2bf40efd5f27546ed226c',
+      noteId: 0,
+      dayIso: '2026-12-29',
+      group: 1,
+      order: 11,
+      noteText: 'test note 8',
+      hour: 16,
+      minute: 18,
+      second: 0,
+    });
+    assert.equal(addFields.action, 'diaryImage');
+    assert.equal(addFields.noteId, '0');
+    assert.equal(addFields.order, String(packGroupOrder(1, 11)));
+    assert.equal(addFields.deleteExistingPhoto, 'false');
+    assert.equal(addFields.time, '16:18:00');
+    assert.equal(addFields.source, 'web');
+
+    const editFields = buildSaveNoteFormFields({
+      nonce: 'f963176766d2bf40efd5f27546ed226c',
+      noteId: 43427984,
+      dayIso: '2026-12-29',
+      group: 2,
+      order: 3,
+      noteText: 'edited note',
+      hour: null,
+      minute: null,
+      second: null,
+    });
+    assert.equal(editFields.noteId, '43427984');
+    assert.equal(editFields.time, '');
+    assert.equal(editFields.deleteExistingPhoto, 'false');
+
+    const rawUploadResp = parsePhotoUploadNoteResponse(
+      '{"offset":0,"meta":{},"noteId":43427984,"text":"test note 8","time":"16:18:00","userId":7862,"day":"2026-12-29","order":65547}'
+    );
+    assert.ok(rawUploadResp);
+    assert.equal(rawUploadResp.noteId, 43427984);
+    assert.equal(rawUploadResp.entryId, encodeGwtBase64Long(43427984));
+    assert.equal(rawUploadResp.group, 1);
+    assert.equal(rawUploadResp.order, 11);
+    assert.equal(rawUploadResp.time, '16:18');
+
+    const preWrappedResp = parsePhotoUploadNoteResponse(
+      '<html><body><pre>{"noteId":43427813,"text":"Tuesday","time":"","order":131073}</pre></body></html>'
+    );
+    assert.ok(preWrappedResp);
+    assert.equal(preWrappedResp.entryId, 'Clqfl');
+    assert.equal(preWrappedResp.group, 2);
+    assert.equal(preWrappedResp.order, 1);
+    assert.equal(preWrappedResp.time, '');
+
+    // 5. Optimistic Add / Edit / Mixed Delete for notes
+    const baseSnap = {
+      isoDate: '2026-12-29',
+      date: { year: 2026, month: 12, day: 29 },
+      groups: ['Breakfast', 'Lunch'],
+      foods: [
+        {
+          kind: 'food' as const,
+          meal: 'Breakfast',
+          time: '08:00',
+          name: 'Oats',
+          weight: 50,
+          weightType: 'g',
+          calories: 190,
+          calorieType: 'kcal',
+        },
+      ],
+      notes: [],
+      foodCount: 1,
+      exerciseCount: 0,
+      noteCount: 0,
+      totalWeightGrams: 50,
+      hasGramEquivalentWeight: true,
+      totalCalories: 190,
+      exerciseCalories: 0,
+      netCalories: 190,
+      calorieType: 'kcal',
+      syncedAtIso: '2026-12-29T08:00:00.000Z',
+    };
+    const baseServings = [
+      { servingId: 'FO_1', foodId: 10, measureId: 1, quantity: 50, group: 0, order: 1, time: '08:00' },
+    ];
+    const addedNote = applyOptimisticAddNote(
+      baseSnap,
+      [],
+      {
+        kind: 'note',
+        meal: 'Breakfast',
+        time: '08:15',
+        name: 'Morning check-in',
+        weight: null,
+        weightType: '',
+        calories: null,
+        calorieType: '',
+      },
+      {
+        entryId: '__pending_note_1',
+        userId: 7862,
+        text: 'Morning check-in',
+        metadata: null,
+        group: 0,
+        order: 2,
+        time: '08:15',
+        seconds: 0,
+        shortVal: 0,
+      }
+    );
+    assert.equal(addedNote.snapshot.noteCount, 1);
+    assert.equal(addedNote.snapshot.foodCount, 1);
+    assert.equal(addedNote.notes.length, 1);
+
+    const editedNote = applyOptimisticEditNote(addedNote.snapshot, addedNote.notes, {
+      rowIndex: 1,
+      entryId: '__pending_note_1',
+      updatedItem: { meal: 'Lunch', time: '12:30', name: 'Updated check-in' },
+      updatedNote: { text: 'Updated check-in', group: 1, order: 1, time: '12:30' },
+    });
+    assert.equal(editedNote.snapshot.foods[1].meal, 'Lunch');
+    assert.equal(editedNote.snapshot.foods[1].name, 'Updated check-in');
+    assert.equal(editedNote.notes[0].group, 1);
+
+    const deletedMixed = applyOptimisticDeleteEntries(
+      editedNote.snapshot,
+      { servings: baseServings, notes: editedNote.notes },
+      { rowIndices: [0, 1], servingIds: ['FO_1'], noteIds: ['__pending_note_1'] }
+    );
+    assert.equal(deletedMixed.snapshot.foods.length, 0);
+    assert.equal(deletedMixed.servings.length, 0);
+    assert.equal(deletedMixed.notes.length, 0);
+
+    // 6. Mixed food + note clipboard summary labels
+    assert.equal(
+      buildClipboardSummaryLabel({
+        sourceIsoDate: '2026-12-29',
+        sourceGroupIndex: 0,
+        sourceGroupLabel: 'Breakfast',
+        copiedAtMs: 1,
+        entries: [
+          { kind: 'note', text: 'Hydrate', metadata: null, group: 0, groupLabel: 'Breakfast', time: '', seconds: 0 },
+        ],
+      }),
+      '1 note from Breakfast (Tue 29/12/2026)'
+    );
+    assert.equal(
+      buildClipboardSummaryLabel({
+        sourceIsoDate: '2026-12-29',
+        sourceGroupIndex: 0,
+        sourceGroupLabel: 'Breakfast',
+        copiedAtMs: 1,
+        entries: [
+          {
+            kind: 'food',
+            foodId: 10,
+            foodName: 'Oats',
+            measureId: 1,
+            quantity: 50,
+            amountLabel: '50 g',
+            group: 0,
+            groupLabel: 'Breakfast',
+            time: '08:00',
+            seconds: 0,
+            translationId: 0,
+          },
+          { kind: 'note', text: 'Hydrate', metadata: null, group: 0, groupLabel: 'Breakfast', time: '', seconds: 0 },
+        ],
+      }),
+      '1 food, 1 note from Breakfast (Tue 29/12/2026)'
+    );
+
+    // 7. Enhanced API Watcher (broadened URL filter, nonce redaction, continuous Exercise recorder)
+    assert.equal(isCronometerApiUrl('https://cronometer.com/photoupload'), true);
+    assert.equal(isCronometerApiUrl('https://cronometer.com/api/exercise/search?q=yoga'), true);
+    assert.equal(isCronometerApiUrl('https://cronometer.com/static/app.js'), false);
+    assert.equal(isCronometerApiUrl('https://cronometer.com/images/logo.png'), false);
+
+    const redacted = redactTrace({
+      id: 't1',
+      timestamp: '2026-12-30T08:00:00.000Z',
+      transport: 'fetch',
+      method: 'POST',
+      url: 'https://cronometer.com/photoupload',
+      status: 200,
+      requestHeaders: { 'content-type': 'multipart/form-data' },
+      requestBody: 'nonce=f963176766d2bf40efd5f27546ed226c&action=diaryImage',
+      responsePreview: '{"noteId":123}',
+    });
+    assert.ok(redacted.requestBody?.includes('<REDACTED_NONCE>'));
+    assert.ok(!redacted.requestBody?.includes('f963176766d2bf40efd5f27546ed226c'));
+
+    const exSearchTrace = {
+      id: 'ex-1',
+      timestamp: '2026-12-30T08:01:00.000Z',
+      transport: 'fetch' as const,
+      method: 'GET',
+      url: 'https://cronometer.com/api/v1/exercises/search?q=yoga',
+      status: 200,
+      requestHeaders: {},
+      responsePreview: '[{"id":376,"name":"Yoga, Hatha"}]',
+    };
+    const exAddTrace = {
+      id: 'ex-2',
+      timestamp: '2026-12-30T08:01:05.000Z',
+      transport: 'xhr' as const,
+      method: 'POST',
+      url: 'https://cronometer.com/cronometer/app',
+      status: 200,
+      requestHeaders: {},
+      requestBody:
+        '7|0|6|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|addExercise|java.lang.String/2004016611|abcdef0123456789abcdef0123456789|1|2|3|4|',
+      rpcMethod: 'addExercise',
+      responsePreview: '//OK[[],0,7]',
+    };
+    const keepAliveTrace = {
+      id: 'ka-1',
+      timestamp: '2026-12-30T08:01:10.000Z',
+      transport: 'xhr' as const,
+      method: 'POST',
+      url: 'https://cronometer.com/cronometer/app',
+      status: 200,
+      requestHeaders: {},
+      rpcMethod: 'keepAlive',
+      responsePreview: '//OK[[],0,7]',
+    };
+
+    assert.equal(classifyCronometerTrace(exSearchTrace), 'exercise');
+    assert.equal(classifyCronometerTrace(exAddTrace), 'exercise');
+
+    let profs = createDefaultApiProfiles();
+    const r1 = applyTraceToApiProfiles(profs, exSearchTrace, 'exercise');
+    assert.equal(r1.updated, true);
+    profs = r1.nextProfiles;
+    const r2 = applyTraceToApiProfiles(profs, exAddTrace, 'exercise');
+    assert.equal(r2.updated, true);
+    profs = r2.nextProfiles;
+    const rKeep = applyTraceToApiProfiles(profs, keepAliveTrace, 'exercise');
+    assert.equal(rKeep.updated, false, 'keepAlive should be ignored during Exercise watch');
+    assert.equal(profs.exercise.captureCount, 2);
+    assert.ok(profs.exercise.rpcMethods.includes('addExercise'));
+    assert.ok(profs.exercise.endpoints.some((e) => e.includes('/api/v1/exercises/search')));
+    assert.equal(profs.recentCaptures.length, 2);
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

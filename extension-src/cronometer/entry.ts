@@ -16,6 +16,7 @@ import { CronometerSidebarController } from './cronometerSidebar.ts';
 import { DayAddFoodModal } from './dayAddFoodModal.ts';
 import { DayDeleteConfirmModal, DayEditFoodModal } from './dayEditFoodModal.ts';
 import { DayFoodInspectorModal } from './dayFoodInspectorModal.ts';
+import { DayNoteModal } from './dayNoteModal.ts';
 import { CronometerDaySyncController } from './daySyncController.ts';
 import { DaySyncQueue } from './daySyncQueue.ts';
 import { DayTransferFoodModal } from './dayTransferFoodModal.ts';
@@ -52,6 +53,7 @@ if (!window.hasCronometerShortcodeCompanion) {
   const dayView = new CronometerDayView();
   const dayAddFoodModal = new DayAddFoodModal();
   const dayEditFoodModal = new DayEditFoodModal();
+  const dayNoteModal = new DayNoteModal();
   const dayDeleteConfirmModal = new DayDeleteConfirmModal();
   const dayTransferFoodModal = new DayTransferFoodModal();
   const dayFoodInspectorModal = new DayFoodInspectorModal();
@@ -76,6 +78,7 @@ if (!window.hasCronometerShortcodeCompanion) {
     dayView,
     dayAddFoodModal,
     dayEditFoodModal,
+    dayNoteModal,
     dayDeleteConfirmModal,
     dayTransferFoodModal,
     dayFoodInspectorModal,
