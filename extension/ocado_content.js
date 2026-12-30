@@ -274,7 +274,7 @@
   };
 
   // extension-src/shared/version.ts
-  var APP_VERSION = "1.351";
+  var APP_VERSION = "1.353";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";

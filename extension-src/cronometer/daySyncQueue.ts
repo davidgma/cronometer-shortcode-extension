@@ -18,7 +18,12 @@ import type {
   UnifiedOrderChange,
 } from './dayServingTransfer.ts';
 import type { DayDiarySnapshot, DayFoodItem } from './daySyncController.ts';
-import type { DayExerciseRef, DayNoteRef, DayServingRef } from './nutrientEngine.ts';
+import type {
+  DayBiometricRef,
+  DayExerciseRef,
+  DayNoteRef,
+  DayServingRef,
+} from './nutrientEngine.ts';
 
 export type DaySyncQueueVisualState = 'idle' | 'syncing' | 'synced' | 'error';
 
@@ -73,6 +78,7 @@ export function isPendingServingId(servingId: string | null | undefined): boolea
 export function rebuildDaySnapshotTotals(snapshot: DayDiarySnapshot): DayDiarySnapshot {
   let foodCount = 0;
   let exerciseCount = 0;
+  let biometricCount = 0;
   let noteCount = 0;
   let totalWeightGrams = 0;
   let hasGramEquivalentWeight = false;
@@ -85,10 +91,14 @@ export function rebuildDaySnapshotTotals(snapshot: DayDiarySnapshot): DayDiarySn
       noteCount += 1;
       continue;
     }
+    if (kind === 'biometric') {
+      biometricCount += 1;
+      continue;
+    }
     if (kind === 'exercise') {
       exerciseCount += 1;
       if (typeof item.calories === 'number' && Number.isFinite(item.calories)) {
-        exerciseCalories += Math.abs(item.calories);
+        exerciseCalories += item.calories === 0 ? 0 : -Math.abs(item.calories);
       }
       continue;
     }
@@ -109,12 +119,13 @@ export function rebuildDaySnapshotTotals(snapshot: DayDiarySnapshot): DayDiarySn
     ...snapshot,
     foodCount,
     exerciseCount,
+    biometricCount,
     noteCount,
     totalWeightGrams: Math.round(totalWeightGrams * 100) / 100,
     hasGramEquivalentWeight,
     totalCalories: Math.round(totalCalories * 10) / 10,
     exerciseCalories: Math.round(exerciseCalories * 10) / 10,
-    netCalories: Math.round((totalCalories - exerciseCalories) * 10) / 10,
+    netCalories: Math.round((totalCalories + exerciseCalories) * 10) / 10,
     syncedAtIso: new Date().toISOString(),
   };
 }
@@ -374,25 +385,293 @@ export function applyOptimisticEditNote(
   };
 }
 
-/** Removes any mix of optimistically deleted food and note rows from the day snapshot and entry caches. */
+/** Inserts an optimistically added exercise at the end of its target meal group in `snapshot.foods`. */
+export function applyOptimisticAddExercise(
+  snapshot: DayDiarySnapshot,
+  exercises: readonly DayExerciseRef[],
+  newItem: DayFoodItem,
+  newExercise: DayExerciseRef
+): { snapshot: DayDiarySnapshot; exercises: DayExerciseRef[] } {
+  const nextFoods = [...snapshot.foods];
+  const targetMeal = newItem.meal.trim().toLowerCase();
+
+  let insertIdx = nextFoods.length;
+  if (targetMeal) {
+    let lastMatchIdx = -1;
+    for (let i = 0; i < nextFoods.length; i++) {
+      if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+        lastMatchIdx = i;
+      }
+    }
+    const snapshotGroups = snapshot.groups ?? [];
+    if (lastMatchIdx >= 0) {
+      insertIdx = lastMatchIdx + 1;
+    } else if (snapshotGroups.length > 0) {
+      const targetGroupPos = snapshotGroups.findIndex(
+        (g) => g.trim().toLowerCase() === targetMeal
+      );
+      if (targetGroupPos >= 0) {
+        for (let i = 0; i < nextFoods.length; i++) {
+          const itemGroupPos = snapshotGroups.findIndex(
+            (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+          );
+          if (itemGroupPos > targetGroupPos) {
+            insertIdx = i;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  nextFoods.splice(insertIdx, 0, { ...newItem, kind: 'exercise' });
+
+  const nextGroups = [...(snapshot.groups ?? [])];
+  if (
+    newItem.meal.trim() &&
+    !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)
+  ) {
+    nextGroups.push(newItem.meal.trim());
+  }
+
+  return {
+    snapshot: rebuildDaySnapshotTotals({
+      ...snapshot,
+      groups: nextGroups,
+      foods: nextFoods,
+    }),
+    exercises: [...exercises, newExercise],
+  };
+}
+
+/** Updates an optimistically edited exercise row and its matching DayExerciseRef in place (moving groups if needed). */
+export function applyOptimisticEditExercise(
+  snapshot: DayDiarySnapshot,
+  exercises: readonly DayExerciseRef[],
+  params: {
+    rowIndex: number;
+    entryId: string;
+    updatedItem: Partial<DayFoodItem>;
+    updatedExercise: Partial<DayExerciseRef>;
+  }
+): { snapshot: DayDiarySnapshot; exercises: DayExerciseRef[] } {
+  const nextFoods = [...snapshot.foods];
+  if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
+    const prev = nextFoods[params.rowIndex];
+    const merged: DayFoodItem = { ...prev, ...params.updatedItem, kind: 'exercise' };
+    const mealChanged =
+      prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
+
+    if (!mealChanged) {
+      nextFoods[params.rowIndex] = merged;
+    } else {
+      nextFoods.splice(params.rowIndex, 1);
+      const targetMeal = merged.meal.trim().toLowerCase();
+      let insertIdx = nextFoods.length;
+      let lastMatchIdx = -1;
+      for (let i = 0; i < nextFoods.length; i++) {
+        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+          lastMatchIdx = i;
+        }
+      }
+      if (lastMatchIdx >= 0) {
+        insertIdx = lastMatchIdx + 1;
+      } else {
+        const snapshotGroups = snapshot.groups ?? [];
+        const targetGroupPos = snapshotGroups.findIndex(
+          (g) => g.trim().toLowerCase() === targetMeal
+        );
+        if (targetGroupPos >= 0) {
+          for (let i = 0; i < nextFoods.length; i++) {
+            const itemGroupPos = snapshotGroups.findIndex(
+              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+            );
+            if (itemGroupPos > targetGroupPos) {
+              insertIdx = i;
+              break;
+            }
+          }
+        }
+      }
+      nextFoods.splice(insertIdx, 0, merged);
+    }
+  }
+
+  const nextExercises = exercises.map((ex) =>
+    ex.entryId === params.entryId ? { ...ex, ...params.updatedExercise } : ex
+  );
+
+  return {
+    snapshot: rebuildDaySnapshotTotals({
+      ...snapshot,
+      foods: nextFoods,
+    }),
+    exercises: nextExercises,
+  };
+}
+
+/** Inserts an optimistically added biometric at the end of its target meal group in `snapshot.foods`. */
+export function applyOptimisticAddBiometric(
+  snapshot: DayDiarySnapshot,
+  biometrics: readonly DayBiometricRef[],
+  newItem: DayFoodItem,
+  newBiometric: DayBiometricRef
+): { snapshot: DayDiarySnapshot; biometrics: DayBiometricRef[] } {
+  const nextFoods = [...snapshot.foods];
+  const targetMeal = newItem.meal.trim().toLowerCase();
+
+  let insertIdx = nextFoods.length;
+  if (targetMeal) {
+    let lastMatchIdx = -1;
+    for (let i = 0; i < nextFoods.length; i++) {
+      if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+        lastMatchIdx = i;
+      }
+    }
+    const snapshotGroups = snapshot.groups ?? [];
+    if (lastMatchIdx >= 0) {
+      insertIdx = lastMatchIdx + 1;
+    } else if (snapshotGroups.length > 0) {
+      const targetGroupPos = snapshotGroups.findIndex(
+        (g) => g.trim().toLowerCase() === targetMeal
+      );
+      if (targetGroupPos >= 0) {
+        for (let i = 0; i < nextFoods.length; i++) {
+          const itemGroupPos = snapshotGroups.findIndex(
+            (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+          );
+          if (itemGroupPos > targetGroupPos) {
+            insertIdx = i;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  nextFoods.splice(insertIdx, 0, { ...newItem, kind: 'biometric' });
+
+  const nextGroups = [...(snapshot.groups ?? [])];
+  if (
+    newItem.meal.trim() &&
+    !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)
+  ) {
+    nextGroups.push(newItem.meal.trim());
+  }
+
+  return {
+    snapshot: rebuildDaySnapshotTotals({
+      ...snapshot,
+      groups: nextGroups,
+      foods: nextFoods,
+    }),
+    biometrics: [...biometrics, newBiometric],
+  };
+}
+
+/** Updates an optimistically edited biometric row and its matching DayBiometricRef in place (moving groups if needed). */
+export function applyOptimisticEditBiometric(
+  snapshot: DayDiarySnapshot,
+  biometrics: readonly DayBiometricRef[],
+  params: {
+    rowIndex: number;
+    entryId: string;
+    updatedItem: Partial<DayFoodItem>;
+    updatedBiometric: Partial<DayBiometricRef>;
+  }
+): { snapshot: DayDiarySnapshot; biometrics: DayBiometricRef[] } {
+  const nextFoods = [...snapshot.foods];
+  if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
+    const prev = nextFoods[params.rowIndex];
+    const merged: DayFoodItem = { ...prev, ...params.updatedItem, kind: 'biometric' };
+    const mealChanged =
+      prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
+
+    if (!mealChanged) {
+      nextFoods[params.rowIndex] = merged;
+    } else {
+      nextFoods.splice(params.rowIndex, 1);
+      const targetMeal = merged.meal.trim().toLowerCase();
+      let insertIdx = nextFoods.length;
+      let lastMatchIdx = -1;
+      for (let i = 0; i < nextFoods.length; i++) {
+        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+          lastMatchIdx = i;
+        }
+      }
+      if (lastMatchIdx >= 0) {
+        insertIdx = lastMatchIdx + 1;
+      } else {
+        const snapshotGroups = snapshot.groups ?? [];
+        const targetGroupPos = snapshotGroups.findIndex(
+          (g) => g.trim().toLowerCase() === targetMeal
+        );
+        if (targetGroupPos >= 0) {
+          for (let i = 0; i < nextFoods.length; i++) {
+            const itemGroupPos = snapshotGroups.findIndex(
+              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+            );
+            if (itemGroupPos > targetGroupPos) {
+              insertIdx = i;
+              break;
+            }
+          }
+        }
+      }
+      nextFoods.splice(insertIdx, 0, merged);
+    }
+  }
+
+  const nextBiometrics = biometrics.map((bio) =>
+    bio.entryId === params.entryId ? { ...bio, ...params.updatedBiometric } : bio
+  );
+
+  return {
+    snapshot: rebuildDaySnapshotTotals({
+      ...snapshot,
+      foods: nextFoods,
+    }),
+    biometrics: nextBiometrics,
+  };
+}
+
+/** Removes any mix of optimistically deleted food, exercise, biometric, and note rows from the day snapshot and entry caches. */
 export function applyOptimisticDeleteEntries(
   snapshot: DayDiarySnapshot,
   entries: {
     servings: readonly DayServingRef[];
+    exercises?: readonly DayExerciseRef[];
+    biometrics?: readonly DayBiometricRef[];
     notes: readonly DayNoteRef[];
   },
   params: {
     rowIndices: readonly number[];
     servingIds: readonly string[];
+    exerciseIds?: readonly string[];
+    biometricIds?: readonly string[];
     noteIds: readonly string[];
   }
-): { snapshot: DayDiarySnapshot; servings: DayServingRef[]; notes: DayNoteRef[] } {
+): {
+  snapshot: DayDiarySnapshot;
+  servings: DayServingRef[];
+  exercises: DayExerciseRef[];
+  biometrics: DayBiometricRef[];
+  notes: DayNoteRef[];
+} {
   const removeRowSet = new Set(params.rowIndices);
   const removeServingSet = new Set(params.servingIds);
+  const removeExerciseSet = new Set(params.exerciseIds ?? []);
+  const removeBiometricSet = new Set(params.biometricIds ?? []);
   const removeNoteSet = new Set(params.noteIds);
   const nextFoods = snapshot.foods.filter((_, idx) => !removeRowSet.has(idx));
   const nextServings = entries.servings.filter(
     (s) => !s.servingId || !removeServingSet.has(s.servingId)
+  );
+  const nextExercises = (entries.exercises ?? []).filter(
+    (ex) => !ex.entryId || !removeExerciseSet.has(ex.entryId)
+  );
+  const nextBiometrics = (entries.biometrics ?? []).filter(
+    (bio) => !bio.entryId || !removeBiometricSet.has(bio.entryId)
   );
   const nextNotes = entries.notes.filter((n) => !n.entryId || !removeNoteSet.has(n.entryId));
   return {
@@ -401,6 +680,8 @@ export function applyOptimisticDeleteEntries(
       foods: nextFoods,
     }),
     servings: nextServings,
+    exercises: nextExercises,
+    biometrics: nextBiometrics,
     notes: nextNotes,
   };
 }
@@ -500,14 +781,15 @@ export function applyOptimisticMoveOrReorderFoods(
 }
 
 /**
- * Optimistically moves or reorders any mix of food, exercise, and note rows inside
- * `snapshot.foods` and updates `servings`, `exercises`, and `notes` caches together.
+ * Optimistically moves or reorders any mix of food, exercise, biometric, and note rows inside
+ * `snapshot.foods` and updates `servings`, `exercises`, `biometrics`, and `notes` caches together.
  */
 export function applyOptimisticMoveOrReorderEntries(
   snapshot: DayDiarySnapshot,
   entries: {
     servings: readonly DayServingRef[];
     exercises: readonly DayExerciseRef[];
+    biometrics?: readonly DayBiometricRef[];
     notes: readonly DayNoteRef[];
   },
   params: {
@@ -521,10 +803,12 @@ export function applyOptimisticMoveOrReorderEntries(
   snapshot: DayDiarySnapshot;
   servings: DayServingRef[];
   exercises: DayExerciseRef[];
+  biometrics: DayBiometricRef[];
   notes: DayNoteRef[];
 } {
   const servingChanges: ServingOrderChange[] = [];
   const exerciseChangeById = new Map<string, UnifiedOrderChange>();
+  const biometricChangeById = new Map<string, UnifiedOrderChange>();
   const noteChangeById = new Map<string, UnifiedOrderChange>();
 
   for (const ch of params.orderChanges) {
@@ -536,6 +820,8 @@ export function applyOptimisticMoveOrReorderEntries(
       });
     } else if (ch.entry.kind === 'exercise') {
       exerciseChangeById.set(ch.entry.exercise.entryId, ch);
+    } else if (ch.entry.kind === 'biometric') {
+      biometricChangeById.set(ch.entry.biometric.entryId, ch);
     } else {
       noteChangeById.set(ch.entry.note.entryId, ch);
     }
@@ -554,6 +840,11 @@ export function applyOptimisticMoveOrReorderEntries(
     return ch ? { ...ex, group: ch.newGroup, order: ch.newOrder } : ex;
   });
 
+  const nextBiometrics = (entries.biometrics ?? []).map((bio) => {
+    const ch = biometricChangeById.get(bio.entryId);
+    return ch ? { ...bio, group: ch.newGroup, order: ch.newOrder } : bio;
+  });
+
   const nextNotes = entries.notes.map((n) => {
     const ch = noteChangeById.get(n.entryId);
     return ch ? { ...n, group: ch.newGroup, order: ch.newOrder } : n;
@@ -563,6 +854,7 @@ export function applyOptimisticMoveOrReorderEntries(
     snapshot: base.snapshot,
     servings: base.servings,
     exercises: nextExercises,
+    biometrics: nextBiometrics,
     notes: nextNotes,
   };
 }

@@ -209,6 +209,8 @@ export interface WorkbenchLayoutState {
   daySelectedRowCount?: number;
   daySingleFoodSelected?: boolean;
   daySelectedFoodCount?: number;
+  daySingleExerciseSelected?: boolean;
+  daySingleBiometricSelected?: boolean;
   daySingleNoteSelected?: boolean;
   daySelectedEditableCount?: number;
   dayClipboardCount?: number;
@@ -230,6 +232,8 @@ export interface WorkbenchShellCallbacks {
   onCloseActiveMainTab(): void;
   onCloseAllMainTabs(): void;
   onOpenAddFood?(): void;
+  onOpenAddExercise?(): void;
+  onOpenAddBiometric?(): void;
   onOpenAddNote?(): void;
   onSelectCommand?(cmd: DaySelectMenuCommand): void;
   onEditSelectedFood?(): void;
@@ -815,6 +819,8 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private editMenuBtn: HTMLButtonElement | null = null;
   private editDropdownEl: HTMLDivElement | null = null;
   private addFoodItemEl: HTMLButtonElement | null = null;
+  private addExerciseItemEl: HTMLButtonElement | null = null;
+  private addBiometricItemEl: HTMLButtonElement | null = null;
   private addNoteItemEl: HTMLButtonElement | null = null;
   private selectTriggerEl: HTMLButtonElement | null = null;
   private selectSubmenuEl: HTMLDivElement | null = null;
@@ -971,6 +977,16 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       this.addFoodItemEl.style.opacity = isDayTabActive ? '1' : '0.45';
       this.addFoodItemEl.style.cursor = isDayTabActive ? 'pointer' : 'default';
     }
+    if (this.addExerciseItemEl) {
+      this.addExerciseItemEl.disabled = !isDayTabActive;
+      this.addExerciseItemEl.style.opacity = isDayTabActive ? '1' : '0.45';
+      this.addExerciseItemEl.style.cursor = isDayTabActive ? 'pointer' : 'default';
+    }
+    if (this.addBiometricItemEl) {
+      this.addBiometricItemEl.disabled = !isDayTabActive;
+      this.addBiometricItemEl.style.opacity = isDayTabActive ? '1' : '0.45';
+      this.addBiometricItemEl.style.cursor = isDayTabActive ? 'pointer' : 'default';
+    }
     if (this.addNoteItemEl) {
       this.addNoteItemEl.disabled = !isDayTabActive;
       this.addNoteItemEl.style.opacity = isDayTabActive ? '1' : '0.45';
@@ -999,7 +1015,10 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     const hasSelectedEditable = isDayTabActive && selectedEditableCount > 0;
     const canEditSingle =
       isDayTabActive &&
-      (Boolean(state.daySingleFoodSelected) || Boolean(state.daySingleNoteSelected));
+      (Boolean(state.daySingleFoodSelected) ||
+        Boolean(state.daySingleExerciseSelected) ||
+        Boolean(state.daySingleBiometricSelected) ||
+        Boolean(state.daySingleNoteSelected));
     const clipboardCount = state.dayClipboardCount ?? 0;
 
     const setMenuBtnEnabled = (el: HTMLButtonElement | null, enabled: boolean): void => {
@@ -1011,9 +1030,13 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
     setMenuBtnEnabled(this.editFoodItemEl, canEditSingle);
     if (this.editFoodLabelEl) {
-      this.editFoodLabelEl.textContent = state.daySingleNoteSelected
-        ? 'Edit Note…'
-        : 'Edit Serving…';
+      this.editFoodLabelEl.textContent = state.daySingleExerciseSelected
+        ? 'Edit Exercise…'
+        : state.daySingleBiometricSelected
+          ? 'Edit Biometric…'
+          : state.daySingleNoteSelected
+            ? 'Edit Note…'
+            : 'Edit Serving…';
     }
     setMenuBtnEnabled(this.deleteFoodItemEl, hasSelectedEditable);
     setMenuBtnEnabled(this.copyFoodItemEl, hasSelectedEditable);
@@ -1028,7 +1051,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       this.pasteFoodItemEl.title =
         clipboardCount > 0 && state.dayClipboardSummary
           ? `Paste ${state.dayClipboardSummary}`
-          : 'Copy food or note rows first to paste';
+          : 'Copy food, exercise, biometric, or note rows first to paste';
     }
     setMenuBtnEnabled(this.moveFoodGroupItemEl, hasSelectedEditable);
     setMenuBtnEnabled(this.copyFoodToDateItemEl, hasSelectedEditable);
@@ -1126,6 +1149,8 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.editMenuBtn = null;
     this.editDropdownEl = null;
     this.addFoodItemEl = null;
+    this.addExerciseItemEl = null;
+    this.addBiometricItemEl = null;
     this.addNoteItemEl = null;
     this.selectTriggerEl = null;
     this.selectSubmenuEl = null;
@@ -1533,6 +1558,30 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     });
     editGroup.dropdown.appendChild(addFoodItem);
 
+    const addExerciseItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-add-exercise',
+      label: 'Add Exercise…',
+      hint: 'E',
+      onClick: () => {
+        if (addExerciseItem.disabled) return;
+        this.closeMenus();
+        this.callbacks?.onOpenAddExercise?.();
+      },
+    });
+    editGroup.dropdown.appendChild(addExerciseItem);
+
+    const addBiometricItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-add-biometric',
+      label: 'Add Biometric…',
+      hint: 'B',
+      onClick: () => {
+        if (addBiometricItem.disabled) return;
+        this.closeMenus();
+        this.callbacks?.onOpenAddBiometric?.();
+      },
+    });
+    editGroup.dropdown.appendChild(addBiometricItem);
+
     const addNoteItem = this.createMenuItem({
       id: 'cronometer-wb-menu-add-note',
       label: 'Add Note…',
@@ -1922,6 +1971,8 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.editMenuBtn = editGroup.button;
     this.editDropdownEl = editGroup.dropdown;
     this.addFoodItemEl = addFoodItem;
+    this.addExerciseItemEl = addExerciseItem;
+    this.addBiometricItemEl = addBiometricItem;
     this.addNoteItemEl = addNoteItem;
     this.selectTriggerEl = selectTrigger;
     this.selectSubmenuEl = selectSubmenu;

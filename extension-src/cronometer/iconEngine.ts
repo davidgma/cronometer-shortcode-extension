@@ -23,7 +23,7 @@ import {
   ThemeMode,
 } from './types.ts';
 
-export type DayEntryIconKind = 'food' | 'exercise' | 'note';
+export type DayEntryIconKind = 'food' | 'exercise' | 'biometric' | 'note';
 
 export interface LucideColorPreset {
   label: string;
@@ -45,12 +45,14 @@ export const LUCIDE_COLOR_PRESETS: readonly LucideColorPreset[] = [
   { label: 'Slate', light: '#475569', dark: '#cbd5e1' },
 ] as const;
 
-/** Instant offline inner SVG geometry for the 3 built-in entry-type defaults (from lucide-static v1.96.0). */
+/** Instant offline inner SVG geometry for the 4 built-in entry-type defaults (from lucide-static v1.96.0). */
 export const BUILTIN_LUCIDE_INNER_SVGS: Readonly<Record<string, string>> = {
   apple:
     '<path d="M12 6.528V3a1 1 0 0 1 1-1" /><path d="M18.237 21A15 15 0 0 0 22 11a6 6 0 0 0-10-4.472A6 6 0 0 0 2 11a15.1 15.1 0 0 0 3.763 10 3 3 0 0 0 3.648.648 5.5 5.5 0 0 1 5.178 0A3 3 0 0 0 18.237 21" />',
   'person-walking':
     '<path d="m17 21-1.774-4.119a2 2 0 0 0-.694-.85l-2.275-1.584a2 2 0 0 1-.74-2.317L13 8" /><path d="m6 21 2.429-1.62a2 2 0 0 0 .788-1.031l.442-1.325" /><path d="m7 12 1.16-2.32a2 2 0 0 1 1.046-.962l1.436-.575A2 2 0 0 1 11.385 8h2.174a2 2 0 0 1 1.897 1.367l.282.847a2 2 0 0 0 1.003 1.156L18 12" /><circle cx="14" cy="4" r="1" fill="currentColor" />',
+  activity:
+    '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" />',
   'square-pen':
     '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" /><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />',
 };
@@ -67,6 +69,12 @@ export const DEFAULT_ENTRY_TYPE_ICONS: EntryTypeDefaultIcons = {
     value: 'person-walking',
     lightColor: '#15803d',
     darkColor: '#4ade80',
+  },
+  biometric: {
+    kind: 'lucide',
+    value: 'activity',
+    lightColor: '#2563eb',
+    darkColor: '#60a5fa',
   },
   note: {
     kind: 'lucide',
@@ -231,6 +239,7 @@ export function createDefaultDayViewIcons(): DayViewIconPreferences {
     defaults: {
       food: { ...DEFAULT_ENTRY_TYPE_ICONS.food },
       exercise: { ...DEFAULT_ENTRY_TYPE_ICONS.exercise },
+      biometric: { ...DEFAULT_ENTRY_TYPE_ICONS.biometric },
       note: { ...DEFAULT_ENTRY_TYPE_ICONS.note },
     },
     rules: [],
@@ -243,6 +252,7 @@ export function cloneDayViewIcons(icons: DayViewIconPreferences): DayViewIconPre
     defaults: {
       food: { ...icons.defaults.food },
       exercise: { ...icons.defaults.exercise },
+      biometric: { ...(icons.defaults.biometric ?? DEFAULT_ENTRY_TYPE_ICONS.biometric) },
       note: { ...icons.defaults.note },
     },
     rules: icons.rules.map((rule) => ({
@@ -296,7 +306,13 @@ export function normalizeIconSpec(raw: unknown, fallback: IconSpec): IconSpec {
 }
 
 function normalizeRuleTarget(raw: unknown): IconRuleTarget {
-  return raw === 'food' || raw === 'exercise' || raw === 'note' || raw === 'any' ? raw : 'any';
+  return raw === 'food' ||
+    raw === 'exercise' ||
+    raw === 'biometric' ||
+    raw === 'note' ||
+    raw === 'any'
+    ? raw
+    : 'any';
 }
 
 /** Normalizes stored or imported Day View icon preferences, preserving valid rules and defaults. */
@@ -316,6 +332,10 @@ export function normalizeDayViewIcons(
   const defaults: EntryTypeDefaultIcons = {
     food: normalizeIconSpec(rawDefaults?.food, fallback.defaults.food),
     exercise: normalizeIconSpec(rawDefaults?.exercise, fallback.defaults.exercise),
+    biometric: normalizeIconSpec(
+      rawDefaults?.biometric,
+      fallback.defaults.biometric ?? DEFAULT_ENTRY_TYPE_ICONS.biometric
+    ),
     note: normalizeIconSpec(rawDefaults?.note, fallback.defaults.note),
   };
 
@@ -375,6 +395,10 @@ export function areDayViewIconsEqual(
   if (
     !areIconSpecsEqual(a.defaults.food, b.defaults.food) ||
     !areIconSpecsEqual(a.defaults.exercise, b.defaults.exercise) ||
+    !areIconSpecsEqual(
+      a.defaults.biometric ?? DEFAULT_ENTRY_TYPE_ICONS.biometric,
+      b.defaults.biometric ?? DEFAULT_ENTRY_TYPE_ICONS.biometric
+    ) ||
     !areIconSpecsEqual(a.defaults.note, b.defaults.note) ||
     a.rules.length !== b.rules.length
   ) {

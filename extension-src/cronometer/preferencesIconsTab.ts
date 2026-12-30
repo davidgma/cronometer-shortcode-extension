@@ -87,6 +87,11 @@ const ENTRY_TYPE_META: Array<{ kind: DayEntryIconKind; label: string; descriptio
     label: 'Exercise',
     description: 'Default icon for exercise rows without a specific rule',
   },
+  {
+    kind: 'biometric',
+    label: 'Biometric',
+    description: 'Default icon for biometric rows without a specific rule',
+  },
   { kind: 'note', label: 'Note', description: 'Default icon for note rows without a specific rule' },
 ];
 
@@ -94,6 +99,7 @@ const TARGET_LABELS: Record<IconRuleTarget, string> = {
   any: 'Any',
   food: 'Food',
   exercise: 'Exercise',
+  biometric: 'Biometric',
   note: 'Note',
 };
 
@@ -347,13 +353,17 @@ export class PreferencesIconsTab {
         ? colors.light.noteRowBg
         : previewRowKind === 'exercise'
           ? colors.light.exerciseRowBg
-          : '#ffffff';
+          : previewRowKind === 'biometric'
+            ? '#eff6ff'
+            : '#ffffff';
     const darkRowBg =
       previewRowKind === 'note'
         ? colors.dark.noteRowBg
         : previewRowKind === 'exercise'
           ? colors.dark.exerciseRowBg
-          : '#0f172a';
+          : previewRowKind === 'biometric'
+            ? '#0c1f3f'
+            : '#0f172a';
 
     const lightPreviewIcon = renderIconSpecHtml(draft.icon, {
       theme: 'light',
@@ -368,9 +378,11 @@ export class PreferencesIconsTab {
     const previewLabel = isDefaultMode
       ? previewRowKind === 'exercise'
         ? 'General Walking, Light'
-        : previewRowKind === 'note'
-          ? 'Wednesday'
-          : 'Organic Honeycrisp Apple'
+        : previewRowKind === 'biometric'
+          ? 'Weight'
+          : previewRowKind === 'note'
+            ? 'Wednesday'
+            : 'Organic Honeycrisp Apple'
       : draft.name.trim() || 'Sample entry name';
 
     const inputStyle = `
@@ -441,7 +453,7 @@ export class PreferencesIconsTab {
         </div>
       `.replace(
           '{TARGET_BUTTONS}',
-          (['any', 'food', 'exercise', 'note'] as IconRuleTarget[])
+          (['any', 'food', 'exercise', 'biometric', 'note'] as IconRuleTarget[])
             .map((t) => {
               const active = draft.target === t;
               return `

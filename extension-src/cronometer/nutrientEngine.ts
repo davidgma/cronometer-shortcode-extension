@@ -75,15 +75,36 @@ export interface DayNoteRef {
   shortVal?: number | null;
 }
 
+export interface DayBiometricRef {
+  entryId: string;
+  metricId: number;
+  unitId: number;
+  amount: number;
+  group: number;
+  order: number;
+  time: string;
+  seconds?: number;
+  userId: number;
+  meta: string | null;
+  externalId: string | null;
+  source: string | null;
+  shortVal?: number | null;
+  extraIntObj?: number | null;
+  field9?: number;
+  field10?: number;
+}
+
 export type DayOrderedEntryRef =
   | { kind: 'food'; key: string; group: number; order: number; serving: DayServingRef }
   | { kind: 'exercise'; key: string; group: number; order: number; exercise: DayExerciseRef }
+  | { kind: 'biometric'; key: string; group: number; order: number; biometric: DayBiometricRef }
   | { kind: 'note'; key: string; group: number; order: number; note: DayNoteRef };
 
 export interface ParsedDayInfoResponse {
   date: CalendarDate | null;
   servings: DayServingRef[];
   exercises: DayExerciseRef[];
+  biometrics: DayBiometricRef[];
   notes: DayNoteRef[];
 }
 
@@ -197,8 +218,16 @@ function pad2(n: number): string {
  * before committing so arbitrary numbers matching `servingTypeIdx` cannot misfire.
  */
 export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoResponse {
+  const emptyResult = (date: CalendarDate | null = null): ParsedDayInfoResponse => ({
+    date,
+    servings: [],
+    exercises: [],
+    biometrics: [],
+    notes: [],
+  });
+
   if (typeof rawResponse !== 'string' || !rawResponse.trim()) {
-    return { date: null, servings: [], exercises: [], notes: [] };
+    return emptyResult();
   }
 
   let jsonSlice = rawResponse.trim();
@@ -206,23 +235,23 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     jsonSlice = jsonSlice.slice(4).trim();
   }
   if (!jsonSlice.startsWith('[')) {
-    return { date: null, servings: [], exercises: [], notes: [] };
+    return emptyResult();
   }
 
   let arr: unknown;
   try {
     arr = JSON.parse(jsonSlice);
   } catch {
-    return { date: null, servings: [], exercises: [], notes: [] };
+    return emptyResult();
   }
 
   if (!Array.isArray(arr) || arr.length < 4) {
-    return { date: null, servings: [], exercises: [], notes: [] };
+    return emptyResult();
   }
 
   const stringTable = arr[arr.length - 3];
   if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === 'string')) {
-    return { date: null, servings: [], exercises: [], notes: [] };
+    return emptyResult();
   }
 
   const findTypeIndex = (prefix: string): number => {
@@ -242,9 +271,11 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
   const dayTypeIdx = findTypeIndex('com.cronometer.shared.entries.models.Day/');
   const servingTypeIdx = findTypeIndex('com.cronometer.shared.entries.models.Serving/');
   const exerciseTypeIdx = findTypeIndex('com.cronometer.shared.exercise.Exercise/');
+  const biometricTypeIdx = findTypeIndex('com.cronometer.shared.biometrics.Biometric/');
   const noteTypeIdx = findTypeIndex('com.cronometer.shared.notes.Note/');
   const timeTypeIdx = findTypeIndex('com.cronometer.shared.entries.models.Time/');
   const shortTypeIdx = findTypeIndex('java.lang.Short/');
+  const intTypeIdx = findTypeIndex('java.lang.Integer/');
 
   // Extract top-level DayInfo date (near end of payload before stringTable)
   let dayInfoDate: CalendarDate | null = null;
@@ -264,8 +295,8 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     }
   }
 
-  if (servingTypeIdx < 0 && exerciseTypeIdx < 0 && noteTypeIdx < 0) {
-    return { date: dayInfoDate, servings: [], exercises: [], notes: [] };
+  if (servingTypeIdx < 0 && exerciseTypeIdx < 0 && biometricTypeIdx < 0 && noteTypeIdx < 0) {
+    return emptyResult(dayInfoDate);
   }
 
   const readDayField = (p: number): number | null => {
@@ -297,6 +328,19 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     }
     if (isInt(shortTok) && shortTok <= 0) {
       return { shortVal: null, nextP: p - 1 };
+    }
+    return null;
+  };
+
+  const readIntObjField = (p: number): { intVal: number | null; nextP: number } | null => {
+    if (p < 0) return null;
+    const intTok = arr[p];
+    if (intTypeIdx > 0 && intTok === intTypeIdx) {
+      if (p < 1 || !isInt(arr[p - 1])) return null;
+      return { intVal: arr[p - 1] as number, nextP: p - 2 };
+    }
+    if (isInt(intTok) && intTok <= 0) {
+      return { intVal: null, nextP: p - 1 };
     }
     return null;
   };
@@ -599,8 +643,100 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     };
   };
 
+  const tryReadBiometricAt = (
+    startIdx: number
+  ): { biometric: DayBiometricRef; nextIdx: number } | null => {
+    let p = startIdx;
+    if (biometricTypeIdx < 0 || arr[p] !== biometricTypeIdx) return null;
+    p -= 1;
+    if (p < 14) return null;
+
+    // 1. amount (double)
+    const amount = arr[p];
+    if (typeof amount !== 'number' || !Number.isFinite(amount)) return null;
+    p -= 1;
+
+    // 2. Day field
+    const afterDay = readDayField(p);
+    if (afterDay === null) return null;
+    p = afterDay;
+
+    // 3. externalId (string ref or 0), entryId (GWT base64 long), meta (string ref or 0), metricId (int)
+    if (p < 11) return null;
+    const externalIdRef = readStringRef(arr[p]);
+    const entryId = arr[p - 1];
+    const metaRef = readStringRef(arr[p - 2]);
+    const metricId = arr[p - 3];
+    if (!externalIdRef.ok) return null;
+    if (typeof entryId !== 'string' || !/^[A-Za-z0-9_$+-]+$/.test(entryId)) return null;
+    if (!metaRef.ok) return null;
+    if (!isInt(metricId) || metricId <= 0) return null;
+    p -= 4;
+
+    // 4. Short offset field
+    const shortRes = readShortField(p);
+    if (!shortRes) return null;
+    p = shortRes.nextP;
+
+    // 5. packedOrder, field9, field10
+    if (p < 6 || !isInt(arr[p]) || (arr[p] as number) < 0) return null;
+    const packedOrder = arr[p] as number;
+    const field9 = arr[p - 1];
+    const field10 = arr[p - 2];
+    if (typeof field9 !== 'number' || !Number.isFinite(field9)) return null;
+    if (typeof field10 !== 'number' || !Number.isFinite(field10)) return null;
+    p -= 3;
+
+    // 6. Boxed Integer (rating/extra) field
+    const intObjRes = readIntObjField(p);
+    if (!intObjRes) return null;
+    p = intObjRes.nextP;
+
+    // 7. source (string ref or 0)
+    if (p < 3) return null;
+    const sourceRef = readStringRef(arr[p]);
+    if (!sourceRef.ok) return null;
+    p -= 1;
+
+    // 8. Time field
+    const timeRes = readTimeField(p);
+    if (!timeRes) return null;
+    p = timeRes.nextP;
+
+    // 9. unitId, userId
+    if (p < 1) return null;
+    const unitId = arr[p];
+    const userId = arr[p - 1];
+    if (!isInt(unitId) || unitId < 0) return null;
+    if (!isInt(userId) || userId < 0) return null;
+
+    const { group, order } = unpackGroupOrder(packedOrder);
+    return {
+      biometric: {
+        entryId,
+        metricId,
+        unitId,
+        amount,
+        group,
+        order,
+        time: timeRes.time,
+        seconds: timeRes.seconds,
+        userId,
+        meta: metaRef.value,
+        externalId: externalIdRef.value,
+        source: sourceRef.value,
+        shortVal: shortRes.shortVal,
+        extraIntObj: intObjRes.intVal,
+        field9,
+        field10,
+      },
+      nextIdx: p - 2,
+    };
+  };
+
   const servings: DayServingRef[] = [];
   const exercises: DayExerciseRef[] = [];
+  const biometrics: DayBiometricRef[] = [];
   const notes: DayNoteRef[] = [];
   let idx = payloadEnd;
   while (idx >= 6) {
@@ -618,6 +754,13 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
         idx = parsed.nextIdx;
         continue;
       }
+    } else if (biometricTypeIdx > 0 && arr[idx] === biometricTypeIdx) {
+      const parsed = tryReadBiometricAt(idx);
+      if (parsed) {
+        biometrics.push(parsed.biometric);
+        idx = parsed.nextIdx;
+        continue;
+      }
     } else if (noteTypeIdx > 0 && arr[idx] === noteTypeIdx) {
       const parsed = tryReadNoteAt(idx);
       if (parsed) {
@@ -629,7 +772,7 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     idx -= 1;
   }
 
-  return { date: dayInfoDate, servings, exercises, notes };
+  return { date: dayInfoDate, servings, exercises, biometrics, notes };
 }
 
 /**

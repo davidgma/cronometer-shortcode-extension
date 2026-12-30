@@ -19,12 +19,14 @@ import {
   toIsoDateKey,
 } from './calendarPanel.ts';
 import { findCronometerDateNavButtons } from './directApiClient.ts';
+import { normalizeBiometricUnitLabel } from './directRpcProtocol.ts';
 import {
   scrapeCronometerCalorieTarget,
   scrapeDiaryCalorieTarget,
   scrapeMacroTargets,
 } from './diaryExporter.ts';
 import {
+  DayBiometricRef,
   DayExerciseRef,
   DayNoteRef,
   DayServingRef,
@@ -64,7 +66,7 @@ const MONTH_NAME_TO_NUMBER: Record<string, number> = {
   dec: 12,
 };
 
-export type DayDiaryEntryKind = 'food' | 'exercise' | 'note';
+export type DayDiaryEntryKind = 'food' | 'exercise' | 'biometric' | 'note';
 
 export interface DayFoodItem {
   kind?: DayDiaryEntryKind;
@@ -85,6 +87,7 @@ export interface DayDiarySnapshot {
   notes: string[];
   foodCount: number;
   exerciseCount: number;
+  biometricCount?: number;
   noteCount: number;
   totalWeightGrams: number;
   hasGramEquivalentWeight: boolean;
@@ -106,6 +109,8 @@ export interface CronometerDaySyncPort {
   setCapturedServings(isoDate: string, servings: readonly DayServingRef[]): void;
   getCapturedExercises(isoDate: string): DayExerciseRef[] | null;
   setCapturedExercises(isoDate: string, exercises: readonly DayExerciseRef[]): void;
+  getCapturedBiometrics(isoDate: string): DayBiometricRef[] | null;
+  setCapturedBiometrics(isoDate: string, biometrics: readonly DayBiometricRef[]): void;
   getCapturedNotes(isoDate: string): DayNoteRef[] | null;
   setCapturedNotes(isoDate: string, notes: readonly DayNoteRef[]): void;
   onDayInfoLoaded(listener: (loadedDate: CalendarDate | null) => void): () => void;
@@ -393,11 +398,11 @@ function detectDefaultEnergyUnit(doc: Document): string {
   return 'kcal';
 }
 
-/** Classifies a Cronometer diary table row into food, exercise, note, or biometric. */
+/** Classifies a Cronometer diary table row into food, exercise, biometric, or note. */
 export function classifyDiaryRow(
   rowHtml: string,
   rowClassName = ''
-): DayDiaryEntryKind | 'biometric' {
+): DayDiaryEntryKind {
   const html = String(rowHtml || '').toLowerCase();
   const cls = String(rowClassName || '').toLowerCase();
 
@@ -453,6 +458,7 @@ export function scrapeCronometerDaySnapshot(
   let currentMeal = '';
   let foodCount = 0;
   let exerciseCount = 0;
+  let biometricCount = 0;
   let noteCount = 0;
   let totalWeightGrams = 0;
   let hasGramEquivalentWeight = false;
@@ -478,9 +484,6 @@ export function scrapeCronometerDaySnapshot(
     if (!tds || tds.length < 5) continue;
 
     const kind = classifyDiaryRow(row.innerHTML, row.className);
-    if (kind === 'biometric') {
-      continue;
-    }
 
     const nameEl = row.querySelector('.diary-description, .food-name') || tds[2];
     const originalName = (nameEl?.textContent ?? '').trim();
@@ -509,16 +512,34 @@ export function scrapeCronometerDaySnapshot(
     }
 
     const amtEl = row.querySelector('.amount, .diary-amount') || tds[3];
-    let weight = Number.parseFloat((amtEl?.textContent ?? '').replace(/,/g, '')) || 0;
-    if (weight === 0 && amtEl) {
+    const rawAmtText = (amtEl?.textContent ?? '').replace(/,/g, '').trim();
+    let parsedAmt = Number.parseFloat(rawAmtText);
+    if (!Number.isFinite(parsedAmt) && amtEl) {
       const input = amtEl.querySelector('input');
       if (input?.value) {
-        weight = Number.parseFloat(input.value.replace(/,/g, '')) || 0;
+        parsedAmt = Number.parseFloat(input.value.replace(/,/g, '').trim());
       }
     }
 
     const unitEl = row.querySelector('.unit, .diary-unit') || tds[4];
     const weightType = (unitEl?.textContent ?? '').trim();
+
+    if (kind === 'biometric') {
+      biometricCount += 1;
+      foods.push({
+        kind: 'biometric',
+        meal: currentMeal,
+        time,
+        name: originalName,
+        weight: Number.isFinite(parsedAmt) ? parsedAmt : null,
+        weightType: normalizeBiometricUnitLabel(weightType),
+        calories: null,
+        calorieType: '',
+      });
+      continue;
+    }
+
+    const weight = Number.isFinite(parsedAmt) ? parsedAmt : 0;
 
     const calEl = row.querySelector('.energy, .diary-energy, .calories') || tds[5];
     const calText = (calEl?.textContent ?? '').trim();
@@ -581,6 +602,7 @@ export function scrapeCronometerDaySnapshot(
     notes,
     foodCount,
     exerciseCount,
+    biometricCount,
     noteCount,
     totalWeightGrams,
     hasGramEquivalentWeight,
@@ -651,6 +673,7 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
   private readonly diaryChangeListeners = new Set<() => void>();
   private readonly servingsByIsoDate = new Map<string, DayServingRef[]>();
   private readonly exercisesByIsoDate = new Map<string, DayExerciseRef[]>();
+  private readonly biometricsByIsoDate = new Map<string, DayBiometricRef[]>();
   private readonly notesByIsoDate = new Map<string, DayNoteRef[]>();
   private diaryObserver: MutationObserver | null = null;
   private diaryDebounceTimer: number | null = null;
@@ -694,6 +717,7 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
             const iso = toIsoDateKey(resolvedDate);
             this.servingsByIsoDate.set(iso, parsed.servings);
             this.exercisesByIsoDate.set(iso, parsed.exercises);
+            this.biometricsByIsoDate.set(iso, parsed.biometrics);
             this.notesByIsoDate.set(iso, parsed.notes);
           }
         }
@@ -763,6 +787,15 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
 
   public setCapturedExercises(isoDate: string, exercises: readonly DayExerciseRef[]): void {
     this.exercisesByIsoDate.set(isoDate, [...exercises]);
+  }
+
+  public getCapturedBiometrics(isoDate: string): DayBiometricRef[] | null {
+    const found = this.biometricsByIsoDate.get(isoDate);
+    return found ? [...found] : null;
+  }
+
+  public setCapturedBiometrics(isoDate: string, biometrics: readonly DayBiometricRef[]): void {
+    this.biometricsByIsoDate.set(isoDate, [...biometrics]);
   }
 
   public getCapturedNotes(isoDate: string): DayNoteRef[] | null {
@@ -978,6 +1011,9 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
     this.diaryChangeListeners.clear();
     this.dayInfoListeners.clear();
     this.servingsByIsoDate.clear();
+    this.exercisesByIsoDate.clear();
+    this.biometricsByIsoDate.clear();
+    this.notesByIsoDate.clear();
     for (const resolve of this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length)) {
       resolve(null);
     }

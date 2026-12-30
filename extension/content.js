@@ -442,7 +442,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.351";
+  var APP_VERSION = "1.353";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -2272,8 +2272,10 @@
   var DEFAULT_DAY_TYPE = "com.cronometer.shared.entries.models.Day/782579793";
   var DEFAULT_TIME_TYPE = "com.cronometer.shared.entries.models.Time/1552252503";
   var DEFAULT_SHORT_TYPE = "java.lang.Short/551743396";
+  var DEFAULT_INTEGER_TYPE = "java.lang.Integer/3438268394";
   var DEFAULT_ARRAY_LIST_TYPE = "java.util.ArrayList/4159755760";
   var DEFAULT_EXERCISE_TYPE = "com.cronometer.shared.exercise.Exercise/2894167537";
+  var DEFAULT_BIOMETRIC_TYPE = "com.cronometer.shared.biometrics.Biometric/2989635787";
   var DEFAULT_NOTE_TYPE = "com.cronometer.shared.notes.Note/252681293";
   var DEFAULT_AUTH_SCOPE_TYPE = "com.cronometer.shared.user.AuthScope/2065601159";
   function extractHitTranslationId(hit) {
@@ -2336,6 +2338,8 @@
         result.servingType = entry;
       } else if (entry.startsWith("com.cronometer.shared.exercise.Exercise/")) {
         result.exerciseType = entry;
+      } else if (entry.startsWith("com.cronometer.shared.biometrics.Biometric/")) {
+        result.biometricType = entry;
       } else if (entry.startsWith("com.cronometer.shared.notes.Note/")) {
         result.noteType = entry;
       } else if (entry.startsWith("com.cronometer.shared.entries.models.Day/")) {
@@ -2700,6 +2704,7 @@
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const servingType = params.servingType || DEFAULT_SERVING_TYPE;
     const exerciseType = params.exerciseType || DEFAULT_EXERCISE_TYPE;
+    const biometricType = params.biometricType || DEFAULT_BIOMETRIC_TYPE;
     const noteType = params.noteType || DEFAULT_NOTE_TYPE;
     const dayType = params.dayType || DEFAULT_DAY_TYPE;
     const timeType = params.timeType || DEFAULT_TIME_TYPE;
@@ -2819,6 +2824,46 @@
         );
         appendTimeTokens(entry.hour, entry.minute, entry.second);
         dataTail.push(params.userId, entry.weight);
+      } else if (entry.kind === "biometric") {
+        const cleanId = String(entry.entryId ?? "").trim();
+        if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
+          throw new ValidationError("Invalid Cronometer biometric entryId in updateOrders.", "entryId");
+        }
+        const bioIdx = intern(biometricType);
+        const dayIdx = intern(dayType);
+        const externalIdIdx = typeof entry.externalId === "string" && entry.externalId.length > 0 ? intern(entry.externalId) : 0;
+        const metaIdx = typeof entry.meta === "string" && entry.meta.length > 0 ? intern(entry.meta) : 0;
+        const shortIdx = intern(shortType);
+        const hasExtraIntObj = typeof entry.extraIntObj === "number" && Number.isInteger(entry.extraIntObj);
+        const intIdx = hasExtraIntObj ? intern(DEFAULT_INTEGER_TYPE) : 0;
+        const sourceIdx = typeof entry.source === "string" && entry.source.length > 0 ? intern(entry.source) : 0;
+        const safeField9 = typeof entry.field9 === "number" && Number.isFinite(entry.field9) ? entry.field9 : 0;
+        const safeField10 = typeof entry.field10 === "number" && Number.isFinite(entry.field10) ? entry.field10 : 0;
+        dataTail.push(
+          bioIdx,
+          entry.amount,
+          dayIdx,
+          params.day,
+          params.month,
+          params.year,
+          externalIdIdx,
+          cleanId,
+          metaIdx,
+          entry.metricId,
+          shortIdx,
+          safeShort,
+          packedOrder,
+          safeField9,
+          safeField10
+        );
+        if (hasExtraIntObj) {
+          dataTail.push(intIdx, entry.extraIntObj);
+        } else {
+          dataTail.push(0);
+        }
+        dataTail.push(sourceIdx);
+        appendTimeTokens(entry.hour, entry.minute, entry.second);
+        dataTail.push(entry.unitId, params.userId);
       } else {
         const cleanId = String(entry.entryId ?? "").trim();
         if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
@@ -3071,6 +3116,1010 @@
       order,
       userId: typeof obj.userId === "number" && Number.isInteger(obj.userId) ? obj.userId : 0
     };
+  }
+  var ACTIVITY_INTENSITY_LABELS = {
+    0: "Very Light",
+    1: "Light",
+    2: "Moderate",
+    3: "Vigorous",
+    4: "Very Vigorous",
+    5: "Extreme",
+    6: "Strength endurance",
+    7: "Strength / Power"
+  };
+  function getActivityIntensityLabel(ordinal) {
+    return ACTIVITY_INTENSITY_LABELS[ordinal] ?? `Effort ${ordinal + 1}`;
+  }
+  function formatExerciseSpecDisplayName(activityName, intensityLabel) {
+    const cleanName = String(activityName ?? "").trim();
+    const cleanIntensity = String(intensityLabel ?? "").trim();
+    if (!cleanName) return cleanIntensity;
+    if (!cleanIntensity) return cleanName;
+    const suffix = `, ${cleanIntensity}`.toLowerCase();
+    if (cleanName.toLowerCase().endsWith(suffix)) {
+      return cleanName;
+    }
+    return `${cleanName}, ${cleanIntensity}`;
+  }
+  function computeExerciseBurnedKcal(met, weightLbs, minutes) {
+    if (!Number.isFinite(met) || !Number.isFinite(weightLbs) || !Number.isFinite(minutes) || met <= 1 || weightLbs <= 0 || minutes <= 0) {
+      return 0;
+    }
+    const weightKg = weightLbs * 0.45359237;
+    const raw = (met - 1) * weightKg * (minutes / 60) * 1.05;
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    return Math.round(raw * 1e6) / 1e6;
+  }
+  function buildGetAllActivitiesPayload(params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      "getAllActivities",
+      "java.lang.String/2004016611",
+      params.authToken
+    ];
+    const dataTail = [1, 2, 3, 4, 1, 5, 6];
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  function parseGetAllActivitiesResponse(rawResponse) {
+    if (typeof rawResponse !== "string" || !rawResponse.trim()) return null;
+    let jsonSlice = rawResponse.trim();
+    if (jsonSlice.startsWith("//OK")) {
+      jsonSlice = jsonSlice.slice(4).trim();
+    }
+    if (!jsonSlice.startsWith("[")) return null;
+    let arr;
+    try {
+      arr = JSON.parse(jsonSlice);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(arr) || arr.length < 4) return null;
+    const stringTable = arr[arr.length - 3];
+    if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === "string")) {
+      return null;
+    }
+    const data = arr.slice(0, arr.length - 3);
+    let pos = data.length - 1;
+    const read = () => pos >= 0 ? data[pos--] : void 0;
+    const readNum = () => {
+      const v = read();
+      return typeof v === "number" && Number.isFinite(v) ? v : 0;
+    };
+    const readStr = () => {
+      const idx = read();
+      if (typeof idx === "number" && Number.isInteger(idx) && idx >= 1 && idx <= stringTable.length) {
+        return stringTable[idx - 1];
+      }
+      return "";
+    };
+    const refs = [];
+    const track = (obj) => {
+      refs.push(obj);
+      return obj;
+    };
+    const readObject = () => {
+      const tok = read();
+      if (tok === 0 || tok === void 0) return null;
+      if (typeof tok === "number" && tok < 0) {
+        return refs[-tok - 1] ?? null;
+      }
+      if (typeof tok !== "number" || !Number.isInteger(tok) || tok < 1 || tok > stringTable.length) {
+        throw new Error("Invalid GWT-RPC type token");
+      }
+      const type = stringTable[tok - 1];
+      if (type.startsWith("com.cronometer.shared.activity.Activities/")) {
+        const obj = track({});
+        obj.groups = readObject();
+        obj.activitiesById = readObject();
+        obj.specsByActivityId = readObject();
+        obj.categoriesById = readObject();
+        obj.activitiesByCategoryId = pos >= 0 ? readObject() : null;
+        obj.activitiesByGroupId = pos >= 0 ? readObject() : null;
+        obj.groupsById = pos >= 0 ? readObject() : null;
+        return obj;
+      }
+      if (type.startsWith("java.util.ArrayList/")) {
+        const list = track([]);
+        const size = Math.max(0, Math.trunc(readNum()));
+        for (let i = 0; i < size; i++) {
+          list.push(readObject());
+        }
+        return list;
+      }
+      if (type.startsWith("java.util.HashMap/")) {
+        const map = track([]);
+        const size = Math.max(0, Math.trunc(readNum()));
+        for (let i = 0; i < size; i++) {
+          const k = readObject();
+          const v = readObject();
+          map.push([k, v]);
+        }
+        return map;
+      }
+      if (type.startsWith("java.lang.Integer/")) {
+        return track(Math.trunc(readNum()));
+      }
+      if (type.startsWith("com.cronometer.shared.activity.ActivityGroup/")) {
+        const obj = track({});
+        obj.id = Math.trunc(readNum());
+        obj.image = readStr();
+        obj.name = readStr();
+        return obj;
+      }
+      if (type.startsWith("com.cronometer.shared.activity.Activity/")) {
+        const obj = track({});
+        obj.calories = readNum();
+        obj.description = readStr();
+        obj.keywords = readStr();
+        obj.id = Math.trunc(readNum());
+        obj.image = readStr();
+        obj.met = readNum();
+        obj.name = readStr();
+        obj.notes = readStr();
+        obj.source = readStr();
+        return obj;
+      }
+      if (type.startsWith("com.cronometer.shared.activity.ActivitySpec/")) {
+        const obj = track({});
+        obj.met = readNum();
+        obj.activityId = Math.trunc(readNum());
+        obj.id = Math.trunc(readNum());
+        obj.intensity = readObject();
+        return obj;
+      }
+      if (type.startsWith("com.cronometer.shared.activity.ActivityIntensity/")) {
+        const obj = track({});
+        obj.typeEnum = readObject();
+        return obj;
+      }
+      if (type.startsWith(
+        "com.cronometer.shared.activity.ActivityIntensity$ActivityIntensityTypeEnum/"
+      )) {
+        return track(Math.trunc(readNum()));
+      }
+      if (type.startsWith("com.cronometer.shared.activity.ActivityCategory/")) {
+        const obj = track({});
+        obj.id = Math.trunc(readNum());
+        obj.image = readStr();
+        obj.name = readStr();
+        return obj;
+      }
+      throw new Error(`Unsupported GWT-RPC activity type: ${type}`);
+    };
+    let root = null;
+    try {
+      const parsed = readObject();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      root = parsed;
+    } catch {
+      return null;
+    }
+    const rawGroups = Array.isArray(root.groups) ? root.groups : [];
+    const groups = [];
+    const groupNameById = /* @__PURE__ */ new Map();
+    for (const g of rawGroups) {
+      if (!g || typeof g !== "object") continue;
+      const rec = g;
+      const id = typeof rec.id === "number" ? rec.id : 0;
+      const name = typeof rec.name === "string" ? rec.name.trim() : "";
+      if (id > 0 && name) {
+        groups.push({ id, name });
+        groupNameById.set(id, name);
+      }
+    }
+    const categoryNameById = /* @__PURE__ */ new Map();
+    if (Array.isArray(root.categoriesById)) {
+      for (const pair of root.categoriesById) {
+        const cat = pair[1];
+        if (cat && typeof cat === "object") {
+          const id = typeof cat.id === "number" ? cat.id : 0;
+          const name = typeof cat.name === "string" ? cat.name.trim() : "";
+          if (id > 0 && name) categoryNameById.set(id, name);
+        }
+      }
+    }
+    const groupIdByActivityId = /* @__PURE__ */ new Map();
+    if (Array.isArray(root.activitiesByGroupId)) {
+      for (const [rawGroupId, rawList] of root.activitiesByGroupId) {
+        if (typeof rawGroupId !== "number" || !Array.isArray(rawList)) continue;
+        for (const act of rawList) {
+          if (act && typeof act === "object") {
+            const actId = act.id;
+            if (typeof actId === "number" && actId > 0) {
+              groupIdByActivityId.set(actId, rawGroupId);
+            }
+          }
+        }
+      }
+    }
+    const categoryNameByActivityId = /* @__PURE__ */ new Map();
+    if (Array.isArray(root.activitiesByCategoryId)) {
+      for (const [rawCatId, rawList] of root.activitiesByCategoryId) {
+        if (typeof rawCatId !== "number" || !Array.isArray(rawList)) continue;
+        const catName = categoryNameById.get(rawCatId) ?? "";
+        if (!catName) continue;
+        for (const act of rawList) {
+          if (act && typeof act === "object") {
+            const actId = act.id;
+            if (typeof actId === "number" && actId > 0) {
+              categoryNameByActivityId.set(actId, catName);
+            }
+          }
+        }
+      }
+    }
+    const specsByActId = /* @__PURE__ */ new Map();
+    if (Array.isArray(root.specsByActivityId)) {
+      for (const [rawActId, rawSpecs] of root.specsByActivityId) {
+        if (typeof rawActId !== "number" || !Array.isArray(rawSpecs)) continue;
+        const parsedSpecs = [];
+        for (const sp of rawSpecs) {
+          if (!sp || typeof sp !== "object") continue;
+          const rec = sp;
+          const specId = typeof rec.id === "number" ? rec.id : 0;
+          const met = typeof rec.met === "number" && Number.isFinite(rec.met) ? rec.met : 0;
+          const intensityRec = rec.intensity;
+          const intensityOrdinal = intensityRec && typeof intensityRec.typeEnum === "number" ? intensityRec.typeEnum : 1;
+          if (specId > 0 && met > 0) {
+            parsedSpecs.push({
+              specId,
+              activityId: rawActId,
+              met,
+              intensityOrdinal,
+              intensityLabel: getActivityIntensityLabel(intensityOrdinal)
+            });
+          }
+        }
+        parsedSpecs.sort((a, b) => a.intensityOrdinal - b.intensityOrdinal || a.met - b.met);
+        specsByActId.set(rawActId, parsedSpecs);
+      }
+    }
+    const activities = [];
+    const activitiesById = {};
+    if (Array.isArray(root.activitiesById)) {
+      for (const [, rawAct] of root.activitiesById) {
+        if (!rawAct || typeof rawAct !== "object") continue;
+        const rec = rawAct;
+        const activityId = typeof rec.id === "number" ? rec.id : 0;
+        const name = typeof rec.name === "string" ? rec.name.trim() : "";
+        if (activityId <= 0 || !name) continue;
+        const groupId = groupIdByActivityId.get(activityId) ?? null;
+        const entry = {
+          activityId,
+          name,
+          keywords: typeof rec.keywords === "string" ? rec.keywords.trim() : "",
+          description: typeof rec.description === "string" ? rec.description.trim() : "",
+          source: typeof rec.source === "string" ? rec.source.trim() : "",
+          groupId,
+          groupName: groupId !== null ? groupNameById.get(groupId) ?? "" : "",
+          categoryName: categoryNameByActivityId.get(activityId) ?? "",
+          specs: specsByActId.get(activityId) ?? []
+        };
+        activities.push(entry);
+        activitiesById[activityId] = entry;
+      }
+    }
+    activities.sort((a, b) => a.name.localeCompare(b.name));
+    if (activities.length === 0) return null;
+    return { groups, activities, activitiesById };
+  }
+  function buildExerciseMutationPayload(rpcMethod, params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    if (!Number.isInteger(params.activityId) || params.activityId <= 0) {
+      throw new ValidationError("Invalid Cronometer activityId.", "activityId");
+    }
+    if (!Number.isInteger(params.activitySpecId) || params.activitySpecId < 0) {
+      throw new ValidationError("Invalid Cronometer activitySpecId.", "activitySpecId");
+    }
+    if (!Number.isFinite(params.minutes) || params.minutes <= 0) {
+      throw new ValidationError("Exercise duration must be a positive number of minutes.", "minutes");
+    }
+    if (!Number.isFinite(params.calories)) {
+      throw new ValidationError("Exercise calories must be a finite number.", "calories");
+    }
+    if (!Number.isFinite(params.weightLbs) || params.weightLbs <= 0) {
+      throw new ValidationError("Exercise body weight must be a positive number.", "weightLbs");
+    }
+    const cleanName = String(params.name ?? "").trim();
+    if (!cleanName) {
+      throw new ValidationError("Exercise name cannot be empty.", "name");
+    }
+    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3 || params.year > 2199) {
+      throw new ValidationError("Invalid Cronometer diary date.", "date");
+    }
+    let wireEntryId = "A";
+    if (rpcMethod === "editExercise") {
+      const cleanId = String(params.entryId ?? "").trim();
+      if (!cleanId || cleanId === "A" || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
+        throw new ValidationError("Invalid or missing Cronometer exercise entryId.", "entryId");
+      }
+      wireEntryId = cleanId;
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const exerciseType = params.exerciseType || DEFAULT_EXERCISE_TYPE;
+    const dayType = params.dayType || DEFAULT_DAY_TYPE;
+    const timeType = params.timeType || DEFAULT_TIME_TYPE;
+    const shortType = params.shortType || DEFAULT_SHORT_TYPE;
+    const hasShort = typeof params.shortVal === "number" && Number.isInteger(params.shortVal);
+    const hasSource = typeof params.source === "string" && params.source.length > 0;
+    const hasTime = typeof params.hour === "number" && Number.isInteger(params.hour) && typeof params.minute === "number" && Number.isInteger(params.minute);
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      rpcMethod,
+      "java.lang.String/2004016611",
+      exerciseType,
+      "I",
+      params.authToken,
+      dayType,
+      escapeGwtRpcString(cleanName)
+    ];
+    let shortTypeIdx = 0;
+    if (hasShort) {
+      stringTable.push(shortType);
+      shortTypeIdx = stringTable.length;
+    }
+    let sourceIdx = 0;
+    if (hasSource) {
+      stringTable.push(escapeGwtRpcString(params.source));
+      sourceIdx = stringTable.length;
+    }
+    let timeTypeIdx = 0;
+    if (hasTime) {
+      stringTable.push(timeType);
+      timeTypeIdx = stringTable.length;
+    }
+    const negativeCalories = -Math.abs(params.calories);
+    const packedGroupOrder = packGroupOrder(params.group, params.order);
+    const safeField7 = typeof params.field7 === "number" && Number.isFinite(params.field7) ? params.field7 : 0;
+    const safeField8 = typeof params.field8 === "number" && Number.isFinite(params.field8) ? params.field8 : 0;
+    const dataTail = [
+      1,
+      2,
+      3,
+      4,
+      3,
+      5,
+      6,
+      7,
+      8,
+      6,
+      params.activityId,
+      params.activitySpecId,
+      params.calorieOverride ? 1 : 0,
+      negativeCalories,
+      9,
+      params.day,
+      params.month,
+      params.year,
+      wireEntryId,
+      safeField7,
+      safeField8,
+      params.minutes,
+      10
+    ];
+    if (hasShort) {
+      dataTail.push(shortTypeIdx, params.shortVal);
+    } else {
+      dataTail.push(0);
+    }
+    dataTail.push(packedGroupOrder, sourceIdx);
+    if (hasTime) {
+      const safeHour = Math.max(0, Math.min(23, Math.trunc(params.hour)));
+      const safeMinute = Math.max(0, Math.min(59, Math.trunc(params.minute)));
+      const safeSecond = Math.max(0, Math.min(59, Math.trunc(params.second ?? 0)));
+      dataTail.push(timeTypeIdx, safeHour, safeMinute, safeSecond);
+    } else {
+      dataTail.push(0);
+    }
+    dataTail.push(params.userId, params.weightLbs, params.userId);
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  function buildAddExercisePayload(params) {
+    return buildExerciseMutationPayload("addExercise", params);
+  }
+  function buildEditExercisePayload(params) {
+    return buildExerciseMutationPayload("editExercise", params);
+  }
+  function parseAddExerciseResponse(responseText) {
+    if (typeof responseText !== "string" || !responseText.startsWith("//OK")) return null;
+    try {
+      const parsed = JSON.parse(responseText.slice(4));
+      if (!Array.isArray(parsed) || parsed.length < 3) return null;
+      const first = parsed[0];
+      if (typeof first === "string" && /^[A-Za-z0-9_$+-]{2,32}$/.test(first.trim())) {
+        return first.trim();
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  function buildRemoveExercisePayload(params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    const cleanExerciseId = String(params.exerciseEntryId ?? "").trim();
+    if (!cleanExerciseId || !/^[A-Za-z0-9_$+-]{1,32}$/.test(cleanExerciseId)) {
+      throw new ValidationError("Invalid or missing Cronometer exerciseId.", "exerciseEntryId");
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      "removeExercise",
+      "java.lang.String/2004016611",
+      "J",
+      "I",
+      params.authToken
+    ];
+    const dataTail = [
+      1,
+      2,
+      3,
+      4,
+      3,
+      5,
+      6,
+      7,
+      8,
+      cleanExerciseId,
+      params.userId
+    ];
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  var BIOMETRIC_UNIT_DISPLAY_OVERRIDES = {
+    Valutazione: "Rating",
+    "ore:min": "hr:min",
+    "Scala di Bristol": "Bristol Scale",
+    "unit\xE0": "units"
+  };
+  function normalizeBiometricUnitLabel(rawLabel) {
+    const trimmed = String(rawLabel ?? "").trim();
+    if (!trimmed) return "";
+    return BIOMETRIC_UNIT_DISPLAY_OVERRIDES[trimmed] ?? trimmed;
+  }
+  function buildGetMetricForestPayload(params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      "getMetricForest",
+      "java.lang.String/2004016611",
+      "I",
+      params.authToken
+    ];
+    const dataTail = [1, 2, 3, 4, 2, 5, 6, 7, params.userId];
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  function parseGetMetricForestResponse(rawResponse) {
+    if (typeof rawResponse !== "string" || !rawResponse.trim()) return null;
+    let jsonSlice = rawResponse.trim();
+    if (jsonSlice.startsWith("//OK")) {
+      jsonSlice = jsonSlice.slice(4).trim();
+    }
+    if (!jsonSlice.startsWith("[")) return null;
+    let arr;
+    try {
+      arr = JSON.parse(jsonSlice);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(arr) || arr.length < 4) return null;
+    const stringTable = arr[arr.length - 3];
+    if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === "string")) {
+      return null;
+    }
+    const data = arr.slice(0, arr.length - 3);
+    let pos = data.length - 1;
+    const read = () => pos >= 0 ? data[pos--] : void 0;
+    const readNum = () => {
+      const v = read();
+      return typeof v === "number" && Number.isFinite(v) ? v : 0;
+    };
+    const readStr = () => {
+      const idx = read();
+      if (typeof idx === "number" && Number.isInteger(idx) && idx >= 1 && idx <= stringTable.length) {
+        return stringTable[idx - 1];
+      }
+      return "";
+    };
+    const refs = [];
+    const track = (obj) => {
+      refs.push(obj);
+      return obj;
+    };
+    const readObject = () => {
+      const tok = read();
+      if (tok === 0 || tok === void 0) return null;
+      if (typeof tok === "number" && tok < 0) {
+        return refs[-tok - 1] ?? null;
+      }
+      if (typeof tok !== "number" || !Number.isInteger(tok) || tok < 1 || tok > stringTable.length) {
+        throw new Error("Invalid GWT-RPC metric forest type token");
+      }
+      const type = stringTable[tok - 1];
+      if (type.startsWith("com.cronometer.shared.metrics.MetricForest/")) {
+        const obj = track({});
+        obj.categoriesById = readObject();
+        obj.metricsByCategoryId = readObject();
+        return obj;
+      }
+      if (type.startsWith("java.util.HashMap/")) {
+        const map = track([]);
+        const size = Math.max(0, Math.trunc(readNum()));
+        for (let i = 0; i < size; i++) {
+          const k = readObject();
+          const v = readObject();
+          map.push([k, v]);
+        }
+        return map;
+      }
+      if (type.startsWith("java.util.ArrayList/")) {
+        const list = track([]);
+        const size = Math.max(0, Math.trunc(readNum()));
+        for (let i = 0; i < size; i++) {
+          list.push(readObject());
+        }
+        return list;
+      }
+      if (type.startsWith("java.lang.Integer/")) {
+        return track(Math.trunc(readNum()));
+      }
+      if (type.startsWith("com.cronometer.shared.metrics.MetricCategory/")) {
+        const obj = track({});
+        obj.id = Math.trunc(readNum());
+        obj.icon = readStr();
+        obj.name = readStr();
+        return obj;
+      }
+      if (type.startsWith("com.cronometer.shared.metrics.Metric/")) {
+        const obj = track({});
+        obj.isDuration = Math.trunc(readNum()) !== 0;
+        obj.id = Math.trunc(readNum());
+        obj.icon = readStr();
+        obj.field4 = readNum();
+        obj.name = readStr();
+        obj.units = readObject();
+        obj.userId = Math.trunc(readNum());
+        return obj;
+      }
+      if (type.startsWith("[Lcom.cronometer.shared.entries.models.Unit;/")) {
+        const unitArr = track([]);
+        const size = Math.max(0, Math.trunc(readNum()));
+        for (let i = 0; i < size; i++) {
+          unitArr.push(readObject());
+        }
+        return unitArr;
+      }
+      if (type.startsWith("com.cronometer.shared.entries.models.Unit/")) {
+        const obj = track({});
+        obj.conversionFactor = readNum();
+        obj.unitId = Math.trunc(readNum());
+        obj.name = readStr();
+        return obj;
+      }
+      throw new Error(`Unsupported GWT-RPC metric forest type: ${type}`);
+    };
+    let root = null;
+    try {
+      const parsed = readObject();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      root = parsed;
+    } catch {
+      return null;
+    }
+    const categories = [];
+    const categoryNameById = /* @__PURE__ */ new Map();
+    if (Array.isArray(root.categoriesById)) {
+      for (const [rawKey, rawCat] of root.categoriesById) {
+        if (!rawCat || typeof rawCat !== "object") continue;
+        const rec = rawCat;
+        const id = typeof rec.id === "number" && rec.id > 0 ? rec.id : typeof rawKey === "number" && rawKey > 0 ? rawKey : 0;
+        const name = typeof rec.name === "string" ? rec.name.trim() : "";
+        const icon = typeof rec.icon === "string" ? rec.icon.trim() : "";
+        if (id > 0 && name) {
+          categories.push({ id, name, icon });
+          categoryNameById.set(id, name);
+        }
+      }
+    }
+    categories.sort((a, b) => a.id - b.id);
+    const metrics = [];
+    const metricsById = {};
+    if (Array.isArray(root.metricsByCategoryId)) {
+      for (const [rawCatId, rawMetricList] of root.metricsByCategoryId) {
+        const catId = typeof rawCatId === "number" ? rawCatId : 0;
+        const catName = categoryNameById.get(catId) ?? "";
+        if (!Array.isArray(rawMetricList)) continue;
+        for (const rawMetric of rawMetricList) {
+          if (!rawMetric || typeof rawMetric !== "object") continue;
+          const rec = rawMetric;
+          const metricId = typeof rec.id === "number" ? rec.id : 0;
+          const name = typeof rec.name === "string" ? rec.name.trim() : "";
+          if (metricId <= 0 || !name) continue;
+          const existing = metricsById[metricId];
+          if (existing) {
+            if (catId > 0 && !existing.categoryIds.includes(catId)) {
+              existing.categoryIds.push(catId);
+            }
+            continue;
+          }
+          const rawUnits = Array.isArray(rec.units) ? rec.units : [];
+          const units = [];
+          for (const rawUnit of rawUnits) {
+            if (!rawUnit || typeof rawUnit !== "object") continue;
+            const u = rawUnit;
+            const unitId = typeof u.unitId === "number" ? u.unitId : 0;
+            const rawName = typeof u.name === "string" ? u.name.trim() : "";
+            const conversionFactor = typeof u.conversionFactor === "number" && Number.isFinite(u.conversionFactor) ? u.conversionFactor : 1;
+            if (unitId > 0) {
+              units.push({
+                unitId,
+                rawName,
+                name: normalizeBiometricUnitLabel(rawName),
+                conversionFactor
+              });
+            }
+          }
+          const metric = {
+            metricId,
+            name,
+            icon: typeof rec.icon === "string" ? rec.icon.trim() : "",
+            isDuration: Boolean(rec.isDuration),
+            categoryId: catId,
+            categoryName: catName,
+            categoryIds: catId > 0 ? [catId] : [],
+            units,
+            userId: typeof rec.userId === "number" ? rec.userId : 0
+          };
+          metrics.push(metric);
+          metricsById[metricId] = metric;
+        }
+      }
+    }
+    metrics.sort((a, b) => a.name.localeCompare(b.name));
+    if (metrics.length === 0) return null;
+    return { categories, metrics, metricsById };
+  }
+  function buildGetRecentBiometricsPayload(params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      "getRecentBiometrics",
+      "java.lang.String/2004016611",
+      "I",
+      params.authToken
+    ];
+    const dataTail = [1, 2, 3, 4, 2, 5, 6, 7, params.userId];
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  function parseGetRecentBiometricsResponse(rawResponse) {
+    if (typeof rawResponse !== "string" || !rawResponse.trim()) return [];
+    let jsonSlice = rawResponse.trim();
+    if (jsonSlice.startsWith("//OK")) {
+      jsonSlice = jsonSlice.slice(4).trim();
+    }
+    if (!jsonSlice.startsWith("[")) return [];
+    let arr;
+    try {
+      arr = JSON.parse(jsonSlice);
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(arr) || arr.length < 4) return [];
+    const stringTable = arr[arr.length - 3];
+    if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === "string")) {
+      return [];
+    }
+    const data = arr.slice(0, arr.length - 3);
+    let pos = data.length - 1;
+    const read = () => pos >= 0 ? data[pos--] : void 0;
+    const readNum = () => {
+      const v = read();
+      return typeof v === "number" && Number.isFinite(v) ? v : 0;
+    };
+    const readStr = () => {
+      const idx = read();
+      if (typeof idx === "number" && Number.isInteger(idx) && idx >= 1 && idx <= stringTable.length) {
+        return stringTable[idx - 1];
+      }
+      return null;
+    };
+    const refs = [];
+    const track = (obj) => {
+      refs.push(obj);
+      return obj;
+    };
+    const pad22 = (n) => String(Math.max(0, Math.trunc(n))).padStart(2, "0");
+    const readObject = () => {
+      const tok = read();
+      if (tok === 0 || tok === void 0) return null;
+      if (typeof tok === "number" && tok < 0) {
+        return refs[-tok - 1] ?? null;
+      }
+      if (typeof tok !== "number" || !Number.isInteger(tok) || tok < 1 || tok > stringTable.length) {
+        throw new Error("Invalid GWT-RPC recent biometric type token");
+      }
+      const type = stringTable[tok - 1];
+      if (type.startsWith("java.util.ArrayList/")) {
+        const list = track([]);
+        const size = Math.max(0, Math.trunc(readNum()));
+        for (let i = 0; i < size; i++) {
+          list.push(readObject());
+        }
+        return list;
+      }
+      if (type.startsWith("com.cronometer.shared.biometrics.Biometric/")) {
+        const obj = track({});
+        obj.amount = readNum();
+        obj.day = readObject();
+        obj.externalId = readStr();
+        const rawEntryId = read();
+        obj.entryId = typeof rawEntryId === "string" ? rawEntryId : "";
+        obj.meta = readStr();
+        obj.metricId = Math.trunc(readNum());
+        obj.offset = readObject();
+        obj.packedOrder = Math.trunc(readNum());
+        obj.field9 = readNum();
+        obj.field10 = readNum();
+        obj.extraIntObj = readObject();
+        obj.source = readStr();
+        obj.time = readObject();
+        obj.unitId = Math.trunc(readNum());
+        obj.userId = Math.trunc(readNum());
+        return obj;
+      }
+      if (type.startsWith("com.cronometer.shared.entries.models.Day/")) {
+        const obj = track({
+          day: Math.trunc(readNum()),
+          month: Math.trunc(readNum()),
+          year: Math.trunc(readNum())
+        });
+        return obj;
+      }
+      if (type.startsWith("com.cronometer.shared.entries.models.Time/")) {
+        const obj = track({
+          hour: Math.trunc(readNum()),
+          minute: Math.trunc(readNum()),
+          second: Math.trunc(readNum())
+        });
+        return obj;
+      }
+      if (type.startsWith("java.lang.Short/")) {
+        return track(Math.trunc(readNum()));
+      }
+      if (type.startsWith("java.lang.Integer/")) {
+        return track(Math.trunc(readNum()));
+      }
+      throw new Error(`Unsupported GWT-RPC recent biometric type: ${type}`);
+    };
+    let rawList;
+    try {
+      rawList = readObject();
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(rawList)) return [];
+    const entries = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item;
+      const metricId = typeof rec.metricId === "number" ? rec.metricId : 0;
+      const unitId = typeof rec.unitId === "number" ? rec.unitId : 0;
+      const amount = typeof rec.amount === "number" && Number.isFinite(rec.amount) ? rec.amount : NaN;
+      if (metricId <= 0 || unitId <= 0 || !Number.isFinite(amount)) continue;
+      const dayObj = rec.day;
+      const dayIso = dayObj && dayObj.year && dayObj.month && dayObj.day ? `${dayObj.year}-${pad22(dayObj.month)}-${pad22(dayObj.day)}` : "";
+      const timeObj = rec.time;
+      const time = timeObj && typeof timeObj.hour === "number" && typeof timeObj.minute === "number" ? `${pad22(timeObj.hour)}:${pad22(timeObj.minute)}` : "";
+      const seconds = timeObj && typeof timeObj.second === "number" ? timeObj.second : 0;
+      const packedOrder = typeof rec.packedOrder === "number" ? rec.packedOrder : 0;
+      const { group, order } = unpackGroupOrder(packedOrder);
+      entries.push({
+        entryId: typeof rec.entryId === "string" ? rec.entryId : "",
+        metricId,
+        unitId,
+        amount,
+        dayIso,
+        time,
+        seconds,
+        group,
+        order,
+        userId: typeof rec.userId === "number" ? rec.userId : 0
+      });
+    }
+    return entries;
+  }
+  function buildBiometricMutationPayload(rpcMethod, params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    if (!Number.isInteger(params.metricId) || params.metricId <= 0) {
+      throw new ValidationError("Invalid Cronometer metricId.", "metricId");
+    }
+    if (!Number.isInteger(params.unitId) || params.unitId <= 0) {
+      throw new ValidationError("Invalid Cronometer biometric unitId.", "unitId");
+    }
+    if (!Number.isFinite(params.amount)) {
+      throw new ValidationError("Biometric value must be a finite number.", "amount");
+    }
+    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3 || params.year > 2199) {
+      throw new ValidationError("Invalid Cronometer diary date.", "date");
+    }
+    let wireEntryId = "A";
+    if (rpcMethod === "editBiometric") {
+      const cleanId = String(params.entryId ?? "").trim();
+      if (!cleanId || cleanId === "A" || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
+        throw new ValidationError("Invalid or missing Cronometer biometric entryId.", "entryId");
+      }
+      wireEntryId = cleanId;
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const biometricType = params.biometricType || DEFAULT_BIOMETRIC_TYPE;
+    const dayType = params.dayType || DEFAULT_DAY_TYPE;
+    const timeType = params.timeType || DEFAULT_TIME_TYPE;
+    const shortType = params.shortType || DEFAULT_SHORT_TYPE;
+    const hasExternalId = typeof params.externalId === "string" && params.externalId.length > 0;
+    const hasMeta = typeof params.meta === "string" && params.meta.length > 0;
+    const hasShort = typeof params.shortVal === "number" && Number.isInteger(params.shortVal);
+    const hasExtraIntObj = typeof params.extraIntObj === "number" && Number.isInteger(params.extraIntObj);
+    const hasSource = typeof params.source === "string" && params.source.length > 0;
+    const hasTime = typeof params.hour === "number" && Number.isInteger(params.hour) && typeof params.minute === "number" && Number.isInteger(params.minute);
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      rpcMethod,
+      "java.lang.String/2004016611",
+      biometricType,
+      "I",
+      params.authToken,
+      dayType
+    ];
+    const pushStr = (raw) => {
+      stringTable.push(raw);
+      return stringTable.length;
+    };
+    const externalIdIdx = hasExternalId ? pushStr(escapeGwtRpcString(params.externalId)) : 0;
+    const metaIdx = hasMeta ? pushStr(escapeGwtRpcString(params.meta)) : 0;
+    const shortTypeIdx = hasShort ? pushStr(shortType) : 0;
+    const intTypeIdx = hasExtraIntObj ? pushStr(DEFAULT_INTEGER_TYPE) : 0;
+    const sourceIdx = hasSource ? pushStr(escapeGwtRpcString(params.source)) : 0;
+    const timeTypeIdx = hasTime ? pushStr(timeType) : 0;
+    const packedGroupOrder = packGroupOrder(params.group, params.order);
+    const safeField9 = typeof params.field9 === "number" && Number.isFinite(params.field9) ? params.field9 : 0;
+    const safeField10 = typeof params.field10 === "number" && Number.isFinite(params.field10) ? params.field10 : 0;
+    const dataTail = [
+      1,
+      2,
+      3,
+      4,
+      3,
+      5,
+      6,
+      7,
+      8,
+      6,
+      params.amount,
+      9,
+      params.day,
+      params.month,
+      params.year,
+      externalIdIdx,
+      wireEntryId,
+      metaIdx,
+      params.metricId
+    ];
+    if (hasShort) {
+      dataTail.push(shortTypeIdx, params.shortVal);
+    } else {
+      dataTail.push(0);
+    }
+    dataTail.push(packedGroupOrder, safeField9, safeField10);
+    if (hasExtraIntObj) {
+      dataTail.push(intTypeIdx, params.extraIntObj);
+    } else {
+      dataTail.push(0);
+    }
+    dataTail.push(sourceIdx);
+    if (hasTime) {
+      const safeHour = Math.max(0, Math.min(23, Math.trunc(params.hour)));
+      const safeMinute = Math.max(0, Math.min(59, Math.trunc(params.minute)));
+      const safeSecond = Math.max(0, Math.min(59, Math.trunc(params.second ?? 0)));
+      dataTail.push(timeTypeIdx, safeHour, safeMinute, safeSecond);
+    } else {
+      dataTail.push(0);
+    }
+    dataTail.push(params.unitId, 0, params.userId);
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  function buildAddBiometricPayload(params) {
+    return buildBiometricMutationPayload("addBiometric", params);
+  }
+  function buildEditBiometricPayload(params) {
+    return buildBiometricMutationPayload("editBiometric", params);
+  }
+  function parseAddBiometricResponse(responseText) {
+    return parseAddExerciseResponse(responseText);
+  }
+  function buildRemoveMeasurementPayload(params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    const cleanId = String(params.biometricEntryId ?? "").trim();
+    if (!cleanId || !/^[A-Za-z0-9_$+-]{1,32}$/.test(cleanId)) {
+      throw new ValidationError("Invalid or missing Cronometer biometric entryId.", "biometricEntryId");
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      "removeMeasurement",
+      "java.lang.String/2004016611",
+      "J",
+      "I",
+      params.authToken
+    ];
+    const dataTail = [
+      1,
+      2,
+      3,
+      4,
+      3,
+      5,
+      6,
+      7,
+      8,
+      cleanId,
+      params.userId
+    ];
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
   }
   function parseYyyyMmDdParts(dateStr, fallbackDate = /* @__PURE__ */ new Date()) {
     const match = String(dateStr || "").match(/^(\d{4})(\d{2})(\d{2})$/);
@@ -3875,28 +4924,35 @@
     return String(n).padStart(2, "0");
   }
   function parseGetDayInfoResponse(rawResponse) {
+    const emptyResult = (date = null) => ({
+      date,
+      servings: [],
+      exercises: [],
+      biometrics: [],
+      notes: []
+    });
     if (typeof rawResponse !== "string" || !rawResponse.trim()) {
-      return { date: null, servings: [], exercises: [], notes: [] };
+      return emptyResult();
     }
     let jsonSlice = rawResponse.trim();
     if (jsonSlice.startsWith("//OK")) {
       jsonSlice = jsonSlice.slice(4).trim();
     }
     if (!jsonSlice.startsWith("[")) {
-      return { date: null, servings: [], exercises: [], notes: [] };
+      return emptyResult();
     }
     let arr;
     try {
       arr = JSON.parse(jsonSlice);
     } catch {
-      return { date: null, servings: [], exercises: [], notes: [] };
+      return emptyResult();
     }
     if (!Array.isArray(arr) || arr.length < 4) {
-      return { date: null, servings: [], exercises: [], notes: [] };
+      return emptyResult();
     }
     const stringTable = arr[arr.length - 3];
     if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === "string")) {
-      return { date: null, servings: [], exercises: [], notes: [] };
+      return emptyResult();
     }
     const findTypeIndex = (prefix) => {
       const idx2 = stringTable.findIndex((entry) => entry.startsWith(prefix));
@@ -3913,9 +4969,11 @@
     const dayTypeIdx = findTypeIndex("com.cronometer.shared.entries.models.Day/");
     const servingTypeIdx = findTypeIndex("com.cronometer.shared.entries.models.Serving/");
     const exerciseTypeIdx = findTypeIndex("com.cronometer.shared.exercise.Exercise/");
+    const biometricTypeIdx = findTypeIndex("com.cronometer.shared.biometrics.Biometric/");
     const noteTypeIdx = findTypeIndex("com.cronometer.shared.notes.Note/");
     const timeTypeIdx = findTypeIndex("com.cronometer.shared.entries.models.Time/");
     const shortTypeIdx = findTypeIndex("java.lang.Short/");
+    const intTypeIdx = findTypeIndex("java.lang.Integer/");
     let dayInfoDate = null;
     const payloadEnd = arr.length - 4;
     if (dayInfoTypeIdx > 0 && dayTypeIdx > 0) {
@@ -3932,8 +4990,8 @@
         }
       }
     }
-    if (servingTypeIdx < 0 && exerciseTypeIdx < 0 && noteTypeIdx < 0) {
-      return { date: dayInfoDate, servings: [], exercises: [], notes: [] };
+    if (servingTypeIdx < 0 && exerciseTypeIdx < 0 && biometricTypeIdx < 0 && noteTypeIdx < 0) {
+      return emptyResult(dayInfoDate);
     }
     const readDayField = (p) => {
       if (p < 0) return null;
@@ -3963,6 +5021,18 @@
       }
       if (isInt(shortTok) && shortTok <= 0) {
         return { shortVal: null, nextP: p - 1 };
+      }
+      return null;
+    };
+    const readIntObjField = (p) => {
+      if (p < 0) return null;
+      const intTok = arr[p];
+      if (intTypeIdx > 0 && intTok === intTypeIdx) {
+        if (p < 1 || !isInt(arr[p - 1])) return null;
+        return { intVal: arr[p - 1], nextP: p - 2 };
+      }
+      if (isInt(intTok) && intTok <= 0) {
+        return { intVal: null, nextP: p - 1 };
       }
       return null;
     };
@@ -4192,8 +5262,78 @@
         nextIdx: p - 1
       };
     };
+    const tryReadBiometricAt = (startIdx) => {
+      let p = startIdx;
+      if (biometricTypeIdx < 0 || arr[p] !== biometricTypeIdx) return null;
+      p -= 1;
+      if (p < 14) return null;
+      const amount = arr[p];
+      if (typeof amount !== "number" || !Number.isFinite(amount)) return null;
+      p -= 1;
+      const afterDay = readDayField(p);
+      if (afterDay === null) return null;
+      p = afterDay;
+      if (p < 11) return null;
+      const externalIdRef = readStringRef(arr[p]);
+      const entryId = arr[p - 1];
+      const metaRef = readStringRef(arr[p - 2]);
+      const metricId = arr[p - 3];
+      if (!externalIdRef.ok) return null;
+      if (typeof entryId !== "string" || !/^[A-Za-z0-9_$+-]+$/.test(entryId)) return null;
+      if (!metaRef.ok) return null;
+      if (!isInt(metricId) || metricId <= 0) return null;
+      p -= 4;
+      const shortRes = readShortField(p);
+      if (!shortRes) return null;
+      p = shortRes.nextP;
+      if (p < 6 || !isInt(arr[p]) || arr[p] < 0) return null;
+      const packedOrder = arr[p];
+      const field9 = arr[p - 1];
+      const field10 = arr[p - 2];
+      if (typeof field9 !== "number" || !Number.isFinite(field9)) return null;
+      if (typeof field10 !== "number" || !Number.isFinite(field10)) return null;
+      p -= 3;
+      const intObjRes = readIntObjField(p);
+      if (!intObjRes) return null;
+      p = intObjRes.nextP;
+      if (p < 3) return null;
+      const sourceRef = readStringRef(arr[p]);
+      if (!sourceRef.ok) return null;
+      p -= 1;
+      const timeRes = readTimeField(p);
+      if (!timeRes) return null;
+      p = timeRes.nextP;
+      if (p < 1) return null;
+      const unitId = arr[p];
+      const userId = arr[p - 1];
+      if (!isInt(unitId) || unitId < 0) return null;
+      if (!isInt(userId) || userId < 0) return null;
+      const { group, order } = unpackGroupOrder(packedOrder);
+      return {
+        biometric: {
+          entryId,
+          metricId,
+          unitId,
+          amount,
+          group,
+          order,
+          time: timeRes.time,
+          seconds: timeRes.seconds,
+          userId,
+          meta: metaRef.value,
+          externalId: externalIdRef.value,
+          source: sourceRef.value,
+          shortVal: shortRes.shortVal,
+          extraIntObj: intObjRes.intVal,
+          field9,
+          field10
+        },
+        nextIdx: p - 2
+      };
+    };
     const servings = [];
     const exercises = [];
+    const biometrics = [];
     const notes = [];
     let idx = payloadEnd;
     while (idx >= 6) {
@@ -4211,6 +5351,13 @@
           idx = parsed.nextIdx;
           continue;
         }
+      } else if (biometricTypeIdx > 0 && arr[idx] === biometricTypeIdx) {
+        const parsed = tryReadBiometricAt(idx);
+        if (parsed) {
+          biometrics.push(parsed.biometric);
+          idx = parsed.nextIdx;
+          continue;
+        }
       } else if (noteTypeIdx > 0 && arr[idx] === noteTypeIdx) {
         const parsed = tryReadNoteAt(idx);
         if (parsed) {
@@ -4221,7 +5368,7 @@
       }
       idx -= 1;
     }
-    return { date: dayInfoDate, servings, exercises, notes };
+    return { date: dayInfoDate, servings, exercises, biometrics, notes };
   }
   function extractFoodNutrientProfile(rawFoodJson, nowMs = Date.now()) {
     if (!rawFoodJson || typeof rawFoodJson !== "object" || Array.isArray(rawFoodJson)) {
@@ -4973,7 +6120,7 @@
   function normalizeExerciseMatchName(raw) {
     return String(raw ?? "").replace(/,\s*null\s*$/i, "").replace(/\s+/g, " ").trim().toLowerCase();
   }
-  function buildDayOrderedEntryRefs(servings, exercises, notes) {
+  function buildDayOrderedEntryRefs(servings, exercises, notes, biometrics = []) {
     const result = [];
     for (const serving of servings) {
       if (!serving.servingId) continue;
@@ -4995,6 +6142,16 @@
         exercise
       });
     }
+    for (const biometric of biometrics) {
+      if (!biometric.entryId) continue;
+      result.push({
+        kind: "biometric",
+        key: `biometric:${biometric.entryId}`,
+        group: biometric.group,
+        order: biometric.order,
+        biometric
+      });
+    }
     for (const note of notes) {
       if (!note.entryId) continue;
       result.push({
@@ -5007,7 +6164,7 @@
     }
     return result;
   }
-  function computeNextGroupOrderForAllEntries(servings, exercises, notes, targetGroupIndex, count) {
+  function computeNextGroupOrderForAllEntries(servings, exercises, notes, targetGroupIndex, count, biometrics = []) {
     if (!Number.isInteger(count) || count <= 0) return [];
     let maxOrder = 0;
     for (const s of servings) {
@@ -5015,6 +6172,9 @@
     }
     for (const ex of exercises) {
       if (ex.group === targetGroupIndex && ex.order > maxOrder) maxOrder = ex.order;
+    }
+    for (const bio of biometrics) {
+      if (bio.group === targetGroupIndex && bio.order > maxOrder) maxOrder = bio.order;
     }
     for (const n of notes) {
       if (n.group === targetGroupIndex && n.order > maxOrder) maxOrder = n.order;
@@ -5143,6 +6303,60 @@
         }
       }
     }
+    const biometricIndices = uniqueIndices.filter((i) => params.foods[i]?.kind === "biometric");
+    const biometrics = params.biometrics ?? [];
+    if (biometricIndices.length > 0 && biometrics.length > 0) {
+      const usedBioIds = /* @__PURE__ */ new Set();
+      const catalogById = params.biometricCatalog?.metricsById ?? null;
+      for (const rowIdx of biometricIndices) {
+        const item = params.foods[rowIdx];
+        const wantedName = item.name.replace(/\s+/g, " ").trim().toLowerCase();
+        const wantedUnit = normalizeBiometricUnitLabel(item.weightType).toLowerCase();
+        const wantedTime = (item.time || "").trim();
+        const wantedGroup = params.mealGroupIndexByName?.get(item.meal.trim().toLowerCase());
+        let best = null;
+        let bestScore = -1;
+        for (const bio of biometrics) {
+          if (usedBioIds.has(bio.entryId)) continue;
+          const metric = catalogById ? catalogById[bio.metricId] : void 0;
+          const metricName = (metric?.name ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+          const unitObj = metric?.units.find((u) => u.unitId === bio.unitId);
+          const unitName = normalizeBiometricUnitLabel(unitObj?.name ?? "").toLowerCase();
+          let score = 0;
+          if (wantedName && metricName) {
+            if (metricName === wantedName) {
+              score += 100;
+            } else if (metricName.includes(wantedName) || wantedName.includes(metricName)) {
+              score += 60;
+            }
+          }
+          if (typeof item.weight === "number" && Number.isFinite(item.weight) && Math.abs(item.weight - bio.amount) < 0.05) {
+            score += 40;
+          }
+          if (wantedUnit && unitName && wantedUnit === unitName) score += 20;
+          if (wantedGroup !== void 0 && bio.group === wantedGroup) score += 25;
+          if (wantedTime && bio.time === wantedTime) score += 15;
+          if (score > bestScore) {
+            bestScore = score;
+            best = bio;
+          }
+        }
+        if ((!best || bestScore <= 0) && biometrics.length === 1 && !usedBioIds.has(biometrics[0].entryId)) {
+          best = biometrics[0];
+          bestScore = 1;
+        }
+        if (best && bestScore > 0) {
+          usedBioIds.add(best.entryId);
+          matched.set(rowIdx, {
+            kind: "biometric",
+            key: `biometric:${best.entryId}`,
+            group: best.group,
+            order: best.order,
+            biometric: best
+          });
+        }
+      }
+    }
     return matched;
   }
   function computeUnifiedReorderedGroupUpdates(params) {
@@ -5203,10 +6417,16 @@
   function buildClipboardSummaryLabel(clipboard) {
     if (!clipboard || clipboard.entries.length === 0) return "";
     let foodCount = 0;
+    let exerciseCount = 0;
+    let biometricCount = 0;
     let noteCount = 0;
     for (const entry of clipboard.entries) {
       if (entry.kind === "note") {
         noteCount += 1;
+      } else if (entry.kind === "exercise") {
+        exerciseCount += 1;
+      } else if (entry.kind === "biometric") {
+        biometricCount += 1;
       } else {
         foodCount += 1;
       }
@@ -5214,6 +6434,12 @@
     const parts = [];
     if (foodCount > 0) {
       parts.push(`${foodCount} ${foodCount === 1 ? "food" : "foods"}`);
+    }
+    if (exerciseCount > 0) {
+      parts.push(`${exerciseCount} ${exerciseCount === 1 ? "exercise" : "exercises"}`);
+    }
+    if (biometricCount > 0) {
+      parts.push(`${biometricCount} ${biometricCount === 1 ? "biometric" : "biometrics"}`);
     }
     if (noteCount > 0) {
       parts.push(`${noteCount} ${noteCount === 1 ? "note" : "notes"}`);
@@ -5248,6 +6474,7 @@
   function rebuildDaySnapshotTotals(snapshot) {
     let foodCount = 0;
     let exerciseCount = 0;
+    let biometricCount = 0;
     let noteCount = 0;
     let totalWeightGrams = 0;
     let hasGramEquivalentWeight = false;
@@ -5259,10 +6486,14 @@
         noteCount += 1;
         continue;
       }
+      if (kind === "biometric") {
+        biometricCount += 1;
+        continue;
+      }
       if (kind === "exercise") {
         exerciseCount += 1;
         if (typeof item.calories === "number" && Number.isFinite(item.calories)) {
-          exerciseCalories += Math.abs(item.calories);
+          exerciseCalories += item.calories === 0 ? 0 : -Math.abs(item.calories);
         }
         continue;
       }
@@ -5282,12 +6513,13 @@
       ...snapshot,
       foodCount,
       exerciseCount,
+      biometricCount,
       noteCount,
       totalWeightGrams: Math.round(totalWeightGrams * 100) / 100,
       hasGramEquivalentWeight,
       totalCalories: Math.round(totalCalories * 10) / 10,
       exerciseCalories: Math.round(exerciseCalories * 10) / 10,
-      netCalories: Math.round((totalCalories - exerciseCalories) * 10) / 10,
+      netCalories: Math.round((totalCalories + exerciseCalories) * 10) / 10,
       syncedAtIso: (/* @__PURE__ */ new Date()).toISOString()
     };
   }
@@ -5467,13 +6699,213 @@
       notes: nextNotes
     };
   }
+  function applyOptimisticAddExercise(snapshot, exercises, newItem, newExercise) {
+    const nextFoods = [...snapshot.foods];
+    const targetMeal = newItem.meal.trim().toLowerCase();
+    let insertIdx = nextFoods.length;
+    if (targetMeal) {
+      let lastMatchIdx = -1;
+      for (let i = 0; i < nextFoods.length; i++) {
+        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+          lastMatchIdx = i;
+        }
+      }
+      const snapshotGroups = snapshot.groups ?? [];
+      if (lastMatchIdx >= 0) {
+        insertIdx = lastMatchIdx + 1;
+      } else if (snapshotGroups.length > 0) {
+        const targetGroupPos = snapshotGroups.findIndex(
+          (g) => g.trim().toLowerCase() === targetMeal
+        );
+        if (targetGroupPos >= 0) {
+          for (let i = 0; i < nextFoods.length; i++) {
+            const itemGroupPos = snapshotGroups.findIndex(
+              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+            );
+            if (itemGroupPos > targetGroupPos) {
+              insertIdx = i;
+              break;
+            }
+          }
+        }
+      }
+    }
+    nextFoods.splice(insertIdx, 0, { ...newItem, kind: "exercise" });
+    const nextGroups = [...snapshot.groups ?? []];
+    if (newItem.meal.trim() && !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)) {
+      nextGroups.push(newItem.meal.trim());
+    }
+    return {
+      snapshot: rebuildDaySnapshotTotals({
+        ...snapshot,
+        groups: nextGroups,
+        foods: nextFoods
+      }),
+      exercises: [...exercises, newExercise]
+    };
+  }
+  function applyOptimisticEditExercise(snapshot, exercises, params) {
+    const nextFoods = [...snapshot.foods];
+    if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
+      const prev = nextFoods[params.rowIndex];
+      const merged = { ...prev, ...params.updatedItem, kind: "exercise" };
+      const mealChanged = prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
+      if (!mealChanged) {
+        nextFoods[params.rowIndex] = merged;
+      } else {
+        nextFoods.splice(params.rowIndex, 1);
+        const targetMeal = merged.meal.trim().toLowerCase();
+        let insertIdx = nextFoods.length;
+        let lastMatchIdx = -1;
+        for (let i = 0; i < nextFoods.length; i++) {
+          if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+            lastMatchIdx = i;
+          }
+        }
+        if (lastMatchIdx >= 0) {
+          insertIdx = lastMatchIdx + 1;
+        } else {
+          const snapshotGroups = snapshot.groups ?? [];
+          const targetGroupPos = snapshotGroups.findIndex(
+            (g) => g.trim().toLowerCase() === targetMeal
+          );
+          if (targetGroupPos >= 0) {
+            for (let i = 0; i < nextFoods.length; i++) {
+              const itemGroupPos = snapshotGroups.findIndex(
+                (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+              );
+              if (itemGroupPos > targetGroupPos) {
+                insertIdx = i;
+                break;
+              }
+            }
+          }
+        }
+        nextFoods.splice(insertIdx, 0, merged);
+      }
+    }
+    const nextExercises = exercises.map(
+      (ex) => ex.entryId === params.entryId ? { ...ex, ...params.updatedExercise } : ex
+    );
+    return {
+      snapshot: rebuildDaySnapshotTotals({
+        ...snapshot,
+        foods: nextFoods
+      }),
+      exercises: nextExercises
+    };
+  }
+  function applyOptimisticAddBiometric(snapshot, biometrics, newItem, newBiometric) {
+    const nextFoods = [...snapshot.foods];
+    const targetMeal = newItem.meal.trim().toLowerCase();
+    let insertIdx = nextFoods.length;
+    if (targetMeal) {
+      let lastMatchIdx = -1;
+      for (let i = 0; i < nextFoods.length; i++) {
+        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+          lastMatchIdx = i;
+        }
+      }
+      const snapshotGroups = snapshot.groups ?? [];
+      if (lastMatchIdx >= 0) {
+        insertIdx = lastMatchIdx + 1;
+      } else if (snapshotGroups.length > 0) {
+        const targetGroupPos = snapshotGroups.findIndex(
+          (g) => g.trim().toLowerCase() === targetMeal
+        );
+        if (targetGroupPos >= 0) {
+          for (let i = 0; i < nextFoods.length; i++) {
+            const itemGroupPos = snapshotGroups.findIndex(
+              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+            );
+            if (itemGroupPos > targetGroupPos) {
+              insertIdx = i;
+              break;
+            }
+          }
+        }
+      }
+    }
+    nextFoods.splice(insertIdx, 0, { ...newItem, kind: "biometric" });
+    const nextGroups = [...snapshot.groups ?? []];
+    if (newItem.meal.trim() && !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)) {
+      nextGroups.push(newItem.meal.trim());
+    }
+    return {
+      snapshot: rebuildDaySnapshotTotals({
+        ...snapshot,
+        groups: nextGroups,
+        foods: nextFoods
+      }),
+      biometrics: [...biometrics, newBiometric]
+    };
+  }
+  function applyOptimisticEditBiometric(snapshot, biometrics, params) {
+    const nextFoods = [...snapshot.foods];
+    if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
+      const prev = nextFoods[params.rowIndex];
+      const merged = { ...prev, ...params.updatedItem, kind: "biometric" };
+      const mealChanged = prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
+      if (!mealChanged) {
+        nextFoods[params.rowIndex] = merged;
+      } else {
+        nextFoods.splice(params.rowIndex, 1);
+        const targetMeal = merged.meal.trim().toLowerCase();
+        let insertIdx = nextFoods.length;
+        let lastMatchIdx = -1;
+        for (let i = 0; i < nextFoods.length; i++) {
+          if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
+            lastMatchIdx = i;
+          }
+        }
+        if (lastMatchIdx >= 0) {
+          insertIdx = lastMatchIdx + 1;
+        } else {
+          const snapshotGroups = snapshot.groups ?? [];
+          const targetGroupPos = snapshotGroups.findIndex(
+            (g) => g.trim().toLowerCase() === targetMeal
+          );
+          if (targetGroupPos >= 0) {
+            for (let i = 0; i < nextFoods.length; i++) {
+              const itemGroupPos = snapshotGroups.findIndex(
+                (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
+              );
+              if (itemGroupPos > targetGroupPos) {
+                insertIdx = i;
+                break;
+              }
+            }
+          }
+        }
+        nextFoods.splice(insertIdx, 0, merged);
+      }
+    }
+    const nextBiometrics = biometrics.map(
+      (bio) => bio.entryId === params.entryId ? { ...bio, ...params.updatedBiometric } : bio
+    );
+    return {
+      snapshot: rebuildDaySnapshotTotals({
+        ...snapshot,
+        foods: nextFoods
+      }),
+      biometrics: nextBiometrics
+    };
+  }
   function applyOptimisticDeleteEntries(snapshot, entries, params) {
     const removeRowSet = new Set(params.rowIndices);
     const removeServingSet = new Set(params.servingIds);
+    const removeExerciseSet = new Set(params.exerciseIds ?? []);
+    const removeBiometricSet = new Set(params.biometricIds ?? []);
     const removeNoteSet = new Set(params.noteIds);
     const nextFoods = snapshot.foods.filter((_, idx) => !removeRowSet.has(idx));
     const nextServings = entries.servings.filter(
       (s) => !s.servingId || !removeServingSet.has(s.servingId)
+    );
+    const nextExercises = (entries.exercises ?? []).filter(
+      (ex) => !ex.entryId || !removeExerciseSet.has(ex.entryId)
+    );
+    const nextBiometrics = (entries.biometrics ?? []).filter(
+      (bio) => !bio.entryId || !removeBiometricSet.has(bio.entryId)
     );
     const nextNotes = entries.notes.filter((n) => !n.entryId || !removeNoteSet.has(n.entryId));
     return {
@@ -5482,6 +6914,8 @@
         foods: nextFoods
       }),
       servings: nextServings,
+      exercises: nextExercises,
+      biometrics: nextBiometrics,
       notes: nextNotes
     };
   }
@@ -5560,6 +6994,7 @@
   function applyOptimisticMoveOrReorderEntries(snapshot, entries, params) {
     const servingChanges = [];
     const exerciseChangeById = /* @__PURE__ */ new Map();
+    const biometricChangeById = /* @__PURE__ */ new Map();
     const noteChangeById = /* @__PURE__ */ new Map();
     for (const ch of params.orderChanges) {
       if (ch.entry.kind === "food") {
@@ -5570,6 +7005,8 @@
         });
       } else if (ch.entry.kind === "exercise") {
         exerciseChangeById.set(ch.entry.exercise.entryId, ch);
+      } else if (ch.entry.kind === "biometric") {
+        biometricChangeById.set(ch.entry.biometric.entryId, ch);
       } else {
         noteChangeById.set(ch.entry.note.entryId, ch);
       }
@@ -5585,6 +7022,10 @@
       const ch = exerciseChangeById.get(ex.entryId);
       return ch ? { ...ex, group: ch.newGroup, order: ch.newOrder } : ex;
     });
+    const nextBiometrics = (entries.biometrics ?? []).map((bio) => {
+      const ch = biometricChangeById.get(bio.entryId);
+      return ch ? { ...bio, group: ch.newGroup, order: ch.newOrder } : bio;
+    });
     const nextNotes = entries.notes.map((n) => {
       const ch = noteChangeById.get(n.entryId);
       return ch ? { ...n, group: ch.newGroup, order: ch.newOrder } : n;
@@ -5593,6 +7034,7 @@
       snapshot: base.snapshot,
       servings: base.servings,
       exercises: nextExercises,
+      biometrics: nextBiometrics,
       notes: nextNotes
     };
   }
@@ -6285,6 +7727,2075 @@
       } catch (err) {
         this.submitting = false;
         this.errorText = err instanceof Error ? err.message : "Could not save diary note in Cronometer.";
+        this.render();
+      }
+    }
+  };
+
+  // extension-src/cronometer/dayBiometricModal.ts
+  var DAY_BIOMETRIC_MODAL_ID = "cronometer-sc-day-biometric-modal";
+  var DAY_BIOMETRIC_STYLE_ID = "cronometer-sc-day-biometric-style";
+  function normalizeTimeToHm2(raw) {
+    const trimmed = String(raw ?? "").trim();
+    const match = trimmed.match(/^(\d{1,2}):(\d{2})/);
+    if (!match) return "";
+    const hh = Number.parseInt(match[1], 10);
+    const mm = Number.parseInt(match[2], 10);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return "";
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+  function formatBiometricDisplayAmount(amount) {
+    if (!Number.isFinite(amount)) return "";
+    const rounded = Math.round(amount * 1e4) / 1e4;
+    return String(rounded);
+  }
+  function filterBiometricCatalogMetrics(metrics, query, categoryId = null) {
+    const trimmed = query.trim().toLowerCase();
+    const tokens = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
+    const scored = [];
+    for (const metric of metrics) {
+      if (categoryId !== null && metric.categoryId !== categoryId && !metric.categoryIds.includes(categoryId)) {
+        continue;
+      }
+      if (tokens.length === 0) {
+        scored.push({ metric, score: 0 });
+        continue;
+      }
+      const nameLower = metric.name.toLowerCase();
+      const catLower = metric.categoryName.toLowerCase();
+      const unitsLower = metric.units.map((u) => u.name.toLowerCase()).join(" ");
+      const haystack = `${nameLower} ${catLower} ${unitsLower}`;
+      let allMatched = true;
+      let score = 0;
+      for (const token of tokens) {
+        if (!haystack.includes(token)) {
+          allMatched = false;
+          break;
+        }
+        if (nameLower === token) {
+          score += 120;
+        } else if (nameLower.startsWith(token)) {
+          score += 80;
+        } else if (nameLower.includes(token)) {
+          score += 50;
+        } else if (catLower.includes(token)) {
+          score += 25;
+        } else {
+          score += 15;
+        }
+      }
+      if (allMatched) {
+        if (nameLower === trimmed) score += 150;
+        else if (nameLower.startsWith(trimmed)) score += 90;
+        scored.push({ metric, score });
+      }
+    }
+    scored.sort((a, b) => b.score - a.score || a.metric.name.localeCompare(b.metric.name));
+    return scored.map((entry) => entry.metric);
+  }
+  function deduplicateRecentBiometrics(recent) {
+    const seen = /* @__PURE__ */ new Set();
+    const result = [];
+    for (const item of recent) {
+      const key = `${item.metricId}:${item.unitId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(item);
+    }
+    return result;
+  }
+  function buildBiometricModalCss() {
+    return `
+    #${DAY_BIOMETRIC_MODAL_ID} {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483644;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(15, 23, 42, 0.56);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      box-sizing: border-box;
+      user-select: text;
+    }
+
+    #${DAY_BIOMETRIC_MODAL_ID}[data-theme="light"] {
+      --db-bg: #ffffff;
+      --db-bg-subtle: #f8fafc;
+      --db-bg-hover: #f1f5f9;
+      --db-bg-selected: #eff6ff;
+      --db-border: #cbd5e1;
+      --db-border-soft: #e2e8f0;
+      --db-text: #0f172a;
+      --db-text-muted: #475569;
+      --db-accent: #2563eb;
+      --db-accent-hover: #1d4ed8;
+      --db-accent-soft: #eff6ff;
+      --db-accent-border: #bfdbfe;
+      --db-green: #15803d;
+      --db-red: #dc2626;
+      --db-red-bg: #fef2f2;
+      --db-red-border: #fecaca;
+    }
+
+    #${DAY_BIOMETRIC_MODAL_ID}[data-theme="dark"] {
+      --db-bg: #0f172a;
+      --db-bg-subtle: #1e293b;
+      --db-bg-hover: #263449;
+      --db-bg-selected: #172554;
+      --db-border: #334155;
+      --db-border-soft: #1e293b;
+      --db-text: #f8fafc;
+      --db-text-muted: #94a3b8;
+      --db-accent: #3b82f6;
+      --db-accent-hover: #2563eb;
+      --db-accent-soft: #172554;
+      --db-accent-border: #1d4ed8;
+      --db-green: #4ade80;
+      --db-red: #ef4444;
+      --db-red-bg: #450a0a;
+      --db-red-border: #991b1b;
+    }
+
+    .sc-db-dialog {
+      width: min(600px, 96vw);
+      max-height: 92vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--db-bg);
+      color: var(--db-text);
+      border: 1px solid var(--db-border);
+      border-radius: 10px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.34);
+      overflow: hidden;
+    }
+
+    .sc-db-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--db-border-soft);
+      background: var(--db-bg-subtle);
+    }
+
+    .sc-db-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--db-text);
+      line-height: 1.3;
+    }
+
+    .sc-db-subtitle {
+      font-size: 12px;
+      color: var(--db-text-muted);
+      margin-top: 2px;
+    }
+
+    .sc-db-close {
+      background: transparent;
+      border: 1px solid var(--db-border);
+      border-radius: 6px;
+      color: var(--db-text-muted);
+      width: 28px;
+      height: 28px;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .sc-db-close:hover {
+      color: var(--db-text);
+      border-color: var(--db-accent);
+    }
+
+    .sc-db-body {
+      padding: 14px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sc-db-search-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .sc-db-list-box {
+      border: 1px solid var(--db-border);
+      border-radius: 8px;
+      background: var(--db-bg);
+      max-height: 210px;
+      overflow-y: auto;
+    }
+
+    .sc-db-section-hdr {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--db-text-muted);
+      background: var(--db-bg-subtle);
+      border-bottom: 1px solid var(--db-border-soft);
+    }
+
+    .sc-db-list-item {
+      width: 100%;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      border: none;
+      border-bottom: 1px solid var(--db-border-soft);
+      background: transparent;
+      color: var(--db-text);
+      font-size: 12.5px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .sc-db-list-item:last-child {
+      border-bottom: none;
+    }
+
+    .sc-db-list-item:hover {
+      background: var(--db-bg-hover);
+    }
+
+    .sc-db-list-item.is-selected {
+      background: var(--db-bg-selected);
+      color: var(--db-accent);
+      font-weight: 600;
+    }
+
+    .sc-db-item-meta {
+      font-size: 11.5px;
+      color: var(--db-text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .sc-db-list-empty {
+      padding: 16px 12px;
+      font-size: 12.5px;
+      color: var(--db-text-muted);
+      text-align: center;
+    }
+
+    .sc-db-selected-card {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--db-accent-border);
+      background: var(--db-accent-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .sc-db-selected-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--db-text);
+    }
+
+    .sc-db-selected-val {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--db-accent);
+      white-space: nowrap;
+    }
+
+    .sc-db-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .sc-db-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .sc-db-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--db-text-muted);
+    }
+
+    .sc-db-input,
+    .sc-db-select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 7px 10px;
+      border: 1px solid var(--db-border);
+      border-radius: 6px;
+      background: var(--db-bg);
+      color: var(--db-text);
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .sc-db-input:focus,
+    .sc-db-select:focus {
+      border-color: var(--db-accent);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+    }
+
+    .sc-db-inline-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .sc-db-hint {
+      font-size: 11.5px;
+      color: var(--db-text-muted);
+    }
+
+    .sc-db-error {
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--db-red-border);
+      background: var(--db-red-bg);
+      color: var(--db-red);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .sc-db-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--db-border-soft);
+      background: var(--db-bg-subtle);
+      flex-wrap: wrap;
+    }
+
+    .sc-db-footer-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sc-db-btn {
+      padding: 7px 13px;
+      border-radius: 6px;
+      border: 1px solid var(--db-border);
+      background: var(--db-bg);
+      color: var(--db-text);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .sc-db-btn:hover:not(:disabled) {
+      border-color: var(--db-accent);
+    }
+
+    .sc-db-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .sc-db-btn-primary {
+      background: var(--db-accent);
+      border-color: var(--db-accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-db-btn-primary:hover:not(:disabled) {
+      background: var(--db-accent-hover);
+      border-color: var(--db-accent-hover);
+    }
+
+    .sc-db-btn-danger-outline {
+      background: transparent;
+      border-color: var(--db-red-border);
+      color: var(--db-red);
+    }
+
+    .sc-db-btn-danger-outline:hover:not(:disabled) {
+      background: var(--db-red-bg);
+      border-color: var(--db-red);
+    }
+  `;
+  }
+  function ensureBiometricModalStyles() {
+    if (document.getElementById(DAY_BIOMETRIC_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = DAY_BIOMETRIC_STYLE_ID;
+    style.textContent = buildBiometricModalCss();
+    document.head.appendChild(style);
+  }
+  var DayBiometricModal = class {
+    constructor() {
+      this.overlayEl = null;
+      this.ctx = null;
+      this.openSessionId = 0;
+      this.catalog = null;
+      this.recent = [];
+      this.loadingData = false;
+      this.searchQuery = "";
+      this.selectedCategoryFilterId = null;
+      this.selectedMetricId = 0;
+      this.selectedMetricName = "";
+      this.selectedUnitId = 0;
+      this.selectedUnitName = "";
+      this.amountStr = "";
+      this.selectedMealGroupIndex = 0;
+      this.timeStr = "";
+      this.submitting = false;
+      this.errorText = null;
+      this.keydownHandler = null;
+    }
+    open(ctx) {
+      this.close();
+      ensureBiometricModalStyles();
+      this.openSessionId += 1;
+      const sessionId = this.openSessionId;
+      this.ctx = ctx;
+      this.catalog = null;
+      this.recent = [];
+      this.loadingData = true;
+      this.searchQuery = "";
+      this.selectedCategoryFilterId = null;
+      this.submitting = false;
+      this.errorText = null;
+      this.selectedMealGroupIndex = ctx.initialGroupIndex;
+      this.timeStr = ctx.initialTime !== void 0 ? normalizeTimeToHm2(ctx.initialTime) : ctx.mode === "add" ? formatLocalTimeHm() : "";
+      if (ctx.mode === "edit") {
+        this.selectedMetricId = ctx.initialMetricId ?? 0;
+        this.selectedMetricName = (ctx.initialMetricName ?? "").trim();
+        this.selectedUnitId = ctx.initialUnitId ?? 0;
+        this.selectedUnitName = normalizeBiometricUnitLabel(ctx.initialUnitName ?? "");
+        this.amountStr = typeof ctx.initialAmount === "number" && Number.isFinite(ctx.initialAmount) ? formatBiometricDisplayAmount(ctx.initialAmount) : "";
+      } else {
+        this.selectedMetricId = 0;
+        this.selectedMetricName = "";
+        this.selectedUnitId = 0;
+        this.selectedUnitName = "";
+        this.amountStr = "";
+      }
+      const div = document.createElement("div");
+      div.id = DAY_BIOMETRIC_MODAL_ID;
+      div.dataset.theme = ctx.theme;
+      div.setAttribute("role", "dialog");
+      div.setAttribute("aria-modal", "true");
+      div.setAttribute("aria-label", ctx.mode === "edit" ? "Edit Biometric" : "Add Biometric");
+      div.addEventListener("click", (ev) => {
+        if (ev.target === div && !this.submitting) {
+          this.close();
+        }
+      });
+      document.body.appendChild(div);
+      this.overlayEl = div;
+      this.keydownHandler = (ev) => {
+        if (!this.isOpen()) return;
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!this.submitting) this.close();
+        } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void this.handleSubmit();
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler, true);
+      this.render();
+      this.focusInitialInput();
+      void this.loadAsyncBiometricData(sessionId, ctx);
+    }
+    setTheme(theme) {
+      if (this.ctx) {
+        this.ctx = { ...this.ctx, theme };
+      }
+      if (this.overlayEl) {
+        this.overlayEl.dataset.theme = theme;
+      }
+    }
+    close() {
+      this.openSessionId += 1;
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
+      this.ctx = null;
+      this.submitting = false;
+      this.errorText = null;
+      if (this.overlayEl) {
+        this.overlayEl.remove();
+        this.overlayEl = null;
+      }
+    }
+    isOpen() {
+      return this.overlayEl !== null && this.ctx !== null;
+    }
+    dispose() {
+      this.close();
+      document.getElementById(DAY_BIOMETRIC_STYLE_ID)?.remove();
+    }
+    async loadAsyncBiometricData(sessionId, ctx) {
+      try {
+        const [catalog, recent] = await Promise.all([
+          ctx.loadCatalog().catch(() => null),
+          ctx.loadRecent().catch(() => [])
+        ]);
+        if (sessionId !== this.openSessionId || !this.isOpen()) return;
+        this.catalog = catalog;
+        this.recent = deduplicateRecentBiometrics(recent);
+        this.loadingData = false;
+        if (ctx.mode === "edit" && this.selectedMetricId > 0 && this.catalog) {
+          const metric = this.catalog.metricsById[this.selectedMetricId];
+          if (metric) {
+            if (!this.selectedMetricName) this.selectedMetricName = metric.name;
+            const unit = metric.units.find((u) => u.unitId === this.selectedUnitId);
+            if (unit) {
+              this.selectedUnitName = unit.name;
+            } else if (this.selectedUnitId <= 0 && metric.units.length > 0) {
+              this.selectedUnitId = metric.units[0].unitId;
+              this.selectedUnitName = metric.units[0].name;
+            }
+          }
+        }
+        const activeId = document.activeElement?.id;
+        this.render();
+        if (activeId === "sc-db-search-input") {
+          const searchEl = this.overlayEl?.querySelector("#sc-db-search-input");
+          if (searchEl) {
+            searchEl.focus();
+            const len = searchEl.value.length;
+            searchEl.setSelectionRange(len, len);
+          }
+        }
+      } catch {
+        if (sessionId !== this.openSessionId || !this.isOpen()) return;
+        this.loadingData = false;
+        this.render();
+      }
+    }
+    focusInitialInput() {
+      const selector = this.ctx?.mode === "edit" ? "#sc-db-amount-input" : "#sc-db-search-input";
+      const input = this.overlayEl?.querySelector(selector);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }
+    getSelectedCatalogMetric() {
+      if (!this.catalog || this.selectedMetricId <= 0) return null;
+      return this.catalog.metricsById[this.selectedMetricId] ?? null;
+    }
+    getAvailableUnitsForSelectedMetric() {
+      const metric = this.getSelectedCatalogMetric();
+      if (metric && metric.units.length > 0) {
+        return metric.units;
+      }
+      if (this.selectedUnitId > 0) {
+        return [
+          {
+            unitId: this.selectedUnitId,
+            name: this.selectedUnitName || `Unit #${this.selectedUnitId}`,
+            rawName: this.selectedUnitName || "",
+            conversionFactor: 1
+          }
+        ];
+      }
+      return [];
+    }
+    resolveRecentLabel(item) {
+      const metric = this.catalog?.metricsById[item.metricId];
+      const unit = metric?.units.find((u) => u.unitId === item.unitId);
+      return {
+        metricName: metric?.name ?? `Metric #${item.metricId}`,
+        unitName: unit?.name ?? ""
+      };
+    }
+    selectCatalogMetric(metric) {
+      this.selectedMetricId = metric.metricId;
+      this.selectedMetricName = metric.name;
+      const recentMatch = this.recent.find((r) => r.metricId === metric.metricId);
+      const preferredUnit = (recentMatch ? metric.units.find((u) => u.unitId === recentMatch.unitId) : void 0) ?? metric.units[0] ?? null;
+      this.selectedUnitId = preferredUnit?.unitId ?? 0;
+      this.selectedUnitName = preferredUnit?.name ?? "";
+      if (recentMatch && !this.amountStr.trim()) {
+        this.amountStr = formatBiometricDisplayAmount(recentMatch.amount);
+      }
+      this.errorText = null;
+      this.render();
+      const amountEl = this.overlayEl?.querySelector("#sc-db-amount-input");
+      amountEl?.focus();
+      amountEl?.select();
+    }
+    selectRecentBiometric(item) {
+      const { metricName, unitName } = this.resolveRecentLabel(item);
+      this.selectedMetricId = item.metricId;
+      this.selectedMetricName = metricName;
+      this.selectedUnitId = item.unitId;
+      this.selectedUnitName = unitName;
+      this.amountStr = formatBiometricDisplayAmount(item.amount);
+      this.errorText = null;
+      this.render();
+      const amountEl = this.overlayEl?.querySelector("#sc-db-amount-input");
+      amountEl?.focus();
+      amountEl?.select();
+    }
+    updateSummaryDomOnly() {
+      const badge = this.overlayEl?.querySelector("#sc-db-summary-val");
+      if (!badge) return;
+      const val = this.amountStr.trim();
+      badge.textContent = val ? `${val}${this.selectedUnitName ? ` ${this.selectedUnitName}` : ""}` : "\u2014";
+    }
+    renderPickerListHtml() {
+      const query = this.searchQuery.trim();
+      const queryLower = query.toLowerCase();
+      if (this.loadingData && !this.catalog && this.recent.length === 0) {
+        return '<div class="sc-db-list-empty">Loading Cronometer biometrics\u2026</div>';
+      }
+      const sections = [];
+      if (this.selectedCategoryFilterId === null && this.recent.length > 0) {
+        const matchingRecent = this.recent.filter((r) => {
+          if (!queryLower) return true;
+          const { metricName, unitName } = this.resolveRecentLabel(r);
+          return `${metricName} ${unitName}`.toLowerCase().includes(queryLower);
+        });
+        if (matchingRecent.length > 0) {
+          const itemsHtml = matchingRecent.slice(0, 10).map((item, idx) => {
+            const { metricName, unitName } = this.resolveRecentLabel(item);
+            const isSelected = this.selectedMetricId === item.metricId && this.selectedUnitId === item.unitId;
+            const amountLabel = `${formatBiometricDisplayAmount(item.amount)}${unitName ? ` ${unitName}` : ""}`;
+            return `
+              <button type="button" class="sc-db-list-item ${isSelected ? "is-selected" : ""}" data-db-recent-idx="${idx}">
+                <span>${escapeHtml(metricName)}</span>
+                <span class="sc-db-item-meta">${escapeHtml(amountLabel)}</span>
+              </button>
+            `;
+          }).join("");
+          sections.push(`<div class="sc-db-section-hdr">Recent Biometrics</div>${itemsHtml}`);
+        }
+      }
+      if (this.catalog) {
+        const filtered = filterBiometricCatalogMetrics(
+          this.catalog.metrics,
+          query,
+          this.selectedCategoryFilterId
+        );
+        if (filtered.length > 0) {
+          const itemsHtml = filtered.map((metric) => {
+            const isSelected = this.selectedMetricId === metric.metricId;
+            const unitsPreview = metric.units.map((u) => u.name).filter(Boolean).join(", ");
+            const meta = [metric.categoryName, unitsPreview].filter(Boolean).join(" \xB7 ");
+            return `
+              <button type="button" class="sc-db-list-item ${isSelected ? "is-selected" : ""}" data-db-metric-id="${metric.metricId}">
+                <span>${escapeHtml(metric.name)}</span>
+                <span class="sc-db-item-meta">${escapeHtml(meta)}</span>
+              </button>
+            `;
+          }).join("");
+          sections.push(
+            `<div class="sc-db-section-hdr">All Biometrics (${filtered.length})</div>${itemsHtml}`
+          );
+        }
+      }
+      if (sections.length === 0) {
+        return '<div class="sc-db-list-empty">No matching biometrics found. Try a different keyword.</div>';
+      }
+      return sections.join("");
+    }
+    render() {
+      if (!this.overlayEl || !this.ctx) return;
+      const ctx = this.ctx;
+      const isEdit = ctx.mode === "edit";
+      const title = isEdit ? "Edit Biometric" : "Add Biometric";
+      const selectedMetric = this.getSelectedCatalogMetric();
+      const units = this.getAvailableUnitsForSelectedMetric();
+      const hasSelection = this.selectedMetricId > 0 && this.selectedUnitId > 0;
+      const summaryAmount = this.amountStr.trim() ? `${this.amountStr.trim()}${this.selectedUnitName ? ` ${this.selectedUnitName}` : ""}` : "\u2014";
+      const categoryOptionsHtml = [
+        `<option value="">All Categories</option>`,
+        ...(this.catalog?.categories ?? []).map(
+          (c) => `<option value="${c.id}" ${this.selectedCategoryFilterId === c.id ? "selected" : ""}>${escapeHtml(
+            c.name
+          )}</option>`
+        )
+      ].join("");
+      const unitOptionsHtml = units.map(
+        (u) => `<option value="${u.unitId}" ${u.unitId === this.selectedUnitId ? "selected" : ""}>${escapeHtml(
+          u.name
+        )}</option>`
+      ).join("");
+      const mealGroupOptions = ctx.mealGroups.some((g) => g.index === this.selectedMealGroupIndex) ? ctx.mealGroups : [
+        ...ctx.mealGroups,
+        {
+          index: this.selectedMealGroupIndex,
+          label: `Group ${this.selectedMealGroupIndex}`,
+          nextOrder: ctx.initialOrder
+        }
+      ];
+      const mealGroupOptionsHtml = mealGroupOptions.map(
+        (g) => `<option value="${g.index}" ${g.index === this.selectedMealGroupIndex ? "selected" : ""}>${escapeHtml(
+          g.label
+        )}</option>`
+      ).join("");
+      const pickerSectionHtml = isEdit ? "" : `
+        <div class="sc-db-search-row">
+          <input
+            type="search"
+            id="sc-db-search-input"
+            class="sc-db-input"
+            placeholder="Search biometrics (e.g. weight, body fat, sleep, heart rate)\u2026"
+            value="${escapeHtml(this.searchQuery)}"
+            ${this.submitting ? "disabled" : ""}
+          />
+          <select id="sc-db-category-filter" class="sc-db-select" style="width: 150px; flex-shrink: 0;" ${this.submitting ? "disabled" : ""}>
+            ${categoryOptionsHtml}
+          </select>
+        </div>
+        <div class="sc-db-list-box" id="sc-db-picker-list">
+          ${this.renderPickerListHtml()}
+        </div>
+      `;
+      const selectedSummaryHtml = hasSelection ? `
+        <div class="sc-db-selected-card">
+          <div>
+            <div class="sc-db-selected-name">${escapeHtml(this.selectedMetricName || `Metric #${this.selectedMetricId}`)}</div>
+            <div class="sc-db-hint">${escapeHtml(selectedMetric?.categoryName || "Biometric measurement")}</div>
+          </div>
+          <div class="sc-db-selected-val" id="sc-db-summary-val">${escapeHtml(summaryAmount)}</div>
+        </div>
+      ` : `<div class="sc-db-hint">Select a recent biometric or search the Cronometer metric library above.</div>`;
+      this.overlayEl.innerHTML = `
+      <div class="sc-db-dialog">
+        <div class="sc-db-header">
+          <div>
+            <div class="sc-db-title">${escapeHtml(title)}</div>
+            <div class="sc-db-subtitle">${escapeHtml(formatFullDisplayDate(ctx.date))}</div>
+          </div>
+          <button type="button" class="sc-db-close" id="sc-db-close-btn" aria-label="Close" ${this.submitting ? "disabled" : ""}>\xD7</button>
+        </div>
+
+        <form id="sc-db-form" style="display: flex; flex-direction: column; min-height: 0;">
+          <div class="sc-db-body">
+            ${pickerSectionHtml}
+            ${selectedSummaryHtml}
+
+            <div class="sc-db-grid">
+              <label class="sc-db-field">
+                <span class="sc-db-label">Value</span>
+                <input
+                  type="number"
+                  id="sc-db-amount-input"
+                  class="sc-db-input"
+                  step="any"
+                  placeholder="Enter value\u2026"
+                  value="${escapeHtml(this.amountStr)}"
+                  ${this.submitting || !hasSelection ? "disabled" : ""}
+                  required
+                />
+              </label>
+
+              <label class="sc-db-field">
+                <span class="sc-db-label">Unit</span>
+                <select id="sc-db-unit-select" class="sc-db-select" ${this.submitting || !hasSelection || units.length === 0 ? "disabled" : ""}>
+                  ${unitOptionsHtml}
+                </select>
+              </label>
+            </div>
+
+            <div class="sc-db-grid">
+              <label class="sc-db-field">
+                <span class="sc-db-label">Meal Group</span>
+                <select id="sc-db-meal-group-select" class="sc-db-select" ${this.submitting ? "disabled" : ""}>
+                  ${mealGroupOptionsHtml}
+                </select>
+              </label>
+
+              <div class="sc-db-field">
+                <label class="sc-db-label" for="sc-db-time-input">Time (optional)</label>
+                <div class="sc-db-inline-row">
+                  <input
+                    type="time"
+                    id="sc-db-time-input"
+                    class="sc-db-input"
+                    value="${escapeHtml(this.timeStr)}"
+                    ${this.submitting ? "disabled" : ""}
+                  />
+                  ${this.timeStr ? `<button type="button" class="sc-db-btn" id="sc-db-clear-time-btn" title="Clear timestamp" ${this.submitting ? "disabled" : ""}>Clear</button>` : ""}
+                </div>
+              </div>
+            </div>
+
+            <div class="sc-db-hint">Press Ctrl+Enter to save or Esc to cancel.</div>
+            ${this.errorText ? `<div class="sc-db-error">${escapeHtml(this.errorText)}</div>` : ""}
+          </div>
+
+          <div class="sc-db-footer">
+            <div class="sc-db-footer-group">
+              ${isEdit && ctx.onRequestDelete ? `<button type="button" class="sc-db-btn sc-db-btn-danger-outline" id="sc-db-delete-btn" ${this.submitting ? "disabled" : ""}>Delete Biometric\u2026</button>` : ""}
+            </div>
+            <div class="sc-db-footer-group">
+              <button type="button" class="sc-db-btn" id="sc-db-cancel-btn" ${this.submitting ? "disabled" : ""}>Cancel</button>
+              <button type="submit" class="sc-db-btn sc-db-btn-primary" id="sc-db-save-btn" ${this.submitting || !hasSelection ? "disabled" : ""}>
+                ${this.submitting ? "Saving\u2026" : isEdit ? "Save Changes" : "Add Biometric"}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+      this.bindEvents();
+    }
+    bindEvents() {
+      const root = this.overlayEl;
+      if (!root || !this.ctx) return;
+      const ctx = this.ctx;
+      root.querySelector("#sc-db-close-btn")?.addEventListener("click", () => {
+        if (!this.submitting) this.close();
+      });
+      root.querySelector("#sc-db-cancel-btn")?.addEventListener("click", () => {
+        if (!this.submitting) this.close();
+      });
+      root.querySelector("#sc-db-delete-btn")?.addEventListener("click", () => {
+        if (this.submitting || !ctx.onRequestDelete) return;
+        const onDelete = ctx.onRequestDelete;
+        this.close();
+        onDelete();
+      });
+      const searchInput = root.querySelector("#sc-db-search-input");
+      searchInput?.addEventListener("input", () => {
+        this.searchQuery = searchInput.value;
+        const pickerBox2 = root.querySelector("#sc-db-picker-list");
+        if (pickerBox2) {
+          pickerBox2.innerHTML = this.renderPickerListHtml();
+          this.bindPickerItemClicks(pickerBox2);
+        }
+      });
+      const categoryFilter = root.querySelector("#sc-db-category-filter");
+      categoryFilter?.addEventListener("change", () => {
+        const val = Number.parseInt(categoryFilter.value, 10);
+        this.selectedCategoryFilterId = Number.isInteger(val) && val > 0 ? val : null;
+        const pickerBox2 = root.querySelector("#sc-db-picker-list");
+        if (pickerBox2) {
+          pickerBox2.innerHTML = this.renderPickerListHtml();
+          this.bindPickerItemClicks(pickerBox2);
+        }
+      });
+      const pickerBox = root.querySelector("#sc-db-picker-list");
+      if (pickerBox) {
+        this.bindPickerItemClicks(pickerBox);
+      }
+      const amountInput = root.querySelector("#sc-db-amount-input");
+      amountInput?.addEventListener("input", () => {
+        this.amountStr = amountInput.value;
+        this.updateSummaryDomOnly();
+      });
+      const unitSelect = root.querySelector("#sc-db-unit-select");
+      unitSelect?.addEventListener("change", () => {
+        const nextUnitId = Number.parseInt(unitSelect.value, 10);
+        const units = this.getAvailableUnitsForSelectedMetric();
+        const matched = units.find((u) => u.unitId === nextUnitId);
+        if (matched) {
+          this.selectedUnitId = matched.unitId;
+          this.selectedUnitName = matched.name;
+          this.updateSummaryDomOnly();
+        }
+      });
+      const mealGroupSelect = root.querySelector("#sc-db-meal-group-select");
+      mealGroupSelect?.addEventListener("change", () => {
+        const nextGroup = Number.parseInt(mealGroupSelect.value, 10);
+        if (Number.isInteger(nextGroup) && nextGroup >= 0) {
+          this.selectedMealGroupIndex = nextGroup;
+        }
+      });
+      const timeInput = root.querySelector("#sc-db-time-input");
+      timeInput?.addEventListener("input", () => {
+        const hadTime = this.timeStr.length > 0;
+        this.timeStr = timeInput.value;
+        if (hadTime !== this.timeStr.length > 0) {
+          this.render();
+        }
+      });
+      root.querySelector("#sc-db-clear-time-btn")?.addEventListener("click", () => {
+        this.timeStr = "";
+        this.render();
+      });
+      const form = root.querySelector("#sc-db-form");
+      form?.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        void this.handleSubmit();
+      });
+    }
+    bindPickerItemClicks(container) {
+      const queryLower = this.searchQuery.trim().toLowerCase();
+      const matchingRecent = this.recent.filter((r) => {
+        if (!queryLower) return true;
+        const { metricName, unitName } = this.resolveRecentLabel(r);
+        return `${metricName} ${unitName}`.toLowerCase().includes(queryLower);
+      });
+      for (const btn of Array.from(
+        container.querySelectorAll("[data-db-recent-idx]")
+      )) {
+        btn.addEventListener("click", () => {
+          const idx = Number.parseInt(btn.dataset.dbRecentIdx ?? "", 10);
+          const item = matchingRecent[idx];
+          if (item) this.selectRecentBiometric(item);
+        });
+      }
+      for (const btn of Array.from(
+        container.querySelectorAll("[data-db-metric-id]")
+      )) {
+        btn.addEventListener("click", () => {
+          const metricId = Number.parseInt(btn.dataset.dbMetricId ?? "", 10);
+          const metric = this.catalog?.metricsById[metricId];
+          if (metric) this.selectCatalogMetric(metric);
+        });
+      }
+    }
+    async handleSubmit() {
+      if (!this.ctx || this.submitting) return;
+      const ctx = this.ctx;
+      if (this.selectedMetricId <= 0 || this.selectedUnitId <= 0) {
+        this.errorText = "Please select a biometric metric before saving.";
+        this.render();
+        return;
+      }
+      const amount = Number.parseFloat(this.amountStr);
+      if (!Number.isFinite(amount)) {
+        this.errorText = "Please enter a valid numeric biometric value.";
+        this.render();
+        return;
+      }
+      const movedGroup = ctx.mode === "add" || this.selectedMealGroupIndex !== ctx.initialGroupIndex;
+      const targetGroupMeta = ctx.mealGroups.find((g) => g.index === this.selectedMealGroupIndex);
+      const nextOrder = movedGroup ? targetGroupMeta?.nextOrder ?? 1 : ctx.initialOrder;
+      this.submitting = true;
+      this.errorText = null;
+      this.render();
+      try {
+        await ctx.onSubmit({
+          mode: ctx.mode,
+          entryId: ctx.mode === "edit" ? ctx.entryId ?? null : null,
+          metricId: this.selectedMetricId,
+          metricName: this.selectedMetricName.trim() || `Metric #${this.selectedMetricId}`,
+          unitId: this.selectedUnitId,
+          unitName: this.selectedUnitName.trim(),
+          amount,
+          group: this.selectedMealGroupIndex,
+          order: nextOrder,
+          time: normalizeTimeToHm2(this.timeStr)
+        });
+        this.close();
+      } catch (err) {
+        this.submitting = false;
+        this.errorText = err instanceof Error ? err.message : "Could not save biometric in Cronometer.";
+        this.render();
+      }
+    }
+  };
+
+  // extension-src/cronometer/dayExerciseModal.ts
+  var DAY_EXERCISE_MODAL_ID = "cronometer-sc-day-exercise-modal";
+  var DAY_EXERCISE_STYLE_ID = "cronometer-sc-day-exercise-style";
+  var FALLBACK_WEIGHT_LBS = 154.3235835;
+  function normalizeTimeToHm3(raw) {
+    const trimmed = String(raw ?? "").trim();
+    const match = trimmed.match(/^(\d{1,2}):(\d{2})/);
+    if (!match) return "";
+    const hh = Number.parseInt(match[1], 10);
+    const mm = Number.parseInt(match[2], 10);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return "";
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+  function formatKcalInputValue(kcal) {
+    if (!Number.isFinite(kcal) || kcal < 0) return "0";
+    const rounded = Math.round(kcal * 10) / 10;
+    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  }
+  function filterExerciseCatalogActivities(activities, query, groupId = null) {
+    const trimmed = query.trim().toLowerCase();
+    const tokens = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
+    const scored = [];
+    for (const act of activities) {
+      if (groupId !== null && act.groupId !== groupId) continue;
+      if (tokens.length === 0) {
+        scored.push({ activity: act, score: 0 });
+        continue;
+      }
+      const nameLower = act.name.toLowerCase();
+      const keywordsLower = act.keywords.toLowerCase();
+      const catLower = act.categoryName.toLowerCase();
+      const groupLower = act.groupName.toLowerCase();
+      const haystack = `${nameLower} ${keywordsLower} ${catLower} ${groupLower}`;
+      let allMatched = true;
+      let score = 0;
+      for (const token of tokens) {
+        if (!haystack.includes(token)) {
+          allMatched = false;
+          break;
+        }
+        if (nameLower === token) {
+          score += 120;
+        } else if (nameLower.startsWith(token)) {
+          score += 80;
+        } else if (nameLower.includes(token)) {
+          score += 50;
+        } else if (keywordsLower.includes(token)) {
+          score += 30;
+        } else {
+          score += 15;
+        }
+      }
+      if (allMatched) {
+        if (nameLower === trimmed) score += 150;
+        else if (nameLower.startsWith(trimmed)) score += 90;
+        scored.push({ activity: act, score });
+      }
+    }
+    scored.sort(
+      (a, b) => b.score - a.score || a.activity.name.localeCompare(b.activity.name)
+    );
+    return scored.map((entry) => entry.activity);
+  }
+  function deduplicateRecentExercises(recent) {
+    const seen = /* @__PURE__ */ new Set();
+    const result = [];
+    for (const item of recent) {
+      const key = `${item.activityId}:${item.activitySpecId}:${item.name.trim().toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(item);
+    }
+    return result;
+  }
+  function buildExerciseModalCss() {
+    return `
+    #${DAY_EXERCISE_MODAL_ID} {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483644;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(15, 23, 42, 0.56);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      box-sizing: border-box;
+      user-select: text;
+    }
+
+    #${DAY_EXERCISE_MODAL_ID}[data-theme="light"] {
+      --de-bg: #ffffff;
+      --de-bg-subtle: #f8fafc;
+      --de-bg-hover: #f1f5f9;
+      --de-bg-selected: #eff6ff;
+      --de-border: #cbd5e1;
+      --de-border-soft: #e2e8f0;
+      --de-text: #0f172a;
+      --de-text-muted: #475569;
+      --de-accent: #2563eb;
+      --de-accent-hover: #1d4ed8;
+      --de-green: #15803d;
+      --de-green-bg: #f0fdf4;
+      --de-green-border: #bbf7d0;
+      --de-red: #dc2626;
+      --de-red-bg: #fef2f2;
+      --de-red-border: #fecaca;
+    }
+
+    #${DAY_EXERCISE_MODAL_ID}[data-theme="dark"] {
+      --de-bg: #0f172a;
+      --de-bg-subtle: #1e293b;
+      --de-bg-hover: #263449;
+      --de-bg-selected: #172554;
+      --de-border: #334155;
+      --de-border-soft: #1e293b;
+      --de-text: #f8fafc;
+      --de-text-muted: #94a3b8;
+      --de-accent: #3b82f6;
+      --de-accent-hover: #2563eb;
+      --de-green: #4ade80;
+      --de-green-bg: #052e16;
+      --de-green-border: #166534;
+      --de-red: #ef4444;
+      --de-red-bg: #450a0a;
+      --de-red-border: #991b1b;
+    }
+
+    .sc-de-dialog {
+      width: min(640px, 96vw);
+      max-height: 92vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--de-bg);
+      color: var(--de-text);
+      border: 1px solid var(--de-border);
+      border-radius: 10px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.34);
+      overflow: hidden;
+    }
+
+    .sc-de-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--de-border-soft);
+      background: var(--de-bg-subtle);
+    }
+
+    .sc-de-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--de-text);
+      line-height: 1.3;
+    }
+
+    .sc-de-subtitle {
+      font-size: 12px;
+      color: var(--de-text-muted);
+      margin-top: 2px;
+    }
+
+    .sc-de-close {
+      background: transparent;
+      border: 1px solid var(--de-border);
+      border-radius: 6px;
+      color: var(--de-text-muted);
+      width: 28px;
+      height: 28px;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .sc-de-close:hover {
+      color: var(--de-text);
+      border-color: var(--de-accent);
+    }
+
+    .sc-de-body {
+      padding: 14px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .sc-de-search-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .sc-de-list-box {
+      border: 1px solid var(--de-border);
+      border-radius: 8px;
+      background: var(--de-bg);
+      max-height: 210px;
+      overflow-y: auto;
+    }
+
+    .sc-de-section-hdr {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--de-text-muted);
+      background: var(--de-bg-subtle);
+      border-bottom: 1px solid var(--de-border-soft);
+    }
+
+    .sc-de-list-item {
+      width: 100%;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      border: none;
+      border-bottom: 1px solid var(--de-border-soft);
+      background: transparent;
+      color: var(--de-text);
+      font-size: 12.5px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .sc-de-list-item:last-child {
+      border-bottom: none;
+    }
+
+    .sc-de-list-item:hover {
+      background: var(--de-bg-hover);
+    }
+
+    .sc-de-list-item.is-selected {
+      background: var(--de-bg-selected);
+      color: var(--de-accent);
+      font-weight: 600;
+    }
+
+    .sc-de-item-meta {
+      font-size: 11.5px;
+      color: var(--de-text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .sc-de-list-empty {
+      padding: 16px 12px;
+      font-size: 12.5px;
+      color: var(--de-text-muted);
+      text-align: center;
+    }
+
+    .sc-de-selected-card {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--de-green-border);
+      background: var(--de-green-bg);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .sc-de-selected-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--de-text);
+    }
+
+    .sc-de-selected-kcal {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--de-green);
+      white-space: nowrap;
+    }
+
+    .sc-de-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .sc-de-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .sc-de-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--de-text-muted);
+    }
+
+    .sc-de-input,
+    .sc-de-select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 7px 10px;
+      border: 1px solid var(--de-border);
+      border-radius: 6px;
+      background: var(--de-bg);
+      color: var(--de-text);
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .sc-de-input:focus,
+    .sc-de-select:focus {
+      border-color: var(--de-accent);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+    }
+
+    .sc-de-inline-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .sc-de-check-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--de-text-muted);
+      cursor: pointer;
+      margin-top: 2px;
+    }
+
+    .sc-de-hint {
+      font-size: 11.5px;
+      color: var(--de-text-muted);
+    }
+
+    .sc-de-error {
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--de-red-border);
+      background: var(--de-red-bg);
+      color: var(--de-red);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .sc-de-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--de-border-soft);
+      background: var(--de-bg-subtle);
+      flex-wrap: wrap;
+    }
+
+    .sc-de-footer-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sc-de-btn {
+      padding: 7px 13px;
+      border-radius: 6px;
+      border: 1px solid var(--de-border);
+      background: var(--de-bg);
+      color: var(--de-text);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .sc-de-btn:hover:not(:disabled) {
+      border-color: var(--de-accent);
+    }
+
+    .sc-de-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .sc-de-btn-primary {
+      background: var(--de-accent);
+      border-color: var(--de-accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-de-btn-primary:hover:not(:disabled) {
+      background: var(--de-accent-hover);
+      border-color: var(--de-accent-hover);
+    }
+
+    .sc-de-btn-danger-outline {
+      background: transparent;
+      border-color: var(--de-red-border);
+      color: var(--de-red);
+    }
+
+    .sc-de-btn-danger-outline:hover:not(:disabled) {
+      background: var(--de-red-bg);
+      border-color: var(--de-red);
+    }
+  `;
+  }
+  function ensureExerciseModalStyles() {
+    if (document.getElementById(DAY_EXERCISE_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = DAY_EXERCISE_STYLE_ID;
+    style.textContent = buildExerciseModalCss();
+    document.head.appendChild(style);
+  }
+  var DayExerciseModal = class {
+    constructor() {
+      this.overlayEl = null;
+      this.ctx = null;
+      this.openSessionId = 0;
+      this.catalog = null;
+      this.recent = [];
+      this.loadingData = false;
+      this.searchQuery = "";
+      this.selectedGroupFilterId = null;
+      this.selectedActivityId = 0;
+      this.selectedSpecId = 0;
+      this.selectedBaseName = "";
+      this.selectedDisplayName = "";
+      /** Fallback kcal-per-minute rate used for legacy (`activitySpecId === 0`) entries. */
+      this.legacyKcalPerMin = null;
+      this.minutesStr = "30";
+      this.caloriesStr = "0";
+      this.calorieOverride = false;
+      this.weightLbs = FALLBACK_WEIGHT_LBS;
+      this.hadAuthoritativeWeight = false;
+      this.selectedMealGroupIndex = 0;
+      this.timeStr = "";
+      this.submitting = false;
+      this.errorText = null;
+      this.keydownHandler = null;
+    }
+    open(ctx) {
+      this.close();
+      ensureExerciseModalStyles();
+      this.openSessionId += 1;
+      const sessionId = this.openSessionId;
+      this.ctx = ctx;
+      this.catalog = null;
+      this.recent = [];
+      this.loadingData = true;
+      this.searchQuery = "";
+      this.selectedGroupFilterId = null;
+      this.submitting = false;
+      this.errorText = null;
+      this.hadAuthoritativeWeight = Number.isFinite(ctx.defaultWeightLbs) && ctx.defaultWeightLbs > 0;
+      this.weightLbs = this.hadAuthoritativeWeight ? ctx.defaultWeightLbs : FALLBACK_WEIGHT_LBS;
+      this.selectedMealGroupIndex = ctx.initialGroupIndex;
+      this.timeStr = ctx.initialTime !== void 0 ? normalizeTimeToHm3(ctx.initialTime) : ctx.mode === "add" ? formatLocalTimeHm() : "";
+      if (ctx.mode === "edit") {
+        this.selectedActivityId = ctx.initialActivityId ?? 0;
+        this.selectedSpecId = ctx.initialActivitySpecId ?? 0;
+        this.selectedDisplayName = (ctx.initialName ?? "").trim();
+        this.selectedBaseName = this.selectedDisplayName;
+        const initMinutes = typeof ctx.initialMinutes === "number" && ctx.initialMinutes > 0 ? ctx.initialMinutes : 30;
+        const initBurned = typeof ctx.initialBurnedKcal === "number" && Number.isFinite(ctx.initialBurnedKcal) ? Math.abs(ctx.initialBurnedKcal) : 0;
+        this.minutesStr = String(Math.round(initMinutes * 100) / 100);
+        this.caloriesStr = formatKcalInputValue(initBurned);
+        this.calorieOverride = Boolean(ctx.initialCalorieOverride);
+        this.legacyKcalPerMin = initMinutes > 0 && initBurned > 0 ? initBurned / initMinutes : null;
+      } else {
+        this.selectedActivityId = 0;
+        this.selectedSpecId = 0;
+        this.selectedBaseName = "";
+        this.selectedDisplayName = "";
+        this.legacyKcalPerMin = null;
+        this.minutesStr = "30";
+        this.caloriesStr = "0";
+        this.calorieOverride = false;
+      }
+      const div = document.createElement("div");
+      div.id = DAY_EXERCISE_MODAL_ID;
+      div.dataset.theme = ctx.theme;
+      div.setAttribute("role", "dialog");
+      div.setAttribute("aria-modal", "true");
+      div.setAttribute("aria-label", ctx.mode === "edit" ? "Edit Exercise" : "Add Exercise");
+      div.addEventListener("click", (ev) => {
+        if (ev.target === div && !this.submitting) {
+          this.close();
+        }
+      });
+      document.body.appendChild(div);
+      this.overlayEl = div;
+      this.keydownHandler = (ev) => {
+        if (!this.isOpen()) return;
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!this.submitting) this.close();
+        } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void this.handleSubmit();
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler, true);
+      this.render();
+      this.focusInitialInput();
+      void this.loadAsyncExerciseData(sessionId, ctx);
+    }
+    setTheme(theme) {
+      if (this.ctx) {
+        this.ctx = { ...this.ctx, theme };
+      }
+      if (this.overlayEl) {
+        this.overlayEl.dataset.theme = theme;
+      }
+    }
+    close() {
+      this.openSessionId += 1;
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
+      this.ctx = null;
+      this.submitting = false;
+      this.errorText = null;
+      if (this.overlayEl) {
+        this.overlayEl.remove();
+        this.overlayEl = null;
+      }
+    }
+    isOpen() {
+      return this.overlayEl !== null && this.ctx !== null;
+    }
+    dispose() {
+      this.close();
+      document.getElementById(DAY_EXERCISE_STYLE_ID)?.remove();
+    }
+    async loadAsyncExerciseData(sessionId, ctx) {
+      try {
+        const [catalog, recent] = await Promise.all([
+          ctx.loadCatalog().catch(() => null),
+          ctx.loadRecent().catch(() => [])
+        ]);
+        if (sessionId !== this.openSessionId || !this.isOpen()) return;
+        this.catalog = catalog;
+        this.recent = deduplicateRecentExercises(recent);
+        this.loadingData = false;
+        if (!this.hadAuthoritativeWeight) {
+          const recentWeight = this.recent.find((r) => r.weightLbs > 0)?.weightLbs;
+          if (recentWeight && recentWeight > 0) {
+            this.weightLbs = recentWeight;
+            this.hadAuthoritativeWeight = true;
+          }
+        }
+        if (ctx.mode === "edit" && this.selectedActivityId > 0 && this.catalog) {
+          const act = this.catalog.activitiesById[this.selectedActivityId];
+          if (act) {
+            this.selectedBaseName = act.name;
+            const matchedSpec = act.specs.find((s) => s.specId === this.selectedSpecId);
+            if (matchedSpec && !this.calorieOverride) {
+              this.recomputeCaloriesFromCurrentSpec();
+            }
+          }
+        }
+        const activeId = document.activeElement?.id;
+        this.render();
+        if (activeId === "sc-de-search-input") {
+          const searchEl = this.overlayEl?.querySelector("#sc-de-search-input");
+          if (searchEl) {
+            searchEl.focus();
+            const len = searchEl.value.length;
+            searchEl.setSelectionRange(len, len);
+          }
+        }
+      } catch {
+        if (sessionId !== this.openSessionId || !this.isOpen()) return;
+        this.loadingData = false;
+        this.render();
+      }
+    }
+    focusInitialInput() {
+      const selector = this.ctx?.mode === "edit" ? "#sc-de-minutes-input" : "#sc-de-search-input";
+      const input = this.overlayEl?.querySelector(selector);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }
+    getSelectedCatalogActivity() {
+      if (!this.catalog || this.selectedActivityId <= 0) return null;
+      return this.catalog.activitiesById[this.selectedActivityId] ?? null;
+    }
+    getSelectedCatalogSpec() {
+      const act = this.getSelectedCatalogActivity();
+      if (!act || act.specs.length === 0) return null;
+      return act.specs.find((s) => s.specId === this.selectedSpecId) ?? null;
+    }
+    parseMinutes() {
+      const num = Number.parseFloat(this.minutesStr);
+      return Number.isFinite(num) && num > 0 ? num : 0;
+    }
+    computeAutoBurnedKcal() {
+      const minutes = this.parseMinutes();
+      if (minutes <= 0) return 0;
+      const spec = this.getSelectedCatalogSpec();
+      if (spec) {
+        return computeExerciseBurnedKcal(spec.met, this.weightLbs, minutes);
+      }
+      if (this.legacyKcalPerMin !== null && this.legacyKcalPerMin > 0) {
+        return Math.round(this.legacyKcalPerMin * minutes * 1e4) / 1e4;
+      }
+      return null;
+    }
+    recomputeCaloriesFromCurrentSpec() {
+      const autoKcal = this.computeAutoBurnedKcal();
+      if (autoKcal !== null) {
+        this.caloriesStr = formatKcalInputValue(autoKcal);
+      }
+    }
+    selectCatalogActivity(activity) {
+      this.selectedActivityId = activity.activityId;
+      this.selectedBaseName = activity.name;
+      this.legacyKcalPerMin = null;
+      this.calorieOverride = false;
+      const defaultSpec = activity.specs.find((s) => s.intensityOrdinal === 2) ?? activity.specs.find((s) => s.intensityOrdinal === 1) ?? activity.specs[0] ?? null;
+      this.selectedSpecId = defaultSpec?.specId ?? 0;
+      this.selectedDisplayName = formatExerciseSpecDisplayName(
+        activity.name,
+        defaultSpec?.intensityLabel
+      );
+      this.recomputeCaloriesFromCurrentSpec();
+      this.errorText = null;
+      this.render();
+      const minEl = this.overlayEl?.querySelector("#sc-de-minutes-input");
+      minEl?.focus();
+      minEl?.select();
+    }
+    selectRecentExercise(item) {
+      this.selectedActivityId = item.activityId;
+      this.selectedSpecId = item.activitySpecId;
+      this.selectedDisplayName = item.name;
+      const catalogAct = this.catalog?.activitiesById[item.activityId];
+      this.selectedBaseName = catalogAct ? catalogAct.name : item.name;
+      if (item.weightLbs > 0 && !this.hadAuthoritativeWeight) {
+        this.weightLbs = item.weightLbs;
+        this.hadAuthoritativeWeight = true;
+      }
+      this.minutesStr = String(Math.round(item.minutes * 100) / 100);
+      this.calorieOverride = item.calorieOverride;
+      this.legacyKcalPerMin = item.minutes > 0 && item.burnedKcal > 0 ? item.burnedKcal / item.minutes : null;
+      if (item.calorieOverride) {
+        this.caloriesStr = formatKcalInputValue(item.burnedKcal);
+      } else {
+        const autoKcal = this.computeAutoBurnedKcal();
+        this.caloriesStr = formatKcalInputValue(autoKcal !== null ? autoKcal : item.burnedKcal);
+      }
+      this.errorText = null;
+      this.render();
+      const minEl = this.overlayEl?.querySelector("#sc-de-minutes-input");
+      minEl?.focus();
+      minEl?.select();
+    }
+    updateCalorieSummaryDomOnly() {
+      const kcalBadge = this.overlayEl?.querySelector("#sc-de-summary-kcal");
+      const calInput = this.overlayEl?.querySelector("#sc-de-calories-input");
+      const parsedCal = Number.parseFloat(this.caloriesStr);
+      const displayKcal = Number.isFinite(parsedCal) && parsedCal >= 0 ? parsedCal : 0;
+      if (kcalBadge) {
+        kcalBadge.textContent = `-${Math.round(displayKcal)} kcal`;
+      }
+      if (calInput && document.activeElement !== calInput) {
+        calInput.value = this.caloriesStr;
+      }
+    }
+    renderPickerListHtml() {
+      const query = this.searchQuery.trim();
+      const queryLower = query.toLowerCase();
+      if (this.loadingData && !this.catalog && this.recent.length === 0) {
+        return '<div class="sc-de-list-empty">Loading Cronometer exercises\u2026</div>';
+      }
+      const sections = [];
+      if (this.selectedGroupFilterId === null && this.recent.length > 0) {
+        const matchingRecent = queryLower ? this.recent.filter((r) => r.name.toLowerCase().includes(queryLower)) : this.recent;
+        if (matchingRecent.length > 0) {
+          const itemsHtml = matchingRecent.slice(0, 12).map((item, idx) => {
+            const isSelected = this.selectedActivityId === item.activityId && this.selectedSpecId === item.activitySpecId && this.selectedDisplayName.toLowerCase() === item.name.toLowerCase();
+            return `
+              <button type="button" class="sc-de-list-item ${isSelected ? "is-selected" : ""}" data-de-recent-idx="${idx}">
+                <span>${escapeHtml(item.name)}</span>
+                <span class="sc-de-item-meta">${escapeHtml(String(Math.round(item.minutes * 10) / 10))} min \xB7 -${Math.round(item.burnedKcal)} kcal</span>
+              </button>
+            `;
+          }).join("");
+          sections.push(`<div class="sc-de-section-hdr">Recent Exercises</div>${itemsHtml}`);
+        }
+      }
+      if (this.catalog) {
+        const filtered = filterExerciseCatalogActivities(
+          this.catalog.activities,
+          query,
+          this.selectedGroupFilterId
+        );
+        if (filtered.length > 0) {
+          const shown = filtered.slice(0, 60);
+          const itemsHtml = shown.map((act) => {
+            const isSelected = this.selectedActivityId === act.activityId;
+            const meta = act.groupName || act.categoryName || `${act.specs.length} efforts`;
+            return `
+              <button type="button" class="sc-de-list-item ${isSelected ? "is-selected" : ""}" data-de-activity-id="${act.activityId}">
+                <span>${escapeHtml(act.name)}</span>
+                <span class="sc-de-item-meta">${escapeHtml(meta)}</span>
+              </button>
+            `;
+          }).join("");
+          const label = filtered.length > shown.length ? `All Activities (showing ${shown.length} of ${filtered.length})` : `All Activities (${filtered.length})`;
+          sections.push(`<div class="sc-de-section-hdr">${escapeHtml(label)}</div>${itemsHtml}`);
+        }
+      }
+      if (sections.length === 0) {
+        return '<div class="sc-de-list-empty">No matching exercises found. Try a different keyword.</div>';
+      }
+      return sections.join("");
+    }
+    render() {
+      if (!this.overlayEl || !this.ctx) return;
+      const ctx = this.ctx;
+      const isEdit = ctx.mode === "edit";
+      const title = isEdit ? "Edit Exercise" : "Add Exercise";
+      const selectedAct = this.getSelectedCatalogActivity();
+      const specs = selectedAct?.specs ?? [];
+      const hasSelection = this.selectedActivityId > 0 && this.selectedDisplayName.length > 0;
+      const parsedCal = Number.parseFloat(this.caloriesStr);
+      const displayKcal = Number.isFinite(parsedCal) && parsedCal >= 0 ? parsedCal : 0;
+      const groupFilterOptionsHtml = [
+        `<option value="">All Categories</option>`,
+        ...(this.catalog?.groups ?? []).map(
+          (g) => `<option value="${g.id}" ${this.selectedGroupFilterId === g.id ? "selected" : ""}>${escapeHtml(
+            g.name
+          )}</option>`
+        )
+      ].join("");
+      const effortOptionsHtml = specs.map(
+        (s) => `<option value="${s.specId}" ${s.specId === this.selectedSpecId ? "selected" : ""}>${escapeHtml(
+          `${s.intensityLabel} (${s.met.toFixed(1)} MET)`
+        )}</option>`
+      ).join("");
+      const mealGroupOptions = ctx.mealGroups.some((g) => g.index === this.selectedMealGroupIndex) ? ctx.mealGroups : [
+        ...ctx.mealGroups,
+        {
+          index: this.selectedMealGroupIndex,
+          label: `Group ${this.selectedMealGroupIndex}`,
+          nextOrder: ctx.initialOrder
+        }
+      ];
+      const mealGroupOptionsHtml = mealGroupOptions.map(
+        (g) => `<option value="${g.index}" ${g.index === this.selectedMealGroupIndex ? "selected" : ""}>${escapeHtml(
+          g.label
+        )}</option>`
+      ).join("");
+      const pickerSectionHtml = isEdit ? "" : `
+        <div class="sc-de-search-row">
+          <input
+            type="search"
+            id="sc-de-search-input"
+            class="sc-de-input"
+            placeholder="Search exercises (e.g. walking, running, yoga, cycling)\u2026"
+            value="${escapeHtml(this.searchQuery)}"
+            ${this.submitting ? "disabled" : ""}
+          />
+          <select id="sc-de-group-filter" class="sc-de-select" style="width: 170px; flex-shrink: 0;" ${this.submitting ? "disabled" : ""}>
+            ${groupFilterOptionsHtml}
+          </select>
+        </div>
+        <div class="sc-de-list-box" id="sc-de-picker-list">
+          ${this.renderPickerListHtml()}
+        </div>
+      `;
+      const selectedSummaryHtml = hasSelection ? `
+        <div class="sc-de-selected-card">
+          <div>
+            <div class="sc-de-selected-name">${escapeHtml(this.selectedDisplayName)}</div>
+            <div class="sc-de-hint">
+              ${specs.length > 0 && this.getSelectedCatalogSpec() ? `MET ${this.getSelectedCatalogSpec().met.toFixed(1)} \xB7 ${Math.round(this.weightLbs * 0.45359237 * 10) / 10} kg (${Math.round(this.weightLbs * 10) / 10} lbs)` : "Custom / legacy Cronometer activity"}
+            </div>
+          </div>
+          <div class="sc-de-selected-kcal" id="sc-de-summary-kcal">-${Math.round(displayKcal)} kcal</div>
+        </div>
+      ` : `<div class="sc-de-hint">Select a recent exercise or search the Cronometer activity library above.</div>`;
+      this.overlayEl.innerHTML = `
+      <div class="sc-de-dialog">
+        <div class="sc-de-header">
+          <div>
+            <div class="sc-de-title">${escapeHtml(title)}</div>
+            <div class="sc-de-subtitle">${escapeHtml(formatFullDisplayDate(ctx.date))}</div>
+          </div>
+          <button type="button" class="sc-de-close" id="sc-de-close-btn" aria-label="Close" ${this.submitting ? "disabled" : ""}>\xD7</button>
+        </div>
+
+        <form id="sc-de-form" style="display: flex; flex-direction: column; min-height: 0;">
+          <div class="sc-de-body">
+            ${pickerSectionHtml}
+            ${selectedSummaryHtml}
+
+            ${specs.length > 0 ? `
+                  <label class="sc-de-field">
+                    <span class="sc-de-label">Effort / Intensity</span>
+                    <select id="sc-de-effort-select" class="sc-de-select" ${this.submitting || !hasSelection ? "disabled" : ""}>
+                      ${effortOptionsHtml}
+                    </select>
+                  </label>
+                ` : ""}
+
+            <div class="sc-de-grid">
+              <label class="sc-de-field">
+                <span class="sc-de-label">Duration (minutes)</span>
+                <input
+                  type="number"
+                  id="sc-de-minutes-input"
+                  class="sc-de-input"
+                  min="0.5"
+                  max="1440"
+                  step="any"
+                  value="${escapeHtml(this.minutesStr)}"
+                  ${this.submitting || !hasSelection ? "disabled" : ""}
+                  required
+                />
+              </label>
+
+              <div class="sc-de-field">
+                <label class="sc-de-label" for="sc-de-calories-input">Calories Burned (kcal)</label>
+                <div class="sc-de-inline-row">
+                  <input
+                    type="number"
+                    id="sc-de-calories-input"
+                    class="sc-de-input"
+                    min="0"
+                    max="25000"
+                    step="any"
+                    value="${escapeHtml(this.caloriesStr)}"
+                    ${this.submitting || !hasSelection ? "disabled" : ""}
+                    required
+                  />
+                  ${this.calorieOverride && this.computeAutoBurnedKcal() !== null ? `<button type="button" class="sc-de-btn" id="sc-de-reset-kcal-btn" title="Recalculate from MET formula" ${this.submitting ? "disabled" : ""}>Auto</button>` : ""}
+                </div>
+                <label class="sc-de-check-row">
+                  <input
+                    type="checkbox"
+                    id="sc-de-override-check"
+                    ${this.calorieOverride ? "checked" : ""}
+                    ${this.submitting || !hasSelection ? "disabled" : ""}
+                  />
+                  <span>Manual calorie override</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="sc-de-grid">
+              <label class="sc-de-field">
+                <span class="sc-de-label">Meal Group</span>
+                <select id="sc-de-meal-group-select" class="sc-de-select" ${this.submitting ? "disabled" : ""}>
+                  ${mealGroupOptionsHtml}
+                </select>
+              </label>
+
+              <div class="sc-de-field">
+                <label class="sc-de-label" for="sc-de-time-input">Time (optional)</label>
+                <div class="sc-de-inline-row">
+                  <input
+                    type="time"
+                    id="sc-de-time-input"
+                    class="sc-de-input"
+                    value="${escapeHtml(this.timeStr)}"
+                    ${this.submitting ? "disabled" : ""}
+                  />
+                  ${this.timeStr ? `<button type="button" class="sc-de-btn" id="sc-de-clear-time-btn" title="Clear timestamp" ${this.submitting ? "disabled" : ""}>Clear</button>` : ""}
+                </div>
+              </div>
+            </div>
+
+            <div class="sc-de-hint">Press Ctrl+Enter to save or Esc to cancel.</div>
+            ${this.errorText ? `<div class="sc-de-error">${escapeHtml(this.errorText)}</div>` : ""}
+          </div>
+
+          <div class="sc-de-footer">
+            <div class="sc-de-footer-group">
+              ${isEdit && ctx.onRequestDelete ? `<button type="button" class="sc-de-btn sc-de-btn-danger-outline" id="sc-de-delete-btn" ${this.submitting ? "disabled" : ""}>Delete Exercise\u2026</button>` : ""}
+            </div>
+            <div class="sc-de-footer-group">
+              <button type="button" class="sc-de-btn" id="sc-de-cancel-btn" ${this.submitting ? "disabled" : ""}>Cancel</button>
+              <button type="submit" class="sc-de-btn sc-de-btn-primary" id="sc-de-save-btn" ${this.submitting || !hasSelection ? "disabled" : ""}>
+                ${this.submitting ? "Saving\u2026" : isEdit ? "Save Changes" : "Add Exercise"}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+      this.bindEvents();
+    }
+    bindEvents() {
+      const root = this.overlayEl;
+      if (!root || !this.ctx) return;
+      const ctx = this.ctx;
+      root.querySelector("#sc-de-close-btn")?.addEventListener("click", () => {
+        if (!this.submitting) this.close();
+      });
+      root.querySelector("#sc-de-cancel-btn")?.addEventListener("click", () => {
+        if (!this.submitting) this.close();
+      });
+      root.querySelector("#sc-de-delete-btn")?.addEventListener("click", () => {
+        if (this.submitting || !ctx.onRequestDelete) return;
+        const onDelete = ctx.onRequestDelete;
+        this.close();
+        onDelete();
+      });
+      const searchInput = root.querySelector("#sc-de-search-input");
+      searchInput?.addEventListener("input", () => {
+        this.searchQuery = searchInput.value;
+        const pickerBox2 = root.querySelector("#sc-de-picker-list");
+        if (pickerBox2) {
+          pickerBox2.innerHTML = this.renderPickerListHtml();
+          this.bindPickerItemClicks(pickerBox2);
+        }
+      });
+      const groupFilter = root.querySelector("#sc-de-group-filter");
+      groupFilter?.addEventListener("change", () => {
+        const val = Number.parseInt(groupFilter.value, 10);
+        this.selectedGroupFilterId = Number.isInteger(val) && val > 0 ? val : null;
+        const pickerBox2 = root.querySelector("#sc-de-picker-list");
+        if (pickerBox2) {
+          pickerBox2.innerHTML = this.renderPickerListHtml();
+          this.bindPickerItemClicks(pickerBox2);
+        }
+      });
+      const pickerBox = root.querySelector("#sc-de-picker-list");
+      if (pickerBox) {
+        this.bindPickerItemClicks(pickerBox);
+      }
+      const effortSelect = root.querySelector("#sc-de-effort-select");
+      effortSelect?.addEventListener("change", () => {
+        const nextSpecId = Number.parseInt(effortSelect.value, 10);
+        const act = this.getSelectedCatalogActivity();
+        if (!act || !Number.isInteger(nextSpecId)) return;
+        const nextSpec = act.specs.find((s) => s.specId === nextSpecId);
+        if (!nextSpec) return;
+        this.selectedSpecId = nextSpec.specId;
+        this.selectedDisplayName = formatExerciseSpecDisplayName(
+          act.name,
+          nextSpec.intensityLabel
+        );
+        if (!this.calorieOverride) {
+          this.recomputeCaloriesFromCurrentSpec();
+        }
+        this.render();
+      });
+      const minutesInput = root.querySelector("#sc-de-minutes-input");
+      minutesInput?.addEventListener("input", () => {
+        this.minutesStr = minutesInput.value;
+        if (!this.calorieOverride) {
+          this.recomputeCaloriesFromCurrentSpec();
+          this.updateCalorieSummaryDomOnly();
+        }
+      });
+      const caloriesInput = root.querySelector("#sc-de-calories-input");
+      caloriesInput?.addEventListener("input", () => {
+        this.caloriesStr = caloriesInput.value;
+        if (!this.calorieOverride) {
+          this.calorieOverride = true;
+          const overrideCheck2 = root.querySelector("#sc-de-override-check");
+          if (overrideCheck2) overrideCheck2.checked = true;
+        }
+        this.updateCalorieSummaryDomOnly();
+      });
+      const overrideCheck = root.querySelector("#sc-de-override-check");
+      overrideCheck?.addEventListener("change", () => {
+        this.calorieOverride = overrideCheck.checked;
+        if (!this.calorieOverride) {
+          this.recomputeCaloriesFromCurrentSpec();
+        }
+        this.render();
+      });
+      root.querySelector("#sc-de-reset-kcal-btn")?.addEventListener("click", () => {
+        this.calorieOverride = false;
+        this.recomputeCaloriesFromCurrentSpec();
+        this.render();
+      });
+      const mealGroupSelect = root.querySelector("#sc-de-meal-group-select");
+      mealGroupSelect?.addEventListener("change", () => {
+        const nextGroup = Number.parseInt(mealGroupSelect.value, 10);
+        if (Number.isInteger(nextGroup) && nextGroup >= 0) {
+          this.selectedMealGroupIndex = nextGroup;
+        }
+      });
+      const timeInput = root.querySelector("#sc-de-time-input");
+      timeInput?.addEventListener("input", () => {
+        const hadTime = this.timeStr.length > 0;
+        this.timeStr = timeInput.value;
+        if (hadTime !== this.timeStr.length > 0) {
+          this.render();
+        }
+      });
+      root.querySelector("#sc-de-clear-time-btn")?.addEventListener("click", () => {
+        this.timeStr = "";
+        this.render();
+      });
+      const form = root.querySelector("#sc-de-form");
+      form?.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        void this.handleSubmit();
+      });
+    }
+    bindPickerItemClicks(container) {
+      const queryLower = this.searchQuery.trim().toLowerCase();
+      const matchingRecent = queryLower ? this.recent.filter((r) => r.name.toLowerCase().includes(queryLower)) : this.recent;
+      for (const btn of Array.from(container.querySelectorAll("[data-de-recent-idx]"))) {
+        btn.addEventListener("click", () => {
+          const idx = Number.parseInt(btn.dataset.deRecentIdx ?? "", 10);
+          const item = matchingRecent[idx];
+          if (item) this.selectRecentExercise(item);
+        });
+      }
+      for (const btn of Array.from(container.querySelectorAll("[data-de-activity-id]"))) {
+        btn.addEventListener("click", () => {
+          const actId = Number.parseInt(btn.dataset.deActivityId ?? "", 10);
+          const act = this.catalog?.activitiesById[actId];
+          if (act) this.selectCatalogActivity(act);
+        });
+      }
+    }
+    async handleSubmit() {
+      if (!this.ctx || this.submitting) return;
+      const ctx = this.ctx;
+      if (this.selectedActivityId <= 0 || !this.selectedDisplayName.trim()) {
+        this.errorText = "Please select an exercise before saving.";
+        this.render();
+        return;
+      }
+      const minutes = this.parseMinutes();
+      if (!Number.isFinite(minutes) || minutes <= 0) {
+        this.errorText = "Please enter a positive duration in minutes.";
+        this.render();
+        return;
+      }
+      const parsedCalories = Number.parseFloat(this.caloriesStr);
+      const burnedKcal = this.calorieOverride ? parsedCalories : this.computeAutoBurnedKcal() ?? parsedCalories;
+      if (!Number.isFinite(burnedKcal) || burnedKcal < 0) {
+        this.errorText = "Please enter a valid non-negative calorie value.";
+        this.render();
+        return;
+      }
+      const movedGroup = ctx.mode === "add" || this.selectedMealGroupIndex !== ctx.initialGroupIndex;
+      const targetGroupMeta = ctx.mealGroups.find((g) => g.index === this.selectedMealGroupIndex);
+      const nextOrder = movedGroup ? targetGroupMeta?.nextOrder ?? 1 : ctx.initialOrder;
+      this.submitting = true;
+      this.errorText = null;
+      this.render();
+      try {
+        await ctx.onSubmit({
+          mode: ctx.mode,
+          entryId: ctx.mode === "edit" ? ctx.entryId ?? null : null,
+          activityId: this.selectedActivityId,
+          activitySpecId: this.selectedSpecId,
+          name: this.selectedDisplayName.trim(),
+          minutes,
+          burnedKcal,
+          calorieOverride: this.calorieOverride,
+          weightLbs: this.weightLbs,
+          group: this.selectedMealGroupIndex,
+          order: nextOrder,
+          time: normalizeTimeToHm3(this.timeStr)
+        });
+        this.close();
+      } catch (err) {
+        this.submitting = false;
+        this.errorText = err instanceof Error ? err.message : "Could not save exercise in Cronometer.";
         this.render();
       }
     }
@@ -7806,6 +11317,7 @@ ${clone.outerHTML}`;
   var BUILTIN_LUCIDE_INNER_SVGS = {
     apple: '<path d="M12 6.528V3a1 1 0 0 1 1-1" /><path d="M18.237 21A15 15 0 0 0 22 11a6 6 0 0 0-10-4.472A6 6 0 0 0 2 11a15.1 15.1 0 0 0 3.763 10 3 3 0 0 0 3.648.648 5.5 5.5 0 0 1 5.178 0A3 3 0 0 0 18.237 21" />',
     "person-walking": '<path d="m17 21-1.774-4.119a2 2 0 0 0-.694-.85l-2.275-1.584a2 2 0 0 1-.74-2.317L13 8" /><path d="m6 21 2.429-1.62a2 2 0 0 0 .788-1.031l.442-1.325" /><path d="m7 12 1.16-2.32a2 2 0 0 1 1.046-.962l1.436-.575A2 2 0 0 1 11.385 8h2.174a2 2 0 0 1 1.897 1.367l.282.847a2 2 0 0 0 1.003 1.156L18 12" /><circle cx="14" cy="4" r="1" fill="currentColor" />',
+    activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" />',
     "square-pen": '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" /><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />'
   };
   var DEFAULT_ENTRY_TYPE_ICONS = {
@@ -7820,6 +11332,12 @@ ${clone.outerHTML}`;
       value: "person-walking",
       lightColor: "#15803d",
       darkColor: "#4ade80"
+    },
+    biometric: {
+      kind: "lucide",
+      value: "activity",
+      lightColor: "#2563eb",
+      darkColor: "#60a5fa"
     },
     note: {
       kind: "lucide",
@@ -7956,6 +11474,7 @@ ${clone.outerHTML}`;
       defaults: {
         food: { ...DEFAULT_ENTRY_TYPE_ICONS.food },
         exercise: { ...DEFAULT_ENTRY_TYPE_ICONS.exercise },
+        biometric: { ...DEFAULT_ENTRY_TYPE_ICONS.biometric },
         note: { ...DEFAULT_ENTRY_TYPE_ICONS.note }
       },
       rules: []
@@ -7966,6 +11485,7 @@ ${clone.outerHTML}`;
       defaults: {
         food: { ...icons.defaults.food },
         exercise: { ...icons.defaults.exercise },
+        biometric: { ...icons.defaults.biometric ?? DEFAULT_ENTRY_TYPE_ICONS.biometric },
         note: { ...icons.defaults.note }
       },
       rules: icons.rules.map((rule) => ({
@@ -8006,7 +11526,7 @@ ${clone.outerHTML}`;
     return { kind: "url", value: safeUrl };
   }
   function normalizeRuleTarget(raw) {
-    return raw === "food" || raw === "exercise" || raw === "note" || raw === "any" ? raw : "any";
+    return raw === "food" || raw === "exercise" || raw === "biometric" || raw === "note" || raw === "any" ? raw : "any";
   }
   function normalizeDayViewIcons(raw, fallback = createDefaultDayViewIcons()) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -8017,6 +11537,10 @@ ${clone.outerHTML}`;
     const defaults = {
       food: normalizeIconSpec(rawDefaults?.food, fallback.defaults.food),
       exercise: normalizeIconSpec(rawDefaults?.exercise, fallback.defaults.exercise),
+      biometric: normalizeIconSpec(
+        rawDefaults?.biometric,
+        fallback.defaults.biometric ?? DEFAULT_ENTRY_TYPE_ICONS.biometric
+      ),
       note: normalizeIconSpec(rawDefaults?.note, fallback.defaults.note)
     };
     let rules = fallback.rules.map((r) => ({ ...r, icon: { ...r.icon } }));
@@ -8053,7 +11577,10 @@ ${clone.outerHTML}`;
     return a.kind === b.kind && a.value === b.value && (a.lightColor ?? "") === (b.lightColor ?? "") && (a.darkColor ?? "") === (b.darkColor ?? "");
   }
   function areDayViewIconsEqual(a, b) {
-    if (!areIconSpecsEqual(a.defaults.food, b.defaults.food) || !areIconSpecsEqual(a.defaults.exercise, b.defaults.exercise) || !areIconSpecsEqual(a.defaults.note, b.defaults.note) || a.rules.length !== b.rules.length) {
+    if (!areIconSpecsEqual(a.defaults.food, b.defaults.food) || !areIconSpecsEqual(a.defaults.exercise, b.defaults.exercise) || !areIconSpecsEqual(
+      a.defaults.biometric ?? DEFAULT_ENTRY_TYPE_ICONS.biometric,
+      b.defaults.biometric ?? DEFAULT_ENTRY_TYPE_ICONS.biometric
+    ) || !areIconSpecsEqual(a.defaults.note, b.defaults.note) || a.rules.length !== b.rules.length) {
       return false;
     }
     for (let i = 0; i < a.rules.length; i++) {
@@ -9178,6 +12705,8 @@ ${clone.outerHTML}`;
       this.editMenuBtn = null;
       this.editDropdownEl = null;
       this.addFoodItemEl = null;
+      this.addExerciseItemEl = null;
+      this.addBiometricItemEl = null;
       this.addNoteItemEl = null;
       this.selectTriggerEl = null;
       this.selectSubmenuEl = null;
@@ -9320,6 +12849,16 @@ ${clone.outerHTML}`;
         this.addFoodItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
         this.addFoodItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
       }
+      if (this.addExerciseItemEl) {
+        this.addExerciseItemEl.disabled = !isDayTabActive;
+        this.addExerciseItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
+        this.addExerciseItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
+      }
+      if (this.addBiometricItemEl) {
+        this.addBiometricItemEl.disabled = !isDayTabActive;
+        this.addBiometricItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
+        this.addBiometricItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
+      }
       if (this.addNoteItemEl) {
         this.addNoteItemEl.disabled = !isDayTabActive;
         this.addNoteItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
@@ -9345,7 +12884,7 @@ ${clone.outerHTML}`;
       const selectedFoodCount = state.daySelectedFoodCount ?? (state.daySingleFoodSelected ? 1 : 0);
       const selectedEditableCount = state.daySelectedEditableCount ?? selectedFoodCount;
       const hasSelectedEditable = isDayTabActive && selectedEditableCount > 0;
-      const canEditSingle = isDayTabActive && (Boolean(state.daySingleFoodSelected) || Boolean(state.daySingleNoteSelected));
+      const canEditSingle = isDayTabActive && (Boolean(state.daySingleFoodSelected) || Boolean(state.daySingleExerciseSelected) || Boolean(state.daySingleBiometricSelected) || Boolean(state.daySingleNoteSelected));
       const clipboardCount = state.dayClipboardCount ?? 0;
       const setMenuBtnEnabled = (el, enabled) => {
         if (!el) return;
@@ -9355,7 +12894,7 @@ ${clone.outerHTML}`;
       };
       setMenuBtnEnabled(this.editFoodItemEl, canEditSingle);
       if (this.editFoodLabelEl) {
-        this.editFoodLabelEl.textContent = state.daySingleNoteSelected ? "Edit Note\u2026" : "Edit Serving\u2026";
+        this.editFoodLabelEl.textContent = state.daySingleExerciseSelected ? "Edit Exercise\u2026" : state.daySingleBiometricSelected ? "Edit Biometric\u2026" : state.daySingleNoteSelected ? "Edit Note\u2026" : "Edit Serving\u2026";
       }
       setMenuBtnEnabled(this.deleteFoodItemEl, hasSelectedEditable);
       setMenuBtnEnabled(this.copyFoodItemEl, hasSelectedEditable);
@@ -9364,7 +12903,7 @@ ${clone.outerHTML}`;
         this.pasteFoodLabelEl.textContent = clipboardCount > 0 ? `Paste ${state.dayClipboardSummary || `${clipboardCount} ${clipboardCount === 1 ? "Item" : "Items"}`}` : "Paste Item(s)";
       }
       if (this.pasteFoodItemEl) {
-        this.pasteFoodItemEl.title = clipboardCount > 0 && state.dayClipboardSummary ? `Paste ${state.dayClipboardSummary}` : "Copy food or note rows first to paste";
+        this.pasteFoodItemEl.title = clipboardCount > 0 && state.dayClipboardSummary ? `Paste ${state.dayClipboardSummary}` : "Copy food, exercise, biometric, or note rows first to paste";
       }
       setMenuBtnEnabled(this.moveFoodGroupItemEl, hasSelectedEditable);
       setMenuBtnEnabled(this.copyFoodToDateItemEl, hasSelectedEditable);
@@ -9450,6 +12989,8 @@ ${clone.outerHTML}`;
       this.editMenuBtn = null;
       this.editDropdownEl = null;
       this.addFoodItemEl = null;
+      this.addExerciseItemEl = null;
+      this.addBiometricItemEl = null;
       this.addNoteItemEl = null;
       this.selectTriggerEl = null;
       this.selectSubmenuEl = null;
@@ -9811,6 +13352,28 @@ ${clone.outerHTML}`;
         }
       });
       editGroup.dropdown.appendChild(addFoodItem);
+      const addExerciseItem = this.createMenuItem({
+        id: "cronometer-wb-menu-add-exercise",
+        label: "Add Exercise\u2026",
+        hint: "E",
+        onClick: () => {
+          if (addExerciseItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onOpenAddExercise?.();
+        }
+      });
+      editGroup.dropdown.appendChild(addExerciseItem);
+      const addBiometricItem = this.createMenuItem({
+        id: "cronometer-wb-menu-add-biometric",
+        label: "Add Biometric\u2026",
+        hint: "B",
+        onClick: () => {
+          if (addBiometricItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onOpenAddBiometric?.();
+        }
+      });
+      editGroup.dropdown.appendChild(addBiometricItem);
       const addNoteItem = this.createMenuItem({
         id: "cronometer-wb-menu-add-note",
         label: "Add Note\u2026",
@@ -10161,6 +13724,8 @@ ${clone.outerHTML}`;
       this.editMenuBtn = editGroup.button;
       this.editDropdownEl = editGroup.dropdown;
       this.addFoodItemEl = addFoodItem;
+      this.addExerciseItemEl = addExerciseItem;
+      this.addBiometricItemEl = addBiometricItem;
       this.addNoteItemEl = addNoteItem;
       this.selectTriggerEl = selectTrigger;
       this.selectSubmenuEl = selectSubmenu;
@@ -10746,6 +14311,7 @@ ${clone.outerHTML}`;
     const normalizedDrinks = new Set(drinks.map((d) => d.trim().toLowerCase()));
     let foodCount = 0;
     let exerciseCount = 0;
+    let biometricCount = 0;
     let noteCount = 0;
     let excludedDrinkCount = 0;
     let hasGramEquivalentWeight = false;
@@ -10754,6 +14320,10 @@ ${clone.outerHTML}`;
       const kind = getEntryKind(item);
       if (kind === "note") {
         noteCount += 1;
+        continue;
+      }
+      if (kind === "biometric") {
+        biometricCount += 1;
         continue;
       }
       if (kind === "exercise") {
@@ -10799,6 +14369,7 @@ ${clone.outerHTML}`;
     return {
       foodCount,
       exerciseCount,
+      biometricCount,
       noteCount,
       excludedDrinkCount,
       weightEaten: summary.weightEaten,
@@ -10831,6 +14402,7 @@ ${clone.outerHTML}`;
       --dv-group-bg: #dcfce7;
       --dv-note-bg: #fef9c3;
       --dv-exercise-bg: #ecfdf5;
+      --dv-biometric-bg: #eff6ff;
       --dv-note-badge-border: #ca8a04;
       --dv-note-badge-text: #854d0e;
       --dv-border: #e2e8f0;
@@ -10866,6 +14438,7 @@ ${clone.outerHTML}`;
       --dv-group-bg: #14532d;
       --dv-note-bg: #2e2611;
       --dv-exercise-bg: #052e16;
+      --dv-biometric-bg: #0c1f3f;
       --dv-note-badge-border: #a16207;
       --dv-note-badge-text: #fde047;
       --dv-border: #1e293b;
@@ -11214,6 +14787,14 @@ ${clone.outerHTML}`;
       filter: brightness(0.97);
     }
 
+    .sc-dv-table tbody tr.sc-dv-biometric-row {
+      background-color: var(--dv-biometric-bg);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-biometric-row:hover {
+      filter: brightness(0.97);
+    }
+
     .sc-dv-table tbody tr.sc-dv-food-row.is-selected {
       background-color: var(--dv-row-selected-bg);
       filter: none;
@@ -11305,6 +14886,12 @@ ${clone.outerHTML}`;
       background-color: var(--dv-surface);
       border: 1px solid var(--dv-green-border);
       color: var(--dv-green);
+    }
+
+    .sc-dv-kind-biometric {
+      background-color: var(--dv-surface);
+      border: 1px solid var(--dv-blue-border);
+      color: var(--dv-blue);
     }
 
     .sc-dv-col-num {
@@ -11767,6 +15354,8 @@ ${clone.outerHTML}`;
       this.lastReportedSelectionCount = -1;
       this.lastReportedSingleFoodSelected = false;
       this.lastReportedSelectedFoodCount = -1;
+      this.lastReportedSingleExerciseSelected = false;
+      this.lastReportedSingleBiometricSelected = false;
       this.lastReportedSingleNoteSelected = false;
       this.lastReportedSelectedEditableCount = -1;
       this.scrollRestoring = false;
@@ -11877,6 +15466,30 @@ ${clone.outerHTML}`;
       if (getEntryKind(item) !== "note") return null;
       return { isoDate: this.activeIsoDate, rowIndex: idx, item };
     }
+    getSingleSelectedExerciseRow() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size !== 1) return null;
+      const onlyId = Array.from(selection.selectedIds)[0];
+      const idx = Number.parseInt(onlyId, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
+      const item = state.snapshot.foods[idx];
+      if (getEntryKind(item) !== "exercise") return null;
+      return { isoDate: this.activeIsoDate, rowIndex: idx, item };
+    }
+    getSingleSelectedBiometricRow() {
+      const state = this.lastState;
+      if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      if (selection.selectedIds.size !== 1) return null;
+      const onlyId = Array.from(selection.selectedIds)[0];
+      const idx = Number.parseInt(onlyId, 10);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
+      const item = state.snapshot.foods[idx];
+      if (getEntryKind(item) !== "biometric") return null;
+      return { isoDate: this.activeIsoDate, rowIndex: idx, item };
+    }
     getSelectedFoodRowIndices() {
       const state = this.lastState;
       if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
@@ -11904,7 +15517,7 @@ ${clone.outerHTML}`;
         const idx = Number.parseInt(id, 10);
         if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
         const kind = getEntryKind(state.snapshot.foods[idx]);
-        if (kind === "food" || kind === "note") {
+        if (kind === "food" || kind === "exercise" || kind === "biometric" || kind === "note") {
           indices.push(idx);
         }
       }
@@ -12031,11 +15644,13 @@ ${clone.outerHTML}`;
       this.lastReportedSelectionCount = -1;
       this.lastReportedSingleFoodSelected = false;
       this.lastReportedSelectedFoodCount = -1;
+      this.lastReportedSingleExerciseSelected = false;
+      this.lastReportedSingleBiometricSelected = false;
       this.lastReportedSingleNoteSelected = false;
       this.lastReportedSelectedEditableCount = -1;
     }
-    notifySelectionChange(count, singleFoodSelected, selectedFoodCount = 0, singleNoteSelected = false, selectedEditableCount = selectedFoodCount) {
-      if (this.lastReportedSelectionCount === count && this.lastReportedSingleFoodSelected === singleFoodSelected && this.lastReportedSelectedFoodCount === selectedFoodCount && this.lastReportedSingleNoteSelected === singleNoteSelected && this.lastReportedSelectedEditableCount === selectedEditableCount) {
+    notifySelectionChange(count, singleFoodSelected, selectedFoodCount = 0, singleNoteSelected = false, selectedEditableCount = selectedFoodCount, singleExerciseSelected = false, singleBiometricSelected = false) {
+      if (this.lastReportedSelectionCount === count && this.lastReportedSingleFoodSelected === singleFoodSelected && this.lastReportedSelectedFoodCount === selectedFoodCount && this.lastReportedSingleNoteSelected === singleNoteSelected && this.lastReportedSelectedEditableCount === selectedEditableCount && this.lastReportedSingleExerciseSelected === singleExerciseSelected && this.lastReportedSingleBiometricSelected === singleBiometricSelected) {
         return;
       }
       this.lastReportedSelectionCount = count;
@@ -12043,12 +15658,16 @@ ${clone.outerHTML}`;
       this.lastReportedSelectedFoodCount = selectedFoodCount;
       this.lastReportedSingleNoteSelected = singleNoteSelected;
       this.lastReportedSelectedEditableCount = selectedEditableCount;
+      this.lastReportedSingleExerciseSelected = singleExerciseSelected;
+      this.lastReportedSingleBiometricSelected = singleBiometricSelected;
       this.callbacks?.onSelectionChange?.(
         count,
         singleFoodSelected,
         selectedFoodCount,
         singleNoteSelected,
-        selectedEditableCount
+        selectedEditableCount,
+        singleExerciseSelected,
+        singleBiometricSelected
       );
     }
     clearActiveResize() {
@@ -12142,6 +15761,8 @@ ${clone.outerHTML}`;
           active: false,
           selectedCount: 0,
           selectedFoodCount: 0,
+          selectedExerciseCount: 0,
+          selectedBiometricCount: 0,
           selectedNoteCount: 0,
           selectedEditableCount: 0,
           selectedItems: [],
@@ -12157,6 +15778,8 @@ ${clone.outerHTML}`;
           active: false,
           selectedCount: 0,
           selectedFoodCount: 0,
+          selectedExerciseCount: 0,
+          selectedBiometricCount: 0,
           selectedNoteCount: 0,
           selectedEditableCount: 0,
           selectedItems: [],
@@ -12169,6 +15792,8 @@ ${clone.outerHTML}`;
       const selectedIndices = /* @__PURE__ */ new Set();
       const selectedItems = [];
       let selectedFoodCount = 0;
+      let selectedExerciseCount = 0;
+      let selectedBiometricCount = 0;
       let selectedNoteCount = 0;
       for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
         if (selection.selectedIds.has(String(idx))) {
@@ -12178,14 +15803,20 @@ ${clone.outerHTML}`;
           const kind = getEntryKind(item);
           if (kind === "food") {
             selectedFoodCount += 1;
+          } else if (kind === "exercise") {
+            selectedExerciseCount += 1;
+          } else if (kind === "biometric") {
+            selectedBiometricCount += 1;
           } else if (kind === "note") {
             selectedNoteCount += 1;
           }
         }
       }
       const allFoods = selectedFoodCount === selectedItems.length;
+      const allExercises = selectedExerciseCount === selectedItems.length;
+      const allBiometrics = selectedBiometricCount === selectedItems.length;
       const allNotes = selectedNoteCount === selectedItems.length;
-      const unitNoun = allFoods ? selectedItems.length === 1 ? "food" : "foods" : allNotes ? selectedItems.length === 1 ? "note" : "notes" : selectedItems.length === 1 ? "item" : "items";
+      const unitNoun = allFoods ? selectedItems.length === 1 ? "food" : "foods" : allExercises ? selectedItems.length === 1 ? "exercise" : "exercises" : allBiometrics ? selectedItems.length === 1 ? "biometric" : "biometrics" : allNotes ? selectedItems.length === 1 ? "note" : "notes" : selectedItems.length === 1 ? "item" : "items";
       const selectionLabel = `Selection \xB7 ${selectedItems.length} ${unitNoun}`;
       const servings = state.servings ?? [];
       const profilesById = state.profilesById ?? /* @__PURE__ */ new Map();
@@ -12216,8 +15847,10 @@ ${clone.outerHTML}`;
         active: true,
         selectedCount: selectedItems.length,
         selectedFoodCount,
+        selectedExerciseCount,
+        selectedBiometricCount,
         selectedNoteCount,
-        selectedEditableCount: selectedFoodCount + selectedNoteCount,
+        selectedEditableCount: selectedFoodCount + selectedExerciseCount + selectedBiometricCount + selectedNoteCount,
         selectedItems,
         matchedServings,
         selectionLabel,
@@ -12326,7 +15959,9 @@ ${clone.outerHTML}`;
           scope.selectedCount === 1 && scope.selectedFoodCount === 1,
           scope.selectedFoodCount,
           scope.selectedCount === 1 && scope.selectedNoteCount === 1,
-          scope.selectedEditableCount
+          scope.selectedEditableCount,
+          scope.selectedCount === 1 && scope.selectedExerciseCount === 1,
+          scope.selectedCount === 1 && scope.selectedBiometricCount === 1
         );
         return;
       }
@@ -12344,6 +15979,8 @@ ${clone.outerHTML}`;
         </div>
         <div class="sc-dv-actions">
           <button type="button" class="sc-dv-btn sc-dv-btn-add" data-dv-action="add-food" title="Add Food to ${escapeHtml(formatShortDisplayDate(date))} (A)">+ Add Food</button>
+          <button type="button" class="sc-dv-btn" data-dv-action="add-exercise" title="Add Exercise to ${escapeHtml(formatShortDisplayDate(date))} (E)">+ Add Exercise</button>
+          <button type="button" class="sc-dv-btn" data-dv-action="add-biometric" title="Add Biometric to ${escapeHtml(formatShortDisplayDate(date))} (B)">+ Add Biometric</button>
           <button type="button" class="sc-dv-btn" data-dv-action="add-note" title="Add Note to ${escapeHtml(formatShortDisplayDate(date))} (N)">+ Add Note</button>
           <button type="button" class="sc-dv-btn" data-dv-action="refresh" ${state.loading ? "disabled" : ""}>Refresh</button>
           <button type="button" class="sc-dv-btn sc-dv-btn-primary" data-dv-action="open-cronometer">Cronometer Page</button>
@@ -12409,7 +16046,9 @@ ${clone.outerHTML}`;
         scope.selectedCount === 1 && scope.selectedFoodCount === 1,
         scope.selectedFoodCount,
         scope.selectedCount === 1 && scope.selectedNoteCount === 1,
-        scope.selectedEditableCount
+        scope.selectedEditableCount,
+        scope.selectedCount === 1 && scope.selectedExerciseCount === 1,
+        scope.selectedCount === 1 && scope.selectedBiometricCount === 1
       );
     }
     formatCountHint(snapshot) {
@@ -12419,12 +16058,16 @@ ${clone.outerHTML}`;
       if (this.filterQuery.trim().length > 0) {
         return `${shown} of ${total}`;
       }
+      const biometricCount = snapshot.biometricCount ?? 0;
       const parts = [];
-      if (snapshot.foodCount > 0 || snapshot.exerciseCount === 0 && snapshot.noteCount === 0) {
+      if (snapshot.foodCount > 0 || snapshot.exerciseCount === 0 && biometricCount === 0 && snapshot.noteCount === 0) {
         parts.push(`${snapshot.foodCount} ${snapshot.foodCount === 1 ? "food" : "foods"}`);
       }
       if (snapshot.exerciseCount > 0) {
         parts.push(`${snapshot.exerciseCount} exercise`);
+      }
+      if (biometricCount > 0) {
+        parts.push(`${biometricCount} ${biometricCount === 1 ? "biometric" : "biometrics"}`);
       }
       if (snapshot.noteCount > 0) {
         parts.push(`${snapshot.noteCount} ${snapshot.noteCount === 1 ? "note" : "notes"}`);
@@ -12440,12 +16083,16 @@ ${clone.outerHTML}`;
         macros: snapshot.macros,
         calorieType: snapshot.calorieType
       });
+      const biometricCount = snapshot.biometricCount ?? summary.biometricCount;
       const parts = [];
-      if (snapshot.foodCount > 0 || snapshot.exerciseCount === 0 && snapshot.noteCount === 0) {
+      if (snapshot.foodCount > 0 || snapshot.exerciseCount === 0 && biometricCount === 0 && snapshot.noteCount === 0) {
         parts.push(`${snapshot.foodCount} ${snapshot.foodCount === 1 ? "food" : "foods"}`);
       }
       if (snapshot.exerciseCount > 0) {
         parts.push(`${snapshot.exerciseCount} exercise`);
+      }
+      if (biometricCount > 0) {
+        parts.push(`${biometricCount} ${biometricCount === 1 ? "biometric" : "biometrics"}`);
       }
       if (snapshot.noteCount > 0) {
         parts.push(`${snapshot.noteCount} ${snapshot.noteCount === 1 ? "note" : "notes"}`);
@@ -12806,6 +16453,27 @@ ${clone.outerHTML}`;
         </tr>
       `;
       }
+      if (kind === "biometric") {
+        return `
+        <tr class="sc-dv-food-row sc-dv-biometric-row${stateClasses}" ${rowAttrs}${dragAttrs}>
+          <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
+          <td class="sc-dv-col-name">
+            <span class="sc-dv-name-wrap">
+              ${iconHtml}
+              <span class="sc-dv-name-text-group">
+                <span class="sc-dv-kind-badge sc-dv-kind-biometric">Biometric</span>
+                <span>${escapeHtml(item.name)}</span>
+              </span>
+            </span>
+          </td>
+          <td class="sc-dv-col-num">${item.weight !== null ? escapeHtml(formatCompactMetric(item.weight)) : "\u2014"}</td>
+          <td class="sc-dv-col-unit">${escapeHtml(item.weightType || "")}</td>
+          <td class="sc-dv-col-num"></td>
+          <td class="sc-dv-col-unit"></td>
+          <td class="sc-dv-filler-cell"></td>
+        </tr>
+      `;
+      }
       return `
       <tr class="sc-dv-food-row${stateClasses}" ${rowAttrs}${dragAttrs}>
         <td class="sc-dv-col-time">${escapeHtml(item.time || "\u2014")}</td>
@@ -12832,6 +16500,10 @@ ${clone.outerHTML}`;
           const action = btn.dataset.dvAction;
           if (action === "add-food") {
             this.callbacks?.onOpenAddFood?.(date);
+          } else if (action === "add-exercise") {
+            this.callbacks?.onOpenAddExercise?.(date);
+          } else if (action === "add-biometric") {
+            this.callbacks?.onOpenAddBiometric?.(date);
           } else if (action === "add-note") {
             this.callbacks?.onOpenAddNote?.(date);
           } else if (action === "refresh") {
@@ -12979,6 +16651,10 @@ ${clone.outerHTML}`;
             } else {
               this.callbacks?.onInspectFoodRow?.(this.activeIsoDate, idx);
             }
+          } else if (kind === "exercise") {
+            this.callbacks?.onEditExerciseRow?.(this.activeIsoDate, idx);
+          } else if (kind === "biometric") {
+            this.callbacks?.onEditBiometricRow?.(this.activeIsoDate, idx);
           } else if (kind === "note") {
             this.callbacks?.onEditNoteRow?.(this.activeIsoDate, idx);
           }
@@ -13231,7 +16907,7 @@ ${clone.outerHTML}`;
       if (!this.lastState?.visible || !this.lastState.date || !this.lastState.snapshot || !this.activeIsoDate) {
         return;
       }
-      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal") || document.getElementById("cronometer-sc-day-add-food-modal") || document.getElementById("cronometer-sc-day-edit-food-modal") || document.getElementById("cronometer-sc-day-delete-confirm-modal") || document.getElementById(DAY_NOTE_MODAL_ID) || document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) || document.getElementById("cronometer-sc-day-food-inspector-modal")) {
+      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal") || document.getElementById("cronometer-sc-day-add-food-modal") || document.getElementById("cronometer-sc-day-edit-food-modal") || document.getElementById("cronometer-sc-day-delete-confirm-modal") || document.getElementById(DAY_EXERCISE_MODAL_ID) || document.getElementById(DAY_BIOMETRIC_MODAL_ID) || document.getElementById(DAY_NOTE_MODAL_ID) || document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) || document.getElementById("cronometer-sc-day-food-inspector-modal")) {
         return;
       }
       const activeEl = document.activeElement;
@@ -13272,6 +16948,18 @@ ${clone.outerHTML}`;
         this.callbacks?.onOpenAddFood?.(this.lastState.date);
         return;
       }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "e") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.callbacks?.onOpenAddExercise?.(this.lastState.date);
+        return;
+      }
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "b") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.callbacks?.onOpenAddBiometric?.(this.lastState.date);
+        return;
+      }
       if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "n") {
         ev.preventDefault();
         ev.stopPropagation();
@@ -13284,6 +16972,20 @@ ${clone.outerHTML}`;
           ev.preventDefault();
           ev.stopPropagation();
           this.callbacks.onEditFoodRow(singleFood.isoDate, singleFood.rowIndex);
+          return;
+        }
+        const singleExercise = this.getSingleSelectedExerciseRow();
+        if (singleExercise && this.callbacks?.onEditExerciseRow) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.callbacks.onEditExerciseRow(singleExercise.isoDate, singleExercise.rowIndex);
+          return;
+        }
+        const singleBiometric = this.getSingleSelectedBiometricRow();
+        if (singleBiometric && this.callbacks?.onEditBiometricRow) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.callbacks.onEditBiometricRow(singleBiometric.isoDate, singleBiometric.rowIndex);
           return;
         }
         const singleNote = this.getSingleSelectedNoteRow();
@@ -13450,8 +17152,10 @@ ${clone.outerHTML}`;
       const activeDate = this.lastState?.date ?? null;
       const kind = getEntryKind(entry);
       const isFood = kind === "food";
+      const isExercise = kind === "exercise";
+      const isBiometric = kind === "biometric";
       const isNote = kind === "note";
-      const isEditable = isFood || isNote;
+      const isEditable = isFood || isExercise || isBiometric || isNote;
       const groupLabel = entry.meal.trim();
       const menu = document.createElement("div");
       menu.id = "cronometer-wb-dv-context-menu";
@@ -13469,6 +17173,16 @@ ${clone.outerHTML}`;
           <span>Edit Serving\u2026</span>
           <span class="sc-dv-ctx-shortcut">Enter</span>
         </button>
+      ` : isExercise ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-exercise">
+          <span>Edit Exercise\u2026</span>
+          <span class="sc-dv-ctx-shortcut">Enter</span>
+        </button>
+      ` : isBiometric ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-biometric">
+          <span>Edit Biometric\u2026</span>
+          <span class="sc-dv-ctx-shortcut">Enter</span>
+        </button>
       ` : isNote ? `
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-note">
           <span>Edit Note\u2026</span>
@@ -13480,8 +17194,8 @@ ${clone.outerHTML}`;
           <span>Inspect Nutrients</span>
         </button>
       ` : "";
-      const singleCopyLabel = isNote ? "Copy Note" : "Copy Food";
-      const singleDeleteLabel = isNote ? "Delete Note\u2026" : "Delete Serving\u2026";
+      const singleCopyLabel = isExercise ? "Copy Exercise" : isBiometric ? "Copy Biometric" : isNote ? "Copy Note" : "Copy Food";
+      const singleDeleteLabel = isExercise ? "Delete Exercise\u2026" : isBiometric ? "Delete Biometric\u2026" : isNote ? "Delete Note\u2026" : "Delete Serving\u2026";
       const transferActionsHtml = isEditable ? `
         <div class="sc-dv-ctx-sep"></div>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-food">
@@ -13518,6 +17232,12 @@ ${clone.outerHTML}`;
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food">
           <span>${groupLabel ? `Add Food to ${escapeHtml(groupLabel)}\u2026` : "Add Food\u2026"}</span>
         </button>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-exercise">
+          <span>${groupLabel ? `Add Exercise to ${escapeHtml(groupLabel)}\u2026` : "Add Exercise\u2026"}</span>
+        </button>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-biometric">
+          <span>${groupLabel ? `Add Biometric to ${escapeHtml(groupLabel)}\u2026` : "Add Biometric\u2026"}</span>
+        </button>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note">
           <span>${groupLabel ? `Add Note to ${escapeHtml(groupLabel)}\u2026` : "Add Note\u2026"}</span>
         </button>
@@ -13543,6 +17263,8 @@ ${clone.outerHTML}`;
         });
       };
       bindAction("edit-serving", () => this.callbacks?.onEditFoodRow?.(isoDate, rowIndex));
+      bindAction("edit-exercise", () => this.callbacks?.onEditExerciseRow?.(isoDate, rowIndex));
+      bindAction("edit-biometric", () => this.callbacks?.onEditBiometricRow?.(isoDate, rowIndex));
       bindAction("edit-note", () => this.callbacks?.onEditNoteRow?.(isoDate, rowIndex));
       bindAction("inspect-nutrients", () => this.callbacks?.onInspectFoodRow?.(isoDate, rowIndex));
       bindAction("define-icon", () => this.callbacks?.onDefineIcon?.(entry.name));
@@ -13574,6 +17296,16 @@ ${clone.outerHTML}`;
           this.callbacks?.onOpenAddFood?.(activeDate, groupLabel || void 0);
         }
       });
+      bindAction("add-exercise", () => {
+        if (activeDate) {
+          this.callbacks?.onOpenAddExercise?.(activeDate, groupLabel || void 0);
+        }
+      });
+      bindAction("add-biometric", () => {
+        if (activeDate) {
+          this.callbacks?.onOpenAddBiometric?.(activeDate, groupLabel || void 0);
+        }
+      });
       bindAction("add-note", () => {
         if (activeDate) {
           this.callbacks?.onOpenAddNote?.(activeDate, groupLabel || void 0);
@@ -13598,7 +17330,7 @@ ${clone.outerHTML}`;
         for (let i = 0; i < snapshot.foods.length; i++) {
           const entry = snapshot.foods[i];
           const kind = getEntryKind(entry);
-          if ((kind === "food" || kind === "note") && entry.meal.trim().toLowerCase() === groupName.trim().toLowerCase()) {
+          if ((kind === "food" || kind === "exercise" || kind === "biometric" || kind === "note") && entry.meal.trim().toLowerCase() === groupName.trim().toLowerCase()) {
             groupEditableIndices.push(i);
           }
         }
@@ -13620,6 +17352,12 @@ ${clone.outerHTML}`;
       <div class="sc-dv-ctx-header" title="${escapeHtml(groupName)}">${escapeHtml(groupName)}</div>
       <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food-group">
         <span>Add Food to ${escapeHtml(groupName)}\u2026</span>
+      </button>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-exercise-group">
+        <span>Add Exercise to ${escapeHtml(groupName)}\u2026</span>
+      </button>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-biometric-group">
+        <span>Add Biometric to ${escapeHtml(groupName)}\u2026</span>
       </button>
       <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note-group">
         <span>Add Note to ${escapeHtml(groupName)}\u2026</span>
@@ -13645,6 +17383,12 @@ ${clone.outerHTML}`;
       };
       bindGroupAction("add-food-group", () => {
         this.callbacks?.onOpenAddFood?.(date, groupName);
+      });
+      bindGroupAction("add-exercise-group", () => {
+        this.callbacks?.onOpenAddExercise?.(date, groupName);
+      });
+      bindGroupAction("add-biometric-group", () => {
+        this.callbacks?.onOpenAddBiometric?.(date, groupName);
       });
       bindGroupAction("add-note-group", () => {
         this.callbacks?.onOpenAddNote?.(date, groupName);
@@ -13770,7 +17514,9 @@ ${clone.outerHTML}`;
         scope.selectedCount === 1 && scope.selectedFoodCount === 1,
         scope.selectedFoodCount,
         scope.selectedCount === 1 && scope.selectedNoteCount === 1,
-        scope.selectedEditableCount
+        scope.selectedEditableCount,
+        scope.selectedCount === 1 && scope.selectedExerciseCount === 1,
+        scope.selectedCount === 1 && scope.selectedBiometricCount === 1
       );
     }
     rerenderTableOnly() {
@@ -14384,6 +18130,8 @@ ${clone.outerHTML}`;
       this.profiles = createDefaultApiProfiles();
       this.searchCache = /* @__PURE__ */ new Map();
       this.foodDetailsCache = /* @__PURE__ */ new Map();
+      this.exerciseCatalogCache = null;
+      this.biometricCatalogCache = null;
       this.disposed = false;
       this.handleWindowMessage = (event) => {
         if (this.disposed) return;
@@ -14412,6 +18160,8 @@ ${clone.outerHTML}`;
       this.profiles = profiles;
       this.searchCache.clear();
       this.foodDetailsCache.clear();
+      this.exerciseCatalogCache = null;
+      this.biometricCatalogCache = null;
     }
     getApiProfiles() {
       return this.profiles;
@@ -14991,8 +18741,614 @@ ${clone.outerHTML}`;
       }
     }
     /**
+     * Fetches and caches Cronometer's full exercise activity catalog via GWT-RPC
+     * `getAllActivities(authToken)` (groups, 211 activities, keywords, and MET specs).
+     */
+    async fetchExerciseCatalog() {
+      if (this.disposed) return null;
+      if (this.exerciseCatalogCache) return this.exerciseCatalogCache;
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!authToken || !gwtPermutation) return null;
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      try {
+        const rpcBody = buildGetAllActivitiesPayload({
+          authToken,
+          moduleBase,
+          gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+        });
+        const response = await fetch(rpcUrl, {
+          method: "POST",
+          mode: "cors",
+          credentials: "include",
+          headers: {
+            accept: "*/*",
+            "content-type": "text/x-gwt-rpc; charset=UTF-8",
+            "x-gwt-module-base": moduleBase,
+            "x-gwt-permutation": gwtPermutation
+          },
+          body: rpcBody
+        });
+        if (!response.ok) return null;
+        const responseText = await response.text();
+        if (!responseText.startsWith("//OK")) return null;
+        const parsed = parseGetAllActivitiesResponse(responseText);
+        if (parsed) {
+          this.exerciseCatalogCache = parsed;
+        }
+        return parsed;
+      } catch {
+        return null;
+      }
+    }
+    /**
+     * Fetches the user's recently logged exercises from
+     * `GET https://cronometer.com/api/v3/user/{userId}/recent-exercises`.
+     */
+    async fetchRecentExercises() {
+      if (this.disposed) return [];
+      if (!this.context.userId) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const userId = this.context.userId;
+      if (!userId) return [];
+      const url = `https://cronometer.com/api/v3/user/${userId}/recent-exercises`;
+      try {
+        const response = await fetch(url, {
+          method: "GET",
+          mode: "cors",
+          credentials: "include",
+          headers: { accept: "application/json, */*" }
+        });
+        if (!response.ok) return [];
+        const parsed = await response.json();
+        if (!Array.isArray(parsed)) return [];
+        const items = [];
+        for (const raw of parsed) {
+          if (!raw || typeof raw !== "object") continue;
+          const rec = raw;
+          const activityId = typeof rec.activityId === "number" ? rec.activityId : 0;
+          const name = typeof rec.name === "string" ? rec.name.trim() : "";
+          if (activityId <= 0 || !name) continue;
+          const activitySpecId = typeof rec.activitySpecId === "number" && Number.isInteger(rec.activitySpecId) ? rec.activitySpecId : 0;
+          const minutes = typeof rec.minutes === "number" && Number.isFinite(rec.minutes) && rec.minutes > 0 ? rec.minutes : typeof rec.amount === "number" && Number.isFinite(rec.amount) && rec.amount > 0 ? rec.amount : 30;
+          const weightLbs = typeof rec.weight === "number" && Number.isFinite(rec.weight) && rec.weight > 0 ? rec.weight : 0;
+          const rawCalories = typeof rec.calories === "number" && Number.isFinite(rec.calories) ? Math.abs(rec.calories) : 0;
+          const packedOrder = typeof rec.order === "number" && Number.isFinite(rec.order) ? rec.order : 0;
+          const { group, order } = unpackGroupOrder(packedOrder);
+          items.push({
+            id: typeof rec.id === "number" ? rec.id : 0,
+            activityId,
+            activitySpecId,
+            name,
+            minutes,
+            weightLbs,
+            burnedKcal: rawCalories,
+            calorieOverride: Boolean(rec.calorieOverride),
+            day: typeof rec.day === "string" ? rec.day : "",
+            time: typeof rec.time === "string" ? rec.time : "",
+            group,
+            order
+          });
+        }
+        return items;
+      } catch {
+        return [];
+      }
+    }
+    /**
+     * Logs a new diary exercise via Cronometer's GWT-RPC `addExercise` and returns
+     * the authoritative GWT base-64 `entryId` returned immediately in `//OK["<id>",...]`.
+     */
+    async addExercise(params) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildAddExercisePayload({
+        authToken,
+        userId,
+        activityId: params.activityId,
+        activitySpecId: params.activitySpecId,
+        calorieOverride: params.calorieOverride,
+        calories: params.calories,
+        day: params.date.day,
+        month: params.date.month,
+        year: params.date.year,
+        minutes: params.minutes,
+        name: params.name,
+        group: params.group,
+        order: params.order,
+        weightLbs: params.weightLbs,
+        hour: params.hour,
+        minute: params.minute,
+        second: params.second ?? 0,
+        source: params.source ?? null,
+        shortVal: params.shortVal ?? null,
+        field7: params.field7 ?? 0,
+        field8: params.field8 ?? 0,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        exerciseType: this.context.exerciseType,
+        dayType: this.context.dayType || addProfile.dayType,
+        timeType: this.context.timeType || addProfile.timeType,
+        shortType: this.context.shortType
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      const entryId = response.ok ? parseAddExerciseResponse(responseText) : null;
+      if (!entryId) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer addExercise failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+      return {
+        entryId,
+        activityId: params.activityId,
+        activitySpecId: params.activitySpecId,
+        name: params.name.trim(),
+        minutes: params.minutes,
+        calories: -Math.abs(params.calories),
+        calorieOverride: params.calorieOverride,
+        weightLbs: params.weightLbs,
+        group: params.group,
+        order: params.order
+      };
+    }
+    /**
+     * Updates an existing diary exercise via Cronometer's GWT-RPC `editExercise`.
+     */
+    async editExercise(params) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildEditExercisePayload({
+        authToken,
+        userId,
+        entryId: params.entryId,
+        activityId: params.activityId,
+        activitySpecId: params.activitySpecId,
+        calorieOverride: params.calorieOverride,
+        calories: params.calories,
+        day: params.date.day,
+        month: params.date.month,
+        year: params.date.year,
+        minutes: params.minutes,
+        name: params.name,
+        group: params.group,
+        order: params.order,
+        weightLbs: params.weightLbs,
+        hour: params.hour,
+        minute: params.minute,
+        second: params.second ?? 0,
+        source: params.source ?? null,
+        shortVal: params.shortVal ?? null,
+        field7: params.field7 ?? 0,
+        field8: params.field8 ?? 0,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        exerciseType: this.context.exerciseType,
+        dayType: this.context.dayType || addProfile.dayType,
+        timeType: this.context.timeType || addProfile.timeType,
+        shortType: this.context.shortType
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer editExercise failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+    }
+    /**
+     * Deletes an existing diary exercise via Cronometer's GWT-RPC `removeExercise`.
+     */
+    async removeExercise(entryId) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildRemoveExercisePayload({
+        authToken,
+        userId,
+        exerciseEntryId: entryId,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer removeExercise failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+    }
+    /**
+     * Fetches and caches Cronometer's biometric metric forest via GWT-RPC
+     * `getMetricForest(authToken, userId)` (categories, metrics, and measurement units).
+     */
+    async fetchBiometricCatalog() {
+      if (this.disposed) return null;
+      if (this.biometricCatalogCache) return this.biometricCatalogCache;
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) return null;
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      try {
+        const rpcBody = buildGetMetricForestPayload({
+          authToken,
+          userId,
+          moduleBase,
+          gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+        });
+        const response = await fetch(rpcUrl, {
+          method: "POST",
+          mode: "cors",
+          credentials: "include",
+          headers: {
+            accept: "*/*",
+            "content-type": "text/x-gwt-rpc; charset=UTF-8",
+            "x-gwt-module-base": moduleBase,
+            "x-gwt-permutation": gwtPermutation
+          },
+          body: rpcBody
+        });
+        if (!response.ok) return null;
+        const responseText = await response.text();
+        if (!responseText.startsWith("//OK")) return null;
+        const parsed = parseGetMetricForestResponse(responseText);
+        if (parsed) {
+          this.biometricCatalogCache = parsed;
+        }
+        return parsed;
+      } catch {
+        return null;
+      }
+    }
+    /**
+     * Fetches the user's recently logged biometrics via GWT-RPC
+     * `getRecentBiometrics(authToken, userId)`.
+     */
+    async fetchRecentBiometrics() {
+      if (this.disposed) return [];
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) return [];
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      try {
+        const rpcBody = buildGetRecentBiometricsPayload({
+          authToken,
+          userId,
+          moduleBase,
+          gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+        });
+        const response = await fetch(rpcUrl, {
+          method: "POST",
+          mode: "cors",
+          credentials: "include",
+          headers: {
+            accept: "*/*",
+            "content-type": "text/x-gwt-rpc; charset=UTF-8",
+            "x-gwt-module-base": moduleBase,
+            "x-gwt-permutation": gwtPermutation
+          },
+          body: rpcBody
+        });
+        if (!response.ok) return [];
+        const responseText = await response.text();
+        if (!responseText.startsWith("//OK")) return [];
+        return parseGetRecentBiometricsResponse(responseText);
+      } catch {
+        return [];
+      }
+    }
+    /**
+     * Logs a new diary biometric via Cronometer's GWT-RPC `addBiometric` and returns
+     * the authoritative GWT base-64 `entryId` returned in `//OK["<id>",[],0,7]`.
+     */
+    async addBiometric(params) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildAddBiometricPayload({
+        authToken,
+        userId,
+        metricId: params.metricId,
+        unitId: params.unitId,
+        amount: params.amount,
+        day: params.date.day,
+        month: params.date.month,
+        year: params.date.year,
+        group: params.group,
+        order: params.order,
+        hour: params.hour,
+        minute: params.minute,
+        second: params.second ?? 0,
+        meta: params.meta ?? null,
+        externalId: params.externalId ?? null,
+        source: params.source ?? null,
+        shortVal: params.shortVal ?? null,
+        extraIntObj: params.extraIntObj ?? null,
+        field9: params.field9 ?? 0,
+        field10: params.field10 ?? 0,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        biometricType: this.context.biometricType,
+        dayType: this.context.dayType || addProfile.dayType,
+        timeType: this.context.timeType || addProfile.timeType,
+        shortType: this.context.shortType
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      const entryId = response.ok ? parseAddBiometricResponse(responseText) : null;
+      if (!entryId) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer addBiometric failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+      return {
+        entryId,
+        metricId: params.metricId,
+        unitId: params.unitId,
+        amount: params.amount,
+        group: params.group,
+        order: params.order
+      };
+    }
+    /**
+     * Updates an existing diary biometric via Cronometer's GWT-RPC `editBiometric`.
+     */
+    async editBiometric(params) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildEditBiometricPayload({
+        authToken,
+        userId,
+        entryId: params.entryId,
+        metricId: params.metricId,
+        unitId: params.unitId,
+        amount: params.amount,
+        day: params.date.day,
+        month: params.date.month,
+        year: params.date.year,
+        group: params.group,
+        order: params.order,
+        hour: params.hour,
+        minute: params.minute,
+        second: params.second ?? 0,
+        meta: params.meta ?? null,
+        externalId: params.externalId ?? null,
+        source: params.source ?? null,
+        shortVal: params.shortVal ?? null,
+        extraIntObj: params.extraIntObj ?? null,
+        field9: params.field9 ?? 0,
+        field10: params.field10 ?? 0,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        biometricType: this.context.biometricType,
+        dayType: this.context.dayType || addProfile.dayType,
+        timeType: this.context.timeType || addProfile.timeType,
+        shortType: this.context.shortType
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer editBiometric failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+    }
+    /**
+     * Deletes an existing diary biometric via Cronometer's GWT-RPC `removeMeasurement`.
+     */
+    async removeMeasurement(entryId) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildRemoveMeasurementPayload({
+        authToken,
+        userId,
+        biometricEntryId: entryId,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer removeMeasurement failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          rpcUrl,
+          response.status
+        );
+      }
+    }
+    /**
      * Atomically updates the meal group and order of any mix of Serving, Exercise,
-     * and Note entries via Cronometer's GWT-RPC `updateOrders` method.
+     * Biometric, and Note entries via Cronometer's GWT-RPC `updateOrders` method.
      */
     async updateDiaryOrders(date, entries) {
       if (this.disposed) {
@@ -15024,6 +19380,7 @@ ${clone.outerHTML}`;
         gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
         servingType: this.context.servingType || addProfile.servingType,
         exerciseType: this.context.exerciseType,
+        biometricType: this.context.biometricType,
         noteType: this.context.noteType,
         dayType: this.context.dayType || addProfile.dayType,
         timeType: this.context.timeType || addProfile.timeType,
@@ -15222,6 +19579,8 @@ ${clone.outerHTML}`;
       window.removeEventListener("message", this.handleWindowMessage);
       this.searchCache.clear();
       this.foodDetailsCache.clear();
+      this.exerciseCatalogCache = null;
+      this.biometricCatalogCache = null;
     }
   };
 
@@ -15859,8 +20218,12 @@ ${clone.outerHTML}`;
       this.daySelectedRowCount = 0;
       this.daySingleFoodSelected = false;
       this.daySelectedFoodCount = 0;
+      this.daySingleExerciseSelected = false;
+      this.daySingleBiometricSelected = false;
       this.daySingleNoteSelected = false;
       this.daySelectedEditableCount = 0;
+      this.lastKnownWeightLbs = 0;
+      this.biometricCatalogCache = null;
       this.foodInspectorSeq = 0;
       this.useCloudDriveExplicit = null;
       this.cloudDriveProvider = "";
@@ -15970,6 +20333,12 @@ ${clone.outerHTML}`;
         onOpenAddFood: (date, preferredGroupName) => {
           this.openAddFoodModal(date, preferredGroupName);
         },
+        onOpenAddExercise: (date, preferredGroupName) => {
+          this.openAddExerciseModal(date, preferredGroupName);
+        },
+        onOpenAddBiometric: (date, preferredGroupName) => {
+          this.openAddBiometricModal(date, preferredGroupName);
+        },
         onOpenAddNote: (date, preferredGroupName) => {
           this.openAddNoteModal(date, preferredGroupName);
         },
@@ -15990,6 +20359,12 @@ ${clone.outerHTML}`;
         },
         onEditFoodRow: (isoDate, rowIndex) => {
           void this.openEditFoodForRow(isoDate, rowIndex);
+        },
+        onEditExerciseRow: (isoDate, rowIndex) => {
+          void this.openEditExerciseForRow(isoDate, rowIndex);
+        },
+        onEditBiometricRow: (isoDate, rowIndex) => {
+          void this.openEditBiometricForRow(isoDate, rowIndex);
         },
         onEditNoteRow: (isoDate, rowIndex) => {
           void this.openEditNoteForRow(isoDate, rowIndex);
@@ -16021,11 +20396,13 @@ ${clone.outerHTML}`;
         onDefineIcon: (entryName) => {
           this.openDefineIconForEntry(entryName);
         },
-        onSelectionChange: (selectedCount, singleFoodSelected, selectedFoodCount = 0, singleNoteSelected = false, selectedEditableCount = selectedFoodCount) => {
-          if (this.daySelectedRowCount !== selectedCount || this.daySingleFoodSelected !== singleFoodSelected || this.daySelectedFoodCount !== selectedFoodCount || this.daySingleNoteSelected !== singleNoteSelected || this.daySelectedEditableCount !== selectedEditableCount) {
+        onSelectionChange: (selectedCount, singleFoodSelected, selectedFoodCount = 0, singleNoteSelected = false, selectedEditableCount = selectedFoodCount, singleExerciseSelected = false, singleBiometricSelected = false) => {
+          if (this.daySelectedRowCount !== selectedCount || this.daySingleFoodSelected !== singleFoodSelected || this.daySelectedFoodCount !== selectedFoodCount || this.daySingleExerciseSelected !== singleExerciseSelected || this.daySingleBiometricSelected !== singleBiometricSelected || this.daySingleNoteSelected !== singleNoteSelected || this.daySelectedEditableCount !== selectedEditableCount) {
             this.daySelectedRowCount = selectedCount;
             this.daySingleFoodSelected = singleFoodSelected;
             this.daySelectedFoodCount = selectedFoodCount;
+            this.daySingleExerciseSelected = singleExerciseSelected;
+            this.daySingleBiometricSelected = singleBiometricSelected;
             this.daySingleNoteSelected = singleNoteSelected;
             this.daySelectedEditableCount = selectedEditableCount;
             this.deps.workbenchShell.render(this.getLayoutState());
@@ -16056,6 +20433,18 @@ ${clone.outerHTML}`;
             this.openAddFoodModal(activeDay);
           }
         },
+        onOpenAddExercise: () => {
+          const activeDay = parseDayMainTabId(this.activeMainTab);
+          if (activeDay) {
+            this.openAddExerciseModal(activeDay);
+          }
+        },
+        onOpenAddBiometric: () => {
+          const activeDay = parseDayMainTabId(this.activeMainTab);
+          if (activeDay) {
+            this.openAddBiometricModal(activeDay);
+          }
+        },
         onOpenAddNote: () => {
           const activeDay = parseDayMainTabId(this.activeMainTab);
           if (activeDay) {
@@ -16067,6 +20456,16 @@ ${clone.outerHTML}`;
           const selectedFood = this.deps.dayView.getSingleSelectedFoodRow?.();
           if (selectedFood) {
             void this.openEditFoodForRow(selectedFood.isoDate, selectedFood.rowIndex);
+            return;
+          }
+          const selectedExercise = this.deps.dayView.getSingleSelectedExerciseRow?.();
+          if (selectedExercise) {
+            void this.openEditExerciseForRow(selectedExercise.isoDate, selectedExercise.rowIndex);
+            return;
+          }
+          const selectedBiometric = this.deps.dayView.getSingleSelectedBiometricRow?.();
+          if (selectedBiometric) {
+            void this.openEditBiometricForRow(selectedBiometric.isoDate, selectedBiometric.rowIndex);
             return;
           }
           const selectedNote = this.deps.dayView.getSingleSelectedNoteRow?.();
@@ -16430,6 +20829,8 @@ ${clone.outerHTML}`;
       this.deps.dayView.dispose();
       this.deps.dayAddFoodModal.dispose();
       this.deps.dayEditFoodModal.dispose();
+      this.deps.dayExerciseModal.dispose();
+      this.deps.dayBiometricModal.dispose();
       this.deps.dayNoteModal.dispose();
       this.deps.dayDeleteConfirmModal.dispose();
       this.deps.dayTransferFoodModal.dispose();
@@ -16839,6 +21240,8 @@ ${clone.outerHTML}`;
       this.deps.preferencesView.resetDraft(this.getCurrentUserPreferences());
       this.deps.dayAddFoodModal.setTheme(this.theme);
       this.deps.dayEditFoodModal.setTheme(this.theme);
+      this.deps.dayExerciseModal.setTheme(this.theme);
+      this.deps.dayBiometricModal.setTheme(this.theme);
       this.deps.dayNoteModal.setTheme(this.theme);
       this.deps.dayDeleteConfirmModal.setTheme(this.theme);
       this.deps.dayTransferFoodModal.setTheme(this.theme);
@@ -16978,6 +21381,7 @@ ${clone.outerHTML}`;
       const specs = [
         this.dayViewIcons.defaults.food,
         this.dayViewIcons.defaults.exercise,
+        this.dayViewIcons.defaults.biometric,
         this.dayViewIcons.defaults.note,
         ...this.dayViewIcons.rules.map((r) => r.icon)
       ];
@@ -17136,6 +21540,7 @@ ${clone.outerHTML}`;
         notes: [],
         foodCount: 0,
         exerciseCount: 0,
+        biometricCount: 0,
         noteCount: 0,
         totalWeightGrams: 0,
         hasGramEquivalentWeight: false,
@@ -17220,6 +21625,74 @@ ${clone.outerHTML}`;
         this.deps.daySync.setCapturedNotes(isoDate, next);
       }
     }
+    /** Replaces a temporary `__pending_*` exercise ID in the cached exercises array once Cronometer confirms the real ID. */
+    replaceTempExerciseIdInCache(isoDate, tempExerciseId, realEntryId) {
+      const current = this.deps.daySync.getCapturedExercises(isoDate);
+      if (!current) return;
+      let changed = false;
+      const next = current.map((ex) => {
+        if (ex.entryId === tempExerciseId) {
+          changed = true;
+          return { ...ex, entryId: realEntryId };
+        }
+        return ex;
+      });
+      if (changed) {
+        this.deps.daySync.setCapturedExercises(isoDate, next);
+      }
+    }
+    /** Replaces a temporary `__pending_*` biometric ID in the cached biometrics array once Cronometer confirms the real ID. */
+    replaceTempBiometricIdInCache(isoDate, tempBiometricId, realEntryId) {
+      const current = this.deps.daySync.getCapturedBiometrics(isoDate);
+      if (!current) return;
+      let changed = false;
+      const next = current.map((bio) => {
+        if (bio.entryId === tempBiometricId) {
+          changed = true;
+          return { ...bio, entryId: realEntryId };
+        }
+        return bio;
+      });
+      if (changed) {
+        this.deps.daySync.setCapturedBiometrics(isoDate, next);
+      }
+    }
+    /** Lazily loads and caches Cronometer's biometric metric forest for catalog/unit lookups. */
+    async ensureBiometricCatalogLoaded() {
+      if (this.biometricCatalogCache) return this.biometricCatalogCache;
+      try {
+        const catalog = await this.deps.directClient.fetchBiometricCatalog();
+        if (catalog) {
+          this.biometricCatalogCache = catalog;
+        }
+        return catalog;
+      } catch {
+        return null;
+      }
+    }
+    /** Finds the most recent known user body weight (lbs) across cached exercise entries for MET calorie estimation. */
+    resolveDefaultExerciseWeightLbs(isoDate) {
+      const localExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? [];
+      for (const ex of localExercises) {
+        if (Number.isFinite(ex.weight) && ex.weight > 0) {
+          this.lastKnownWeightLbs = ex.weight;
+          return ex.weight;
+        }
+      }
+      if (this.lastKnownWeightLbs > 0) {
+        return this.lastKnownWeightLbs;
+      }
+      for (const key of this.daySnapshots.keys()) {
+        const exList = this.deps.daySync.getCapturedExercises(key) ?? [];
+        for (const ex of exList) {
+          if (Number.isFinite(ex.weight) && ex.weight > 0) {
+            this.lastKnownWeightLbs = ex.weight;
+            return ex.weight;
+          }
+        }
+      }
+      return 0;
+    }
     /**
      * Coalesced background reconciliation executed once the `DaySyncQueue` drains:
      * refreshes Cronometer's live diary silently (at most once per touched date) and
@@ -17248,14 +21721,23 @@ ${clone.outerHTML}`;
         if (fetchedEntries !== null) {
           this.deps.daySync.setCapturedServings(iso, fetchedEntries.servings);
           this.deps.daySync.setCapturedExercises(iso, fetchedEntries.exercises);
+          this.deps.daySync.setCapturedBiometrics(iso, fetchedEntries.biometrics);
           this.deps.daySync.setCapturedNotes(iso, fetchedEntries.notes);
+          const weightSample = fetchedEntries.exercises.find(
+            (ex) => Number.isFinite(ex.weight) && ex.weight > 0
+          );
+          if (weightSample) {
+            this.lastKnownWeightLbs = weightSample.weight;
+          }
         }
         if (onSamePageDate) {
           const freshDom = this.deps.daySync.readCurrentPageDay(date);
           const currentSnap = this.daySnapshots.get(iso);
           const expectedFoods = fetchedEntries ? fetchedEntries.servings.length : currentSnap?.foodCount ?? 0;
+          const expectedExercises = fetchedEntries ? fetchedEntries.exercises.length : currentSnap?.exerciseCount ?? 0;
+          const expectedBiometrics = fetchedEntries ? fetchedEntries.biometrics.length : currentSnap?.biometricCount ?? 0;
           const expectedNotes = fetchedEntries ? fetchedEntries.notes.length : currentSnap?.noteCount ?? 0;
-          if ((freshDom.foodCount >= expectedFoods || expectedFoods === 0) && (freshDom.noteCount >= expectedNotes || expectedNotes === 0)) {
+          if ((freshDom.foodCount >= expectedFoods || expectedFoods === 0) && (freshDom.exerciseCount >= expectedExercises || expectedExercises === 0) && ((freshDom.biometricCount ?? 0) >= expectedBiometrics || expectedBiometrics === 0) && (freshDom.noteCount >= expectedNotes || expectedNotes === 0)) {
             this.daySnapshots.set(iso, freshDom);
             this.captureKnownDiaryGroups(freshDom.groups, false);
             this.captureDetectedCalorieTarget(freshDom.calorieTargetKcal, false);
@@ -17408,6 +21890,7 @@ ${clone.outerHTML}`;
       const snapshot = this.daySnapshots.get(iso) ?? null;
       const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
       const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+      const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
       const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
       const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
       const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
@@ -17428,7 +21911,14 @@ ${clone.outerHTML}`;
       };
       const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
       const defaultGroupIndex = findGroupIndexByName(explicitGroupName) ?? findGroupIndexByName(selectedGroupName) ?? (typeof lastGroup === "number" && mealGroups.some((g) => g.index === lastGroup) ? lastGroup : mealGroups[0]?.index ?? 0);
-      const initialOrder = computeNextGroupOrderForAllEntries(servings, exercises, notes, defaultGroupIndex, 1)[0] ?? 1;
+      const initialOrder = computeNextGroupOrderForAllEntries(
+        servings,
+        exercises,
+        notes,
+        defaultGroupIndex,
+        1,
+        biometrics
+      )[0] ?? 1;
       this.deps.dayNoteModal.open({
         mode: "add",
         date,
@@ -17440,13 +21930,15 @@ ${clone.outerHTML}`;
           const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
           const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
           const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
           const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
           const targetOrder = computeNextGroupOrderForAllEntries(
             currentServings,
             currentExercises,
             currentNotes,
             payload.group,
-            1
+            1,
+            currentBiometrics
           )[0] ?? 1;
           const groupLabel = mealGroups.find((g) => g.index === payload.group)?.label ?? "";
           const parsedTime = parseServingTimeParts(payload.time, 0);
@@ -17509,7 +22001,7 @@ ${clone.outerHTML}`;
       if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
       const item = snapshot.foods[rowIndex];
       if ((item.kind ?? "food") !== "note") return;
-      const { servings, exercises, notes, profilesById } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
+      const { servings, exercises, biometrics, notes, profilesById } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
       const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
       const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
       const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
@@ -17529,6 +22021,7 @@ ${clone.outerHTML}`;
         rowIndices: [rowIndex],
         servings,
         exercises,
+        biometrics,
         notes,
         profilesById,
         mealGroupIndexByName
@@ -17560,6 +22053,7 @@ ${clone.outerHTML}`;
           const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
           const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
           const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
+          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
           const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
           const groupChanged = payload.group !== matchedNote.group;
           const targetOrder = groupChanged ? computeNextGroupOrderForAllEntries(
@@ -17567,7 +22061,8 @@ ${clone.outerHTML}`;
             currentExercises,
             currentNotes,
             payload.group,
-            1
+            1,
+            currentBiometrics
           )[0] ?? 1 : matchedNote.order;
           const groupLabel = mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
           const parsedTime = parseServingTimeParts(payload.time, matchedNote.seconds ?? 0);
@@ -17611,25 +22106,575 @@ ${clone.outerHTML}`;
         }
       });
     }
+    openAddExerciseModal(date, explicitGroupName) {
+      const iso = toIsoDateKey(date);
+      const snapshot = this.daySnapshots.get(iso) ?? null;
+      const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
+      const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+      const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
+      const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+      const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
+      const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+      this.captureKnownDiaryGroups(domGroupNames, false);
+      const mealGroups = buildDayMealGroupOptions(
+        snapshot,
+        servings,
+        domGroupNames,
+        this.knownDiaryGroups
+      );
+      const lastGroup = this.deps.directClient.getContext().lastGroup;
+      const findGroupIndexByName = (name) => {
+        const normalized = (name ?? "").trim().toLowerCase();
+        if (!normalized) return null;
+        const hit = mealGroups.find((g) => g.label.trim().toLowerCase() === normalized);
+        return hit ? hit.index : null;
+      };
+      const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
+      const defaultGroupIndex = findGroupIndexByName(explicitGroupName) ?? findGroupIndexByName(selectedGroupName) ?? (typeof lastGroup === "number" && mealGroups.some((g) => g.index === lastGroup) ? lastGroup : mealGroups[0]?.index ?? 0);
+      const initialOrder = computeNextGroupOrderForAllEntries(
+        servings,
+        exercises,
+        notes,
+        defaultGroupIndex,
+        1,
+        biometrics
+      )[0] ?? 1;
+      this.deps.dayExerciseModal.open({
+        mode: "add",
+        date,
+        theme: this.theme,
+        mealGroups,
+        initialGroupIndex: defaultGroupIndex,
+        initialOrder,
+        defaultWeightLbs: this.resolveDefaultExerciseWeightLbs(iso),
+        loadCatalog: () => this.deps.directClient.fetchExerciseCatalog(),
+        loadRecent: () => this.deps.directClient.fetchRecentExercises(),
+        onSubmit: async (payload) => {
+          const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
+          const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
+          const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
+          const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+          const targetOrder = computeNextGroupOrderForAllEntries(
+            currentServings,
+            currentExercises,
+            currentNotes,
+            payload.group,
+            1,
+            currentBiometrics
+          )[0] ?? 1;
+          const groupLabel = mealGroups.find((g) => g.index === payload.group)?.label ?? "";
+          const parsedTime = parseServingTimeParts(payload.time, 0);
+          const tempExerciseId = createPendingServingId();
+          const burnedMag = Math.max(0, Math.abs(payload.burnedKcal));
+          const negativeCalories = burnedMag === 0 ? 0 : -burnedMag;
+          if (payload.weightLbs > 0) {
+            this.lastKnownWeightLbs = payload.weightLbs;
+          }
+          const optimisticItem = {
+            kind: "exercise",
+            time: payload.time,
+            meal: groupLabel,
+            name: payload.name,
+            weight: payload.minutes,
+            weightType: "min",
+            calories: negativeCalories === 0 ? 0 : Math.round(negativeCalories * 10) / 10,
+            calorieType: currentSnapshot.calorieType || "kcal"
+          };
+          const optimisticExercise = {
+            entryId: tempExerciseId,
+            userId: this.deps.directClient.getContext().userId ?? 0,
+            activityId: payload.activityId,
+            categoryId: payload.activitySpecId,
+            extraInt: payload.calorieOverride ? 1 : 0,
+            calories: negativeCalories,
+            field7: 0,
+            field8: 0,
+            minutes: payload.minutes,
+            name: payload.name,
+            group: payload.group,
+            order: targetOrder,
+            source: null,
+            time: payload.time,
+            seconds: parsedTime?.second ?? 0,
+            weight: payload.weightLbs,
+            shortVal: 0
+          };
+          const next = applyOptimisticAddExercise(
+            currentSnapshot,
+            currentExercises,
+            optimisticItem,
+            optimisticExercise
+          );
+          this.deps.daySync.setCapturedExercises(iso, next.exercises);
+          this.commitOptimisticDayState(iso, next.snapshot, currentServings);
+          this.deps.syncQueue.enqueue({
+            isoDate: iso,
+            label: `Adding ${payload.name}\u2026`,
+            run: async (ctx) => {
+              const added = await this.deps.directClient.addExercise({
+                date,
+                activityId: payload.activityId,
+                activitySpecId: payload.activitySpecId,
+                calorieOverride: payload.calorieOverride,
+                calories: negativeCalories,
+                minutes: payload.minutes,
+                name: payload.name,
+                group: payload.group,
+                order: targetOrder,
+                hour: parsedTime?.hour ?? null,
+                minute: parsedTime?.minute ?? null,
+                second: parsedTime?.second ?? null,
+                weightLbs: payload.weightLbs
+              });
+              ctx.registerReconciledServingId(tempExerciseId, added.entryId);
+              this.replaceTempExerciseIdInCache(iso, tempExerciseId, added.entryId);
+            }
+          });
+          this.showToast(
+            `Added ${formatCompactMetric(payload.minutes)} min ${payload.name}.`,
+            "success",
+            2400
+          );
+        }
+      });
+    }
+    async openEditExerciseForRow(isoDate, rowIndex) {
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.daySnapshots.get(isoDate);
+      if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
+      const item = snapshot.foods[rowIndex];
+      if ((item.kind ?? "food") !== "exercise") return;
+      const { servings, exercises, biometrics, notes, profilesById } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
+      const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
+      const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+      this.captureKnownDiaryGroups(domGroupNames, false);
+      const mealGroups = buildDayMealGroupOptions(
+        snapshot,
+        servings,
+        domGroupNames,
+        this.knownDiaryGroups
+      );
+      const mealGroupIndexByName = /* @__PURE__ */ new Map();
+      for (const grp of mealGroups) {
+        mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
+      }
+      const matchedMap = matchDayRowsToOrderedEntries({
+        foods: snapshot.foods,
+        rowIndices: [rowIndex],
+        servings,
+        exercises,
+        biometrics,
+        notes,
+        profilesById,
+        mealGroupIndexByName
+      });
+      const matchedEntry = matchedMap.get(rowIndex);
+      if (!matchedEntry || matchedEntry.kind !== "exercise") {
+        this.showToast(
+          "Could not locate this exercise ID in Cronometer. Try clicking Refresh first.",
+          "error",
+          3600
+        );
+        return;
+      }
+      const matchedExercise = matchedEntry.exercise;
+      const effectiveWeight = Number.isFinite(matchedExercise.weight) && matchedExercise.weight > 0 ? matchedExercise.weight : this.resolveDefaultExerciseWeightLbs(isoDate);
+      this.deps.dayExerciseModal.open({
+        mode: "edit",
+        date,
+        theme: this.theme,
+        mealGroups,
+        initialGroupIndex: matchedExercise.group,
+        initialOrder: matchedExercise.order,
+        defaultWeightLbs: effectiveWeight,
+        loadCatalog: () => this.deps.directClient.fetchExerciseCatalog(),
+        loadRecent: () => this.deps.directClient.fetchRecentExercises(),
+        entryId: matchedExercise.entryId,
+        initialActivityId: matchedExercise.activityId,
+        initialActivitySpecId: matchedExercise.categoryId,
+        initialName: matchedExercise.name || item.name,
+        initialMinutes: matchedExercise.minutes > 0 ? matchedExercise.minutes : item.weight ?? 30,
+        initialBurnedKcal: Math.abs(matchedExercise.calories || item.calories || 0),
+        initialCalorieOverride: matchedExercise.extraInt !== 0,
+        initialTime: matchedExercise.time || item.time || "",
+        onRequestDelete: () => {
+          void this.requestDeleteFoodRows(isoDate, [rowIndex]);
+        },
+        onSubmit: async (payload) => {
+          const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
+          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
+          const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
+          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
+          const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
+          const groupChanged = payload.group !== matchedExercise.group;
+          const targetOrder = groupChanged ? computeNextGroupOrderForAllEntries(
+            currentServings,
+            currentExercises,
+            currentNotes,
+            payload.group,
+            1,
+            currentBiometrics
+          )[0] ?? 1 : matchedExercise.order;
+          const groupLabel = mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
+          const parsedTime = parseServingTimeParts(payload.time, matchedExercise.seconds ?? 0);
+          const burnedMag = Math.max(0, Math.abs(payload.burnedKcal));
+          const negativeCalories = burnedMag === 0 ? 0 : -burnedMag;
+          const weightLbs = payload.weightLbs > 0 ? payload.weightLbs : effectiveWeight;
+          if (weightLbs > 0) {
+            this.lastKnownWeightLbs = weightLbs;
+          }
+          const next = applyOptimisticEditExercise(currentSnapshot, currentExercises, {
+            rowIndex,
+            entryId: matchedExercise.entryId,
+            updatedItem: {
+              time: payload.time,
+              meal: groupLabel,
+              name: payload.name,
+              weight: payload.minutes,
+              weightType: item.weightType || "min",
+              calories: negativeCalories === 0 ? 0 : Math.round(negativeCalories * 10) / 10,
+              calorieType: item.calorieType || currentSnapshot.calorieType || "kcal"
+            },
+            updatedExercise: {
+              activityId: payload.activityId,
+              categoryId: payload.activitySpecId,
+              extraInt: payload.calorieOverride ? 1 : 0,
+              calories: negativeCalories,
+              minutes: payload.minutes,
+              name: payload.name,
+              group: payload.group,
+              order: targetOrder,
+              time: payload.time,
+              seconds: parsedTime?.second ?? 0,
+              weight: weightLbs
+            }
+          });
+          this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
+          this.commitOptimisticDayState(isoDate, next.snapshot, currentServings);
+          this.deps.syncQueue.enqueue({
+            isoDate,
+            label: `Updating ${payload.name}\u2026`,
+            run: async (ctx) => {
+              const realEntryId = ctx.resolveServingId(matchedExercise.entryId);
+              await this.deps.directClient.editExercise({
+                date,
+                entryId: realEntryId,
+                activityId: payload.activityId,
+                activitySpecId: payload.activitySpecId,
+                calorieOverride: payload.calorieOverride,
+                calories: negativeCalories,
+                minutes: payload.minutes,
+                name: payload.name,
+                group: payload.group,
+                order: targetOrder,
+                hour: parsedTime?.hour ?? null,
+                minute: parsedTime?.minute ?? null,
+                second: parsedTime?.second ?? null,
+                weightLbs,
+                field7: matchedExercise.field7,
+                field8: matchedExercise.field8,
+                source: matchedExercise.source,
+                shortVal: matchedExercise.shortVal ?? 0
+              });
+            }
+          });
+          this.showToast(`Updated ${payload.name}.`, "success", 2200);
+        }
+      });
+    }
+    openAddBiometricModal(date, explicitGroupName) {
+      const iso = toIsoDateKey(date);
+      const snapshot = this.daySnapshots.get(iso) ?? null;
+      const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
+      const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+      const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
+      const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+      const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
+      const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+      this.captureKnownDiaryGroups(domGroupNames, false);
+      const mealGroups = buildDayMealGroupOptions(
+        snapshot,
+        servings,
+        domGroupNames,
+        this.knownDiaryGroups
+      );
+      const lastGroup = this.deps.directClient.getContext().lastGroup;
+      const findGroupIndexByName = (name) => {
+        const normalized = (name ?? "").trim().toLowerCase();
+        if (!normalized) return null;
+        const hit = mealGroups.find((g) => g.label.trim().toLowerCase() === normalized);
+        return hit ? hit.index : null;
+      };
+      const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
+      const defaultGroupIndex = findGroupIndexByName(explicitGroupName) ?? findGroupIndexByName(selectedGroupName) ?? (typeof lastGroup === "number" && mealGroups.some((g) => g.index === lastGroup) ? lastGroup : mealGroups[0]?.index ?? 0);
+      const initialOrder = computeNextGroupOrderForAllEntries(
+        servings,
+        exercises,
+        notes,
+        defaultGroupIndex,
+        1,
+        biometrics
+      )[0] ?? 1;
+      this.deps.dayBiometricModal.open({
+        mode: "add",
+        date,
+        theme: this.theme,
+        mealGroups,
+        initialGroupIndex: defaultGroupIndex,
+        initialOrder,
+        loadCatalog: async () => {
+          const catalog = await this.ensureBiometricCatalogLoaded();
+          return catalog;
+        },
+        loadRecent: () => this.deps.directClient.fetchRecentBiometrics(),
+        onSubmit: async (payload) => {
+          const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
+          const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
+          const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
+          const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+          const targetOrder = computeNextGroupOrderForAllEntries(
+            currentServings,
+            currentExercises,
+            currentNotes,
+            payload.group,
+            1,
+            currentBiometrics
+          )[0] ?? 1;
+          const groupLabel = mealGroups.find((g) => g.index === payload.group)?.label ?? "";
+          const parsedTime = parseServingTimeParts(payload.time, 0);
+          const tempBiometricId = createPendingServingId();
+          const displayUnit = normalizeBiometricUnitLabel(payload.unitName);
+          const optimisticItem = {
+            kind: "biometric",
+            time: payload.time,
+            meal: groupLabel,
+            name: payload.metricName,
+            weight: payload.amount,
+            weightType: displayUnit,
+            calories: null,
+            calorieType: ""
+          };
+          const optimisticBiometric = {
+            entryId: tempBiometricId,
+            userId: this.deps.directClient.getContext().userId ?? 0,
+            metricId: payload.metricId,
+            unitId: payload.unitId,
+            amount: payload.amount,
+            group: payload.group,
+            order: targetOrder,
+            time: payload.time,
+            seconds: parsedTime?.second ?? 0,
+            meta: null,
+            externalId: null,
+            source: null,
+            shortVal: 0,
+            extraIntObj: null,
+            field9: 0,
+            field10: 0
+          };
+          const next = applyOptimisticAddBiometric(
+            currentSnapshot,
+            currentBiometrics,
+            optimisticItem,
+            optimisticBiometric
+          );
+          this.deps.daySync.setCapturedBiometrics(iso, next.biometrics);
+          this.commitOptimisticDayState(iso, next.snapshot, currentServings);
+          this.deps.syncQueue.enqueue({
+            isoDate: iso,
+            label: `Adding ${payload.metricName}\u2026`,
+            run: async (ctx) => {
+              const added = await this.deps.directClient.addBiometric({
+                date,
+                metricId: payload.metricId,
+                unitId: payload.unitId,
+                amount: payload.amount,
+                group: payload.group,
+                order: targetOrder,
+                hour: parsedTime?.hour ?? null,
+                minute: parsedTime?.minute ?? null,
+                second: parsedTime?.second ?? null
+              });
+              ctx.registerReconciledServingId(tempBiometricId, added.entryId);
+              this.replaceTempBiometricIdInCache(iso, tempBiometricId, added.entryId);
+            }
+          });
+          this.showToast(
+            `Added ${payload.metricName} (${formatCompactMetric(payload.amount)}${displayUnit ? ` ${displayUnit}` : ""}).`,
+            "success",
+            2400
+          );
+        }
+      });
+    }
+    async openEditBiometricForRow(isoDate, rowIndex) {
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.daySnapshots.get(isoDate);
+      if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
+      const item = snapshot.foods[rowIndex];
+      if ((item.kind ?? "food") !== "biometric") return;
+      const { servings, exercises, biometrics, notes, profilesById, biometricCatalog } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
+      const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
+      const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+      this.captureKnownDiaryGroups(domGroupNames, false);
+      const mealGroups = buildDayMealGroupOptions(
+        snapshot,
+        servings,
+        domGroupNames,
+        this.knownDiaryGroups
+      );
+      const mealGroupIndexByName = /* @__PURE__ */ new Map();
+      for (const grp of mealGroups) {
+        mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
+      }
+      const matchedMap = matchDayRowsToOrderedEntries({
+        foods: snapshot.foods,
+        rowIndices: [rowIndex],
+        servings,
+        exercises,
+        biometrics,
+        notes,
+        profilesById,
+        biometricCatalog,
+        mealGroupIndexByName
+      });
+      const matchedEntry = matchedMap.get(rowIndex);
+      if (!matchedEntry || matchedEntry.kind !== "biometric") {
+        this.showToast(
+          "Could not locate this biometric ID in Cronometer. Try clicking Refresh first.",
+          "error",
+          3600
+        );
+        return;
+      }
+      const matchedBiometric = matchedEntry.biometric;
+      const catalogMetric = biometricCatalog?.metricsById[matchedBiometric.metricId] ?? null;
+      const catalogUnit = catalogMetric?.units.find((u) => u.unitId === matchedBiometric.unitId) ?? null;
+      const resolvedMetricName = catalogMetric?.name || item.name || `Biometric #${matchedBiometric.metricId}`;
+      const resolvedUnitName = normalizeBiometricUnitLabel(
+        catalogUnit?.name || item.weightType || ""
+      );
+      this.deps.dayBiometricModal.open({
+        mode: "edit",
+        date,
+        theme: this.theme,
+        mealGroups,
+        initialGroupIndex: matchedBiometric.group,
+        initialOrder: matchedBiometric.order,
+        loadCatalog: async () => {
+          const catalog = await this.ensureBiometricCatalogLoaded();
+          return catalog;
+        },
+        loadRecent: () => this.deps.directClient.fetchRecentBiometrics(),
+        entryId: matchedBiometric.entryId,
+        initialMetricId: matchedBiometric.metricId,
+        initialMetricName: resolvedMetricName,
+        initialUnitId: matchedBiometric.unitId,
+        initialUnitName: resolvedUnitName,
+        initialAmount: matchedBiometric.amount,
+        initialTime: matchedBiometric.time || item.time || "",
+        onRequestDelete: () => {
+          void this.requestDeleteFoodRows(isoDate, [rowIndex]);
+        },
+        onSubmit: async (payload) => {
+          const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
+          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
+          const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
+          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
+          const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
+          const groupChanged = payload.group !== matchedBiometric.group;
+          const targetOrder = groupChanged ? computeNextGroupOrderForAllEntries(
+            currentServings,
+            currentExercises,
+            currentNotes,
+            payload.group,
+            1,
+            currentBiometrics
+          )[0] ?? 1 : matchedBiometric.order;
+          const groupLabel = mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
+          const parsedTime = parseServingTimeParts(payload.time, matchedBiometric.seconds ?? 0);
+          const displayUnit = normalizeBiometricUnitLabel(payload.unitName);
+          const next = applyOptimisticEditBiometric(currentSnapshot, currentBiometrics, {
+            rowIndex,
+            entryId: matchedBiometric.entryId,
+            updatedItem: {
+              time: payload.time,
+              meal: groupLabel,
+              name: payload.metricName,
+              weight: payload.amount,
+              weightType: displayUnit
+            },
+            updatedBiometric: {
+              metricId: payload.metricId,
+              unitId: payload.unitId,
+              amount: payload.amount,
+              group: payload.group,
+              order: targetOrder,
+              time: payload.time,
+              seconds: parsedTime?.second ?? 0
+            }
+          });
+          this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
+          this.commitOptimisticDayState(isoDate, next.snapshot, currentServings);
+          this.deps.syncQueue.enqueue({
+            isoDate,
+            label: `Updating ${payload.metricName}\u2026`,
+            run: async (ctx) => {
+              const realEntryId = ctx.resolveServingId(matchedBiometric.entryId);
+              await this.deps.directClient.editBiometric({
+                date,
+                entryId: realEntryId,
+                metricId: payload.metricId,
+                unitId: payload.unitId,
+                amount: payload.amount,
+                group: payload.group,
+                order: targetOrder,
+                hour: parsedTime?.hour ?? null,
+                minute: parsedTime?.minute ?? null,
+                second: parsedTime?.second ?? null,
+                meta: matchedBiometric.meta,
+                externalId: matchedBiometric.externalId,
+                source: matchedBiometric.source,
+                shortVal: matchedBiometric.shortVal ?? 0,
+                extraIntObj: matchedBiometric.extraIntObj,
+                field9: matchedBiometric.field9,
+                field10: matchedBiometric.field10
+              });
+            }
+          });
+          this.showToast(`Updated ${payload.metricName}.`, "success", 2200);
+        }
+      });
+    }
     async ensureDayEntriesAndProfilesForIso(isoDate, date) {
       let servings = this.deps.daySync.getCapturedServings(isoDate);
       let exercises = this.deps.daySync.getCapturedExercises(isoDate);
+      let biometrics = this.deps.daySync.getCapturedBiometrics(isoDate);
       let notes = this.deps.daySync.getCapturedNotes(isoDate);
       const snapshot = this.daySnapshots.get(isoDate);
-      const missingAny = servings === null || exercises === null || notes === null || servings.length === 0 && (snapshot?.foodCount ?? 0) > 0 || exercises.length === 0 && (snapshot?.exerciseCount ?? 0) > 0 || notes.length === 0 && (snapshot?.noteCount ?? 0) > 0;
+      const missingAny = servings === null || exercises === null || biometrics === null || notes === null || servings.length === 0 && (snapshot?.foodCount ?? 0) > 0 || exercises.length === 0 && (snapshot?.exerciseCount ?? 0) > 0 || biometrics.length === 0 && (snapshot?.biometricCount ?? 0) > 0 || notes.length === 0 && (snapshot?.noteCount ?? 0) > 0;
       if (missingAny) {
         const fetched = await this.deps.directClient.fetchDayInfoEntries(date);
         if (fetched) {
           this.deps.daySync.setCapturedServings(isoDate, fetched.servings);
           this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
+          this.deps.daySync.setCapturedBiometrics(isoDate, fetched.biometrics);
           this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
           servings = fetched.servings;
           exercises = fetched.exercises;
+          biometrics = fetched.biometrics;
           notes = fetched.notes;
         }
       }
       const safeServings = servings ?? [];
       const safeExercises = exercises ?? [];
+      const safeBiometrics = biometrics ?? [];
       const safeNotes = notes ?? [];
       let profilesById = this.dayNutrientProfiles.get(isoDate) ?? /* @__PURE__ */ new Map();
       const uniqueFoodIds = Array.from(
@@ -17638,11 +22683,14 @@ ${clone.outerHTML}`;
       if (uniqueFoodIds.length > 0 && profilesById.size === 0) {
         profilesById = await this.deps.foodNutrientCache.getMany(uniqueFoodIds);
       }
+      const biometricCatalog = safeBiometrics.length > 0 ? await this.ensureBiometricCatalogLoaded() : this.biometricCatalogCache;
       return {
         servings: safeServings,
         exercises: safeExercises,
+        biometrics: safeBiometrics,
         notes: safeNotes,
-        profilesById
+        profilesById,
+        biometricCatalog
       };
     }
     async ensureServingsAndProfilesForIso(isoDate, date) {
@@ -17777,12 +22825,12 @@ ${clone.outerHTML}`;
           rowIndices.filter((idx) => {
             if (!Number.isInteger(idx) || idx < 0 || idx >= snapshot.foods.length) return false;
             const kind = snapshot.foods[idx].kind ?? "food";
-            return kind === "food" || kind === "note";
+            return kind === "food" || kind === "exercise" || kind === "biometric" || kind === "note";
           })
         )
       ).sort((a, b) => a - b);
       if (validIndices.length === 0) return null;
-      const { servings, exercises, notes, profilesById } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
+      const { servings, exercises, biometrics, notes, profilesById, biometricCatalog } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
       const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
       const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
       const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
@@ -17802,15 +22850,17 @@ ${clone.outerHTML}`;
         rowIndices: validIndices,
         servings,
         exercises,
+        biometrics,
         notes,
         profilesById,
+        biometricCatalog,
         mealGroupIndexByName
       });
       const paired = [];
       const seenKeys = /* @__PURE__ */ new Set();
       for (const rowIndex of validIndices) {
         const entry = matchedMap.get(rowIndex);
-        if (!entry || entry.kind !== "food" && entry.kind !== "note") continue;
+        if (!entry) continue;
         if (seenKeys.has(entry.key)) continue;
         seenKeys.add(entry.key);
         paired.push({ rowIndex, item: snapshot.foods[rowIndex], entry });
@@ -17823,7 +22873,7 @@ ${clone.outerHTML}`;
         );
         return null;
       }
-      return { servings, exercises, notes, mealGroups, paired };
+      return { servings, exercises, biometrics, notes, biometricCatalog, mealGroups, paired };
     }
     async requestDeleteFoodRows(isoDate, rowIndices) {
       const date = parseIsoDateKey(isoDate);
@@ -17832,25 +22882,57 @@ ${clone.outerHTML}`;
       const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
       if (!resolved || resolved.paired.length === 0) return;
       const foodsToDelete = [];
+      const exercisesToDelete = [];
+      const biometricsToDelete = [];
       const notesToDelete = [];
       const deleteRowIndices = [];
       for (const { rowIndex, entry } of resolved.paired) {
         deleteRowIndices.push(rowIndex);
         if (entry.kind === "food") {
           foodsToDelete.push(entry.serving);
+        } else if (entry.kind === "exercise") {
+          exercisesToDelete.push(entry.exercise);
+        } else if (entry.kind === "biometric") {
+          biometricsToDelete.push(entry.biometric);
         } else {
           notesToDelete.push(entry.note);
         }
       }
-      const totalCount = foodsToDelete.length + notesToDelete.length;
+      const totalCount = foodsToDelete.length + exercisesToDelete.length + biometricsToDelete.length + notesToDelete.length;
       if (totalCount === 0) return;
-      const heading = notesToDelete.length === 0 ? totalCount === 1 ? "Delete Food Serving?" : `Delete ${totalCount} Food Servings?` : foodsToDelete.length === 0 ? totalCount === 1 ? "Delete Note?" : `Delete ${totalCount} Notes?` : `Delete ${totalCount} Diary Items?`;
+      const onlyFoods = exercisesToDelete.length === 0 && biometricsToDelete.length === 0 && notesToDelete.length === 0;
+      const onlyExercises = foodsToDelete.length === 0 && biometricsToDelete.length === 0 && notesToDelete.length === 0;
+      const onlyBiometrics = foodsToDelete.length === 0 && exercisesToDelete.length === 0 && notesToDelete.length === 0;
+      const onlyNotes = foodsToDelete.length === 0 && exercisesToDelete.length === 0 && biometricsToDelete.length === 0;
+      const heading = onlyFoods ? totalCount === 1 ? "Delete Food Serving?" : `Delete ${totalCount} Food Servings?` : onlyExercises ? totalCount === 1 ? "Delete Exercise?" : `Delete ${totalCount} Exercises?` : onlyBiometrics ? totalCount === 1 ? "Delete Biometric?" : `Delete ${totalCount} Biometrics?` : onlyNotes ? totalCount === 1 ? "Delete Note?" : `Delete ${totalCount} Notes?` : `Delete ${totalCount} Diary Items?`;
       const confirmItems = resolved.paired.map(({ item, entry }) => {
         if (entry.kind === "note") {
           return {
             foodName: item.name || entry.note.text || "Note",
             amountLabel: "Note",
             caloriesLabel: item.time || entry.note.time || "",
+            groupLabel: item.meal.trim()
+          };
+        }
+        if (entry.kind === "exercise") {
+          const mins = item.weight ?? entry.exercise.minutes;
+          const kcal = item.calories ?? entry.exercise.calories;
+          return {
+            foodName: item.name || entry.exercise.name || "Exercise",
+            amountLabel: `${formatCompactMetric(mins)} ${item.weightType || "min"}`,
+            caloriesLabel: `${formatCompactMetric(kcal)} ${item.calorieType || "kcal"}`,
+            groupLabel: item.meal.trim()
+          };
+        }
+        if (entry.kind === "biometric") {
+          const catalogMetric = resolved.biometricCatalog?.metricsById[entry.biometric.metricId];
+          const catalogUnit = catalogMetric?.units.find((u) => u.unitId === entry.biometric.unitId) ?? null;
+          const val = item.weight ?? entry.biometric.amount;
+          const unitLabel = item.weightType || catalogUnit?.name || "";
+          return {
+            foodName: item.name || catalogMetric?.name || "Biometric",
+            amountLabel: `${formatCompactMetric(val)}${unitLabel ? ` ${unitLabel}` : ""}`,
+            caloriesLabel: item.time || entry.biometric.time || "",
             groupLabel: item.meal.trim()
           };
         }
@@ -17871,26 +22953,45 @@ ${clone.outerHTML}`;
         onConfirm: async () => {
           const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
           const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
+          const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
+          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
           const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
           const next = applyOptimisticDeleteEntries(
             currentSnapshot,
-            { servings: currentServings, notes: currentNotes },
+            {
+              servings: currentServings,
+              exercises: currentExercises,
+              biometrics: currentBiometrics,
+              notes: currentNotes
+            },
             {
               rowIndices: deleteRowIndices,
               servingIds: foodsToDelete.map((s) => s.servingId),
+              exerciseIds: exercisesToDelete.map((ex) => ex.entryId),
+              biometricIds: biometricsToDelete.map((b) => b.entryId),
               noteIds: notesToDelete.map((n) => n.entryId)
             }
           );
           this.deps.dayView.runSelectCommand?.("none");
+          this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
+          this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
           this.deps.daySync.setCapturedNotes(isoDate, next.notes);
           this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
           this.deps.syncQueue.enqueue({
             isoDate,
-            label: totalCount === 1 ? `Deleting ${confirmItems[0].foodName}\u2026` : notesToDelete.length === 0 ? `Deleting ${totalCount} servings\u2026` : foodsToDelete.length === 0 ? `Deleting ${totalCount} notes\u2026` : `Deleting ${totalCount} items\u2026`,
+            label: totalCount === 1 ? `Deleting ${confirmItems[0].foodName}\u2026` : onlyFoods ? `Deleting ${totalCount} servings\u2026` : onlyExercises ? `Deleting ${totalCount} exercises\u2026` : onlyBiometrics ? `Deleting ${totalCount} biometrics\u2026` : onlyNotes ? `Deleting ${totalCount} notes\u2026` : `Deleting ${totalCount} items\u2026`,
             run: async (ctx) => {
               for (const serving of foodsToDelete) {
                 const realId = ctx.resolveServingId(serving.servingId);
                 await this.deps.directClient.removeFoodServing(realId);
+              }
+              for (const exercise of exercisesToDelete) {
+                const realId = ctx.resolveServingId(exercise.entryId);
+                await this.deps.directClient.removeExercise(realId);
+              }
+              for (const biometric of biometricsToDelete) {
+                const realId = ctx.resolveServingId(biometric.entryId);
+                await this.deps.directClient.removeMeasurement(realId);
               }
               for (const note of notesToDelete) {
                 const realId = ctx.resolveServingId(note.entryId);
@@ -17898,7 +22999,7 @@ ${clone.outerHTML}`;
               }
             }
           });
-          const deletedSummary = totalCount === 1 ? confirmItems[0].foodName : notesToDelete.length === 0 ? `${totalCount} food servings` : foodsToDelete.length === 0 ? `${totalCount} notes` : `${totalCount} diary items`;
+          const deletedSummary = totalCount === 1 ? confirmItems[0].foodName : onlyFoods ? `${totalCount} food servings` : onlyExercises ? `${totalCount} exercises` : onlyBiometrics ? `${totalCount} biometrics` : onlyNotes ? `${totalCount} notes` : `${totalCount} diary items`;
           this.showToast(`Deleted ${deletedSummary}.`, "success", 2400);
         }
       });
@@ -17929,6 +23030,51 @@ ${clone.outerHTML}`;
             seconds: entry.note.seconds ?? 0
           };
           return noteEntry;
+        }
+        if (entry.kind === "exercise") {
+          const exerciseEntry = {
+            kind: "exercise",
+            activityId: entry.exercise.activityId,
+            activitySpecId: entry.exercise.categoryId,
+            calorieOverride: entry.exercise.extraInt !== 0,
+            calories: entry.exercise.calories,
+            minutes: entry.exercise.minutes,
+            name: entry.exercise.name || item.name || "Exercise",
+            weightLbs: entry.exercise.weight,
+            group: entry.exercise.group,
+            groupLabel: item.meal.trim() || sourceGroupName?.trim() || "",
+            time: entry.exercise.time || item.time || "",
+            seconds: entry.exercise.seconds ?? 0,
+            source: entry.exercise.source,
+            shortVal: entry.exercise.shortVal ?? null,
+            field7: entry.exercise.field7,
+            field8: entry.exercise.field8
+          };
+          return exerciseEntry;
+        }
+        if (entry.kind === "biometric") {
+          const catalogMetric = resolved.biometricCatalog?.metricsById[entry.biometric.metricId];
+          const catalogUnit = catalogMetric?.units.find((u) => u.unitId === entry.biometric.unitId) ?? null;
+          const bioEntry = {
+            kind: "biometric",
+            metricId: entry.biometric.metricId,
+            metricName: item.name || catalogMetric?.name || `Biometric #${entry.biometric.metricId}`,
+            unitId: entry.biometric.unitId,
+            unitName: normalizeBiometricUnitLabel(item.weightType || catalogUnit?.name || ""),
+            amount: entry.biometric.amount,
+            group: entry.biometric.group,
+            groupLabel: item.meal.trim() || sourceGroupName?.trim() || "",
+            time: entry.biometric.time || item.time || "",
+            seconds: entry.biometric.seconds ?? 0,
+            meta: entry.biometric.meta,
+            externalId: entry.biometric.externalId,
+            source: entry.biometric.source,
+            shortVal: entry.biometric.shortVal ?? null,
+            extraIntObj: entry.biometric.extraIntObj ?? null,
+            field9: entry.biometric.field9 ?? 0,
+            field10: entry.biometric.field10 ?? 0
+          };
+          return bioEntry;
         }
         const foodEntry = {
           kind: "food",
@@ -17971,15 +23117,18 @@ ${clone.outerHTML}`;
       let workingSnapshot = this.daySnapshots.get(isoDate) ?? this.buildEmptyDaySnapshot(isoDate);
       let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
       let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? [];
+      let workingBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? [];
       let workingNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? [];
-      if (workingServings.length === 0 && workingSnapshot.foodCount > 0 || workingNotes.length === 0 && workingSnapshot.noteCount > 0) {
+      if (workingServings.length === 0 && workingSnapshot.foodCount > 0 || workingExercises.length === 0 && workingSnapshot.exerciseCount > 0 || workingBiometrics.length === 0 && (workingSnapshot.biometricCount ?? 0) > 0 || workingNotes.length === 0 && workingSnapshot.noteCount > 0) {
         const fetched = await this.deps.directClient.fetchDayInfoEntries(targetDate);
         if (fetched) {
           this.deps.daySync.setCapturedServings(isoDate, fetched.servings);
           this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
+          this.deps.daySync.setCapturedBiometrics(isoDate, fetched.biometrics);
           this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
           workingServings = fetched.servings;
           workingExercises = fetched.exercises;
+          workingBiometrics = fetched.biometrics;
           workingNotes = fetched.notes;
         }
       }
@@ -17993,7 +23142,7 @@ ${clone.outerHTML}`;
       const targetProfiles = this.dayNutrientProfiles.get(isoDate);
       const missingProfileIds = Array.from(
         new Set(
-          clipboard.entries.filter((e) => e.kind !== "note").map((e) => e.foodId).filter((id) => !sourceProfiles?.has(id) && !targetProfiles?.has(id))
+          clipboard.entries.filter((e) => e.kind === "food").map((e) => e.foodId).filter((id) => !sourceProfiles?.has(id) && !targetProfiles?.has(id))
         )
       );
       const cachedLookup = missingProfileIds.length > 0 ? await this.deps.foodNutrientCache.getMany(missingProfileIds) : /* @__PURE__ */ new Map();
@@ -18005,7 +23154,8 @@ ${clone.outerHTML}`;
             workingExercises,
             workingNotes,
             groupIdx,
-            1
+            1,
+            workingBiometrics
           )[0] ?? 1;
           runningOrders.set(groupIdx, first);
           return first;
@@ -18073,6 +23223,124 @@ ${clone.outerHTML}`;
           });
           continue;
         }
+        if (entry.kind === "exercise") {
+          const hasOrigTime = Boolean(parseServingTimeParts(entry.time, entry.seconds));
+          const hms2 = hasOrigTime ? resolvePastedTimestamp({
+            originalTime: entry.time,
+            originalSeconds: entry.seconds,
+            sourceIsoDate: clipboard.sourceIsoDate,
+            targetIsoDate: isoDate,
+            sourceGroupIndex: entry.group,
+            targetGroupIndex,
+            preserveOriginalTime: true,
+            now
+          }) : null;
+          const timeStr2 = hms2 ? this.formatOptimisticTime(hms2.hour, hms2.minute) : "";
+          const negativeCalories = entry.calories === 0 ? 0 : -Math.abs(entry.calories);
+          const step2 = applyOptimisticAddExercise(
+            workingSnapshot,
+            workingExercises,
+            {
+              kind: "exercise",
+              time: timeStr2,
+              meal: targetGroupLabel,
+              name: entry.name,
+              weight: entry.minutes,
+              weightType: "min",
+              calories: negativeCalories === 0 ? 0 : Math.round(negativeCalories * 10) / 10,
+              calorieType: workingSnapshot.calorieType || "kcal"
+            },
+            {
+              entryId: tempId,
+              userId: this.deps.directClient.getContext().userId ?? 0,
+              activityId: entry.activityId,
+              categoryId: entry.activitySpecId,
+              extraInt: entry.calorieOverride ? 1 : 0,
+              calories: negativeCalories,
+              field7: 0,
+              field8: 0,
+              minutes: entry.minutes,
+              name: entry.name,
+              group: targetGroupIndex,
+              order,
+              source: null,
+              time: timeStr2,
+              seconds: hms2?.second ?? 0,
+              weight: entry.weightLbs,
+              shortVal: 0
+            }
+          );
+          workingSnapshot = step2.snapshot;
+          workingExercises = step2.exercises;
+          plannedAdds.push({
+            kind: "exercise",
+            tempId,
+            entry,
+            targetGroupIndex,
+            order,
+            hms: hms2,
+            timeStr: timeStr2
+          });
+          continue;
+        }
+        if (entry.kind === "biometric") {
+          const hasOrigTime = Boolean(parseServingTimeParts(entry.time, entry.seconds));
+          const hms2 = hasOrigTime ? resolvePastedTimestamp({
+            originalTime: entry.time,
+            originalSeconds: entry.seconds,
+            sourceIsoDate: clipboard.sourceIsoDate,
+            targetIsoDate: isoDate,
+            sourceGroupIndex: entry.group,
+            targetGroupIndex,
+            preserveOriginalTime: true,
+            now
+          }) : null;
+          const timeStr2 = hms2 ? this.formatOptimisticTime(hms2.hour, hms2.minute) : "";
+          const step2 = applyOptimisticAddBiometric(
+            workingSnapshot,
+            workingBiometrics,
+            {
+              kind: "biometric",
+              time: timeStr2,
+              meal: targetGroupLabel,
+              name: entry.metricName,
+              weight: entry.amount,
+              weightType: normalizeBiometricUnitLabel(entry.unitName),
+              calories: null,
+              calorieType: ""
+            },
+            {
+              entryId: tempId,
+              userId: this.deps.directClient.getContext().userId ?? 0,
+              metricId: entry.metricId,
+              unitId: entry.unitId,
+              amount: entry.amount,
+              group: targetGroupIndex,
+              order,
+              time: timeStr2,
+              seconds: hms2?.second ?? 0,
+              meta: entry.meta,
+              externalId: null,
+              source: null,
+              shortVal: 0,
+              extraIntObj: entry.extraIntObj,
+              field9: entry.field9,
+              field10: entry.field10
+            }
+          );
+          workingSnapshot = step2.snapshot;
+          workingBiometrics = step2.biometrics;
+          plannedAdds.push({
+            kind: "biometric",
+            tempId,
+            entry,
+            targetGroupIndex,
+            order,
+            hms: hms2,
+            timeStr: timeStr2
+          });
+          continue;
+        }
         const hms = resolvePastedTimestamp({
           originalTime: entry.time,
           originalSeconds: entry.seconds,
@@ -18127,6 +23395,8 @@ ${clone.outerHTML}`;
       const knownRealIdsBeforePaste = new Set(
         (this.deps.daySync.getCapturedServings(isoDate) ?? []).map((s) => s.servingId).filter((id) => Boolean(id) && !isPendingServingId(id))
       );
+      this.deps.daySync.setCapturedExercises(isoDate, workingExercises);
+      this.deps.daySync.setCapturedBiometrics(isoDate, workingBiometrics);
       this.deps.daySync.setCapturedNotes(isoDate, workingNotes);
       this.commitOptimisticDayState(isoDate, workingSnapshot, workingServings, extraProfiles);
       const plannedFoods = plannedAdds.filter((a) => a.kind === "food");
@@ -18151,6 +23421,42 @@ ${clone.outerHTML}`;
               });
               ctx.registerReconciledServingId(add.tempId, saved.entryId);
               this.replaceTempNoteIdInCache(isoDate, add.tempId, saved.entryId);
+            } else if (add.kind === "exercise") {
+              const added = await this.deps.directClient.addExercise({
+                date: targetDate,
+                activityId: add.entry.activityId,
+                activitySpecId: add.entry.activitySpecId,
+                calorieOverride: add.entry.calorieOverride,
+                calories: add.entry.calories === 0 ? 0 : -Math.abs(add.entry.calories),
+                minutes: add.entry.minutes,
+                name: add.entry.name,
+                group: add.targetGroupIndex,
+                order: add.order,
+                hour: add.hms?.hour ?? null,
+                minute: add.hms?.minute ?? null,
+                second: add.hms?.second ?? null,
+                weightLbs: add.entry.weightLbs
+              });
+              ctx.registerReconciledServingId(add.tempId, added.entryId);
+              this.replaceTempExerciseIdInCache(isoDate, add.tempId, added.entryId);
+            } else if (add.kind === "biometric") {
+              const added = await this.deps.directClient.addBiometric({
+                date: targetDate,
+                metricId: add.entry.metricId,
+                unitId: add.entry.unitId,
+                amount: add.entry.amount,
+                group: add.targetGroupIndex,
+                order: add.order,
+                hour: add.hms?.hour ?? null,
+                minute: add.hms?.minute ?? null,
+                second: add.hms?.second ?? null,
+                meta: add.entry.meta,
+                extraIntObj: add.entry.extraIntObj,
+                field9: add.entry.field9,
+                field10: add.entry.field10
+              });
+              ctx.registerReconciledServingId(add.tempId, added.entryId);
+              this.replaceTempBiometricIdInCache(isoDate, add.tempId, added.entryId);
             } else {
               await this.deps.directClient.addFoodServing({
                 date: targetDate,
@@ -18198,13 +23504,19 @@ ${clone.outerHTML}`;
       const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
       if (!resolved || resolved.paired.length === 0) return;
       const foodCount = resolved.paired.filter((p) => p.entry.kind === "food").length;
-      const noteCount = resolved.paired.length - foodCount;
-      const itemNounSingular = noteCount === 0 ? "food" : foodCount === 0 ? "note" : "item";
-      const itemNounPlural = noteCount === 0 ? "foods" : foodCount === 0 ? "notes" : "items";
+      const exerciseCount = resolved.paired.filter((p) => p.entry.kind === "exercise").length;
+      const biometricCount = resolved.paired.filter((p) => p.entry.kind === "biometric").length;
+      const noteCount = resolved.paired.filter((p) => p.entry.kind === "note").length;
+      const onlyFoods = exerciseCount === 0 && biometricCount === 0 && noteCount === 0;
+      const onlyExercises = foodCount === 0 && biometricCount === 0 && noteCount === 0;
+      const onlyBiometrics = foodCount === 0 && exerciseCount === 0 && noteCount === 0;
+      const onlyNotes = foodCount === 0 && exerciseCount === 0 && biometricCount === 0;
+      const itemNounSingular = onlyFoods ? "food" : onlyExercises ? "exercise" : onlyBiometrics ? "biometric" : onlyNotes ? "note" : "item";
+      const itemNounPlural = onlyFoods ? "foods" : onlyExercises ? "exercises" : onlyBiometrics ? "biometrics" : onlyNotes ? "notes" : "items";
       const distinctGroups = new Set(resolved.paired.map((p) => p.entry.group));
       const currentGroupIndex = distinctGroups.size === 1 ? resolved.paired[0].entry.group : null;
       const previewItems = resolved.paired.map(({ item, entry }) => ({
-        foodName: item.name || (entry.kind === "note" ? "Note" : "Food"),
+        foodName: item.name || (entry.kind === "note" ? "Note" : entry.kind === "exercise" ? "Exercise" : entry.kind === "biometric" ? "Biometric" : "Food"),
         amountLabel: this.formatFoodRowAmountLabel(item),
         groupLabel: item.meal.trim()
       }));
@@ -18229,13 +23541,15 @@ ${clone.outerHTML}`;
           const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
           const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
           const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
+          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
           const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
           const orders = computeNextGroupOrderForAllEntries(
             currentServings,
             currentExercises,
             currentNotes,
             targetGroupIndex,
-            toMove.length
+            toMove.length,
+            currentBiometrics
           );
           const orderChanges = toMove.map(({ entry }, i) => ({
             entry,
@@ -18244,7 +23558,12 @@ ${clone.outerHTML}`;
           }));
           const next = applyOptimisticMoveOrReorderEntries(
             currentSnapshot,
-            { servings: currentServings, exercises: currentExercises, notes: currentNotes },
+            {
+              servings: currentServings,
+              exercises: currentExercises,
+              biometrics: currentBiometrics,
+              notes: currentNotes
+            },
             {
               movedRowIndices: toMove.map((p) => p.rowIndex),
               targetGroupLabel,
@@ -18255,6 +23574,7 @@ ${clone.outerHTML}`;
           );
           this.deps.dayView.runSelectCommand?.("none");
           this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
+          this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
           this.deps.daySync.setCapturedNotes(isoDate, next.notes);
           this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
           this.deps.syncQueue.enqueue({
@@ -18283,7 +23603,52 @@ ${clone.outerHTML}`;
                     flag1: s.flag1,
                     flag2: s.flag2
                   });
-                } else if (entry.kind === "note") {
+                } else if (entry.kind === "exercise") {
+                  const ex = entry.exercise;
+                  const parsedTime = parseServingTimeParts(ex.time, ex.seconds ?? 0);
+                  orderPayload.push({
+                    kind: "exercise",
+                    entryId: ctx.resolveServingId(ex.entryId),
+                    activityId: ex.activityId,
+                    categoryId: ex.categoryId,
+                    extraInt: ex.extraInt,
+                    calories: ex.calories,
+                    field7: ex.field7,
+                    field8: ex.field8,
+                    minutes: ex.minutes,
+                    name: ex.name,
+                    group: change.newGroup,
+                    order: change.newOrder,
+                    source: ex.source,
+                    hour: parsedTime?.hour ?? null,
+                    minute: parsedTime?.minute ?? null,
+                    second: parsedTime?.second ?? null,
+                    weight: ex.weight,
+                    shortVal: ex.shortVal ?? 0
+                  });
+                } else if (entry.kind === "biometric") {
+                  const bio = entry.biometric;
+                  const parsedTime = parseServingTimeParts(bio.time, bio.seconds ?? 0);
+                  orderPayload.push({
+                    kind: "biometric",
+                    entryId: ctx.resolveServingId(bio.entryId),
+                    metricId: bio.metricId,
+                    unitId: bio.unitId,
+                    amount: bio.amount,
+                    group: change.newGroup,
+                    order: change.newOrder,
+                    hour: parsedTime?.hour ?? null,
+                    minute: parsedTime?.minute ?? null,
+                    second: parsedTime?.second ?? null,
+                    meta: bio.meta,
+                    externalId: bio.externalId,
+                    source: bio.source,
+                    shortVal: bio.shortVal ?? 0,
+                    extraIntObj: bio.extraIntObj,
+                    field9: bio.field9,
+                    field10: bio.field10
+                  });
+                } else {
                   const n = entry.note;
                   const parsedTime = parseServingTimeParts(n.time, n.seconds ?? 0);
                   orderPayload.push({
@@ -18320,24 +23685,30 @@ ${clone.outerHTML}`;
         targetIndices = [];
         for (let i = 0; i < snapshot.foods.length; i++) {
           const kind = snapshot.foods[i].kind ?? "food";
-          if (kind === "food" || kind === "note") {
+          if (kind === "food" || kind === "exercise" || kind === "biometric" || kind === "note") {
             targetIndices.push(i);
           }
         }
       }
       if (targetIndices.length === 0) {
-        this.showToast("No food or note items to copy.", "info", 2400);
+        this.showToast("No food, exercise, biometric, or note items to copy.", "info", 2400);
         return;
       }
       const resolved = await this.resolveMatchedEditableEntries(isoDate, sourceDate, targetIndices);
       if (!resolved || resolved.paired.length === 0) return;
       const foodCount = resolved.paired.filter((p) => p.entry.kind === "food").length;
-      const noteCount = resolved.paired.length - foodCount;
-      const itemNounSingular = noteCount === 0 ? "food" : foodCount === 0 ? "note" : "item";
-      const itemNounPlural = noteCount === 0 ? "foods" : foodCount === 0 ? "notes" : "items";
-      const scopeLabel = scope === "day" ? "Entire Day" : scope === "group" && groupName ? groupName : resolved.paired.length === 1 ? resolved.paired[0].item.name : noteCount === 0 ? `${resolved.paired.length} Selected Foods` : foodCount === 0 ? `${resolved.paired.length} Selected Notes` : `${resolved.paired.length} Selected Items`;
+      const exerciseCount = resolved.paired.filter((p) => p.entry.kind === "exercise").length;
+      const biometricCount = resolved.paired.filter((p) => p.entry.kind === "biometric").length;
+      const noteCount = resolved.paired.filter((p) => p.entry.kind === "note").length;
+      const onlyFoods = exerciseCount === 0 && biometricCount === 0 && noteCount === 0;
+      const onlyExercises = foodCount === 0 && biometricCount === 0 && noteCount === 0;
+      const onlyBiometrics = foodCount === 0 && exerciseCount === 0 && noteCount === 0;
+      const onlyNotes = foodCount === 0 && exerciseCount === 0 && biometricCount === 0;
+      const itemNounSingular = onlyFoods ? "food" : onlyExercises ? "exercise" : onlyBiometrics ? "biometric" : onlyNotes ? "note" : "item";
+      const itemNounPlural = onlyFoods ? "foods" : onlyExercises ? "exercises" : onlyBiometrics ? "biometrics" : onlyNotes ? "notes" : "items";
+      const scopeLabel = scope === "day" ? "Entire Day" : scope === "group" && groupName ? groupName : resolved.paired.length === 1 ? resolved.paired[0].item.name : onlyFoods ? `${resolved.paired.length} Selected Foods` : onlyExercises ? `${resolved.paired.length} Selected Exercises` : onlyBiometrics ? `${resolved.paired.length} Selected Biometrics` : onlyNotes ? `${resolved.paired.length} Selected Notes` : `${resolved.paired.length} Selected Items`;
       const previewItems = resolved.paired.map(({ item, entry }) => ({
-        foodName: item.name || (entry.kind === "note" ? "Note" : "Food"),
+        foodName: item.name || (entry.kind === "note" ? "Note" : entry.kind === "exercise" ? "Exercise" : entry.kind === "biometric" ? "Biometric" : "Food"),
         amountLabel: this.formatFoodRowAmountLabel(item),
         groupLabel: item.meal.trim()
       }));
@@ -18361,59 +23732,110 @@ ${clone.outerHTML}`;
           const cachedTargetSnapshot = this.daySnapshots.get(targetIso) ?? null;
           const cachedTargetServings = this.deps.daySync.getCapturedServings(targetIso) ?? [];
           const cachedTargetExercises = this.deps.daySync.getCapturedExercises(targetIso) ?? [];
+          const cachedTargetBiometrics = this.deps.daySync.getCapturedBiometrics(targetIso) ?? [];
           const cachedTargetNotes = this.deps.daySync.getCapturedNotes(targetIso) ?? [];
           const sourceProfiles = this.dayNutrientProfiles.get(isoDate);
-          const plannedCopies = resolved.paired.map(
-            ({ item, entry }) => {
-              const destGroup = targetGroupIndex !== null ? targetGroupIndex : entry.group;
-              const destGroupLabel = targetGroupIndex !== null ? targetGroupLabel : item.meal.trim() || resolved.mealGroups.find((g) => g.index === destGroup)?.label || "";
-              if (entry.kind === "note") {
-                const origTime = entry.note.time || item.time || "";
-                const hasOrigTime = Boolean(parseServingTimeParts(origTime, entry.note.seconds ?? 0));
-                const hms2 = hasOrigTime ? resolvePastedTimestamp({
-                  originalTime: origTime,
-                  originalSeconds: entry.note.seconds ?? 0,
-                  sourceIsoDate: isoDate,
-                  targetIsoDate: targetIso,
-                  sourceGroupIndex: entry.note.group,
-                  targetGroupIndex: destGroup,
-                  preserveOriginalTime,
-                  now
-                }) : null;
-                return {
-                  kind: "note",
-                  tempId: createPendingServingId(),
-                  item,
-                  note: entry.note,
-                  destGroup,
-                  destGroupLabel,
-                  hms: hms2
-                };
-              }
-              const hms = resolvePastedTimestamp({
-                originalTime: entry.serving.time || item.time || "",
-                originalSeconds: entry.serving.seconds ?? 0,
+          const plannedCopies = resolved.paired.map(({ item, entry }) => {
+            const destGroup = targetGroupIndex !== null ? targetGroupIndex : entry.group;
+            const destGroupLabel = targetGroupIndex !== null ? targetGroupLabel : item.meal.trim() || resolved.mealGroups.find((g) => g.index === destGroup)?.label || "";
+            if (entry.kind === "note") {
+              const origTime = entry.note.time || item.time || "";
+              const hasOrigTime = Boolean(parseServingTimeParts(origTime, entry.note.seconds ?? 0));
+              const hms2 = hasOrigTime ? resolvePastedTimestamp({
+                originalTime: origTime,
+                originalSeconds: entry.note.seconds ?? 0,
                 sourceIsoDate: isoDate,
                 targetIsoDate: targetIso,
-                sourceGroupIndex: entry.serving.group,
+                sourceGroupIndex: entry.note.group,
                 targetGroupIndex: destGroup,
                 preserveOriginalTime,
                 now
-              });
+              }) : null;
               return {
-                kind: "food",
+                kind: "note",
                 tempId: createPendingServingId(),
                 item,
-                serving: entry.serving,
+                note: entry.note,
                 destGroup,
                 destGroupLabel,
-                hms
+                hms: hms2
               };
             }
-          );
+            if (entry.kind === "exercise") {
+              const origTime = entry.exercise.time || item.time || "";
+              const hasOrigTime = Boolean(
+                parseServingTimeParts(origTime, entry.exercise.seconds ?? 0)
+              );
+              const hms2 = hasOrigTime ? resolvePastedTimestamp({
+                originalTime: origTime,
+                originalSeconds: entry.exercise.seconds ?? 0,
+                sourceIsoDate: isoDate,
+                targetIsoDate: targetIso,
+                sourceGroupIndex: entry.exercise.group,
+                targetGroupIndex: destGroup,
+                preserveOriginalTime,
+                now
+              }) : null;
+              return {
+                kind: "exercise",
+                tempId: createPendingServingId(),
+                item,
+                exercise: entry.exercise,
+                destGroup,
+                destGroupLabel,
+                hms: hms2
+              };
+            }
+            if (entry.kind === "biometric") {
+              const origTime = entry.biometric.time || item.time || "";
+              const hasOrigTime = Boolean(
+                parseServingTimeParts(origTime, entry.biometric.seconds ?? 0)
+              );
+              const hms2 = hasOrigTime ? resolvePastedTimestamp({
+                originalTime: origTime,
+                originalSeconds: entry.biometric.seconds ?? 0,
+                sourceIsoDate: isoDate,
+                targetIsoDate: targetIso,
+                sourceGroupIndex: entry.biometric.group,
+                targetGroupIndex: destGroup,
+                preserveOriginalTime,
+                now
+              }) : null;
+              return {
+                kind: "biometric",
+                tempId: createPendingServingId(),
+                item,
+                biometric: entry.biometric,
+                destGroup,
+                destGroupLabel,
+                hms: hms2
+              };
+            }
+            const hms = resolvePastedTimestamp({
+              originalTime: entry.serving.time || item.time || "",
+              originalSeconds: entry.serving.seconds ?? 0,
+              sourceIsoDate: isoDate,
+              targetIsoDate: targetIso,
+              sourceGroupIndex: entry.serving.group,
+              targetGroupIndex: destGroup,
+              preserveOriginalTime,
+              now
+            });
+            return {
+              kind: "food",
+              tempId: createPendingServingId(),
+              item,
+              serving: entry.serving,
+              destGroup,
+              destGroupLabel,
+              hms
+            };
+          });
           if (cachedTargetSnapshot) {
             let workingSnapshot = cachedTargetSnapshot;
             let workingServings = cachedTargetServings;
+            let workingExercises = cachedTargetExercises;
+            let workingBiometrics = cachedTargetBiometrics;
             let workingNotes = cachedTargetNotes;
             const extraProfiles = [];
             const localRunningOrders = /* @__PURE__ */ new Map();
@@ -18421,10 +23843,11 @@ ${clone.outerHTML}`;
               if (!localRunningOrders.has(groupIdx)) {
                 const first = computeNextGroupOrderForAllEntries(
                   workingServings,
-                  cachedTargetExercises,
+                  workingExercises,
                   workingNotes,
                   groupIdx,
-                  1
+                  1,
+                  workingBiometrics
                 )[0] ?? 1;
                 localRunningOrders.set(groupIdx, first);
                 return first;
@@ -18461,6 +23884,76 @@ ${clone.outerHTML}`;
                 workingNotes = step2.notes;
                 continue;
               }
+              if (cp.kind === "exercise") {
+                const timeStr2 = cp.hms ? this.formatOptimisticTime(cp.hms.hour, cp.hms.minute) : "";
+                const negativeCalories = cp.exercise.calories === 0 ? 0 : -Math.abs(cp.exercise.calories);
+                const step2 = applyOptimisticAddExercise(
+                  workingSnapshot,
+                  workingExercises,
+                  {
+                    ...cp.item,
+                    kind: "exercise",
+                    time: timeStr2,
+                    meal: cp.destGroupLabel
+                  },
+                  {
+                    entryId: cp.tempId,
+                    userId: this.deps.directClient.getContext().userId ?? 0,
+                    activityId: cp.exercise.activityId,
+                    categoryId: cp.exercise.categoryId,
+                    extraInt: cp.exercise.extraInt,
+                    calories: negativeCalories,
+                    field7: 0,
+                    field8: 0,
+                    minutes: cp.exercise.minutes,
+                    name: cp.exercise.name || cp.item.name,
+                    group: cp.destGroup,
+                    order: nextLocalOrder(cp.destGroup),
+                    source: null,
+                    time: timeStr2,
+                    seconds: cp.hms?.second ?? 0,
+                    weight: cp.exercise.weight,
+                    shortVal: 0
+                  }
+                );
+                workingSnapshot = step2.snapshot;
+                workingExercises = step2.exercises;
+                continue;
+              }
+              if (cp.kind === "biometric") {
+                const timeStr2 = cp.hms ? this.formatOptimisticTime(cp.hms.hour, cp.hms.minute) : "";
+                const step2 = applyOptimisticAddBiometric(
+                  workingSnapshot,
+                  workingBiometrics,
+                  {
+                    ...cp.item,
+                    kind: "biometric",
+                    time: timeStr2,
+                    meal: cp.destGroupLabel
+                  },
+                  {
+                    entryId: cp.tempId,
+                    userId: this.deps.directClient.getContext().userId ?? 0,
+                    metricId: cp.biometric.metricId,
+                    unitId: cp.biometric.unitId,
+                    amount: cp.biometric.amount,
+                    group: cp.destGroup,
+                    order: nextLocalOrder(cp.destGroup),
+                    time: timeStr2,
+                    seconds: cp.hms?.second ?? 0,
+                    meta: cp.biometric.meta,
+                    externalId: null,
+                    source: null,
+                    shortVal: 0,
+                    extraIntObj: cp.biometric.extraIntObj,
+                    field9: cp.biometric.field9,
+                    field10: cp.biometric.field10
+                  }
+                );
+                workingSnapshot = step2.snapshot;
+                workingBiometrics = step2.biometrics;
+                continue;
+              }
               const p = sourceProfiles?.get(cp.serving.foodId);
               if (p) extraProfiles.push(p);
               const timeStr = this.formatOptimisticTime(cp.hms.hour, cp.hms.minute);
@@ -18487,6 +23980,8 @@ ${clone.outerHTML}`;
               workingSnapshot = step.snapshot;
               workingServings = step.servings;
             }
+            this.deps.daySync.setCapturedExercises(targetIso, workingExercises);
+            this.deps.daySync.setCapturedBiometrics(targetIso, workingBiometrics);
             this.deps.daySync.setCapturedNotes(targetIso, workingNotes);
             this.commitOptimisticDayState(targetIso, workingSnapshot, workingServings, extraProfiles);
           }
@@ -18503,6 +23998,7 @@ ${clone.outerHTML}`;
               const fetchedTarget = await this.deps.directClient.fetchDayInfoEntries(targetDate);
               const targetServings = fetchedTarget?.servings ?? this.deps.daySync.getCapturedServings(targetIso) ?? [];
               const targetExercises = fetchedTarget?.exercises ?? this.deps.daySync.getCapturedExercises(targetIso) ?? [];
+              const targetBiometrics = fetchedTarget?.biometrics ?? this.deps.daySync.getCapturedBiometrics(targetIso) ?? [];
               const targetNotes = fetchedTarget?.notes ?? this.deps.daySync.getCapturedNotes(targetIso) ?? [];
               const reconciledIds = new Set(knownRealIdsBeforeCopy);
               for (const s of targetServings) {
@@ -18518,7 +24014,8 @@ ${clone.outerHTML}`;
                     targetExercises,
                     targetNotes,
                     groupIdx,
-                    1
+                    1,
+                    targetBiometrics
                   )[0] ?? 1;
                   runningOrders.set(groupIdx, first);
                   return first;
@@ -18543,6 +24040,42 @@ ${clone.outerHTML}`;
                   });
                   ctx.registerReconciledServingId(cp.tempId, saved.entryId);
                   this.replaceTempNoteIdInCache(targetIso, cp.tempId, saved.entryId);
+                } else if (cp.kind === "exercise") {
+                  const added = await this.deps.directClient.addExercise({
+                    date: targetDate,
+                    activityId: cp.exercise.activityId,
+                    activitySpecId: cp.exercise.categoryId,
+                    calorieOverride: cp.exercise.extraInt !== 0,
+                    calories: cp.exercise.calories === 0 ? 0 : -Math.abs(cp.exercise.calories),
+                    minutes: cp.exercise.minutes,
+                    name: cp.exercise.name || cp.item.name,
+                    group: cp.destGroup,
+                    order,
+                    hour: cp.hms?.hour ?? null,
+                    minute: cp.hms?.minute ?? null,
+                    second: cp.hms?.second ?? null,
+                    weightLbs: cp.exercise.weight
+                  });
+                  ctx.registerReconciledServingId(cp.tempId, added.entryId);
+                  this.replaceTempExerciseIdInCache(targetIso, cp.tempId, added.entryId);
+                } else if (cp.kind === "biometric") {
+                  const added = await this.deps.directClient.addBiometric({
+                    date: targetDate,
+                    metricId: cp.biometric.metricId,
+                    unitId: cp.biometric.unitId,
+                    amount: cp.biometric.amount,
+                    group: cp.destGroup,
+                    order,
+                    hour: cp.hms?.hour ?? null,
+                    minute: cp.hms?.minute ?? null,
+                    second: cp.hms?.second ?? null,
+                    meta: cp.biometric.meta,
+                    extraIntObj: cp.biometric.extraIntObj,
+                    field9: cp.biometric.field9,
+                    field10: cp.biometric.field10
+                  });
+                  ctx.registerReconciledServingId(cp.tempId, added.entryId);
+                  this.replaceTempBiometricIdInCache(targetIso, cp.tempId, added.entryId);
                 } else {
                   await this.deps.directClient.addFoodServing({
                     date: targetDate,
@@ -18593,8 +24126,8 @@ ${clone.outerHTML}`;
       const date = parseIsoDateKey(isoDate);
       const snapshot = this.daySnapshots.get(isoDate) ?? null;
       if (!date || !snapshot || draggedRowIndices.length === 0) return;
-      const { servings, exercises, notes, profilesById } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
-      const allEntries = buildDayOrderedEntryRefs(servings, exercises, notes);
+      const { servings, exercises, biometrics, notes, profilesById, biometricCatalog } = await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
+      const allEntries = buildDayOrderedEntryRefs(servings, exercises, notes, biometrics);
       if (allEntries.length === 0) {
         this.showToast(
           "Could not locate diary entry order in Cronometer. Try clicking Refresh first.",
@@ -18615,8 +24148,10 @@ ${clone.outerHTML}`;
         rowIndices: indicesToMatch,
         servings,
         exercises,
+        biometrics,
         notes,
         profilesById,
+        biometricCatalog,
         mealGroupIndexByName
       });
       const draggedKeys = [];
@@ -18648,7 +24183,7 @@ ${clone.outerHTML}`;
       const destLabel = targetGroupOpt?.label || targetGroupName || "group";
       const next = applyOptimisticMoveOrReorderEntries(
         snapshot,
-        { servings, exercises, notes },
+        { servings, exercises, biometrics, notes },
         {
           movedRowIndices: draggedRowIndices,
           targetGroupLabel: destLabel,
@@ -18659,6 +24194,7 @@ ${clone.outerHTML}`;
       );
       this.deps.dayView.runSelectCommand?.("none");
       this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
+      this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
       this.deps.daySync.setCapturedNotes(isoDate, next.notes);
       this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
       this.deps.syncQueue.enqueue({
@@ -18692,7 +24228,7 @@ ${clone.outerHTML}`;
               const parsedTime = parseServingTimeParts(ex.time, ex.seconds ?? 0);
               orderPayload.push({
                 kind: "exercise",
-                entryId: ex.entryId,
+                entryId: ctx.resolveServingId(ex.entryId),
                 activityId: ex.activityId,
                 categoryId: ex.categoryId,
                 extraInt: ex.extraInt,
@@ -18709,6 +24245,28 @@ ${clone.outerHTML}`;
                 second: parsedTime?.second ?? null,
                 weight: ex.weight,
                 shortVal: ex.shortVal ?? 0
+              });
+            } else if (entry.kind === "biometric") {
+              const bio = entry.biometric;
+              const parsedTime = parseServingTimeParts(bio.time, bio.seconds ?? 0);
+              orderPayload.push({
+                kind: "biometric",
+                entryId: ctx.resolveServingId(bio.entryId),
+                metricId: bio.metricId,
+                unitId: bio.unitId,
+                amount: bio.amount,
+                group: change.newGroup,
+                order: change.newOrder,
+                hour: parsedTime?.hour ?? null,
+                minute: parsedTime?.minute ?? null,
+                second: parsedTime?.second ?? null,
+                meta: bio.meta,
+                externalId: bio.externalId,
+                source: bio.source,
+                shortVal: bio.shortVal ?? 0,
+                extraIntObj: bio.extraIntObj,
+                field9: bio.field9,
+                field10: bio.field10
               });
             } else {
               const n = entry.note;
@@ -19751,13 +25309,15 @@ ${clone.outerHTML}`;
         daySelectedRowCount: this.daySelectedRowCount,
         daySingleFoodSelected: this.daySingleFoodSelected,
         daySelectedFoodCount: this.daySelectedFoodCount,
+        daySingleExerciseSelected: this.daySingleExerciseSelected,
+        daySingleBiometricSelected: this.daySingleBiometricSelected,
         daySingleNoteSelected: this.daySingleNoteSelected,
         daySelectedEditableCount: this.daySelectedEditableCount,
         dayClipboardCount: this.foodClipboard?.entries.length ?? 0,
         dayClipboardSummary: buildClipboardSummaryLabel(this.foodClipboard),
         dayHasFoods: Boolean(activeSnapshot && activeSnapshot.foodCount > 0),
         dayHasCopyableItems: Boolean(
-          activeSnapshot && (activeSnapshot.foodCount > 0 || activeSnapshot.noteCount > 0)
+          activeSnapshot && (activeSnapshot.foodCount > 0 || activeSnapshot.exerciseCount > 0 || (activeSnapshot.biometricCount ?? 0) > 0 || activeSnapshot.noteCount > 0)
         ),
         syncStatus: this.syncStatus
       };
@@ -20175,6 +25735,7 @@ ${clone.outerHTML}`;
             const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
             const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
             const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+            const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
             const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
             const domGroupNames = scrapeDomMealGroupNames(document);
             if (domGroupNames.length > 0) {
@@ -20218,7 +25779,8 @@ ${clone.outerHTML}`;
               currentExercises,
               currentNotes,
               targetGroupOpt.index,
-              1
+              1,
+              currentBiometrics
             )[0] ?? 1;
             const tempServingId = createPendingServingId();
             const displayName = (resolved.hit.displayString || resolved.hit.name || foodData.foodName).trim();
@@ -24084,6 +29646,7 @@ ${clone.outerHTML}`;
     let currentMeal = "";
     let foodCount = 0;
     let exerciseCount = 0;
+    let biometricCount = 0;
     let noteCount = 0;
     let totalWeightGrams = 0;
     let hasGramEquivalentWeight = false;
@@ -24106,9 +29669,6 @@ ${clone.outerHTML}`;
       const tds = row.querySelectorAll("td, div.cell");
       if (!tds || tds.length < 5) continue;
       const kind = classifyDiaryRow(row.innerHTML, row.className);
-      if (kind === "biometric") {
-        continue;
-      }
       const nameEl = row.querySelector(".diary-description, .food-name") || tds[2];
       const originalName = (nameEl?.textContent ?? "").trim();
       if (!originalName) continue;
@@ -24133,15 +29693,31 @@ ${clone.outerHTML}`;
         continue;
       }
       const amtEl = row.querySelector(".amount, .diary-amount") || tds[3];
-      let weight = Number.parseFloat((amtEl?.textContent ?? "").replace(/,/g, "")) || 0;
-      if (weight === 0 && amtEl) {
+      const rawAmtText = (amtEl?.textContent ?? "").replace(/,/g, "").trim();
+      let parsedAmt = Number.parseFloat(rawAmtText);
+      if (!Number.isFinite(parsedAmt) && amtEl) {
         const input = amtEl.querySelector("input");
         if (input?.value) {
-          weight = Number.parseFloat(input.value.replace(/,/g, "")) || 0;
+          parsedAmt = Number.parseFloat(input.value.replace(/,/g, "").trim());
         }
       }
       const unitEl = row.querySelector(".unit, .diary-unit") || tds[4];
       const weightType = (unitEl?.textContent ?? "").trim();
+      if (kind === "biometric") {
+        biometricCount += 1;
+        foods.push({
+          kind: "biometric",
+          meal: currentMeal,
+          time,
+          name: originalName,
+          weight: Number.isFinite(parsedAmt) ? parsedAmt : null,
+          weightType: normalizeBiometricUnitLabel(weightType),
+          calories: null,
+          calorieType: ""
+        });
+        continue;
+      }
+      const weight = Number.isFinite(parsedAmt) ? parsedAmt : 0;
       const calEl = row.querySelector(".energy, .diary-energy, .calories") || tds[5];
       const calText = (calEl?.textContent ?? "").trim();
       const calUnitCell = row.querySelector(".energy-unit, .diary-energy-unit") || tds[6];
@@ -24197,6 +29773,7 @@ ${clone.outerHTML}`;
       notes,
       foodCount,
       exerciseCount,
+      biometricCount,
       noteCount,
       totalWeightGrams,
       hasGramEquivalentWeight,
@@ -24254,6 +29831,7 @@ ${clone.outerHTML}`;
       this.diaryChangeListeners = /* @__PURE__ */ new Set();
       this.servingsByIsoDate = /* @__PURE__ */ new Map();
       this.exercisesByIsoDate = /* @__PURE__ */ new Map();
+      this.biometricsByIsoDate = /* @__PURE__ */ new Map();
       this.notesByIsoDate = /* @__PURE__ */ new Map();
       this.diaryObserver = null;
       this.diaryDebounceTimer = null;
@@ -24280,6 +29858,7 @@ ${clone.outerHTML}`;
               const iso = toIsoDateKey(resolvedDate);
               this.servingsByIsoDate.set(iso, parsed.servings);
               this.exercisesByIsoDate.set(iso, parsed.exercises);
+              this.biometricsByIsoDate.set(iso, parsed.biometrics);
               this.notesByIsoDate.set(iso, parsed.notes);
             }
           }
@@ -24335,6 +29914,13 @@ ${clone.outerHTML}`;
     }
     setCapturedExercises(isoDate, exercises) {
       this.exercisesByIsoDate.set(isoDate, [...exercises]);
+    }
+    getCapturedBiometrics(isoDate) {
+      const found = this.biometricsByIsoDate.get(isoDate);
+      return found ? [...found] : null;
+    }
+    setCapturedBiometrics(isoDate, biometrics) {
+      this.biometricsByIsoDate.set(isoDate, [...biometrics]);
     }
     getCapturedNotes(isoDate) {
       const found = this.notesByIsoDate.get(isoDate);
@@ -24501,6 +30087,9 @@ ${clone.outerHTML}`;
       this.diaryChangeListeners.clear();
       this.dayInfoListeners.clear();
       this.servingsByIsoDate.clear();
+      this.exercisesByIsoDate.clear();
+      this.biometricsByIsoDate.clear();
+      this.notesByIsoDate.clear();
       for (const resolve of this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length)) {
         resolve(null);
       }
@@ -27421,12 +33010,18 @@ ${clone.outerHTML}`;
       label: "Exercise",
       description: "Default icon for exercise rows without a specific rule"
     },
+    {
+      kind: "biometric",
+      label: "Biometric",
+      description: "Default icon for biometric rows without a specific rule"
+    },
     { kind: "note", label: "Note", description: "Default icon for note rows without a specific rule" }
   ];
   var TARGET_LABELS = {
     any: "Any",
     food: "Food",
     exercise: "Exercise",
+    biometric: "Biometric",
     note: "Note"
   };
   var PreferencesIconsTab = class {
@@ -27634,8 +33229,8 @@ ${clone.outerHTML}`;
       const headingTitle = isDefaultMode ? `${ENTRY_TYPE_META.find((m) => m.kind === this.selection.entryKind)?.label ?? "Food"} default icon` : isExistingRule ? "Edit icon rule" : "New icon rule";
       const headingDesc = isDefaultMode ? ENTRY_TYPE_META.find((m) => m.kind === this.selection.entryKind)?.description ?? "" : "Assign a custom icon whenever a food, exercise, or note name matches this regular expression (case-insensitive).";
       const previewRowKind = isDefaultMode ? this.selection.entryKind : draft.target === "any" ? "food" : draft.target;
-      const lightRowBg = previewRowKind === "note" ? colors.light.noteRowBg : previewRowKind === "exercise" ? colors.light.exerciseRowBg : "#ffffff";
-      const darkRowBg = previewRowKind === "note" ? colors.dark.noteRowBg : previewRowKind === "exercise" ? colors.dark.exerciseRowBg : "#0f172a";
+      const lightRowBg = previewRowKind === "note" ? colors.light.noteRowBg : previewRowKind === "exercise" ? colors.light.exerciseRowBg : previewRowKind === "biometric" ? "#eff6ff" : "#ffffff";
+      const darkRowBg = previewRowKind === "note" ? colors.dark.noteRowBg : previewRowKind === "exercise" ? colors.dark.exerciseRowBg : previewRowKind === "biometric" ? "#0c1f3f" : "#0f172a";
       const lightPreviewIcon = renderIconSpecHtml(draft.icon, {
         theme: "light",
         size: 16,
@@ -27646,7 +33241,7 @@ ${clone.outerHTML}`;
         size: 16,
         resolveLucideSvg: resolveSvg
       });
-      const previewLabel = isDefaultMode ? previewRowKind === "exercise" ? "General Walking, Light" : previewRowKind === "note" ? "Wednesday" : "Organic Honeycrisp Apple" : draft.name.trim() || "Sample entry name";
+      const previewLabel = isDefaultMode ? previewRowKind === "exercise" ? "General Walking, Light" : previewRowKind === "biometric" ? "Weight" : previewRowKind === "note" ? "Wednesday" : "Organic Honeycrisp Apple" : draft.name.trim() || "Sample entry name";
       const inputStyle = `
       width: 100%;
       box-sizing: border-box;
@@ -27690,7 +33285,7 @@ ${clone.outerHTML}`;
         </div>
       `.replace(
         "{TARGET_BUTTONS}",
-        ["any", "food", "exercise", "note"].map((t) => {
+        ["any", "food", "exercise", "biometric", "note"].map((t) => {
           const active = draft.target === t;
           return `
                 <button type="button" role="radio" aria-checked="${active ? "true" : "false"}" data-icon-rule-target="${t}" style="
@@ -30643,6 +36238,8 @@ ${clone.outerHTML}`;
     const dayView = new CronometerDayView();
     const dayAddFoodModal = new DayAddFoodModal();
     const dayEditFoodModal = new DayEditFoodModal();
+    const dayExerciseModal = new DayExerciseModal();
+    const dayBiometricModal = new DayBiometricModal();
     const dayNoteModal = new DayNoteModal();
     const dayDeleteConfirmModal = new DayDeleteConfirmModal();
     const dayTransferFoodModal = new DayTransferFoodModal();
@@ -30667,6 +36264,8 @@ ${clone.outerHTML}`;
       dayView,
       dayAddFoodModal,
       dayEditFoodModal,
+      dayExerciseModal,
+      dayBiometricModal,
       dayNoteModal,
       dayDeleteConfirmModal,
       dayTransferFoodModal,

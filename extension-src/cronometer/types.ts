@@ -69,7 +69,7 @@ export type DayViewColumnKey =
 export type DayViewColumnWidths = Record<DayViewColumnKey, number>;
 
 export type IconKind = 'lucide' | 'emoji' | 'url';
-export type IconRuleTarget = 'any' | 'food' | 'exercise' | 'note';
+export type IconRuleTarget = 'any' | 'food' | 'exercise' | 'biometric' | 'note';
 
 export interface IconSpec {
   kind: IconKind;
@@ -81,6 +81,7 @@ export interface IconSpec {
 export interface EntryTypeDefaultIcons {
   food: IconSpec;
   exercise: IconSpec;
+  biometric: IconSpec;
   note: IconSpec;
 }
 

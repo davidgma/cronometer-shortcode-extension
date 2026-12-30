@@ -79,20 +79,38 @@ import {
 import { extractLastTokenPrefix } from '../extension-src/cronometer/listRenderers.ts';
 import { sanitizeSummaryPath } from '../extension-src/cronometer/cronometerSidebar.ts';
 import {
+  buildAddBiometricPayload,
+  buildAddExercisePayload,
+  buildEditBiometricPayload,
+  buildEditExercisePayload,
   buildEditServingPayload,
   buildGenerateAuthTokenPayload,
+  buildGetAllActivitiesPayload,
   buildGetDayInfoPayload,
+  buildGetMetricForestPayload,
+  buildGetRecentBiometricsPayload,
+  buildRemoveExercisePayload,
+  buildRemoveMeasurementPayload,
   buildRemoveNotePayload,
   buildRemoveServingPayload,
   buildSaveNoteFormFields,
   buildUpdateDiaryPayload,
   buildUpdateOrdersPayload,
+  computeExerciseBurnedKcal,
   decodeGwtBase64Long,
   encodeGwtBase64Long,
   extractHitTranslationId,
   extractUserIdFromApiUrl,
+  formatExerciseSpecDisplayName,
+  getActivityIntensityLabel,
+  normalizeBiometricUnitLabel,
   packGroupOrder,
+  parseAddBiometricResponse,
+  parseAddExerciseResponse,
   parseGenerateAuthTokenResponse,
+  parseGetAllActivitiesResponse,
+  parseGetMetricForestResponse,
+  parseGetRecentBiometricsResponse,
   parseGwtRpcContextFromBody,
   parsePhotoUploadNoteResponse,
   parseYyyyMmDdParts,
@@ -157,6 +175,15 @@ import {
 } from '../extension-src/cronometer/dayAddFoodModal.ts';
 import { formatEditableQuantity } from '../extension-src/cronometer/dayEditFoodModal.ts';
 import {
+  deduplicateRecentExercises,
+  filterExerciseCatalogActivities,
+} from '../extension-src/cronometer/dayExerciseModal.ts';
+import {
+  deduplicateRecentBiometrics,
+  filterBiometricCatalogMetrics,
+  formatBiometricDisplayAmount,
+} from '../extension-src/cronometer/dayBiometricModal.ts';
+import {
   buildClipboardSummaryLabel,
   buildDayOrderedEntryRefs,
   computeNextGroupOrderForAllEntries,
@@ -170,10 +197,14 @@ import {
   shouldCaptureDayViewScroll,
 } from '../extension-src/cronometer/dayServingTransfer.ts';
 import {
+  applyOptimisticAddBiometric,
+  applyOptimisticAddExercise,
   applyOptimisticAddFood,
   applyOptimisticAddNote,
   applyOptimisticDeleteEntries,
   applyOptimisticDeleteFoods,
+  applyOptimisticEditBiometric,
+  applyOptimisticEditExercise,
   applyOptimisticEditFood,
   applyOptimisticEditNote,
   applyOptimisticMoveOrReorderEntries,
@@ -2274,8 +2305,20 @@ async function runAll(): Promise<void> {
     }
 
     // Empty / invalid response safety
-    assert.deepEqual(parseGetDayInfoResponse(''), { date: null, servings: [], exercises: [], notes: [] });
-    assert.deepEqual(parseGetDayInfoResponse('//EX[1,2,3]'), { date: null, servings: [], exercises: [], notes: [] });
+    assert.deepEqual(parseGetDayInfoResponse(''), {
+      date: null,
+      servings: [],
+      exercises: [],
+      biometrics: [],
+      notes: [],
+    });
+    assert.deepEqual(parseGetDayInfoResponse('//EX[1,2,3]'), {
+      date: null,
+      servings: [],
+      exercises: [],
+      biometrics: [],
+      notes: [],
+    });
 
     // 4. First-principles nutrient computation against real Salmon & Oat Flour API responses
     const salmonPath = path.resolve(process.cwd(), 'public/assets/aistudio/salmon_dd980c5c.json');
@@ -4762,6 +4805,938 @@ async function runAll(): Promise<void> {
     assert.ok(profs.exercise.rpcMethods.includes('addExercise'));
     assert.ok(profs.exercise.endpoints.some((e) => e.includes('/api/v1/exercises/search')));
     assert.equal(profs.recentCaptures.length, 2);
+  });
+
+  await test('Phase 1C-2: Exercises GWT-RPC protocol, real getAllActivities catalog parser, MET formula, optimistic state, and 3-way clipboard', () => {
+    // 1. Parse real captured Cronometer getAllActivities response fixture (211 activities, 9 groups)
+    const fixturePath = path.resolve(
+      process.cwd(),
+      'public/assets/aistudio/Paste_December_30__2026_-_11_38AM_b47f9532'
+    );
+    const rawCatalog = fs.readFileSync(fixturePath, 'utf8');
+    const catalog = parseGetAllActivitiesResponse(rawCatalog);
+    assert.ok(catalog, 'should decode real getAllActivities response');
+    assert.equal(catalog.groups.length, 9);
+    assert.equal(catalog.activities.length, 211);
+
+    const walking = catalog.activitiesById[1319];
+    assert.ok(walking, 'should include General Walking (id=1319)');
+    assert.equal(walking.name, 'General Walking');
+    assert.equal(walking.specs.length, 4);
+    assert.deepEqual(
+      walking.specs.map((s) => ({ specId: s.specId, met: s.met, label: s.intensityLabel })),
+      [
+        { specId: 319, met: 3, label: 'Light' },
+        { specId: 320, met: 4.8, label: 'Moderate' },
+        { specId: 321, met: 8, label: 'Vigorous' },
+        { specId: 322, met: 10, label: 'Very Vigorous' },
+      ]
+    );
+
+    const resistance = catalog.activitiesById[1256];
+    assert.ok(resistance, 'should include Resistance Training (id=1256)');
+    assert.ok(
+      resistance.specs.some((s) => s.intensityLabel === 'Strength endurance') &&
+        resistance.specs.some((s) => s.intensityLabel === 'Strength / Power'),
+      'should decode Strength endurance and Strength / Power intensity ordinals'
+    );
+    assert.equal(getActivityIntensityLabel(1), 'Light');
+    assert.equal(
+      formatExerciseSpecDisplayName('General Walking', walking.specs[0].intensityLabel),
+      'General Walking, Light'
+    );
+    assert.equal(formatExerciseSpecDisplayName('General Walking', null), 'General Walking');
+
+    // 2. Verify exact Cronometer MET calorie-burn formula against captured live traces
+    const walkingBurn = computeExerciseBurnedKcal(3.0, 133.39989107248, 50);
+    assert.ok(
+      Math.abs(walkingBurn - 105.8910524) < 0.05,
+      `expected ~105.89 kcal for General Walking Light 50 min, got ${walkingBurn}`
+    );
+    const calisthenics = catalog.activitiesById[1146];
+    const calisthenicsSpec = calisthenics?.specs.find((s) => s.specId === 17);
+    assert.ok(calisthenicsSpec, 'Calisthenics spec 17 should exist');
+    const calBurn = computeExerciseBurnedKcal(calisthenicsSpec.met, 133.39989107248, 20);
+    assert.ok(
+      Math.abs(calBurn - 38.120778864) < 0.05,
+      `expected ~38.12 kcal for Calisthenics Light 20 min, got ${calBurn}`
+    );
+
+    // 3. Build getAllActivities, addExercise, editExercise, and removeExercise GWT-RPC payloads
+    const rpcBase = {
+      moduleBase: 'https://cronometer.com/cronometer/',
+      gwtStrongName: 'C52D2FBC7F9F1326C3AAC17D1EC705B5',
+      authToken: '6911b17589c915c9f0c8911b1133ad7b',
+      userId: 7862,
+    };
+
+    const getAllBody = buildGetAllActivitiesPayload({
+      authToken: rpcBase.authToken,
+      moduleBase: rpcBase.moduleBase,
+      gwtStrongName: rpcBase.gwtStrongName,
+    });
+    assert.equal(
+      getAllBody,
+      '7|0|6|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getAllActivities|java.lang.String/2004016611|6911b17589c915c9f0c8911b1133ad7b|1|2|3|4|1|5|6|'
+    );
+
+    const addBody = buildAddExercisePayload({
+      ...rpcBase,
+      day: 22,
+      month: 12,
+      year: 2026,
+      activityId: 1319,
+      activitySpecId: 319,
+      calorieOverride: false,
+      calories: -42.35642096,
+      minutes: 20,
+      name: 'General Walking, Light',
+      group: 2,
+      order: 1,
+      hour: 11,
+      minute: 25,
+      second: 0,
+      weightLbs: 133.39989107248,
+    });
+    assert.ok(addBody.includes('|addExercise|'));
+    assert.ok(addBody.includes('|com.cronometer.shared.exercise.Exercise/2894167537|'));
+    assert.ok(addBody.includes('|General Walking, Light|'));
+    assert.ok(addBody.includes('|com.cronometer.shared.entries.models.Time/1552252503|'));
+    assert.ok(
+      addBody.includes(
+        '|1319|319|0|-42.35642096|9|22|12|2026|A|0|0|20|10|0|131073|0|11|11|25|0|7862|133.39989107248|7862|'
+      )
+    );
+
+    const addNoTimeBody = buildAddExercisePayload({
+      ...rpcBase,
+      day: 22,
+      month: 12,
+      year: 2026,
+      activityId: 1319,
+      activitySpecId: 319,
+      calorieOverride: true,
+      calories: -120,
+      minutes: 45,
+      name: 'General Walking, Light',
+      group: 1,
+      order: 2,
+      hour: null,
+      minute: null,
+      second: null,
+      weightLbs: 133.4,
+    });
+    assert.ok(!addNoTimeBody.includes('Time/1552252503'));
+    assert.ok(
+      addNoTimeBody.includes('|1319|319|1|-120|9|22|12|2026|A|0|0|45|10|0|65538|0|0|7862|133.4|7862|')
+    );
+
+    const editBody = buildEditExercisePayload({
+      ...rpcBase,
+      day: 22,
+      month: 12,
+      year: 2026,
+      entryId: '3j44v',
+      activityId: 1319,
+      activitySpecId: 319,
+      calorieOverride: false,
+      calories: -105.8910524,
+      minutes: 50,
+      name: 'General Walking, Light',
+      group: 2,
+      order: 1,
+      hour: 11,
+      minute: 25,
+      second: 0,
+      weightLbs: 133.39989107248,
+    });
+    assert.ok(editBody.includes('|editExercise|'));
+    assert.ok(
+      editBody.includes(
+        '|1319|319|0|-105.8910524|9|22|12|2026|3j44v|0|0|50|10|0|131073|0|11|11|25|0|7862|133.39989107248|7862|'
+      )
+    );
+
+    assert.equal(parseAddExerciseResponse('//OK["3j44v",[],0,7]'), '3j44v');
+    assert.equal(parseAddExerciseResponse('//EX[1,["error"],0,7]'), null);
+
+    const removeBody = buildRemoveExercisePayload({
+      ...rpcBase,
+      exerciseEntryId: '3j44v',
+    });
+    assert.equal(
+      removeBody,
+      '7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|removeExercise|java.lang.String/2004016611|J|I|6911b17589c915c9f0c8911b1133ad7b|1|2|3|4|3|5|6|7|8|3j44v|7862|'
+    );
+
+    // 4. Activity search filter & recent exercises deduplication
+    const walkHits = filterExerciseCatalogActivities(catalog.activities, 'general walking');
+    assert.ok(
+      walkHits.length > 0 && walkHits[0].activityId === 1319,
+      'exact match for general walking should rank first'
+    );
+    const firstGroup = catalog.groups[0];
+    if (firstGroup) {
+      const groupHits = filterExerciseCatalogActivities(catalog.activities, '', firstGroup.id);
+      assert.ok(groupHits.length > 0 && groupHits.every((a) => a.groupId === firstGroup.id));
+    }
+    const deduped = deduplicateRecentExercises([
+      {
+        id: 1,
+        activityId: 1319,
+        activitySpecId: 319,
+        name: 'General Walking, Light',
+        minutes: 50,
+        burnedKcal: 105.89,
+        weightLbs: 133.4,
+        calorieOverride: false,
+        day: '2026-12-22',
+        time: '11:25',
+        group: 2,
+        order: 1,
+      },
+      {
+        id: 2,
+        activityId: 1319,
+        activitySpecId: 319,
+        name: 'General Walking, Light',
+        minutes: 20,
+        burnedKcal: 42.35,
+        weightLbs: 133.4,
+        calorieOverride: false,
+        day: '2026-12-21',
+        time: '09:00',
+        group: 1,
+        order: 1,
+      },
+      {
+        id: 3,
+        activityId: 1146,
+        activitySpecId: 17,
+        name: 'Calisthenics, Light',
+        minutes: 20,
+        burnedKcal: 38.12,
+        weightLbs: 133.4,
+        calorieOverride: false,
+        day: '2026-12-22',
+        time: '11:30',
+        group: 2,
+        order: 2,
+      },
+    ]);
+    assert.equal(deduped.length, 2);
+    assert.equal(deduped[0].minutes, 50);
+
+    // 5. Optimistic add/edit/delete exercises & mixed 3-way deletion
+    const baseSnap = {
+      isoDate: '2026-12-30',
+      date: { year: 2026, month: 12, day: 30 },
+      groups: ['Breakfast', 'Lunch'],
+      foods: [
+        {
+          kind: 'food' as const,
+          meal: 'Breakfast',
+          time: '08:00',
+          name: 'Oats',
+          weight: 50,
+          weightType: 'g',
+          calories: 200,
+          calorieType: 'kcal',
+        },
+      ],
+      notes: [],
+      foodCount: 1,
+      exerciseCount: 0,
+      noteCount: 0,
+      totalWeightGrams: 50,
+      hasGramEquivalentWeight: true,
+      totalCalories: 200,
+      exerciseCalories: 0,
+      netCalories: 200,
+      calorieType: 'kcal',
+      syncedAtIso: '2026-12-30T08:00:00.000Z',
+    };
+    const tempExId = createPendingServingId();
+    const addedEx = applyOptimisticAddExercise(
+      baseSnap,
+      [],
+      {
+        kind: 'exercise',
+        meal: 'Lunch',
+        time: '12:15',
+        name: 'General Walking, Light',
+        weight: 30,
+        weightType: 'min',
+        calories: -63.5,
+        calorieType: 'kcal',
+      },
+      {
+        entryId: tempExId,
+        userId: 7862,
+        activityId: 1319,
+        categoryId: 319,
+        extraInt: 0,
+        calories: -63.5,
+        field7: 0,
+        field8: 0,
+        minutes: 30,
+        name: 'General Walking, Light',
+        group: 1,
+        order: 1,
+        source: null,
+        time: '12:15',
+        seconds: 0,
+        weight: 133.4,
+        shortVal: 0,
+      }
+    );
+    assert.equal(addedEx.snapshot.exerciseCount, 1);
+    assert.equal(addedEx.snapshot.exerciseCalories, -63.5);
+    assert.equal(addedEx.snapshot.netCalories, 136.5);
+    assert.equal(addedEx.exercises.length, 1);
+
+    const editedEx = applyOptimisticEditExercise(addedEx.snapshot, addedEx.exercises, {
+      rowIndex: 1,
+      entryId: tempExId,
+      updatedItem: {
+        meal: 'Breakfast',
+        name: 'General Walking, Moderate',
+        weight: 45,
+        calories: -152.5,
+      },
+      updatedExercise: {
+        categoryId: 320,
+        minutes: 45,
+        calories: -152.5,
+        name: 'General Walking, Moderate',
+        group: 0,
+        order: 2,
+      },
+    });
+    assert.equal(editedEx.snapshot.exerciseCount, 1);
+    assert.equal(editedEx.snapshot.exerciseCalories, -152.5);
+    assert.equal(editedEx.snapshot.netCalories, 47.5);
+    assert.equal(editedEx.snapshot.foods[1].meal, 'Breakfast');
+    assert.equal(editedEx.exercises[0].categoryId, 320);
+
+    const deletedAll = applyOptimisticDeleteEntries(
+      editedEx.snapshot,
+      {
+        servings: [
+          {
+            servingId: 'srv-1',
+            foodId: 10,
+            measureId: 1,
+            quantity: 50,
+            group: 0,
+            order: 1,
+            time: '08:00',
+            seconds: 0,
+            translationId: 0,
+          },
+        ],
+        exercises: editedEx.exercises,
+        notes: [],
+      },
+      {
+        rowIndices: [0, 1],
+        servingIds: ['srv-1'],
+        exerciseIds: [tempExId],
+        noteIds: [],
+      }
+    );
+    assert.equal(deletedAll.snapshot.foods.length, 0);
+    assert.equal(deletedAll.snapshot.exerciseCount, 0);
+    assert.equal(deletedAll.exercises.length, 0);
+    assert.equal(deletedAll.servings.length, 0);
+
+    // 6. 3-way clipboard summary labels (foods + exercises + notes)
+    assert.equal(
+      buildClipboardSummaryLabel({
+        sourceIsoDate: '2026-12-30',
+        sourceGroupIndex: 1,
+        sourceGroupLabel: 'Lunch',
+        copiedAtMs: 1,
+        entries: [
+          {
+            kind: 'exercise',
+            activityId: 1319,
+            activitySpecId: 319,
+            calorieOverride: false,
+            calories: -105.9,
+            minutes: 50,
+            name: 'General Walking, Light',
+            weightLbs: 133.4,
+            group: 1,
+            groupLabel: 'Lunch',
+            time: '12:00',
+            seconds: 0,
+            source: null,
+            shortVal: 0,
+            field7: 0,
+            field8: 0,
+          },
+        ],
+      }),
+      '1 exercise from Lunch (Wed 30/12/2026)'
+    );
+    assert.equal(
+      buildClipboardSummaryLabel({
+        sourceIsoDate: '2026-12-30',
+        sourceGroupIndex: null,
+        sourceGroupLabel: '',
+        copiedAtMs: 1,
+        entries: [
+          {
+            kind: 'food',
+            foodId: 10,
+            foodName: 'Oats',
+            measureId: 1,
+            quantity: 50,
+            amountLabel: '50 g',
+            group: 0,
+            groupLabel: 'Breakfast',
+            time: '08:00',
+            seconds: 0,
+            translationId: 0,
+          },
+          {
+            kind: 'exercise',
+            activityId: 1319,
+            activitySpecId: 319,
+            calorieOverride: false,
+            calories: -105.9,
+            minutes: 50,
+            name: 'General Walking, Light',
+            weightLbs: 133.4,
+            group: 1,
+            groupLabel: 'Lunch',
+            time: '12:00',
+            seconds: 0,
+            source: null,
+            shortVal: 0,
+            field7: 0,
+            field8: 0,
+          },
+          {
+            kind: 'note',
+            text: 'Felt great',
+            metadata: null,
+            group: 1,
+            groupLabel: 'Lunch',
+            time: '',
+            seconds: 0,
+          },
+        ],
+      }),
+      '1 food, 1 exercise, 1 note from Wed 30/12/2026'
+    );
+  });
+
+  await test('Phase 1C-3 biometrics GWT-RPC protocol, metric forest/recent parsers, optimistic queue, and Day View integration', async () => {
+    const authToken = '6911b17589c915c9f0c8911b1133ad7b';
+
+    // 1. Italian unit label normalization (for UI display while preserving Cronometer unitIds on wire)
+    assert.equal(normalizeBiometricUnitLabel('Valutazione'), 'Rating');
+    assert.equal(normalizeBiometricUnitLabel('ore:min'), 'hr:min');
+    assert.equal(normalizeBiometricUnitLabel('Scala di Bristol'), 'Bristol Scale');
+    assert.equal(normalizeBiometricUnitLabel('unità'), 'units');
+    assert.equal(normalizeBiometricUnitLabel('lbs'), 'lbs');
+    assert.equal(normalizeBiometricUnitLabel('  %  '), '%');
+
+    // 2. getMetricForest request & GWT response parser (including back-ref `-132` and Italian units)
+    const forestReq = buildGetMetricForestPayload({ authToken, userId: 7862 });
+    assert.equal(
+      forestReq,
+      `7|0|7|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getMetricForest|java.lang.String/2004016611|I|${authToken}|1|2|3|4|2|5|6|7|7862|`
+    );
+
+    // Compact authentic MetricForest payload exercising 2 categories, Unit[] back-ref reuse,
+    // isDuration flag, and Italian unit label normalization (ore:min -> hr:min, Valutazione -> Rating)
+    const sampleForestStrings = [
+      'com.cronometer.shared.metrics.MetricForest/2452383416',
+      'java.util.HashMap/1797211028',
+      'java.lang.Integer/3438268394',
+      'com.cronometer.shared.metrics.MetricCategory/3063317272',
+      'General',
+      'Medical',
+      'java.util.ArrayList/4159755760',
+      'com.cronometer.shared.metrics.Metric/3525205288',
+      'Weight',
+      '[Lcom.cronometer.shared.entries.models.Unit;/249982497',
+      'com.cronometer.shared.entries.models.Unit/1490801233',
+      'kg',
+      'lbs',
+      'Sleep',
+      'ore:min',
+      'Blood Oxygen (SPO2)',
+      '%',
+      'Body Fat',
+    ];
+    // Forward pop-order tokens (refs tracked 1-based on each object instantiation):
+    // 1: MetricForest
+    // 2: categoriesById HashMap
+    // 3: Integer(1)
+    // 4: MetricCategory(1, '', 'General')
+    // 5: Integer(2)
+    // 6: MetricCategory(2, '', 'Medical')
+    // 7: metricsByCategoryId HashMap
+    // 8: Integer(1) (key)
+    // 9: ArrayList (2 metrics)
+    // 10: Metric Weight (id=1, isDuration=0)
+    // 11: Unit[] (2 units)
+    // 12: Unit(kg, id=1)
+    // 13: Unit(lbs, id=2)
+    // 14: Metric Sleep (id=20, isDuration=1)
+    // 15: Unit[] (1 unit)
+    // 16: Unit(ore:min, id=55)
+    // 17: Integer(2) (key)
+    // 18: ArrayList (2 metrics)
+    // 19: Metric SPO2 (id=30)
+    // 20: Unit[] (1 unit)
+    // 21: Unit(%, id=7)
+    // 22: Metric Body Fat (id=31, reuses ref -20 = Unit[] for [%])
+    const forwardTokens: number[] = [
+      1, // MetricForest
+      2, 2, // categoriesById HashMap, size=2
+      3, 1, 4, 1, 0, 5, // Integer(1), MetricCategory(id=1, icon=0, name='General'(5))
+      3, 2, 4, 2, 0, 6, // Integer(2), MetricCategory(id=2, icon=0, name='Medical'(6))
+      2, 2, // metricsByCategoryId HashMap, size=2
+      // Category 1 metrics
+      3, 1, 7, 2, // Integer(1), ArrayList(size=2)
+      8, 0, 1, 0, 0, 9, 10, 2, // Metric(isDuration=0, id=1, icon=0, field4=0, name='Weight'(9), Unit[](size=2))
+      11, 1, 1, 12, // Unit(factor=1, unitId=1, name='kg'(12))
+      11, 0.453592, 2, 13, // Unit(factor=0.453592, unitId=2, name='lbs'(13))
+      0, // userId=0 for Weight
+      8, 1, 20, 0, 0, 14, 10, 1, // Metric(isDuration=1, id=20, icon=0, field4=0, name='Sleep'(14), Unit[](size=1))
+      11, 1, 55, 15, // Unit(factor=1, unitId=55, name='ore:min'(15))
+      0, // userId=0 for Sleep
+      // Category 2 metrics
+      3, 2, 7, 2, // Integer(2), ArrayList(size=2)
+      8, 0, 30, 0, 0, 16, 10, 1, // Metric(isDuration=0, id=30, icon=0, field4=0, name='Blood Oxygen (SPO2)'(16), Unit[](size=1))
+      11, 1, 7, 17, // Unit(factor=1, unitId=7, name='%'(17))
+      0, // userId=0 for SPO2
+      8, 0, 31, 0, 0, 18, -20, 0, // Metric(isDuration=0, id=31, name='Body Fat'(18), units=back-ref -20, userId=0)
+    ];
+    const wireForest = `//OK[${[...forwardTokens].reverse().join(',')},${JSON.stringify(sampleForestStrings)},0,7]`;
+    const parsedForest = parseGetMetricForestResponse(wireForest);
+    assert.ok(parsedForest, 'parseGetMetricForestResponse should parse valid GWT forest');
+    assert.equal(parsedForest.categories.length, 2);
+    assert.equal(parsedForest.metrics.length, 4);
+    const weightMetric = parsedForest.metricsById[1];
+    assert.ok(weightMetric);
+    assert.equal(weightMetric.name, 'Weight');
+    assert.equal(weightMetric.isDuration, false);
+    assert.deepEqual(
+      weightMetric.units.map((u) => [u.unitId, u.name]),
+      [
+        [1, 'kg'],
+        [2, 'lbs'],
+      ]
+    );
+    const sleepMetric = parsedForest.metricsById[20];
+    assert.ok(sleepMetric);
+    assert.equal(sleepMetric.isDuration, true);
+    assert.equal(sleepMetric.units[0].rawName, 'ore:min');
+    assert.equal(sleepMetric.units[0].name, 'hr:min');
+    // Back-ref -20 reused Unit[] [%(unitId=7)]
+    const bfMetric = parsedForest.metricsById[31];
+    assert.ok(bfMetric);
+    assert.equal(bfMetric.units.length, 1);
+    assert.equal(bfMetric.units[0].unitId, 7);
+    assert.equal(bfMetric.units[0].name, '%');
+
+    // 3. getRecentBiometrics request & GWT response parser (including `-5` back-ref on Integer(0))
+    const recentReq = buildGetRecentBiometricsPayload({ authToken, userId: 7862 });
+    assert.equal(
+      recentReq,
+      `7|0|7|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getRecentBiometrics|java.lang.String/2004016611|I|${authToken}|1|2|3|4|2|5|6|7|7862|`
+    );
+
+    // Forward pop-order tokens for ArrayList(2 Biometrics) with back-ref -5 reusing Integer(0):
+    // refs: 1=ArrayList, 2=Biometric1, 3=Day1, 4=Short(0), 5=Integer(0), 6=Biometric2, 7=Day2, 8=Short(0)
+    const recentForward: Array<number | string> = [
+      1, 2, // ArrayList, size=2
+      // Biometric 1: Weight 133.4 lbs (B5NPC2)
+      2, 133.4, 3, 22, 12, 2026, 0, 'B5NPC2', 0, 1, 6, 0, 131074, 0, 0, 5, 0, 0, 0, 2, 7862,
+      // Biometric 2: Body Fat 18.5 % (NFmWV), reuses Integer(0) via -5 and has Time 08:15:00
+      2, 18.5, 3, 22, 12, 2026, 0, 'NFmWV', 0, 2, 6, 0, 131073, 0, 0, -5, 0, 4, 8, 15, 0, 6, 7862,
+    ];
+    const recentStrings = [
+      'java.util.ArrayList/4159755760',
+      'com.cronometer.shared.biometrics.Biometric/2989635787',
+      'com.cronometer.shared.entries.models.Day/782579793',
+      'com.cronometer.shared.entries.models.Time/1552252503',
+      'java.lang.Integer/3438268394',
+      'java.lang.Short/551743396',
+    ];
+    const recentResp = `//OK[${[...recentForward].reverse().map((v) => JSON.stringify(v)).join(',')},${JSON.stringify(recentStrings)},0,7]`;
+    const parsedRecent = parseGetRecentBiometricsResponse(recentResp);
+    assert.equal(parsedRecent.length, 2);
+    assert.equal(parsedRecent[0].entryId, 'B5NPC2');
+    assert.equal(parsedRecent[0].metricId, 1);
+    assert.equal(parsedRecent[0].unitId, 2);
+    assert.equal(parsedRecent[0].amount, 133.4);
+    assert.equal(parsedRecent[0].dayIso, '2026-12-22');
+    assert.equal(parsedRecent[1].entryId, 'NFmWV');
+    assert.equal(parsedRecent[1].metricId, 2);
+    assert.equal(parsedRecent[1].unitId, 6);
+    assert.equal(parsedRecent[1].amount, 18.5);
+    assert.equal(parsedRecent[1].time, '08:15');
+
+    // 4. addBiometric (with & without time), editBiometric (exact captured trace), parseAddBiometricResponse, removeMeasurement, updateOrders
+    const addWithTime = buildAddBiometricPayload({
+      authToken,
+      userId: 7862,
+      metricId: 1,
+      unitId: 2,
+      amount: 145,
+      day: 22,
+      month: 12,
+      year: 2026,
+      group: 0,
+      order: 1,
+      hour: 12,
+      minute: 39,
+      second: 0,
+    });
+    assert.equal(
+      addWithTime,
+      `7|0|10|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|addBiometric|java.lang.String/2004016611|com.cronometer.shared.biometrics.Biometric/2989635787|I|${authToken}|com.cronometer.shared.entries.models.Day/782579793|com.cronometer.shared.entries.models.Time/1552252503|1|2|3|4|3|5|6|7|8|6|145|9|22|12|2026|0|A|0|1|0|1|0|0|0|0|10|12|39|0|2|0|7862|`
+    );
+
+    const addNoTime = buildAddBiometricPayload({
+      authToken,
+      userId: 7862,
+      metricId: 1,
+      unitId: 2,
+      amount: 145,
+      day: 22,
+      month: 12,
+      year: 2026,
+      group: 0,
+      order: 1,
+      hour: null,
+      minute: null,
+    });
+    assert.equal(
+      addNoTime,
+      `7|0|9|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|addBiometric|java.lang.String/2004016611|com.cronometer.shared.biometrics.Biometric/2989635787|I|${authToken}|com.cronometer.shared.entries.models.Day/782579793|1|2|3|4|3|5|6|7|8|6|145|9|22|12|2026|0|A|0|1|0|1|0|0|0|0|0|2|0|7862|`
+    );
+
+    const editPayload = buildEditBiometricPayload({
+      authToken,
+      userId: 7862,
+      entryId: 'B5uqa5',
+      metricId: 1,
+      unitId: 2,
+      amount: 150,
+      day: 22,
+      month: 12,
+      year: 2026,
+      group: 0,
+      order: 1,
+      hour: 12,
+      minute: 39,
+      second: 0,
+    });
+    assert.equal(
+      editPayload,
+      `7|0|10|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|editBiometric|java.lang.String/2004016611|com.cronometer.shared.biometrics.Biometric/2989635787|I|${authToken}|com.cronometer.shared.entries.models.Day/782579793|com.cronometer.shared.entries.models.Time/1552252503|1|2|3|4|3|5|6|7|8|6|150|9|22|12|2026|0|B5uqa5|0|1|0|1|0|0|0|0|10|12|39|0|2|0|7862|`
+    );
+
+    assert.equal(parseAddBiometricResponse('//OK["B5uqa5",[],0,7]'), 'B5uqa5');
+    assert.equal(parseAddBiometricResponse('//OK[[],0,7]'), null);
+
+    const removePayload = buildRemoveMeasurementPayload({
+      authToken,
+      userId: 7862,
+      biometricEntryId: 'B5uqa5',
+    });
+    assert.equal(
+      removePayload,
+      `7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|removeMeasurement|java.lang.String/2004016611|J|I|${authToken}|1|2|3|4|3|5|6|7|8|B5uqa5|7862|`
+    );
+
+    const updateOrdersBio = buildUpdateOrdersPayload({
+      authToken,
+      userId: 7862,
+      day: 22,
+      month: 12,
+      year: 2026,
+      entries: [
+        {
+          kind: 'biometric',
+          entryId: 'B5uqa5',
+          metricId: 1,
+          unitId: 2,
+          amount: 150,
+          group: 2,
+          order: 3,
+          hour: 12,
+          minute: 39,
+          second: 0,
+          shortVal: 0,
+          extraIntObj: 0,
+        },
+      ],
+    });
+    assert.ok(updateOrdersBio.includes('|com.cronometer.shared.biometrics.Biometric/2989635787|'));
+    assert.ok(updateOrdersBio.includes('|B5uqa5|'));
+    assert.ok(updateOrdersBio.includes(`|${packGroupOrder(2, 3)}|`));
+
+    // 5. parseGetDayInfoResponse extracts Biometric/2989635787 alongside servings/exercises/notes
+    const dayInfoStrings = [
+      'com.cronometer.shared.entries.models.DayInfo/123456',
+      'com.cronometer.shared.biometrics.Biometric/2989635787',
+      'com.cronometer.shared.entries.models.Day/782579793',
+      'com.cronometer.shared.entries.models.Time/1552252503',
+      'java.lang.Integer/3438268394',
+      'java.lang.Short/551743396',
+    ];
+    const dayInfoForward: Array<number | string> = [
+      1, // DayInfo
+      3, 22, 12, 2026, // top-level Day
+      // Biometric entry: amount=150, Day(22,12,2026), ext=0, id='B5uqa5', meta=0, metricId=1, Short(0), packedOrder=131073 (group 2, order 1), field9=0, field10=0, Integer(0), source=0, Time(12,39,0), unitId=2, userId=7862
+      2, 150, 3, 22, 12, 2026, 0, 'B5uqa5', 0, 1, 6, 0, 131073, 0, 0, 5, 0, 0, 4, 12, 39, 0, 2, 7862,
+    ];
+    const dayInfoWithBio = `//OK[${[...dayInfoForward].reverse().map((v) => JSON.stringify(v)).join(',')},${JSON.stringify(dayInfoStrings)},0,7]`;
+    const parsedDayWithBio = parseGetDayInfoResponse(dayInfoWithBio);
+    assert.deepEqual(parsedDayWithBio.date, { year: 2026, month: 12, day: 22 });
+    assert.equal(parsedDayWithBio.biometrics.length, 1);
+    assert.equal(parsedDayWithBio.biometrics[0].entryId, 'B5uqa5');
+    assert.equal(parsedDayWithBio.biometrics[0].metricId, 1);
+    assert.equal(parsedDayWithBio.biometrics[0].unitId, 2);
+    assert.equal(parsedDayWithBio.biometrics[0].amount, 150);
+    assert.equal(parsedDayWithBio.biometrics[0].group, 2);
+    assert.equal(parsedDayWithBio.biometrics[0].order, 1);
+    assert.equal(parsedDayWithBio.biometrics[0].time, '12:39');
+
+    // 6. Modal helpers: filterBiometricCatalogMetrics, deduplicateRecentBiometrics, formatBiometricDisplayAmount
+    assert.equal(filterBiometricCatalogMetrics(parsedForest.metrics, 'weight', null).length, 1);
+    assert.equal(filterBiometricCatalogMetrics(parsedForest.metrics, '', 2).length, 2);
+    assert.equal(formatBiometricDisplayAmount(133.4000001), '133.4');
+    const dedupRecentBio = deduplicateRecentBiometrics([
+      ...parsedRecent,
+      { ...parsedRecent[0], entryId: 'OLDER1', amount: 134.0 },
+    ]);
+    assert.equal(dedupRecentBio.length, 2);
+    assert.equal(dedupRecentBio[0].amount, 133.4);
+
+    // 7. Optimistic add/edit/delete biometrics, Day View summary exclusion, row matching, and 4-way clipboard summary
+    const bioBaseSnap = {
+      isoDate: '2026-12-30',
+      date: { year: 2026, month: 12, day: 30 },
+      groups: ['Breakfast', 'Lunch'],
+      foods: [
+        {
+          kind: 'food' as const,
+          meal: 'Breakfast',
+          time: '08:00',
+          name: 'Oats',
+          weight: 50,
+          weightType: 'g',
+          calories: 200,
+          calorieType: 'kcal',
+        },
+      ],
+      notes: [],
+      foodCount: 1,
+      exerciseCount: 0,
+      biometricCount: 0,
+      noteCount: 0,
+      totalWeightGrams: 50,
+      hasGramEquivalentWeight: true,
+      totalCalories: 200,
+      exerciseCalories: 0,
+      netCalories: 200,
+      calorieType: 'kcal',
+      syncedAtIso: '2026-12-30T08:00:00.000Z',
+    };
+    const tempBioId = createPendingServingId();
+    const addedBio = applyOptimisticAddBiometric(
+      bioBaseSnap,
+      [],
+      {
+        kind: 'biometric',
+        meal: 'Breakfast',
+        time: '07:30',
+        name: 'Weight',
+        weight: 133.4,
+        weightType: 'lbs',
+        calories: null,
+        calorieType: '',
+      },
+      {
+        entryId: tempBioId,
+        userId: 7862,
+        metricId: 1,
+        unitId: 2,
+        amount: 133.4,
+        group: 0,
+        order: 2,
+        time: '07:30',
+        seconds: 0,
+        meta: null,
+        externalId: null,
+        source: null,
+        shortVal: 0,
+        extraIntObj: null,
+        field9: 0,
+        field10: 0,
+      }
+    );
+    assert.equal(addedBio.snapshot.biometricCount, 1);
+    // Biometric rows must NEVER pollute food weight, food kcal, or exercise kcal totals
+    assert.equal(addedBio.snapshot.foodCount, 1);
+    assert.equal(addedBio.snapshot.totalWeightGrams, 50);
+    assert.equal(addedBio.snapshot.totalCalories, 200);
+    assert.equal(addedBio.snapshot.exerciseCalories, 0);
+    assert.equal(addedBio.snapshot.netCalories, 200);
+
+    const dvSummary = computeDayViewSummary({
+      items: addedBio.snapshot.foods,
+      drinks: [],
+      mappings: {},
+      endings: [],
+    });
+    assert.equal(dvSummary.foodCount, 1);
+    assert.equal(dvSummary.biometricCount, 1);
+    assert.equal(dvSummary.weightEaten, 50);
+    assert.equal(dvSummary.caloriesEaten, 200);
+    assert.equal(dvSummary.totalExercise, 0);
+
+    const editedBio = applyOptimisticEditBiometric(addedBio.snapshot, addedBio.biometrics, {
+      rowIndex: 1,
+      entryId: tempBioId,
+      updatedItem: { meal: 'Lunch', weight: 132.8 },
+      updatedBiometric: { amount: 132.8, group: 1, order: 1 },
+    });
+    assert.equal(editedBio.snapshot.biometricCount, 1);
+    assert.equal(editedBio.snapshot.foods[1].meal, 'Lunch');
+    assert.equal(editedBio.biometrics[0].amount, 132.8);
+
+    const matchedBioMap = matchDayRowsToOrderedEntries({
+      foods: editedBio.snapshot.foods,
+      rowIndices: [1],
+      servings: [],
+      exercises: [],
+      biometrics: editedBio.biometrics,
+      notes: [],
+      profilesById: new Map(),
+      biometricCatalog: parsedForest,
+      mealGroupIndexByName: new Map([
+        ['breakfast', 0],
+        ['lunch', 1],
+      ]),
+    });
+    const matchedBioEntry = matchedBioMap.get(1);
+    assert.ok(matchedBioEntry && matchedBioEntry.kind === 'biometric');
+    assert.equal(matchedBioEntry.biometric.entryId, tempBioId);
+
+    const deletedMixed = applyOptimisticDeleteEntries(
+      editedBio.snapshot,
+      {
+        servings: [
+          {
+            servingId: 'srv-1',
+            foodId: 10,
+            measureId: 1,
+            quantity: 50,
+            group: 0,
+            order: 1,
+            time: '08:00',
+            seconds: 0,
+            translationId: 0,
+          },
+        ],
+        exercises: [],
+        biometrics: editedBio.biometrics,
+        notes: [],
+      },
+      {
+        rowIndices: [0, 1],
+        servingIds: ['srv-1'],
+        exerciseIds: [],
+        biometricIds: [tempBioId],
+        noteIds: [],
+      }
+    );
+    assert.equal(deletedMixed.snapshot.foods.length, 0);
+    assert.equal(deletedMixed.snapshot.biometricCount, 0);
+    assert.equal(deletedMixed.biometrics.length, 0);
+
+    // 4-way clipboard summary (food + exercise + biometric + note)
+    assert.equal(
+      buildClipboardSummaryLabel({
+        sourceIsoDate: '2026-12-30',
+        sourceGroupIndex: null,
+        sourceGroupLabel: '',
+        copiedAtMs: 1,
+        entries: [
+          {
+            kind: 'food',
+            foodId: 10,
+            foodName: 'Oats',
+            measureId: 1,
+            quantity: 50,
+            amountLabel: '50 g',
+            group: 0,
+            groupLabel: 'Breakfast',
+            time: '08:00',
+            seconds: 0,
+            translationId: 0,
+          },
+          {
+            kind: 'exercise',
+            activityId: 1319,
+            activitySpecId: 319,
+            calorieOverride: false,
+            calories: -105.9,
+            minutes: 50,
+            name: 'General Walking, Light',
+            weightLbs: 133.4,
+            group: 1,
+            groupLabel: 'Lunch',
+            time: '12:00',
+            seconds: 0,
+            source: null,
+            shortVal: 0,
+            field7: 0,
+            field8: 0,
+          },
+          {
+            kind: 'biometric',
+            metricId: 1,
+            metricName: 'Weight',
+            unitId: 2,
+            unitName: 'lbs',
+            amount: 133.4,
+            group: 0,
+            groupLabel: 'Breakfast',
+            time: '07:30',
+            seconds: 0,
+            meta: null,
+            externalId: null,
+            source: null,
+            shortVal: 0,
+            extraIntObj: null,
+            field9: 0,
+            field10: 0,
+          },
+          {
+            kind: 'note',
+            text: 'Felt great',
+            metadata: null,
+            group: 1,
+            groupLabel: 'Lunch',
+            time: '',
+            seconds: 0,
+          },
+        ],
+      }),
+      '1 food, 1 exercise, 1 biometric, 1 note from Wed 30/12/2026'
+    );
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

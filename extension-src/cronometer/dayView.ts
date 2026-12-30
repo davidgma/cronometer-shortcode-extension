@@ -37,6 +37,8 @@ import {
   selectAllRows,
   selectRowsByPattern,
 } from './daySelection.ts';
+import { DAY_BIOMETRIC_MODAL_ID } from './dayBiometricModal.ts';
+import { DAY_EXERCISE_MODAL_ID } from './dayExerciseModal.ts';
 import { DAY_NOTE_MODAL_ID } from './dayNoteModal.ts';
 import {
   DropInsertPosition,
@@ -126,6 +128,7 @@ export interface DayViewState {
 export interface DayViewSummaryMetrics {
   foodCount: number;
   exerciseCount: number;
+  biometricCount: number;
   noteCount: number;
   excludedDrinkCount: number;
   weightEaten: number;
@@ -150,6 +153,8 @@ const DEFAULT_MACROS: MacroTargetsSnapshot = {
 export interface DayViewCallbacks {
   onRefresh(date: CalendarDate): void;
   onOpenAddFood?(date: CalendarDate, preferredGroupName?: string): void;
+  onOpenAddExercise?(date: CalendarDate, preferredGroupName?: string): void;
+  onOpenAddBiometric?(date: CalendarDate, preferredGroupName?: string): void;
   onOpenAddNote?(date: CalendarDate, preferredGroupName?: string): void;
   onOpenCronometerPage(): void;
   onCloseTab(isoDate: string): void;
@@ -163,6 +168,8 @@ export interface DayViewCallbacks {
   ): void;
   onInspectFoodRow?(isoDate: string, rowIndex: number): void;
   onEditFoodRow?(isoDate: string, rowIndex: number): void;
+  onEditExerciseRow?(isoDate: string, rowIndex: number): void;
+  onEditBiometricRow?(isoDate: string, rowIndex: number): void;
   onEditNoteRow?(isoDate: string, rowIndex: number): void;
   onDeleteFoodRows?(isoDate: string, rowIndices: number[]): void;
   onCopyFoodRows?(isoDate: string, rowIndices: number[], sourceGroupName?: string): void;
@@ -187,7 +194,9 @@ export interface DayViewCallbacks {
     singleFoodSelected: boolean,
     selectedFoodCount?: number,
     singleNoteSelected?: boolean,
-    selectedEditableCount?: number
+    selectedEditableCount?: number,
+    singleExerciseSelected?: boolean,
+    singleBiometricSelected?: boolean
   ): void;
 }
 
@@ -202,6 +211,8 @@ export interface DayViewPort {
   runSelectCommand?(cmd: DaySelectMenuCommand): void;
   getSingleSelectedEntryName?(): string | null;
   getSingleSelectedFoodRow?(): { isoDate: string; rowIndex: number; item: DayFoodItem } | null;
+  getSingleSelectedExerciseRow?(): { isoDate: string; rowIndex: number; item: DayFoodItem } | null;
+  getSingleSelectedBiometricRow?(): { isoDate: string; rowIndex: number; item: DayFoodItem } | null;
   getSingleSelectedNoteRow?(): { isoDate: string; rowIndex: number; item: DayFoodItem } | null;
   getSelectedFoodRowIndices?(): { isoDate: string; rowIndices: number[] } | null;
   getSelectedEditableRowIndices?(): { isoDate: string; rowIndices: number[] } | null;
@@ -219,6 +230,8 @@ interface ResolvedSelectionScope {
   active: boolean;
   selectedCount: number;
   selectedFoodCount: number;
+  selectedExerciseCount: number;
+  selectedBiometricCount: number;
   selectedNoteCount: number;
   selectedEditableCount: number;
   selectedItems: DayFoodItem[];
@@ -282,6 +295,7 @@ export function computeDayViewSummary(params: {
   const normalizedDrinks = new Set(drinks.map((d) => d.trim().toLowerCase()));
   let foodCount = 0;
   let exerciseCount = 0;
+  let biometricCount = 0;
   let noteCount = 0;
   let excludedDrinkCount = 0;
   let hasGramEquivalentWeight = false;
@@ -291,6 +305,10 @@ export function computeDayViewSummary(params: {
     const kind = getEntryKind(item);
     if (kind === 'note') {
       noteCount += 1;
+      continue;
+    }
+    if (kind === 'biometric') {
+      biometricCount += 1;
       continue;
     }
     if (kind === 'exercise') {
@@ -350,6 +368,7 @@ export function computeDayViewSummary(params: {
   return {
     foodCount,
     exerciseCount,
+    biometricCount,
     noteCount,
     excludedDrinkCount,
     weightEaten: summary.weightEaten,
@@ -444,6 +463,7 @@ export function buildDayViewCss(): string {
       --dv-group-bg: #dcfce7;
       --dv-note-bg: #fef9c3;
       --dv-exercise-bg: #ecfdf5;
+      --dv-biometric-bg: #eff6ff;
       --dv-note-badge-border: #ca8a04;
       --dv-note-badge-text: #854d0e;
       --dv-border: #e2e8f0;
@@ -479,6 +499,7 @@ export function buildDayViewCss(): string {
       --dv-group-bg: #14532d;
       --dv-note-bg: #2e2611;
       --dv-exercise-bg: #052e16;
+      --dv-biometric-bg: #0c1f3f;
       --dv-note-badge-border: #a16207;
       --dv-note-badge-text: #fde047;
       --dv-border: #1e293b;
@@ -827,6 +848,14 @@ export function buildDayViewCss(): string {
       filter: brightness(0.97);
     }
 
+    .sc-dv-table tbody tr.sc-dv-biometric-row {
+      background-color: var(--dv-biometric-bg);
+    }
+
+    .sc-dv-table tbody tr.sc-dv-biometric-row:hover {
+      filter: brightness(0.97);
+    }
+
     .sc-dv-table tbody tr.sc-dv-food-row.is-selected {
       background-color: var(--dv-row-selected-bg);
       filter: none;
@@ -918,6 +947,12 @@ export function buildDayViewCss(): string {
       background-color: var(--dv-surface);
       border: 1px solid var(--dv-green-border);
       color: var(--dv-green);
+    }
+
+    .sc-dv-kind-biometric {
+      background-color: var(--dv-surface);
+      border: 1px solid var(--dv-blue-border);
+      color: var(--dv-blue);
     }
 
     .sc-dv-col-num {
@@ -1385,6 +1420,8 @@ export class CronometerDayView implements DayViewPort {
   private lastReportedSelectionCount = -1;
   private lastReportedSingleFoodSelected = false;
   private lastReportedSelectedFoodCount = -1;
+  private lastReportedSingleExerciseSelected = false;
+  private lastReportedSingleBiometricSelected = false;
   private lastReportedSingleNoteSelected = false;
   private lastReportedSelectedEditableCount = -1;
   private scrollRestoring = false;
@@ -1512,6 +1549,40 @@ export class CronometerDayView implements DayViewPort {
     return { isoDate: this.activeIsoDate, rowIndex: idx, item };
   }
 
+  public getSingleSelectedExerciseRow(): {
+    isoDate: string;
+    rowIndex: number;
+    item: DayFoodItem;
+  } | null {
+    const state = this.lastState;
+    if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+    const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+    if (selection.selectedIds.size !== 1) return null;
+    const onlyId = Array.from(selection.selectedIds)[0];
+    const idx = Number.parseInt(onlyId, 10);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
+    const item = state.snapshot.foods[idx];
+    if (getEntryKind(item) !== 'exercise') return null;
+    return { isoDate: this.activeIsoDate, rowIndex: idx, item };
+  }
+
+  public getSingleSelectedBiometricRow(): {
+    isoDate: string;
+    rowIndex: number;
+    item: DayFoodItem;
+  } | null {
+    const state = this.lastState;
+    if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
+    const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+    if (selection.selectedIds.size !== 1) return null;
+    const onlyId = Array.from(selection.selectedIds)[0];
+    const idx = Number.parseInt(onlyId, 10);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) return null;
+    const item = state.snapshot.foods[idx];
+    if (getEntryKind(item) !== 'biometric') return null;
+    return { isoDate: this.activeIsoDate, rowIndex: idx, item };
+  }
+
   public getSelectedFoodRowIndices(): { isoDate: string; rowIndices: number[] } | null {
     const state = this.lastState;
     if (!state?.visible || !state.snapshot || !this.activeIsoDate) return null;
@@ -1540,7 +1611,7 @@ export class CronometerDayView implements DayViewPort {
       const idx = Number.parseInt(id, 10);
       if (!Number.isInteger(idx) || idx < 0 || idx >= state.snapshot.foods.length) continue;
       const kind = getEntryKind(state.snapshot.foods[idx]);
-      if (kind === 'food' || kind === 'note') {
+      if (kind === 'food' || kind === 'exercise' || kind === 'biometric' || kind === 'note') {
         indices.push(idx);
       }
     }
@@ -1681,6 +1752,8 @@ export class CronometerDayView implements DayViewPort {
     this.lastReportedSelectionCount = -1;
     this.lastReportedSingleFoodSelected = false;
     this.lastReportedSelectedFoodCount = -1;
+    this.lastReportedSingleExerciseSelected = false;
+    this.lastReportedSingleBiometricSelected = false;
     this.lastReportedSingleNoteSelected = false;
     this.lastReportedSelectedEditableCount = -1;
   }
@@ -1690,14 +1763,18 @@ export class CronometerDayView implements DayViewPort {
     singleFoodSelected: boolean,
     selectedFoodCount = 0,
     singleNoteSelected = false,
-    selectedEditableCount = selectedFoodCount
+    selectedEditableCount = selectedFoodCount,
+    singleExerciseSelected = false,
+    singleBiometricSelected = false
   ): void {
     if (
       this.lastReportedSelectionCount === count &&
       this.lastReportedSingleFoodSelected === singleFoodSelected &&
       this.lastReportedSelectedFoodCount === selectedFoodCount &&
       this.lastReportedSingleNoteSelected === singleNoteSelected &&
-      this.lastReportedSelectedEditableCount === selectedEditableCount
+      this.lastReportedSelectedEditableCount === selectedEditableCount &&
+      this.lastReportedSingleExerciseSelected === singleExerciseSelected &&
+      this.lastReportedSingleBiometricSelected === singleBiometricSelected
     ) {
       return;
     }
@@ -1706,12 +1783,16 @@ export class CronometerDayView implements DayViewPort {
     this.lastReportedSelectedFoodCount = selectedFoodCount;
     this.lastReportedSingleNoteSelected = singleNoteSelected;
     this.lastReportedSelectedEditableCount = selectedEditableCount;
+    this.lastReportedSingleExerciseSelected = singleExerciseSelected;
+    this.lastReportedSingleBiometricSelected = singleBiometricSelected;
     this.callbacks?.onSelectionChange?.(
       count,
       singleFoodSelected,
       selectedFoodCount,
       singleNoteSelected,
-      selectedEditableCount
+      selectedEditableCount,
+      singleExerciseSelected,
+      singleBiometricSelected
     );
   }
 
@@ -1821,6 +1902,8 @@ export class CronometerDayView implements DayViewPort {
         active: false,
         selectedCount: 0,
         selectedFoodCount: 0,
+        selectedExerciseCount: 0,
+        selectedBiometricCount: 0,
         selectedNoteCount: 0,
         selectedEditableCount: 0,
         selectedItems: [],
@@ -1837,6 +1920,8 @@ export class CronometerDayView implements DayViewPort {
         active: false,
         selectedCount: 0,
         selectedFoodCount: 0,
+        selectedExerciseCount: 0,
+        selectedBiometricCount: 0,
         selectedNoteCount: 0,
         selectedEditableCount: 0,
         selectedItems: [],
@@ -1850,6 +1935,8 @@ export class CronometerDayView implements DayViewPort {
     const selectedIndices = new Set<number>();
     const selectedItems: DayFoodItem[] = [];
     let selectedFoodCount = 0;
+    let selectedExerciseCount = 0;
+    let selectedBiometricCount = 0;
     let selectedNoteCount = 0;
     for (let idx = 0; idx < snapshot.foods.length; idx += 1) {
       if (selection.selectedIds.has(String(idx))) {
@@ -1859,6 +1946,10 @@ export class CronometerDayView implements DayViewPort {
         const kind = getEntryKind(item);
         if (kind === 'food') {
           selectedFoodCount += 1;
+        } else if (kind === 'exercise') {
+          selectedExerciseCount += 1;
+        } else if (kind === 'biometric') {
+          selectedBiometricCount += 1;
         } else if (kind === 'note') {
           selectedNoteCount += 1;
         }
@@ -1866,18 +1957,28 @@ export class CronometerDayView implements DayViewPort {
     }
 
     const allFoods = selectedFoodCount === selectedItems.length;
+    const allExercises = selectedExerciseCount === selectedItems.length;
+    const allBiometrics = selectedBiometricCount === selectedItems.length;
     const allNotes = selectedNoteCount === selectedItems.length;
     const unitNoun = allFoods
       ? selectedItems.length === 1
         ? 'food'
         : 'foods'
-      : allNotes
+      : allExercises
         ? selectedItems.length === 1
-          ? 'note'
-          : 'notes'
-        : selectedItems.length === 1
-          ? 'item'
-          : 'items';
+          ? 'exercise'
+          : 'exercises'
+        : allBiometrics
+          ? selectedItems.length === 1
+            ? 'biometric'
+            : 'biometrics'
+          : allNotes
+            ? selectedItems.length === 1
+              ? 'note'
+              : 'notes'
+            : selectedItems.length === 1
+              ? 'item'
+              : 'items';
     const selectionLabel = `Selection · ${selectedItems.length} ${unitNoun}`;
 
     const servings = state.servings ?? [];
@@ -1918,8 +2019,11 @@ export class CronometerDayView implements DayViewPort {
       active: true,
       selectedCount: selectedItems.length,
       selectedFoodCount,
+      selectedExerciseCount,
+      selectedBiometricCount,
       selectedNoteCount,
-      selectedEditableCount: selectedFoodCount + selectedNoteCount,
+      selectedEditableCount:
+        selectedFoodCount + selectedExerciseCount + selectedBiometricCount + selectedNoteCount,
       selectedItems,
       matchedServings,
       selectionLabel,
@@ -2061,7 +2165,9 @@ export class CronometerDayView implements DayViewPort {
         scope.selectedCount === 1 && scope.selectedFoodCount === 1,
         scope.selectedFoodCount,
         scope.selectedCount === 1 && scope.selectedNoteCount === 1,
-        scope.selectedEditableCount
+        scope.selectedEditableCount,
+        scope.selectedCount === 1 && scope.selectedExerciseCount === 1,
+        scope.selectedCount === 1 && scope.selectedBiometricCount === 1
       );
       return;
     }
@@ -2080,6 +2186,8 @@ export class CronometerDayView implements DayViewPort {
         </div>
         <div class="sc-dv-actions">
           <button type="button" class="sc-dv-btn sc-dv-btn-add" data-dv-action="add-food" title="Add Food to ${escapeHtml(formatShortDisplayDate(date))} (A)">+ Add Food</button>
+          <button type="button" class="sc-dv-btn" data-dv-action="add-exercise" title="Add Exercise to ${escapeHtml(formatShortDisplayDate(date))} (E)">+ Add Exercise</button>
+          <button type="button" class="sc-dv-btn" data-dv-action="add-biometric" title="Add Biometric to ${escapeHtml(formatShortDisplayDate(date))} (B)">+ Add Biometric</button>
           <button type="button" class="sc-dv-btn" data-dv-action="add-note" title="Add Note to ${escapeHtml(formatShortDisplayDate(date))} (N)">+ Add Note</button>
           <button type="button" class="sc-dv-btn" data-dv-action="refresh" ${state.loading ? 'disabled' : ''}>Refresh</button>
           <button type="button" class="sc-dv-btn sc-dv-btn-primary" data-dv-action="open-cronometer">Cronometer Page</button>
@@ -2146,7 +2254,9 @@ export class CronometerDayView implements DayViewPort {
       scope.selectedCount === 1 && scope.selectedFoodCount === 1,
       scope.selectedFoodCount,
       scope.selectedCount === 1 && scope.selectedNoteCount === 1,
-      scope.selectedEditableCount
+      scope.selectedEditableCount,
+      scope.selectedCount === 1 && scope.selectedExerciseCount === 1,
+      scope.selectedCount === 1 && scope.selectedBiometricCount === 1
     );
   }
 
@@ -2157,12 +2267,19 @@ export class CronometerDayView implements DayViewPort {
     if (this.filterQuery.trim().length > 0) {
       return `${shown} of ${total}`;
     }
+    const biometricCount = snapshot.biometricCount ?? 0;
     const parts: string[] = [];
-    if (snapshot.foodCount > 0 || (snapshot.exerciseCount === 0 && snapshot.noteCount === 0)) {
+    if (
+      snapshot.foodCount > 0 ||
+      (snapshot.exerciseCount === 0 && biometricCount === 0 && snapshot.noteCount === 0)
+    ) {
       parts.push(`${snapshot.foodCount} ${snapshot.foodCount === 1 ? 'food' : 'foods'}`);
     }
     if (snapshot.exerciseCount > 0) {
       parts.push(`${snapshot.exerciseCount} exercise`);
+    }
+    if (biometricCount > 0) {
+      parts.push(`${biometricCount} ${biometricCount === 1 ? 'biometric' : 'biometrics'}`);
     }
     if (snapshot.noteCount > 0) {
       parts.push(`${snapshot.noteCount} ${snapshot.noteCount === 1 ? 'note' : 'notes'}`);
@@ -2179,12 +2296,19 @@ export class CronometerDayView implements DayViewPort {
       macros: snapshot.macros,
       calorieType: snapshot.calorieType,
     });
+    const biometricCount = snapshot.biometricCount ?? summary.biometricCount;
     const parts: string[] = [];
-    if (snapshot.foodCount > 0 || (snapshot.exerciseCount === 0 && snapshot.noteCount === 0)) {
+    if (
+      snapshot.foodCount > 0 ||
+      (snapshot.exerciseCount === 0 && biometricCount === 0 && snapshot.noteCount === 0)
+    ) {
       parts.push(`${snapshot.foodCount} ${snapshot.foodCount === 1 ? 'food' : 'foods'}`);
     }
     if (snapshot.exerciseCount > 0) {
       parts.push(`${snapshot.exerciseCount} exercise`);
+    }
+    if (biometricCount > 0) {
+      parts.push(`${biometricCount} ${biometricCount === 1 ? 'biometric' : 'biometrics'}`);
     }
     if (snapshot.noteCount > 0) {
       parts.push(`${snapshot.noteCount} ${snapshot.noteCount === 1 ? 'note' : 'notes'}`);
@@ -2659,6 +2783,28 @@ export class CronometerDayView implements DayViewPort {
       `;
     }
 
+    if (kind === 'biometric') {
+      return `
+        <tr class="sc-dv-food-row sc-dv-biometric-row${stateClasses}" ${rowAttrs}${dragAttrs}>
+          <td class="sc-dv-col-time">${escapeHtml(item.time || '—')}</td>
+          <td class="sc-dv-col-name">
+            <span class="sc-dv-name-wrap">
+              ${iconHtml}
+              <span class="sc-dv-name-text-group">
+                <span class="sc-dv-kind-badge sc-dv-kind-biometric">Biometric</span>
+                <span>${escapeHtml(item.name)}</span>
+              </span>
+            </span>
+          </td>
+          <td class="sc-dv-col-num">${item.weight !== null ? escapeHtml(formatCompactMetric(item.weight)) : '—'}</td>
+          <td class="sc-dv-col-unit">${escapeHtml(item.weightType || '')}</td>
+          <td class="sc-dv-col-num"></td>
+          <td class="sc-dv-col-unit"></td>
+          <td class="sc-dv-filler-cell"></td>
+        </tr>
+      `;
+    }
+
     return `
       <tr class="sc-dv-food-row${stateClasses}" ${rowAttrs}${dragAttrs}>
         <td class="sc-dv-col-time">${escapeHtml(item.time || '—')}</td>
@@ -2687,6 +2833,10 @@ export class CronometerDayView implements DayViewPort {
         const action = btn.dataset.dvAction;
         if (action === 'add-food') {
           this.callbacks?.onOpenAddFood?.(date);
+        } else if (action === 'add-exercise') {
+          this.callbacks?.onOpenAddExercise?.(date);
+        } else if (action === 'add-biometric') {
+          this.callbacks?.onOpenAddBiometric?.(date);
         } else if (action === 'add-note') {
           this.callbacks?.onOpenAddNote?.(date);
         } else if (action === 'refresh') {
@@ -2845,6 +2995,10 @@ export class CronometerDayView implements DayViewPort {
           } else {
             this.callbacks?.onInspectFoodRow?.(this.activeIsoDate, idx);
           }
+        } else if (kind === 'exercise') {
+          this.callbacks?.onEditExerciseRow?.(this.activeIsoDate, idx);
+        } else if (kind === 'biometric') {
+          this.callbacks?.onEditBiometricRow?.(this.activeIsoDate, idx);
         } else if (kind === 'note') {
           this.callbacks?.onEditNoteRow?.(this.activeIsoDate, idx);
         }
@@ -3135,6 +3289,8 @@ export class CronometerDayView implements DayViewPort {
       document.getElementById('cronometer-sc-day-add-food-modal') ||
       document.getElementById('cronometer-sc-day-edit-food-modal') ||
       document.getElementById('cronometer-sc-day-delete-confirm-modal') ||
+      document.getElementById(DAY_EXERCISE_MODAL_ID) ||
+      document.getElementById(DAY_BIOMETRIC_MODAL_ID) ||
       document.getElementById(DAY_NOTE_MODAL_ID) ||
       document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) ||
       document.getElementById('cronometer-sc-day-food-inspector-modal')
@@ -3186,6 +3342,20 @@ export class CronometerDayView implements DayViewPort {
       return;
     }
 
+    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'e') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.callbacks?.onOpenAddExercise?.(this.lastState.date);
+      return;
+    }
+
+    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'b') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.callbacks?.onOpenAddBiometric?.(this.lastState.date);
+      return;
+    }
+
     if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'n') {
       ev.preventDefault();
       ev.stopPropagation();
@@ -3199,6 +3369,20 @@ export class CronometerDayView implements DayViewPort {
         ev.preventDefault();
         ev.stopPropagation();
         this.callbacks.onEditFoodRow(singleFood.isoDate, singleFood.rowIndex);
+        return;
+      }
+      const singleExercise = this.getSingleSelectedExerciseRow();
+      if (singleExercise && this.callbacks?.onEditExerciseRow) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.callbacks.onEditExerciseRow(singleExercise.isoDate, singleExercise.rowIndex);
+        return;
+      }
+      const singleBiometric = this.getSingleSelectedBiometricRow();
+      if (singleBiometric && this.callbacks?.onEditBiometricRow) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.callbacks.onEditBiometricRow(singleBiometric.isoDate, singleBiometric.rowIndex);
         return;
       }
       const singleNote = this.getSingleSelectedNoteRow();
@@ -3412,8 +3596,10 @@ export class CronometerDayView implements DayViewPort {
     const activeDate = this.lastState?.date ?? null;
     const kind = getEntryKind(entry);
     const isFood = kind === 'food';
+    const isExercise = kind === 'exercise';
+    const isBiometric = kind === 'biometric';
     const isNote = kind === 'note';
-    const isEditable = isFood || isNote;
+    const isEditable = isFood || isExercise || isBiometric || isNote;
     const groupLabel = entry.meal.trim();
 
     const menu = document.createElement('div');
@@ -3447,14 +3633,28 @@ export class CronometerDayView implements DayViewPort {
           <span class="sc-dv-ctx-shortcut">Enter</span>
         </button>
       `
-      : isNote
+      : isExercise
         ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-exercise">
+          <span>Edit Exercise…</span>
+          <span class="sc-dv-ctx-shortcut">Enter</span>
+        </button>
+      `
+        : isBiometric
+          ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-biometric">
+          <span>Edit Biometric…</span>
+          <span class="sc-dv-ctx-shortcut">Enter</span>
+        </button>
+      `
+          : isNote
+            ? `
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-note">
           <span>Edit Note…</span>
           <span class="sc-dv-ctx-shortcut">Enter</span>
         </button>
       `
-        : '';
+            : '';
 
     const inspectBtnHtml = isFood
       ? `
@@ -3464,8 +3664,20 @@ export class CronometerDayView implements DayViewPort {
       `
       : '';
 
-    const singleCopyLabel = isNote ? 'Copy Note' : 'Copy Food';
-    const singleDeleteLabel = isNote ? 'Delete Note…' : 'Delete Serving…';
+    const singleCopyLabel = isExercise
+      ? 'Copy Exercise'
+      : isBiometric
+        ? 'Copy Biometric'
+        : isNote
+          ? 'Copy Note'
+          : 'Copy Food';
+    const singleDeleteLabel = isExercise
+      ? 'Delete Exercise…'
+      : isBiometric
+        ? 'Delete Biometric…'
+        : isNote
+          ? 'Delete Note…'
+          : 'Delete Serving…';
 
     const transferActionsHtml = isEditable
       ? `
@@ -3521,6 +3733,12 @@ export class CronometerDayView implements DayViewPort {
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food">
           <span>${groupLabel ? `Add Food to ${escapeHtml(groupLabel)}…` : 'Add Food…'}</span>
         </button>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-exercise">
+          <span>${groupLabel ? `Add Exercise to ${escapeHtml(groupLabel)}…` : 'Add Exercise…'}</span>
+        </button>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-biometric">
+          <span>${groupLabel ? `Add Biometric to ${escapeHtml(groupLabel)}…` : 'Add Biometric…'}</span>
+        </button>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note">
           <span>${groupLabel ? `Add Note to ${escapeHtml(groupLabel)}…` : 'Add Note…'}</span>
         </button>
@@ -3550,6 +3768,8 @@ export class CronometerDayView implements DayViewPort {
     };
 
     bindAction('edit-serving', () => this.callbacks?.onEditFoodRow?.(isoDate, rowIndex));
+    bindAction('edit-exercise', () => this.callbacks?.onEditExerciseRow?.(isoDate, rowIndex));
+    bindAction('edit-biometric', () => this.callbacks?.onEditBiometricRow?.(isoDate, rowIndex));
     bindAction('edit-note', () => this.callbacks?.onEditNoteRow?.(isoDate, rowIndex));
     bindAction('inspect-nutrients', () => this.callbacks?.onInspectFoodRow?.(isoDate, rowIndex));
     bindAction('define-icon', () => this.callbacks?.onDefineIcon?.(entry.name));
@@ -3579,6 +3799,16 @@ export class CronometerDayView implements DayViewPort {
     bindAction('add-food', () => {
       if (activeDate) {
         this.callbacks?.onOpenAddFood?.(activeDate, groupLabel || undefined);
+      }
+    });
+    bindAction('add-exercise', () => {
+      if (activeDate) {
+        this.callbacks?.onOpenAddExercise?.(activeDate, groupLabel || undefined);
+      }
+    });
+    bindAction('add-biometric', () => {
+      if (activeDate) {
+        this.callbacks?.onOpenAddBiometric?.(activeDate, groupLabel || undefined);
       }
     });
     bindAction('add-note', () => {
@@ -3616,7 +3846,7 @@ export class CronometerDayView implements DayViewPort {
         const entry = snapshot.foods[i];
         const kind = getEntryKind(entry);
         if (
-          (kind === 'food' || kind === 'note') &&
+          (kind === 'food' || kind === 'exercise' || kind === 'biometric' || kind === 'note') &&
           entry.meal.trim().toLowerCase() === groupName.trim().toLowerCase()
         ) {
           groupEditableIndices.push(i);
@@ -3647,6 +3877,12 @@ export class CronometerDayView implements DayViewPort {
       <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food-group">
         <span>Add Food to ${escapeHtml(groupName)}…</span>
       </button>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-exercise-group">
+        <span>Add Exercise to ${escapeHtml(groupName)}…</span>
+      </button>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-biometric-group">
+        <span>Add Biometric to ${escapeHtml(groupName)}…</span>
+      </button>
       <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note-group">
         <span>Add Note to ${escapeHtml(groupName)}…</span>
       </button>
@@ -3673,6 +3909,12 @@ export class CronometerDayView implements DayViewPort {
 
     bindGroupAction('add-food-group', () => {
       this.callbacks?.onOpenAddFood?.(date, groupName);
+    });
+    bindGroupAction('add-exercise-group', () => {
+      this.callbacks?.onOpenAddExercise?.(date, groupName);
+    });
+    bindGroupAction('add-biometric-group', () => {
+      this.callbacks?.onOpenAddBiometric?.(date, groupName);
     });
     bindGroupAction('add-note-group', () => {
       this.callbacks?.onOpenAddNote?.(date, groupName);
@@ -3813,7 +4055,9 @@ export class CronometerDayView implements DayViewPort {
       scope.selectedCount === 1 && scope.selectedFoodCount === 1,
       scope.selectedFoodCount,
       scope.selectedCount === 1 && scope.selectedNoteCount === 1,
-      scope.selectedEditableCount
+      scope.selectedEditableCount,
+      scope.selectedCount === 1 && scope.selectedExerciseCount === 1,
+      scope.selectedCount === 1 && scope.selectedBiometricCount === 1
     );
   }
 

@@ -73,21 +73,25 @@ import {
 import { CloudFileModalPort } from './cloudFileModal.ts';
 import { validateShortcodesMap } from './configTransfer.ts';
 import { DayAddFoodModalPort } from './dayAddFoodModal.ts';
+import { DayBiometricModalPort } from './dayBiometricModal.ts';
 import {
   DayDeleteConfirmItem,
   DayDeleteConfirmModalPort,
   DayEditFoodModalPort,
 } from './dayEditFoodModal.ts';
+import { DayExerciseModalPort } from './dayExerciseModal.ts';
 import { DayFoodInspectorPort } from './dayFoodInspectorModal.ts';
 import { DayNoteModalPort } from './dayNoteModal.ts';
 import { computeMacrosFromServings, matchSelectedFoodRowsToServings } from './daySelection.ts';
 import {
+  BiometricClipboardEntry,
   buildClipboardSummaryLabel,
   buildDayOrderedEntryRefs,
   computeNextGroupOrderForAllEntries,
   computeUnifiedReorderedGroupUpdates,
   DayClipboardEntry,
   DropInsertPosition,
+  ExerciseClipboardEntry,
   FoodClipboardEntry,
   FoodClipboardState,
   matchDayRowsToOrderedEntries,
@@ -98,9 +102,13 @@ import {
 } from './dayServingTransfer.ts';
 import { CronometerDaySyncPort, DayDiarySnapshot, DayFoodItem } from './daySyncController.ts';
 import {
+  applyOptimisticAddBiometric,
+  applyOptimisticAddExercise,
   applyOptimisticAddFood,
   applyOptimisticAddNote,
   applyOptimisticDeleteEntries,
+  applyOptimisticEditBiometric,
+  applyOptimisticEditExercise,
   applyOptimisticEditFood,
   applyOptimisticEditNote,
   applyOptimisticMoveOrReorderEntries,
@@ -141,7 +149,12 @@ import {
   CronometerDirectClientPort,
   scrapeDomMealGroupNames,
 } from './directApiClient.ts';
-import { parseYyyyMmDdParts, UpdateOrdersEntryInput } from './directRpcProtocol.ts';
+import {
+  BiometricCatalogData,
+  normalizeBiometricUnitLabel,
+  parseYyyyMmDdParts,
+  UpdateOrdersEntryInput,
+} from './directRpcProtocol.ts';
 import { IconCatalogServicePort } from './iconCatalogService.ts';
 import {
   BUILTIN_LUCIDE_INNER_SVGS,
@@ -157,6 +170,7 @@ import {
 } from './nutrientCatalog.ts';
 import {
   computeDayNutrientSummary,
+  DayBiometricRef,
   DayExerciseRef,
   DayNoteRef,
   DayOrderedEntryRef,
@@ -281,6 +295,8 @@ export interface CronometerSidebarDeps {
   dayView: DayViewPort;
   dayAddFoodModal: DayAddFoodModalPort;
   dayEditFoodModal: DayEditFoodModalPort;
+  dayExerciseModal: DayExerciseModalPort;
+  dayBiometricModal: DayBiometricModalPort;
   dayNoteModal: DayNoteModalPort;
   dayDeleteConfirmModal: DayDeleteConfirmModalPort;
   dayTransferFoodModal: DayTransferFoodModalPort;
@@ -334,8 +350,12 @@ export class CronometerSidebarController {
   private daySelectedRowCount = 0;
   private daySingleFoodSelected = false;
   private daySelectedFoodCount = 0;
+  private daySingleExerciseSelected = false;
+  private daySingleBiometricSelected = false;
   private daySingleNoteSelected = false;
   private daySelectedEditableCount = 0;
+  private lastKnownWeightLbs = 0;
+  private biometricCatalogCache: BiometricCatalogData | null = null;
   private foodInspectorSeq = 0;
   private useCloudDriveExplicit: boolean | null = null;
   private cloudDriveProvider: CloudDriveProvider | '' = '';
@@ -454,6 +474,12 @@ export class CronometerSidebarController {
       onOpenAddFood: (date, preferredGroupName) => {
         this.openAddFoodModal(date, preferredGroupName);
       },
+      onOpenAddExercise: (date, preferredGroupName) => {
+        this.openAddExerciseModal(date, preferredGroupName);
+      },
+      onOpenAddBiometric: (date, preferredGroupName) => {
+        this.openAddBiometricModal(date, preferredGroupName);
+      },
       onOpenAddNote: (date, preferredGroupName) => {
         this.openAddNoteModal(date, preferredGroupName);
       },
@@ -474,6 +500,12 @@ export class CronometerSidebarController {
       },
       onEditFoodRow: (isoDate, rowIndex) => {
         void this.openEditFoodForRow(isoDate, rowIndex);
+      },
+      onEditExerciseRow: (isoDate, rowIndex) => {
+        void this.openEditExerciseForRow(isoDate, rowIndex);
+      },
+      onEditBiometricRow: (isoDate, rowIndex) => {
+        void this.openEditBiometricForRow(isoDate, rowIndex);
       },
       onEditNoteRow: (isoDate, rowIndex) => {
         void this.openEditNoteForRow(isoDate, rowIndex);
@@ -510,18 +542,24 @@ export class CronometerSidebarController {
         singleFoodSelected,
         selectedFoodCount = 0,
         singleNoteSelected = false,
-        selectedEditableCount = selectedFoodCount
+        selectedEditableCount = selectedFoodCount,
+        singleExerciseSelected = false,
+        singleBiometricSelected = false
       ) => {
         if (
           this.daySelectedRowCount !== selectedCount ||
           this.daySingleFoodSelected !== singleFoodSelected ||
           this.daySelectedFoodCount !== selectedFoodCount ||
+          this.daySingleExerciseSelected !== singleExerciseSelected ||
+          this.daySingleBiometricSelected !== singleBiometricSelected ||
           this.daySingleNoteSelected !== singleNoteSelected ||
           this.daySelectedEditableCount !== selectedEditableCount
         ) {
           this.daySelectedRowCount = selectedCount;
           this.daySingleFoodSelected = singleFoodSelected;
           this.daySelectedFoodCount = selectedFoodCount;
+          this.daySingleExerciseSelected = singleExerciseSelected;
+          this.daySingleBiometricSelected = singleBiometricSelected;
           this.daySingleNoteSelected = singleNoteSelected;
           this.daySelectedEditableCount = selectedEditableCount;
           this.deps.workbenchShell.render(this.getLayoutState());
@@ -552,6 +590,18 @@ export class CronometerSidebarController {
           this.openAddFoodModal(activeDay);
         }
       },
+      onOpenAddExercise: () => {
+        const activeDay = parseDayMainTabId(this.activeMainTab);
+        if (activeDay) {
+          this.openAddExerciseModal(activeDay);
+        }
+      },
+      onOpenAddBiometric: () => {
+        const activeDay = parseDayMainTabId(this.activeMainTab);
+        if (activeDay) {
+          this.openAddBiometricModal(activeDay);
+        }
+      },
       onOpenAddNote: () => {
         const activeDay = parseDayMainTabId(this.activeMainTab);
         if (activeDay) {
@@ -563,6 +613,16 @@ export class CronometerSidebarController {
         const selectedFood = this.deps.dayView.getSingleSelectedFoodRow?.();
         if (selectedFood) {
           void this.openEditFoodForRow(selectedFood.isoDate, selectedFood.rowIndex);
+          return;
+        }
+        const selectedExercise = this.deps.dayView.getSingleSelectedExerciseRow?.();
+        if (selectedExercise) {
+          void this.openEditExerciseForRow(selectedExercise.isoDate, selectedExercise.rowIndex);
+          return;
+        }
+        const selectedBiometric = this.deps.dayView.getSingleSelectedBiometricRow?.();
+        if (selectedBiometric) {
+          void this.openEditBiometricForRow(selectedBiometric.isoDate, selectedBiometric.rowIndex);
           return;
         }
         const selectedNote = this.deps.dayView.getSingleSelectedNoteRow?.();
@@ -969,6 +1029,8 @@ export class CronometerSidebarController {
     this.deps.dayView.dispose();
     this.deps.dayAddFoodModal.dispose();
     this.deps.dayEditFoodModal.dispose();
+    this.deps.dayExerciseModal.dispose();
+    this.deps.dayBiometricModal.dispose();
     this.deps.dayNoteModal.dispose();
     this.deps.dayDeleteConfirmModal.dispose();
     this.deps.dayTransferFoodModal.dispose();
@@ -1522,6 +1584,8 @@ export class CronometerSidebarController {
     this.deps.preferencesView.resetDraft(this.getCurrentUserPreferences());
     this.deps.dayAddFoodModal.setTheme(this.theme);
     this.deps.dayEditFoodModal.setTheme(this.theme);
+    this.deps.dayExerciseModal.setTheme(this.theme);
+    this.deps.dayBiometricModal.setTheme(this.theme);
     this.deps.dayNoteModal.setTheme(this.theme);
     this.deps.dayDeleteConfirmModal.setTheme(this.theme);
     this.deps.dayTransferFoodModal.setTheme(this.theme);
@@ -1689,6 +1753,7 @@ export class CronometerSidebarController {
     const specs = [
       this.dayViewIcons.defaults.food,
       this.dayViewIcons.defaults.exercise,
+      this.dayViewIcons.defaults.biometric,
       this.dayViewIcons.defaults.note,
       ...this.dayViewIcons.rules.map((r) => r.icon),
     ];
@@ -1875,6 +1940,7 @@ export class CronometerSidebarController {
       notes: [],
       foodCount: 0,
       exerciseCount: 0,
+      biometricCount: 0,
       noteCount: 0,
       totalWeightGrams: 0,
       hasGramEquivalentWeight: false,
@@ -1982,6 +2048,86 @@ export class CronometerSidebarController {
     }
   }
 
+  /** Replaces a temporary `__pending_*` exercise ID in the cached exercises array once Cronometer confirms the real ID. */
+  private replaceTempExerciseIdInCache(
+    isoDate: string,
+    tempExerciseId: string,
+    realEntryId: string
+  ): void {
+    const current = this.deps.daySync.getCapturedExercises(isoDate);
+    if (!current) return;
+    let changed = false;
+    const next = current.map((ex) => {
+      if (ex.entryId === tempExerciseId) {
+        changed = true;
+        return { ...ex, entryId: realEntryId };
+      }
+      return ex;
+    });
+    if (changed) {
+      this.deps.daySync.setCapturedExercises(isoDate, next);
+    }
+  }
+
+  /** Replaces a temporary `__pending_*` biometric ID in the cached biometrics array once Cronometer confirms the real ID. */
+  private replaceTempBiometricIdInCache(
+    isoDate: string,
+    tempBiometricId: string,
+    realEntryId: string
+  ): void {
+    const current = this.deps.daySync.getCapturedBiometrics(isoDate);
+    if (!current) return;
+    let changed = false;
+    const next = current.map((bio) => {
+      if (bio.entryId === tempBiometricId) {
+        changed = true;
+        return { ...bio, entryId: realEntryId };
+      }
+      return bio;
+    });
+    if (changed) {
+      this.deps.daySync.setCapturedBiometrics(isoDate, next);
+    }
+  }
+
+  /** Lazily loads and caches Cronometer's biometric metric forest for catalog/unit lookups. */
+  private async ensureBiometricCatalogLoaded(): Promise<BiometricCatalogData | null> {
+    if (this.biometricCatalogCache) return this.biometricCatalogCache;
+    try {
+      const catalog = await this.deps.directClient.fetchBiometricCatalog();
+      if (catalog) {
+        this.biometricCatalogCache = catalog;
+      }
+      return catalog;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Finds the most recent known user body weight (lbs) across cached exercise entries for MET calorie estimation. */
+  private resolveDefaultExerciseWeightLbs(isoDate: string): number {
+    const localExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? [];
+    for (const ex of localExercises) {
+      if (Number.isFinite(ex.weight) && ex.weight > 0) {
+        this.lastKnownWeightLbs = ex.weight;
+        return ex.weight;
+      }
+    }
+    if (this.lastKnownWeightLbs > 0) {
+      return this.lastKnownWeightLbs;
+    }
+    for (const key of this.daySnapshots.keys()) {
+      const exList = this.deps.daySync.getCapturedExercises(key) ?? [];
+      for (const ex of exList) {
+        if (Number.isFinite(ex.weight) && ex.weight > 0) {
+          this.lastKnownWeightLbs = ex.weight;
+          return ex.weight;
+        }
+      }
+    }
+    return 0;
+  }
+
   /**
    * Coalesced background reconciliation executed once the `DaySyncQueue` drains:
    * refreshes Cronometer's live diary silently (at most once per touched date) and
@@ -2018,7 +2164,14 @@ export class CronometerSidebarController {
       if (fetchedEntries !== null) {
         this.deps.daySync.setCapturedServings(iso, fetchedEntries.servings);
         this.deps.daySync.setCapturedExercises(iso, fetchedEntries.exercises);
+        this.deps.daySync.setCapturedBiometrics(iso, fetchedEntries.biometrics);
         this.deps.daySync.setCapturedNotes(iso, fetchedEntries.notes);
+        const weightSample = fetchedEntries.exercises.find(
+          (ex) => Number.isFinite(ex.weight) && ex.weight > 0
+        );
+        if (weightSample) {
+          this.lastKnownWeightLbs = weightSample.weight;
+        }
       }
 
       if (onSamePageDate) {
@@ -2027,13 +2180,21 @@ export class CronometerSidebarController {
         const expectedFoods = fetchedEntries
           ? fetchedEntries.servings.length
           : (currentSnap?.foodCount ?? 0);
+        const expectedExercises = fetchedEntries
+          ? fetchedEntries.exercises.length
+          : (currentSnap?.exerciseCount ?? 0);
+        const expectedBiometrics = fetchedEntries
+          ? fetchedEntries.biometrics.length
+          : (currentSnap?.biometricCount ?? 0);
         const expectedNotes = fetchedEntries
           ? fetchedEntries.notes.length
           : (currentSnap?.noteCount ?? 0);
-        // Only adopt the scraped DOM snapshot if Cronometer finished rendering the expected foods & notes
+        // Only adopt the scraped DOM snapshot if Cronometer finished rendering the expected foods, exercises, biometrics & notes
         // (avoids clobbering optimistic state if GWT is still fetching metadata for a brand-new entry).
         if (
           (freshDom.foodCount >= expectedFoods || expectedFoods === 0) &&
+          (freshDom.exerciseCount >= expectedExercises || expectedExercises === 0) &&
+          ((freshDom.biometricCount ?? 0) >= expectedBiometrics || expectedBiometrics === 0) &&
           (freshDom.noteCount >= expectedNotes || expectedNotes === 0)
         ) {
           this.daySnapshots.set(iso, freshDom);
@@ -2217,6 +2378,7 @@ export class CronometerSidebarController {
     const snapshot = this.daySnapshots.get(iso) ?? null;
     const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
     const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+    const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
     const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
     const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
     const isSamePageDate =
@@ -2249,7 +2411,14 @@ export class CronometerSidebarController {
         : (mealGroups[0]?.index ?? 0));
 
     const initialOrder =
-      computeNextGroupOrderForAllEntries(servings, exercises, notes, defaultGroupIndex, 1)[0] ?? 1;
+      computeNextGroupOrderForAllEntries(
+        servings,
+        exercises,
+        notes,
+        defaultGroupIndex,
+        1,
+        biometrics
+      )[0] ?? 1;
 
     this.deps.dayNoteModal.open({
       mode: 'add',
@@ -2262,6 +2431,7 @@ export class CronometerSidebarController {
         const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
         const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
         const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
         const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
         const targetOrder =
           computeNextGroupOrderForAllEntries(
@@ -2269,7 +2439,8 @@ export class CronometerSidebarController {
             currentExercises,
             currentNotes,
             payload.group,
-            1
+            1,
+            currentBiometrics
           )[0] ?? 1;
         const groupLabel =
           mealGroups.find((g) => g.index === payload.group)?.label ?? '';
@@ -2339,7 +2510,7 @@ export class CronometerSidebarController {
     const item = snapshot.foods[rowIndex];
     if ((item.kind ?? 'food') !== 'note') return;
 
-    const { servings, exercises, notes, profilesById } =
+    const { servings, exercises, biometrics, notes, profilesById } =
       await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
 
     const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
@@ -2365,6 +2536,7 @@ export class CronometerSidebarController {
       rowIndices: [rowIndex],
       servings,
       exercises,
+      biometrics,
       notes,
       profilesById,
       mealGroupIndexByName,
@@ -2397,6 +2569,7 @@ export class CronometerSidebarController {
         const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
         const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
         const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
+        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
         const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
         const groupChanged = payload.group !== matchedNote.group;
         const targetOrder = groupChanged
@@ -2405,7 +2578,8 @@ export class CronometerSidebarController {
               currentExercises,
               currentNotes,
               payload.group,
-              1
+              1,
+              currentBiometrics
             )[0] ?? 1)
           : matchedNote.order;
         const groupLabel =
@@ -2455,26 +2629,651 @@ export class CronometerSidebarController {
     });
   }
 
+  private openAddExerciseModal(date: CalendarDate, explicitGroupName?: string): void {
+    const iso = toIsoDateKey(date);
+    const snapshot = this.daySnapshots.get(iso) ?? null;
+    const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
+    const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+    const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
+    const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+    const isSamePageDate =
+      pageParts.year === date.year &&
+      pageParts.month === date.month &&
+      pageParts.day === date.day;
+    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+    this.captureKnownDiaryGroups(domGroupNames, false);
+    const mealGroups = buildDayMealGroupOptions(
+      snapshot,
+      servings,
+      domGroupNames,
+      this.knownDiaryGroups
+    );
+    const lastGroup = this.deps.directClient.getContext().lastGroup;
+
+    const findGroupIndexByName = (name: string | null | undefined): number | null => {
+      const normalized = (name ?? '').trim().toLowerCase();
+      if (!normalized) return null;
+      const hit = mealGroups.find((g) => g.label.trim().toLowerCase() === normalized);
+      return hit ? hit.index : null;
+    };
+
+    const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
+    const defaultGroupIndex =
+      findGroupIndexByName(explicitGroupName) ??
+      findGroupIndexByName(selectedGroupName) ??
+      (typeof lastGroup === 'number' && mealGroups.some((g) => g.index === lastGroup)
+        ? lastGroup
+        : (mealGroups[0]?.index ?? 0));
+
+    const initialOrder =
+      computeNextGroupOrderForAllEntries(
+        servings,
+        exercises,
+        notes,
+        defaultGroupIndex,
+        1,
+        biometrics
+      )[0] ?? 1;
+
+    this.deps.dayExerciseModal.open({
+      mode: 'add',
+      date,
+      theme: this.theme,
+      mealGroups,
+      initialGroupIndex: defaultGroupIndex,
+      initialOrder,
+      defaultWeightLbs: this.resolveDefaultExerciseWeightLbs(iso),
+      loadCatalog: () => this.deps.directClient.fetchExerciseCatalog(),
+      loadRecent: () => this.deps.directClient.fetchRecentExercises(),
+      onSubmit: async (payload) => {
+        const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
+        const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
+        const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
+        const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+        const targetOrder =
+          computeNextGroupOrderForAllEntries(
+            currentServings,
+            currentExercises,
+            currentNotes,
+            payload.group,
+            1,
+            currentBiometrics
+          )[0] ?? 1;
+        const groupLabel =
+          mealGroups.find((g) => g.index === payload.group)?.label ?? '';
+        const parsedTime = parseServingTimeParts(payload.time, 0);
+        const tempExerciseId = createPendingServingId();
+        const burnedMag = Math.max(0, Math.abs(payload.burnedKcal));
+        const negativeCalories = burnedMag === 0 ? 0 : -burnedMag;
+        if (payload.weightLbs > 0) {
+          this.lastKnownWeightLbs = payload.weightLbs;
+        }
+
+        const optimisticItem: DayFoodItem = {
+          kind: 'exercise',
+          time: payload.time,
+          meal: groupLabel,
+          name: payload.name,
+          weight: payload.minutes,
+          weightType: 'min',
+          calories: negativeCalories === 0 ? 0 : Math.round(negativeCalories * 10) / 10,
+          calorieType: currentSnapshot.calorieType || 'kcal',
+        };
+        const optimisticExercise: DayExerciseRef = {
+          entryId: tempExerciseId,
+          userId: this.deps.directClient.getContext().userId ?? 0,
+          activityId: payload.activityId,
+          categoryId: payload.activitySpecId,
+          extraInt: payload.calorieOverride ? 1 : 0,
+          calories: negativeCalories,
+          field7: 0,
+          field8: 0,
+          minutes: payload.minutes,
+          name: payload.name,
+          group: payload.group,
+          order: targetOrder,
+          source: null,
+          time: payload.time,
+          seconds: parsedTime?.second ?? 0,
+          weight: payload.weightLbs,
+          shortVal: 0,
+        };
+
+        const next = applyOptimisticAddExercise(
+          currentSnapshot,
+          currentExercises,
+          optimisticItem,
+          optimisticExercise
+        );
+        this.deps.daySync.setCapturedExercises(iso, next.exercises);
+        this.commitOptimisticDayState(iso, next.snapshot, currentServings);
+
+        this.deps.syncQueue.enqueue({
+          isoDate: iso,
+          label: `Adding ${payload.name}…`,
+          run: async (ctx) => {
+            const added = await this.deps.directClient.addExercise({
+              date,
+              activityId: payload.activityId,
+              activitySpecId: payload.activitySpecId,
+              calorieOverride: payload.calorieOverride,
+              calories: negativeCalories,
+              minutes: payload.minutes,
+              name: payload.name,
+              group: payload.group,
+              order: targetOrder,
+              hour: parsedTime?.hour ?? null,
+              minute: parsedTime?.minute ?? null,
+              second: parsedTime?.second ?? null,
+              weightLbs: payload.weightLbs,
+            });
+            ctx.registerReconciledServingId(tempExerciseId, added.entryId);
+            this.replaceTempExerciseIdInCache(iso, tempExerciseId, added.entryId);
+          },
+        });
+
+        this.showToast(
+          `Added ${formatCompactMetric(payload.minutes)} min ${payload.name}.`,
+          'success',
+          2400
+        );
+      },
+    });
+  }
+
+  private async openEditExerciseForRow(isoDate: string, rowIndex: number): Promise<void> {
+    const date = parseIsoDateKey(isoDate);
+    const snapshot = this.daySnapshots.get(isoDate);
+    if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
+    const item = snapshot.foods[rowIndex];
+    if ((item.kind ?? 'food') !== 'exercise') return;
+
+    const { servings, exercises, biometrics, notes, profilesById } =
+      await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
+
+    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+    const isSamePageDate =
+      pageParts.year === date.year &&
+      pageParts.month === date.month &&
+      pageParts.day === date.day;
+    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+    this.captureKnownDiaryGroups(domGroupNames, false);
+    const mealGroups = buildDayMealGroupOptions(
+      snapshot,
+      servings,
+      domGroupNames,
+      this.knownDiaryGroups
+    );
+    const mealGroupIndexByName = new Map<string, number>();
+    for (const grp of mealGroups) {
+      mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
+    }
+
+    const matchedMap = matchDayRowsToOrderedEntries({
+      foods: snapshot.foods,
+      rowIndices: [rowIndex],
+      servings,
+      exercises,
+      biometrics,
+      notes,
+      profilesById,
+      mealGroupIndexByName,
+    });
+    const matchedEntry = matchedMap.get(rowIndex);
+    if (!matchedEntry || matchedEntry.kind !== 'exercise') {
+      this.showToast(
+        'Could not locate this exercise ID in Cronometer. Try clicking Refresh first.',
+        'error',
+        3600
+      );
+      return;
+    }
+    const matchedExercise = matchedEntry.exercise;
+    const effectiveWeight =
+      Number.isFinite(matchedExercise.weight) && matchedExercise.weight > 0
+        ? matchedExercise.weight
+        : this.resolveDefaultExerciseWeightLbs(isoDate);
+
+    this.deps.dayExerciseModal.open({
+      mode: 'edit',
+      date,
+      theme: this.theme,
+      mealGroups,
+      initialGroupIndex: matchedExercise.group,
+      initialOrder: matchedExercise.order,
+      defaultWeightLbs: effectiveWeight,
+      loadCatalog: () => this.deps.directClient.fetchExerciseCatalog(),
+      loadRecent: () => this.deps.directClient.fetchRecentExercises(),
+      entryId: matchedExercise.entryId,
+      initialActivityId: matchedExercise.activityId,
+      initialActivitySpecId: matchedExercise.categoryId,
+      initialName: matchedExercise.name || item.name,
+      initialMinutes: matchedExercise.minutes > 0 ? matchedExercise.minutes : (item.weight ?? 30),
+      initialBurnedKcal: Math.abs(matchedExercise.calories || item.calories || 0),
+      initialCalorieOverride: matchedExercise.extraInt !== 0,
+      initialTime: matchedExercise.time || item.time || '',
+      onRequestDelete: () => {
+        void this.requestDeleteFoodRows(isoDate, [rowIndex]);
+      },
+      onSubmit: async (payload) => {
+        const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
+        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
+        const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
+        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
+        const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
+        const groupChanged = payload.group !== matchedExercise.group;
+        const targetOrder = groupChanged
+          ? (computeNextGroupOrderForAllEntries(
+              currentServings,
+              currentExercises,
+              currentNotes,
+              payload.group,
+              1,
+              currentBiometrics
+            )[0] ?? 1)
+          : matchedExercise.order;
+        const groupLabel =
+          mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
+        const parsedTime = parseServingTimeParts(payload.time, matchedExercise.seconds ?? 0);
+        const burnedMag = Math.max(0, Math.abs(payload.burnedKcal));
+        const negativeCalories = burnedMag === 0 ? 0 : -burnedMag;
+        const weightLbs = payload.weightLbs > 0 ? payload.weightLbs : effectiveWeight;
+        if (weightLbs > 0) {
+          this.lastKnownWeightLbs = weightLbs;
+        }
+
+        const next = applyOptimisticEditExercise(currentSnapshot, currentExercises, {
+          rowIndex,
+          entryId: matchedExercise.entryId,
+          updatedItem: {
+            time: payload.time,
+            meal: groupLabel,
+            name: payload.name,
+            weight: payload.minutes,
+            weightType: item.weightType || 'min',
+            calories: negativeCalories === 0 ? 0 : Math.round(negativeCalories * 10) / 10,
+            calorieType: item.calorieType || currentSnapshot.calorieType || 'kcal',
+          },
+          updatedExercise: {
+            activityId: payload.activityId,
+            categoryId: payload.activitySpecId,
+            extraInt: payload.calorieOverride ? 1 : 0,
+            calories: negativeCalories,
+            minutes: payload.minutes,
+            name: payload.name,
+            group: payload.group,
+            order: targetOrder,
+            time: payload.time,
+            seconds: parsedTime?.second ?? 0,
+            weight: weightLbs,
+          },
+        });
+        this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
+        this.commitOptimisticDayState(isoDate, next.snapshot, currentServings);
+
+        this.deps.syncQueue.enqueue({
+          isoDate,
+          label: `Updating ${payload.name}…`,
+          run: async (ctx) => {
+            const realEntryId = ctx.resolveServingId(matchedExercise.entryId);
+            await this.deps.directClient.editExercise({
+              date,
+              entryId: realEntryId,
+              activityId: payload.activityId,
+              activitySpecId: payload.activitySpecId,
+              calorieOverride: payload.calorieOverride,
+              calories: negativeCalories,
+              minutes: payload.minutes,
+              name: payload.name,
+              group: payload.group,
+              order: targetOrder,
+              hour: parsedTime?.hour ?? null,
+              minute: parsedTime?.minute ?? null,
+              second: parsedTime?.second ?? null,
+              weightLbs,
+              field7: matchedExercise.field7,
+              field8: matchedExercise.field8,
+              source: matchedExercise.source,
+              shortVal: matchedExercise.shortVal ?? 0,
+            });
+          },
+        });
+
+        this.showToast(`Updated ${payload.name}.`, 'success', 2200);
+      },
+    });
+  }
+
+  private openAddBiometricModal(date: CalendarDate, explicitGroupName?: string): void {
+    const iso = toIsoDateKey(date);
+    const snapshot = this.daySnapshots.get(iso) ?? null;
+    const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
+    const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+    const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
+    const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+    const isSamePageDate =
+      pageParts.year === date.year &&
+      pageParts.month === date.month &&
+      pageParts.day === date.day;
+    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+    this.captureKnownDiaryGroups(domGroupNames, false);
+    const mealGroups = buildDayMealGroupOptions(
+      snapshot,
+      servings,
+      domGroupNames,
+      this.knownDiaryGroups
+    );
+    const lastGroup = this.deps.directClient.getContext().lastGroup;
+
+    const findGroupIndexByName = (name: string | null | undefined): number | null => {
+      const normalized = (name ?? '').trim().toLowerCase();
+      if (!normalized) return null;
+      const hit = mealGroups.find((g) => g.label.trim().toLowerCase() === normalized);
+      return hit ? hit.index : null;
+    };
+
+    const selectedGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
+    const defaultGroupIndex =
+      findGroupIndexByName(explicitGroupName) ??
+      findGroupIndexByName(selectedGroupName) ??
+      (typeof lastGroup === 'number' && mealGroups.some((g) => g.index === lastGroup)
+        ? lastGroup
+        : (mealGroups[0]?.index ?? 0));
+
+    const initialOrder =
+      computeNextGroupOrderForAllEntries(
+        servings,
+        exercises,
+        notes,
+        defaultGroupIndex,
+        1,
+        biometrics
+      )[0] ?? 1;
+
+    this.deps.dayBiometricModal.open({
+      mode: 'add',
+      date,
+      theme: this.theme,
+      mealGroups,
+      initialGroupIndex: defaultGroupIndex,
+      initialOrder,
+      loadCatalog: async () => {
+        const catalog = await this.ensureBiometricCatalogLoaded();
+        return catalog;
+      },
+      loadRecent: () => this.deps.directClient.fetchRecentBiometrics(),
+      onSubmit: async (payload) => {
+        const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
+        const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
+        const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
+        const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+        const targetOrder =
+          computeNextGroupOrderForAllEntries(
+            currentServings,
+            currentExercises,
+            currentNotes,
+            payload.group,
+            1,
+            currentBiometrics
+          )[0] ?? 1;
+        const groupLabel =
+          mealGroups.find((g) => g.index === payload.group)?.label ?? '';
+        const parsedTime = parseServingTimeParts(payload.time, 0);
+        const tempBiometricId = createPendingServingId();
+        const displayUnit = normalizeBiometricUnitLabel(payload.unitName);
+
+        const optimisticItem: DayFoodItem = {
+          kind: 'biometric',
+          time: payload.time,
+          meal: groupLabel,
+          name: payload.metricName,
+          weight: payload.amount,
+          weightType: displayUnit,
+          calories: null,
+          calorieType: '',
+        };
+        const optimisticBiometric: DayBiometricRef = {
+          entryId: tempBiometricId,
+          userId: this.deps.directClient.getContext().userId ?? 0,
+          metricId: payload.metricId,
+          unitId: payload.unitId,
+          amount: payload.amount,
+          group: payload.group,
+          order: targetOrder,
+          time: payload.time,
+          seconds: parsedTime?.second ?? 0,
+          meta: null,
+          externalId: null,
+          source: null,
+          shortVal: 0,
+          extraIntObj: null,
+          field9: 0,
+          field10: 0,
+        };
+
+        const next = applyOptimisticAddBiometric(
+          currentSnapshot,
+          currentBiometrics,
+          optimisticItem,
+          optimisticBiometric
+        );
+        this.deps.daySync.setCapturedBiometrics(iso, next.biometrics);
+        this.commitOptimisticDayState(iso, next.snapshot, currentServings);
+
+        this.deps.syncQueue.enqueue({
+          isoDate: iso,
+          label: `Adding ${payload.metricName}…`,
+          run: async (ctx) => {
+            const added = await this.deps.directClient.addBiometric({
+              date,
+              metricId: payload.metricId,
+              unitId: payload.unitId,
+              amount: payload.amount,
+              group: payload.group,
+              order: targetOrder,
+              hour: parsedTime?.hour ?? null,
+              minute: parsedTime?.minute ?? null,
+              second: parsedTime?.second ?? null,
+            });
+            ctx.registerReconciledServingId(tempBiometricId, added.entryId);
+            this.replaceTempBiometricIdInCache(iso, tempBiometricId, added.entryId);
+          },
+        });
+
+        this.showToast(
+          `Added ${payload.metricName} (${formatCompactMetric(payload.amount)}${displayUnit ? ` ${displayUnit}` : ''}).`,
+          'success',
+          2400
+        );
+      },
+    });
+  }
+
+  private async openEditBiometricForRow(isoDate: string, rowIndex: number): Promise<void> {
+    const date = parseIsoDateKey(isoDate);
+    const snapshot = this.daySnapshots.get(isoDate);
+    if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
+    const item = snapshot.foods[rowIndex];
+    if ((item.kind ?? 'food') !== 'biometric') return;
+
+    const { servings, exercises, biometrics, notes, profilesById, biometricCatalog } =
+      await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
+
+    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+    const isSamePageDate =
+      pageParts.year === date.year &&
+      pageParts.month === date.month &&
+      pageParts.day === date.day;
+    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+    this.captureKnownDiaryGroups(domGroupNames, false);
+    const mealGroups = buildDayMealGroupOptions(
+      snapshot,
+      servings,
+      domGroupNames,
+      this.knownDiaryGroups
+    );
+    const mealGroupIndexByName = new Map<string, number>();
+    for (const grp of mealGroups) {
+      mealGroupIndexByName.set(grp.label.trim().toLowerCase(), grp.index);
+    }
+
+    const matchedMap = matchDayRowsToOrderedEntries({
+      foods: snapshot.foods,
+      rowIndices: [rowIndex],
+      servings,
+      exercises,
+      biometrics,
+      notes,
+      profilesById,
+      biometricCatalog,
+      mealGroupIndexByName,
+    });
+    const matchedEntry = matchedMap.get(rowIndex);
+    if (!matchedEntry || matchedEntry.kind !== 'biometric') {
+      this.showToast(
+        'Could not locate this biometric ID in Cronometer. Try clicking Refresh first.',
+        'error',
+        3600
+      );
+      return;
+    }
+    const matchedBiometric = matchedEntry.biometric;
+    const catalogMetric = biometricCatalog?.metricsById[matchedBiometric.metricId] ?? null;
+    const catalogUnit =
+      catalogMetric?.units.find((u) => u.unitId === matchedBiometric.unitId) ?? null;
+    const resolvedMetricName = catalogMetric?.name || item.name || `Biometric #${matchedBiometric.metricId}`;
+    const resolvedUnitName = normalizeBiometricUnitLabel(
+      catalogUnit?.name || item.weightType || ''
+    );
+
+    this.deps.dayBiometricModal.open({
+      mode: 'edit',
+      date,
+      theme: this.theme,
+      mealGroups,
+      initialGroupIndex: matchedBiometric.group,
+      initialOrder: matchedBiometric.order,
+      loadCatalog: async () => {
+        const catalog = await this.ensureBiometricCatalogLoaded();
+        return catalog;
+      },
+      loadRecent: () => this.deps.directClient.fetchRecentBiometrics(),
+      entryId: matchedBiometric.entryId,
+      initialMetricId: matchedBiometric.metricId,
+      initialMetricName: resolvedMetricName,
+      initialUnitId: matchedBiometric.unitId,
+      initialUnitName: resolvedUnitName,
+      initialAmount: matchedBiometric.amount,
+      initialTime: matchedBiometric.time || item.time || '',
+      onRequestDelete: () => {
+        void this.requestDeleteFoodRows(isoDate, [rowIndex]);
+      },
+      onSubmit: async (payload) => {
+        const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
+        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
+        const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
+        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
+        const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
+        const groupChanged = payload.group !== matchedBiometric.group;
+        const targetOrder = groupChanged
+          ? (computeNextGroupOrderForAllEntries(
+              currentServings,
+              currentExercises,
+              currentNotes,
+              payload.group,
+              1,
+              currentBiometrics
+            )[0] ?? 1)
+          : matchedBiometric.order;
+        const groupLabel =
+          mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
+        const parsedTime = parseServingTimeParts(payload.time, matchedBiometric.seconds ?? 0);
+        const displayUnit = normalizeBiometricUnitLabel(payload.unitName);
+
+        const next = applyOptimisticEditBiometric(currentSnapshot, currentBiometrics, {
+          rowIndex,
+          entryId: matchedBiometric.entryId,
+          updatedItem: {
+            time: payload.time,
+            meal: groupLabel,
+            name: payload.metricName,
+            weight: payload.amount,
+            weightType: displayUnit,
+          },
+          updatedBiometric: {
+            metricId: payload.metricId,
+            unitId: payload.unitId,
+            amount: payload.amount,
+            group: payload.group,
+            order: targetOrder,
+            time: payload.time,
+            seconds: parsedTime?.second ?? 0,
+          },
+        });
+        this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
+        this.commitOptimisticDayState(isoDate, next.snapshot, currentServings);
+
+        this.deps.syncQueue.enqueue({
+          isoDate,
+          label: `Updating ${payload.metricName}…`,
+          run: async (ctx) => {
+            const realEntryId = ctx.resolveServingId(matchedBiometric.entryId);
+            await this.deps.directClient.editBiometric({
+              date,
+              entryId: realEntryId,
+              metricId: payload.metricId,
+              unitId: payload.unitId,
+              amount: payload.amount,
+              group: payload.group,
+              order: targetOrder,
+              hour: parsedTime?.hour ?? null,
+              minute: parsedTime?.minute ?? null,
+              second: parsedTime?.second ?? null,
+              meta: matchedBiometric.meta,
+              externalId: matchedBiometric.externalId,
+              source: matchedBiometric.source,
+              shortVal: matchedBiometric.shortVal ?? 0,
+              extraIntObj: matchedBiometric.extraIntObj,
+              field9: matchedBiometric.field9,
+              field10: matchedBiometric.field10,
+            });
+          },
+        });
+
+        this.showToast(`Updated ${payload.metricName}.`, 'success', 2200);
+      },
+    });
+  }
+
   private async ensureDayEntriesAndProfilesForIso(
     isoDate: string,
     date: CalendarDate
   ): Promise<{
     servings: DayServingRef[];
     exercises: DayExerciseRef[];
+    biometrics: DayBiometricRef[];
     notes: DayNoteRef[];
     profilesById: Map<number, CachedFoodNutrientProfile>;
+    biometricCatalog: BiometricCatalogData | null;
   }> {
     let servings = this.deps.daySync.getCapturedServings(isoDate);
     let exercises = this.deps.daySync.getCapturedExercises(isoDate);
+    let biometrics = this.deps.daySync.getCapturedBiometrics(isoDate);
     let notes = this.deps.daySync.getCapturedNotes(isoDate);
 
     const snapshot = this.daySnapshots.get(isoDate);
     const missingAny =
       servings === null ||
       exercises === null ||
+      biometrics === null ||
       notes === null ||
       (servings.length === 0 && (snapshot?.foodCount ?? 0) > 0) ||
       (exercises.length === 0 && (snapshot?.exerciseCount ?? 0) > 0) ||
+      (biometrics.length === 0 && (snapshot?.biometricCount ?? 0) > 0) ||
       (notes.length === 0 && (snapshot?.noteCount ?? 0) > 0);
 
     if (missingAny) {
@@ -2482,15 +3281,18 @@ export class CronometerSidebarController {
       if (fetched) {
         this.deps.daySync.setCapturedServings(isoDate, fetched.servings);
         this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
+        this.deps.daySync.setCapturedBiometrics(isoDate, fetched.biometrics);
         this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
         servings = fetched.servings;
         exercises = fetched.exercises;
+        biometrics = fetched.biometrics;
         notes = fetched.notes;
       }
     }
 
     const safeServings = servings ?? [];
     const safeExercises = exercises ?? [];
+    const safeBiometrics = biometrics ?? [];
     const safeNotes = notes ?? [];
 
     let profilesById =
@@ -2501,11 +3303,17 @@ export class CronometerSidebarController {
     if (uniqueFoodIds.length > 0 && profilesById.size === 0) {
       profilesById = await this.deps.foodNutrientCache.getMany(uniqueFoodIds);
     }
+
+    const biometricCatalog =
+      safeBiometrics.length > 0 ? await this.ensureBiometricCatalogLoaded() : this.biometricCatalogCache;
+
     return {
       servings: safeServings,
       exercises: safeExercises,
+      biometrics: safeBiometrics,
       notes: safeNotes,
       profilesById,
+      biometricCatalog,
     };
   }
 
@@ -2669,12 +3477,14 @@ export class CronometerSidebarController {
   ): Promise<{
     servings: DayServingRef[];
     exercises: DayExerciseRef[];
+    biometrics: DayBiometricRef[];
     notes: DayNoteRef[];
+    biometricCatalog: BiometricCatalogData | null;
     mealGroups: ReturnType<typeof buildDayMealGroupOptions>;
     paired: Array<{
       rowIndex: number;
       item: DayDiarySnapshot['foods'][number];
-      entry: Extract<DayOrderedEntryRef, { kind: 'food' | 'note' }>;
+      entry: DayOrderedEntryRef;
     }>;
   } | null> {
     const snapshot = this.daySnapshots.get(isoDate);
@@ -2685,13 +3495,13 @@ export class CronometerSidebarController {
         rowIndices.filter((idx) => {
           if (!Number.isInteger(idx) || idx < 0 || idx >= snapshot.foods.length) return false;
           const kind = snapshot.foods[idx].kind ?? 'food';
-          return kind === 'food' || kind === 'note';
+          return kind === 'food' || kind === 'exercise' || kind === 'biometric' || kind === 'note';
         })
       )
     ).sort((a, b) => a - b);
     if (validIndices.length === 0) return null;
 
-    const { servings, exercises, notes, profilesById } =
+    const { servings, exercises, biometrics, notes, profilesById, biometricCatalog } =
       await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
 
     const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
@@ -2717,20 +3527,22 @@ export class CronometerSidebarController {
       rowIndices: validIndices,
       servings,
       exercises,
+      biometrics,
       notes,
       profilesById,
+      biometricCatalog,
       mealGroupIndexByName,
     });
 
     const paired: Array<{
       rowIndex: number;
       item: DayDiarySnapshot['foods'][number];
-      entry: Extract<DayOrderedEntryRef, { kind: 'food' | 'note' }>;
+      entry: DayOrderedEntryRef;
     }> = [];
     const seenKeys = new Set<string>();
     for (const rowIndex of validIndices) {
       const entry = matchedMap.get(rowIndex);
-      if (!entry || (entry.kind !== 'food' && entry.kind !== 'note')) continue;
+      if (!entry) continue;
       if (seenKeys.has(entry.key)) continue;
       seenKeys.add(entry.key);
       paired.push({ rowIndex, item: snapshot.foods[rowIndex], entry });
@@ -2745,7 +3557,7 @@ export class CronometerSidebarController {
       return null;
     }
 
-    return { servings, exercises, notes, mealGroups, paired };
+    return { servings, exercises, biometrics, notes, biometricCatalog, mealGroups, paired };
   }
 
   private async requestDeleteFoodRows(isoDate: string, rowIndices: number[]): Promise<void> {
@@ -2757,6 +3569,8 @@ export class CronometerSidebarController {
     if (!resolved || resolved.paired.length === 0) return;
 
     const foodsToDelete: DayServingRef[] = [];
+    const exercisesToDelete: DayExerciseRef[] = [];
+    const biometricsToDelete: DayBiometricRef[] = [];
     const notesToDelete: DayNoteRef[] = [];
     const deleteRowIndices: number[] = [];
 
@@ -2764,24 +3578,56 @@ export class CronometerSidebarController {
       deleteRowIndices.push(rowIndex);
       if (entry.kind === 'food') {
         foodsToDelete.push(entry.serving);
+      } else if (entry.kind === 'exercise') {
+        exercisesToDelete.push(entry.exercise);
+      } else if (entry.kind === 'biometric') {
+        biometricsToDelete.push(entry.biometric);
       } else {
         notesToDelete.push(entry.note);
       }
     }
 
-    const totalCount = foodsToDelete.length + notesToDelete.length;
+    const totalCount =
+      foodsToDelete.length +
+      exercisesToDelete.length +
+      biometricsToDelete.length +
+      notesToDelete.length;
     if (totalCount === 0) return;
 
-    const heading =
-      notesToDelete.length === 0
+    const onlyFoods =
+      exercisesToDelete.length === 0 &&
+      biometricsToDelete.length === 0 &&
+      notesToDelete.length === 0;
+    const onlyExercises =
+      foodsToDelete.length === 0 &&
+      biometricsToDelete.length === 0 &&
+      notesToDelete.length === 0;
+    const onlyBiometrics =
+      foodsToDelete.length === 0 &&
+      exercisesToDelete.length === 0 &&
+      notesToDelete.length === 0;
+    const onlyNotes =
+      foodsToDelete.length === 0 &&
+      exercisesToDelete.length === 0 &&
+      biometricsToDelete.length === 0;
+
+    const heading = onlyFoods
+      ? totalCount === 1
+        ? 'Delete Food Serving?'
+        : `Delete ${totalCount} Food Servings?`
+      : onlyExercises
         ? totalCount === 1
-          ? 'Delete Food Serving?'
-          : `Delete ${totalCount} Food Servings?`
-        : foodsToDelete.length === 0
+          ? 'Delete Exercise?'
+          : `Delete ${totalCount} Exercises?`
+        : onlyBiometrics
           ? totalCount === 1
-            ? 'Delete Note?'
-            : `Delete ${totalCount} Notes?`
-          : `Delete ${totalCount} Diary Items?`;
+            ? 'Delete Biometric?'
+            : `Delete ${totalCount} Biometrics?`
+          : onlyNotes
+            ? totalCount === 1
+              ? 'Delete Note?'
+              : `Delete ${totalCount} Notes?`
+            : `Delete ${totalCount} Diary Items?`;
 
     const confirmItems: DayDeleteConfirmItem[] = resolved.paired.map(({ item, entry }) => {
       if (entry.kind === 'note') {
@@ -2789,6 +3635,29 @@ export class CronometerSidebarController {
           foodName: item.name || entry.note.text || 'Note',
           amountLabel: 'Note',
           caloriesLabel: item.time || entry.note.time || '',
+          groupLabel: item.meal.trim(),
+        };
+      }
+      if (entry.kind === 'exercise') {
+        const mins = item.weight ?? entry.exercise.minutes;
+        const kcal = item.calories ?? entry.exercise.calories;
+        return {
+          foodName: item.name || entry.exercise.name || 'Exercise',
+          amountLabel: `${formatCompactMetric(mins)} ${item.weightType || 'min'}`,
+          caloriesLabel: `${formatCompactMetric(kcal)} ${item.calorieType || 'kcal'}`,
+          groupLabel: item.meal.trim(),
+        };
+      }
+      if (entry.kind === 'biometric') {
+        const catalogMetric = resolved.biometricCatalog?.metricsById[entry.biometric.metricId];
+        const catalogUnit =
+          catalogMetric?.units.find((u) => u.unitId === entry.biometric.unitId) ?? null;
+        const val = item.weight ?? entry.biometric.amount;
+        const unitLabel = item.weightType || catalogUnit?.name || '';
+        return {
+          foodName: item.name || catalogMetric?.name || 'Biometric',
+          amountLabel: `${formatCompactMetric(val)}${unitLabel ? ` ${unitLabel}` : ''}`,
+          caloriesLabel: item.time || entry.biometric.time || '',
           groupLabel: item.meal.trim(),
         };
       }
@@ -2816,18 +3685,31 @@ export class CronometerSidebarController {
       onConfirm: async () => {
         const currentSnapshot = this.daySnapshots.get(isoDate) ?? snapshot;
         const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
+        const currentExercises =
+          this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
+        const currentBiometrics =
+          this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
         const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
 
         const next = applyOptimisticDeleteEntries(
           currentSnapshot,
-          { servings: currentServings, notes: currentNotes },
+          {
+            servings: currentServings,
+            exercises: currentExercises,
+            biometrics: currentBiometrics,
+            notes: currentNotes,
+          },
           {
             rowIndices: deleteRowIndices,
             servingIds: foodsToDelete.map((s) => s.servingId),
+            exerciseIds: exercisesToDelete.map((ex) => ex.entryId),
+            biometricIds: biometricsToDelete.map((b) => b.entryId),
             noteIds: notesToDelete.map((n) => n.entryId),
           }
         );
         this.deps.dayView.runSelectCommand?.('none');
+        this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
+        this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
         this.deps.daySync.setCapturedNotes(isoDate, next.notes);
         this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
 
@@ -2836,15 +3718,27 @@ export class CronometerSidebarController {
           label:
             totalCount === 1
               ? `Deleting ${confirmItems[0].foodName}…`
-              : notesToDelete.length === 0
+              : onlyFoods
                 ? `Deleting ${totalCount} servings…`
-                : foodsToDelete.length === 0
-                  ? `Deleting ${totalCount} notes…`
-                  : `Deleting ${totalCount} items…`,
+                : onlyExercises
+                  ? `Deleting ${totalCount} exercises…`
+                  : onlyBiometrics
+                    ? `Deleting ${totalCount} biometrics…`
+                    : onlyNotes
+                      ? `Deleting ${totalCount} notes…`
+                      : `Deleting ${totalCount} items…`,
           run: async (ctx) => {
             for (const serving of foodsToDelete) {
               const realId = ctx.resolveServingId(serving.servingId);
               await this.deps.directClient.removeFoodServing(realId);
+            }
+            for (const exercise of exercisesToDelete) {
+              const realId = ctx.resolveServingId(exercise.entryId);
+              await this.deps.directClient.removeExercise(realId);
+            }
+            for (const biometric of biometricsToDelete) {
+              const realId = ctx.resolveServingId(biometric.entryId);
+              await this.deps.directClient.removeMeasurement(realId);
             }
             for (const note of notesToDelete) {
               const realId = ctx.resolveServingId(note.entryId);
@@ -2856,11 +3750,15 @@ export class CronometerSidebarController {
         const deletedSummary =
           totalCount === 1
             ? confirmItems[0].foodName
-            : notesToDelete.length === 0
+            : onlyFoods
               ? `${totalCount} food servings`
-              : foodsToDelete.length === 0
-                ? `${totalCount} notes`
-                : `${totalCount} diary items`;
+              : onlyExercises
+                ? `${totalCount} exercises`
+                : onlyBiometrics
+                  ? `${totalCount} biometrics`
+                  : onlyNotes
+                    ? `${totalCount} notes`
+                    : `${totalCount} diary items`;
         this.showToast(`Deleted ${deletedSummary}.`, 'success', 2400);
       },
     });
@@ -2904,6 +3802,52 @@ export class CronometerSidebarController {
           seconds: entry.note.seconds ?? 0,
         };
         return noteEntry;
+      }
+      if (entry.kind === 'exercise') {
+        const exerciseEntry: ExerciseClipboardEntry = {
+          kind: 'exercise',
+          activityId: entry.exercise.activityId,
+          activitySpecId: entry.exercise.categoryId,
+          calorieOverride: entry.exercise.extraInt !== 0,
+          calories: entry.exercise.calories,
+          minutes: entry.exercise.minutes,
+          name: entry.exercise.name || item.name || 'Exercise',
+          weightLbs: entry.exercise.weight,
+          group: entry.exercise.group,
+          groupLabel: item.meal.trim() || sourceGroupName?.trim() || '',
+          time: entry.exercise.time || item.time || '',
+          seconds: entry.exercise.seconds ?? 0,
+          source: entry.exercise.source,
+          shortVal: entry.exercise.shortVal ?? null,
+          field7: entry.exercise.field7,
+          field8: entry.exercise.field8,
+        };
+        return exerciseEntry;
+      }
+      if (entry.kind === 'biometric') {
+        const catalogMetric = resolved.biometricCatalog?.metricsById[entry.biometric.metricId];
+        const catalogUnit =
+          catalogMetric?.units.find((u) => u.unitId === entry.biometric.unitId) ?? null;
+        const bioEntry: BiometricClipboardEntry = {
+          kind: 'biometric',
+          metricId: entry.biometric.metricId,
+          metricName: item.name || catalogMetric?.name || `Biometric #${entry.biometric.metricId}`,
+          unitId: entry.biometric.unitId,
+          unitName: normalizeBiometricUnitLabel(item.weightType || catalogUnit?.name || ''),
+          amount: entry.biometric.amount,
+          group: entry.biometric.group,
+          groupLabel: item.meal.trim() || sourceGroupName?.trim() || '',
+          time: entry.biometric.time || item.time || '',
+          seconds: entry.biometric.seconds ?? 0,
+          meta: entry.biometric.meta,
+          externalId: entry.biometric.externalId,
+          source: entry.biometric.source,
+          shortVal: entry.biometric.shortVal ?? null,
+          extraIntObj: entry.biometric.extraIntObj ?? null,
+          field9: entry.biometric.field9 ?? 0,
+          field10: entry.biometric.field10 ?? 0,
+        };
+        return bioEntry;
       }
       const foodEntry: FoodClipboardEntry = {
         kind: 'food',
@@ -2953,18 +3897,23 @@ export class CronometerSidebarController {
     let workingSnapshot = this.daySnapshots.get(isoDate) ?? this.buildEmptyDaySnapshot(isoDate);
     let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
     let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? [];
+    let workingBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? [];
     let workingNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? [];
     if (
       (workingServings.length === 0 && workingSnapshot.foodCount > 0) ||
+      (workingExercises.length === 0 && workingSnapshot.exerciseCount > 0) ||
+      (workingBiometrics.length === 0 && (workingSnapshot.biometricCount ?? 0) > 0) ||
       (workingNotes.length === 0 && workingSnapshot.noteCount > 0)
     ) {
       const fetched = await this.deps.directClient.fetchDayInfoEntries(targetDate);
       if (fetched) {
         this.deps.daySync.setCapturedServings(isoDate, fetched.servings);
         this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
+        this.deps.daySync.setCapturedBiometrics(isoDate, fetched.biometrics);
         this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
         workingServings = fetched.servings;
         workingExercises = fetched.exercises;
+        workingBiometrics = fetched.biometrics;
         workingNotes = fetched.notes;
       }
     }
@@ -2981,7 +3930,7 @@ export class CronometerSidebarController {
     const missingProfileIds = Array.from(
       new Set(
         clipboard.entries
-          .filter((e): e is FoodClipboardEntry => e.kind !== 'note')
+          .filter((e): e is FoodClipboardEntry => e.kind === 'food')
           .map((e) => e.foodId)
           .filter((id) => !sourceProfiles?.has(id) && !targetProfiles?.has(id))
       )
@@ -3000,7 +3949,8 @@ export class CronometerSidebarController {
             workingExercises,
             workingNotes,
             groupIdx,
-            1
+            1,
+            workingBiometrics
           )[0] ?? 1;
         runningOrders.set(groupIdx, first);
         return first;
@@ -3020,6 +3970,24 @@ export class CronometerSidebarController {
       order: number;
       hms: { hour: number; minute: number; second: number };
     };
+    type PlannedPasteExercise = {
+      kind: 'exercise';
+      tempId: string;
+      entry: ExerciseClipboardEntry;
+      targetGroupIndex: number;
+      order: number;
+      hms: { hour: number; minute: number; second: number } | null;
+      timeStr: string;
+    };
+    type PlannedPasteBiometric = {
+      kind: 'biometric';
+      tempId: string;
+      entry: BiometricClipboardEntry;
+      targetGroupIndex: number;
+      order: number;
+      hms: { hour: number; minute: number; second: number } | null;
+      timeStr: string;
+    };
     type PlannedPasteNote = {
       kind: 'note';
       tempId: string;
@@ -3029,7 +3997,9 @@ export class CronometerSidebarController {
       hms: { hour: number; minute: number; second: number } | null;
       timeStr: string;
     };
-    const plannedAdds: Array<PlannedPasteFood | PlannedPasteNote> = [];
+    const plannedAdds: Array<
+      PlannedPasteFood | PlannedPasteExercise | PlannedPasteBiometric | PlannedPasteNote
+    > = [];
 
     for (const entry of clipboard.entries) {
       const targetGroupIndex = explicitGroup
@@ -3089,6 +4059,131 @@ export class CronometerSidebarController {
         workingNotes = step.notes;
         plannedAdds.push({
           kind: 'note',
+          tempId,
+          entry,
+          targetGroupIndex,
+          order,
+          hms,
+          timeStr,
+        });
+        continue;
+      }
+
+      if (entry.kind === 'exercise') {
+        const hasOrigTime = Boolean(parseServingTimeParts(entry.time, entry.seconds));
+        const hms = hasOrigTime
+          ? resolvePastedTimestamp({
+              originalTime: entry.time,
+              originalSeconds: entry.seconds,
+              sourceIsoDate: clipboard.sourceIsoDate,
+              targetIsoDate: isoDate,
+              sourceGroupIndex: entry.group,
+              targetGroupIndex,
+              preserveOriginalTime: true,
+              now,
+            })
+          : null;
+        const timeStr = hms ? this.formatOptimisticTime(hms.hour, hms.minute) : '';
+        const negativeCalories =
+          entry.calories === 0 ? 0 : -Math.abs(entry.calories);
+        const step = applyOptimisticAddExercise(
+          workingSnapshot,
+          workingExercises,
+          {
+            kind: 'exercise',
+            time: timeStr,
+            meal: targetGroupLabel,
+            name: entry.name,
+            weight: entry.minutes,
+            weightType: 'min',
+            calories: negativeCalories === 0 ? 0 : Math.round(negativeCalories * 10) / 10,
+            calorieType: workingSnapshot.calorieType || 'kcal',
+          },
+          {
+            entryId: tempId,
+            userId: this.deps.directClient.getContext().userId ?? 0,
+            activityId: entry.activityId,
+            categoryId: entry.activitySpecId,
+            extraInt: entry.calorieOverride ? 1 : 0,
+            calories: negativeCalories,
+            field7: 0,
+            field8: 0,
+            minutes: entry.minutes,
+            name: entry.name,
+            group: targetGroupIndex,
+            order,
+            source: null,
+            time: timeStr,
+            seconds: hms?.second ?? 0,
+            weight: entry.weightLbs,
+            shortVal: 0,
+          }
+        );
+        workingSnapshot = step.snapshot;
+        workingExercises = step.exercises;
+        plannedAdds.push({
+          kind: 'exercise',
+          tempId,
+          entry,
+          targetGroupIndex,
+          order,
+          hms,
+          timeStr,
+        });
+        continue;
+      }
+
+      if (entry.kind === 'biometric') {
+        const hasOrigTime = Boolean(parseServingTimeParts(entry.time, entry.seconds));
+        const hms = hasOrigTime
+          ? resolvePastedTimestamp({
+              originalTime: entry.time,
+              originalSeconds: entry.seconds,
+              sourceIsoDate: clipboard.sourceIsoDate,
+              targetIsoDate: isoDate,
+              sourceGroupIndex: entry.group,
+              targetGroupIndex,
+              preserveOriginalTime: true,
+              now,
+            })
+          : null;
+        const timeStr = hms ? this.formatOptimisticTime(hms.hour, hms.minute) : '';
+        const step = applyOptimisticAddBiometric(
+          workingSnapshot,
+          workingBiometrics,
+          {
+            kind: 'biometric',
+            time: timeStr,
+            meal: targetGroupLabel,
+            name: entry.metricName,
+            weight: entry.amount,
+            weightType: normalizeBiometricUnitLabel(entry.unitName),
+            calories: null,
+            calorieType: '',
+          },
+          {
+            entryId: tempId,
+            userId: this.deps.directClient.getContext().userId ?? 0,
+            metricId: entry.metricId,
+            unitId: entry.unitId,
+            amount: entry.amount,
+            group: targetGroupIndex,
+            order,
+            time: timeStr,
+            seconds: hms?.second ?? 0,
+            meta: entry.meta,
+            externalId: null,
+            source: null,
+            shortVal: 0,
+            extraIntObj: entry.extraIntObj,
+            field9: entry.field9,
+            field10: entry.field10,
+          }
+        );
+        workingSnapshot = step.snapshot;
+        workingBiometrics = step.biometrics;
+        plannedAdds.push({
+          kind: 'biometric',
           tempId,
           entry,
           targetGroupIndex,
@@ -3165,6 +4260,8 @@ export class CronometerSidebarController {
         .filter((id): id is string => Boolean(id) && !isPendingServingId(id))
     );
 
+    this.deps.daySync.setCapturedExercises(isoDate, workingExercises);
+    this.deps.daySync.setCapturedBiometrics(isoDate, workingBiometrics);
     this.deps.daySync.setCapturedNotes(isoDate, workingNotes);
     this.commitOptimisticDayState(isoDate, workingSnapshot, workingServings, extraProfiles);
 
@@ -3191,6 +4288,42 @@ export class CronometerSidebarController {
             });
             ctx.registerReconciledServingId(add.tempId, saved.entryId);
             this.replaceTempNoteIdInCache(isoDate, add.tempId, saved.entryId);
+          } else if (add.kind === 'exercise') {
+            const added = await this.deps.directClient.addExercise({
+              date: targetDate,
+              activityId: add.entry.activityId,
+              activitySpecId: add.entry.activitySpecId,
+              calorieOverride: add.entry.calorieOverride,
+              calories: add.entry.calories === 0 ? 0 : -Math.abs(add.entry.calories),
+              minutes: add.entry.minutes,
+              name: add.entry.name,
+              group: add.targetGroupIndex,
+              order: add.order,
+              hour: add.hms?.hour ?? null,
+              minute: add.hms?.minute ?? null,
+              second: add.hms?.second ?? null,
+              weightLbs: add.entry.weightLbs,
+            });
+            ctx.registerReconciledServingId(add.tempId, added.entryId);
+            this.replaceTempExerciseIdInCache(isoDate, add.tempId, added.entryId);
+          } else if (add.kind === 'biometric') {
+            const added = await this.deps.directClient.addBiometric({
+              date: targetDate,
+              metricId: add.entry.metricId,
+              unitId: add.entry.unitId,
+              amount: add.entry.amount,
+              group: add.targetGroupIndex,
+              order: add.order,
+              hour: add.hms?.hour ?? null,
+              minute: add.hms?.minute ?? null,
+              second: add.hms?.second ?? null,
+              meta: add.entry.meta,
+              extraIntObj: add.entry.extraIntObj,
+              field9: add.entry.field9,
+              field10: add.entry.field10,
+            });
+            ctx.registerReconciledServingId(add.tempId, added.entryId);
+            this.replaceTempBiometricIdInCache(isoDate, add.tempId, added.entryId);
           } else {
             await this.deps.directClient.addFoodServing({
               date: targetDate,
@@ -3244,15 +4377,45 @@ export class CronometerSidebarController {
     if (!resolved || resolved.paired.length === 0) return;
 
     const foodCount = resolved.paired.filter((p) => p.entry.kind === 'food').length;
-    const noteCount = resolved.paired.length - foodCount;
-    const itemNounSingular = noteCount === 0 ? 'food' : foodCount === 0 ? 'note' : 'item';
-    const itemNounPlural = noteCount === 0 ? 'foods' : foodCount === 0 ? 'notes' : 'items';
+    const exerciseCount = resolved.paired.filter((p) => p.entry.kind === 'exercise').length;
+    const biometricCount = resolved.paired.filter((p) => p.entry.kind === 'biometric').length;
+    const noteCount = resolved.paired.filter((p) => p.entry.kind === 'note').length;
+    const onlyFoods = exerciseCount === 0 && biometricCount === 0 && noteCount === 0;
+    const onlyExercises = foodCount === 0 && biometricCount === 0 && noteCount === 0;
+    const onlyBiometrics = foodCount === 0 && exerciseCount === 0 && noteCount === 0;
+    const onlyNotes = foodCount === 0 && exerciseCount === 0 && biometricCount === 0;
+    const itemNounSingular = onlyFoods
+      ? 'food'
+      : onlyExercises
+        ? 'exercise'
+        : onlyBiometrics
+          ? 'biometric'
+          : onlyNotes
+            ? 'note'
+            : 'item';
+    const itemNounPlural = onlyFoods
+      ? 'foods'
+      : onlyExercises
+        ? 'exercises'
+        : onlyBiometrics
+          ? 'biometrics'
+          : onlyNotes
+            ? 'notes'
+            : 'items';
 
     const distinctGroups = new Set(resolved.paired.map((p) => p.entry.group));
     const currentGroupIndex = distinctGroups.size === 1 ? resolved.paired[0].entry.group : null;
 
     const previewItems: DayTransferPreviewItem[] = resolved.paired.map(({ item, entry }) => ({
-      foodName: item.name || (entry.kind === 'note' ? 'Note' : 'Food'),
+      foodName:
+        item.name ||
+        (entry.kind === 'note'
+          ? 'Note'
+          : entry.kind === 'exercise'
+            ? 'Exercise'
+            : entry.kind === 'biometric'
+              ? 'Biometric'
+              : 'Food'),
       amountLabel: this.formatFoodRowAmountLabel(item),
       groupLabel: item.meal.trim(),
     }));
@@ -3279,6 +4442,8 @@ export class CronometerSidebarController {
         const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
         const currentExercises =
           this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
+        const currentBiometrics =
+          this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
         const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
 
         const orders = computeNextGroupOrderForAllEntries(
@@ -3286,7 +4451,8 @@ export class CronometerSidebarController {
           currentExercises,
           currentNotes,
           targetGroupIndex,
-          toMove.length
+          toMove.length,
+          currentBiometrics
         );
         const orderChanges: UnifiedOrderChange[] = toMove.map(({ entry }, i) => ({
           entry,
@@ -3296,7 +4462,12 @@ export class CronometerSidebarController {
 
         const next = applyOptimisticMoveOrReorderEntries(
           currentSnapshot,
-          { servings: currentServings, exercises: currentExercises, notes: currentNotes },
+          {
+            servings: currentServings,
+            exercises: currentExercises,
+            biometrics: currentBiometrics,
+            notes: currentNotes,
+          },
           {
             movedRowIndices: toMove.map((p) => p.rowIndex),
             targetGroupLabel,
@@ -3307,6 +4478,7 @@ export class CronometerSidebarController {
         );
         this.deps.dayView.runSelectCommand?.('none');
         this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
+        this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
         this.deps.daySync.setCapturedNotes(isoDate, next.notes);
         this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
 
@@ -3339,7 +4511,52 @@ export class CronometerSidebarController {
                   flag1: s.flag1,
                   flag2: s.flag2,
                 });
-              } else if (entry.kind === 'note') {
+              } else if (entry.kind === 'exercise') {
+                const ex = entry.exercise;
+                const parsedTime = parseServingTimeParts(ex.time, ex.seconds ?? 0);
+                orderPayload.push({
+                  kind: 'exercise',
+                  entryId: ctx.resolveServingId(ex.entryId),
+                  activityId: ex.activityId,
+                  categoryId: ex.categoryId,
+                  extraInt: ex.extraInt,
+                  calories: ex.calories,
+                  field7: ex.field7,
+                  field8: ex.field8,
+                  minutes: ex.minutes,
+                  name: ex.name,
+                  group: change.newGroup,
+                  order: change.newOrder,
+                  source: ex.source,
+                  hour: parsedTime?.hour ?? null,
+                  minute: parsedTime?.minute ?? null,
+                  second: parsedTime?.second ?? null,
+                  weight: ex.weight,
+                  shortVal: ex.shortVal ?? 0,
+                });
+              } else if (entry.kind === 'biometric') {
+                const bio = entry.biometric;
+                const parsedTime = parseServingTimeParts(bio.time, bio.seconds ?? 0);
+                orderPayload.push({
+                  kind: 'biometric',
+                  entryId: ctx.resolveServingId(bio.entryId),
+                  metricId: bio.metricId,
+                  unitId: bio.unitId,
+                  amount: bio.amount,
+                  group: change.newGroup,
+                  order: change.newOrder,
+                  hour: parsedTime?.hour ?? null,
+                  minute: parsedTime?.minute ?? null,
+                  second: parsedTime?.second ?? null,
+                  meta: bio.meta,
+                  externalId: bio.externalId,
+                  source: bio.source,
+                  shortVal: bio.shortVal ?? 0,
+                  extraIntObj: bio.extraIntObj,
+                  field9: bio.field9,
+                  field10: bio.field10,
+                });
+              } else {
                 const n = entry.note;
                 const parsedTime = parseServingTimeParts(n.time, n.seconds ?? 0);
                 orderPayload.push({
@@ -3386,13 +4603,13 @@ export class CronometerSidebarController {
       targetIndices = [];
       for (let i = 0; i < snapshot.foods.length; i++) {
         const kind = snapshot.foods[i].kind ?? 'food';
-        if (kind === 'food' || kind === 'note') {
+        if (kind === 'food' || kind === 'exercise' || kind === 'biometric' || kind === 'note') {
           targetIndices.push(i);
         }
       }
     }
     if (targetIndices.length === 0) {
-      this.showToast('No food or note items to copy.', 'info', 2400);
+      this.showToast('No food, exercise, biometric, or note items to copy.', 'info', 2400);
       return;
     }
 
@@ -3400,9 +4617,31 @@ export class CronometerSidebarController {
     if (!resolved || resolved.paired.length === 0) return;
 
     const foodCount = resolved.paired.filter((p) => p.entry.kind === 'food').length;
-    const noteCount = resolved.paired.length - foodCount;
-    const itemNounSingular = noteCount === 0 ? 'food' : foodCount === 0 ? 'note' : 'item';
-    const itemNounPlural = noteCount === 0 ? 'foods' : foodCount === 0 ? 'notes' : 'items';
+    const exerciseCount = resolved.paired.filter((p) => p.entry.kind === 'exercise').length;
+    const biometricCount = resolved.paired.filter((p) => p.entry.kind === 'biometric').length;
+    const noteCount = resolved.paired.filter((p) => p.entry.kind === 'note').length;
+    const onlyFoods = exerciseCount === 0 && biometricCount === 0 && noteCount === 0;
+    const onlyExercises = foodCount === 0 && biometricCount === 0 && noteCount === 0;
+    const onlyBiometrics = foodCount === 0 && exerciseCount === 0 && noteCount === 0;
+    const onlyNotes = foodCount === 0 && exerciseCount === 0 && biometricCount === 0;
+    const itemNounSingular = onlyFoods
+      ? 'food'
+      : onlyExercises
+        ? 'exercise'
+        : onlyBiometrics
+          ? 'biometric'
+          : onlyNotes
+            ? 'note'
+            : 'item';
+    const itemNounPlural = onlyFoods
+      ? 'foods'
+      : onlyExercises
+        ? 'exercises'
+        : onlyBiometrics
+          ? 'biometrics'
+          : onlyNotes
+            ? 'notes'
+            : 'items';
 
     const scopeLabel =
       scope === 'day'
@@ -3411,14 +4650,26 @@ export class CronometerSidebarController {
           ? groupName
           : resolved.paired.length === 1
             ? resolved.paired[0].item.name
-            : noteCount === 0
+            : onlyFoods
               ? `${resolved.paired.length} Selected Foods`
-              : foodCount === 0
-                ? `${resolved.paired.length} Selected Notes`
-                : `${resolved.paired.length} Selected Items`;
+              : onlyExercises
+                ? `${resolved.paired.length} Selected Exercises`
+                : onlyBiometrics
+                  ? `${resolved.paired.length} Selected Biometrics`
+                  : onlyNotes
+                    ? `${resolved.paired.length} Selected Notes`
+                    : `${resolved.paired.length} Selected Items`;
 
     const previewItems: DayTransferPreviewItem[] = resolved.paired.map(({ item, entry }) => ({
-      foodName: item.name || (entry.kind === 'note' ? 'Note' : 'Food'),
+      foodName:
+        item.name ||
+        (entry.kind === 'note'
+          ? 'Note'
+          : entry.kind === 'exercise'
+            ? 'Exercise'
+            : entry.kind === 'biometric'
+              ? 'Biometric'
+              : 'Food'),
       amountLabel: this.formatFoodRowAmountLabel(item),
       groupLabel: item.meal.trim(),
     }));
@@ -3443,6 +4694,7 @@ export class CronometerSidebarController {
         const cachedTargetSnapshot = this.daySnapshots.get(targetIso) ?? null;
         const cachedTargetServings = this.deps.daySync.getCapturedServings(targetIso) ?? [];
         const cachedTargetExercises = this.deps.daySync.getCapturedExercises(targetIso) ?? [];
+        const cachedTargetBiometrics = this.deps.daySync.getCapturedBiometrics(targetIso) ?? [];
         const cachedTargetNotes = this.deps.daySync.getCapturedNotes(targetIso) ?? [];
         const sourceProfiles = this.dayNutrientProfiles.get(isoDate);
 
@@ -3455,6 +4707,24 @@ export class CronometerSidebarController {
           destGroupLabel: string;
           hms: { hour: number; minute: number; second: number };
         };
+        type PlannedCopyExercise = {
+          kind: 'exercise';
+          tempId: string;
+          item: DayFoodItem;
+          exercise: DayExerciseRef;
+          destGroup: number;
+          destGroupLabel: string;
+          hms: { hour: number; minute: number; second: number } | null;
+        };
+        type PlannedCopyBiometric = {
+          kind: 'biometric';
+          tempId: string;
+          item: DayFoodItem;
+          biometric: DayBiometricRef;
+          destGroup: number;
+          destGroupLabel: string;
+          hms: { hour: number; minute: number; second: number } | null;
+        };
         type PlannedCopyNote = {
           kind: 'note';
           tempId: string;
@@ -3465,68 +4735,126 @@ export class CronometerSidebarController {
           hms: { hour: number; minute: number; second: number } | null;
         };
 
-        const plannedCopies: Array<PlannedCopyFood | PlannedCopyNote> = resolved.paired.map(
-          ({ item, entry }) => {
-            const destGroup = targetGroupIndex !== null ? targetGroupIndex : entry.group;
-            const destGroupLabel =
-              targetGroupIndex !== null
-                ? targetGroupLabel
-                : item.meal.trim() ||
-                  resolved.mealGroups.find((g) => g.index === destGroup)?.label ||
-                  '';
+        const plannedCopies: Array<
+          PlannedCopyFood | PlannedCopyExercise | PlannedCopyBiometric | PlannedCopyNote
+        > = resolved.paired.map(({ item, entry }) => {
+          const destGroup = targetGroupIndex !== null ? targetGroupIndex : entry.group;
+          const destGroupLabel =
+            targetGroupIndex !== null
+              ? targetGroupLabel
+              : item.meal.trim() ||
+                resolved.mealGroups.find((g) => g.index === destGroup)?.label ||
+                '';
 
-            if (entry.kind === 'note') {
-              const origTime = entry.note.time || item.time || '';
-              const hasOrigTime = Boolean(parseServingTimeParts(origTime, entry.note.seconds ?? 0));
-              const hms = hasOrigTime
-                ? resolvePastedTimestamp({
-                    originalTime: origTime,
-                    originalSeconds: entry.note.seconds ?? 0,
-                    sourceIsoDate: isoDate,
-                    targetIsoDate: targetIso,
-                    sourceGroupIndex: entry.note.group,
-                    targetGroupIndex: destGroup,
-                    preserveOriginalTime,
-                    now,
-                  })
-                : null;
-              return {
-                kind: 'note',
-                tempId: createPendingServingId(),
-                item,
-                note: entry.note,
-                destGroup,
-                destGroupLabel,
-                hms,
-              };
-            }
-
-            const hms = resolvePastedTimestamp({
-              originalTime: entry.serving.time || item.time || '',
-              originalSeconds: entry.serving.seconds ?? 0,
-              sourceIsoDate: isoDate,
-              targetIsoDate: targetIso,
-              sourceGroupIndex: entry.serving.group,
-              targetGroupIndex: destGroup,
-              preserveOriginalTime,
-              now,
-            });
+          if (entry.kind === 'note') {
+            const origTime = entry.note.time || item.time || '';
+            const hasOrigTime = Boolean(parseServingTimeParts(origTime, entry.note.seconds ?? 0));
+            const hms = hasOrigTime
+              ? resolvePastedTimestamp({
+                  originalTime: origTime,
+                  originalSeconds: entry.note.seconds ?? 0,
+                  sourceIsoDate: isoDate,
+                  targetIsoDate: targetIso,
+                  sourceGroupIndex: entry.note.group,
+                  targetGroupIndex: destGroup,
+                  preserveOriginalTime,
+                  now,
+                })
+              : null;
             return {
-              kind: 'food',
+              kind: 'note',
               tempId: createPendingServingId(),
               item,
-              serving: entry.serving,
+              note: entry.note,
               destGroup,
               destGroupLabel,
               hms,
             };
           }
-        );
+
+          if (entry.kind === 'exercise') {
+            const origTime = entry.exercise.time || item.time || '';
+            const hasOrigTime = Boolean(
+              parseServingTimeParts(origTime, entry.exercise.seconds ?? 0)
+            );
+            const hms = hasOrigTime
+              ? resolvePastedTimestamp({
+                  originalTime: origTime,
+                  originalSeconds: entry.exercise.seconds ?? 0,
+                  sourceIsoDate: isoDate,
+                  targetIsoDate: targetIso,
+                  sourceGroupIndex: entry.exercise.group,
+                  targetGroupIndex: destGroup,
+                  preserveOriginalTime,
+                  now,
+                })
+              : null;
+            return {
+              kind: 'exercise',
+              tempId: createPendingServingId(),
+              item,
+              exercise: entry.exercise,
+              destGroup,
+              destGroupLabel,
+              hms,
+            };
+          }
+
+          if (entry.kind === 'biometric') {
+            const origTime = entry.biometric.time || item.time || '';
+            const hasOrigTime = Boolean(
+              parseServingTimeParts(origTime, entry.biometric.seconds ?? 0)
+            );
+            const hms = hasOrigTime
+              ? resolvePastedTimestamp({
+                  originalTime: origTime,
+                  originalSeconds: entry.biometric.seconds ?? 0,
+                  sourceIsoDate: isoDate,
+                  targetIsoDate: targetIso,
+                  sourceGroupIndex: entry.biometric.group,
+                  targetGroupIndex: destGroup,
+                  preserveOriginalTime,
+                  now,
+                })
+              : null;
+            return {
+              kind: 'biometric',
+              tempId: createPendingServingId(),
+              item,
+              biometric: entry.biometric,
+              destGroup,
+              destGroupLabel,
+              hms,
+            };
+          }
+
+          const hms = resolvePastedTimestamp({
+            originalTime: entry.serving.time || item.time || '',
+            originalSeconds: entry.serving.seconds ?? 0,
+            sourceIsoDate: isoDate,
+            targetIsoDate: targetIso,
+            sourceGroupIndex: entry.serving.group,
+            targetGroupIndex: destGroup,
+            preserveOriginalTime,
+            now,
+          });
+          return {
+            kind: 'food',
+            tempId: createPendingServingId(),
+            item,
+            serving: entry.serving,
+            destGroup,
+            destGroupLabel,
+            hms,
+          };
+        });
 
         // If target date is already cached/open, update it optimistically right away!
         if (cachedTargetSnapshot) {
           let workingSnapshot = cachedTargetSnapshot;
           let workingServings = cachedTargetServings;
+          let workingExercises = cachedTargetExercises;
+          let workingBiometrics = cachedTargetBiometrics;
           let workingNotes = cachedTargetNotes;
           const extraProfiles: CachedFoodNutrientProfile[] = [];
           const localRunningOrders = new Map<number, number>();
@@ -3535,10 +4863,11 @@ export class CronometerSidebarController {
               const first =
                 computeNextGroupOrderForAllEntries(
                   workingServings,
-                  cachedTargetExercises,
+                  workingExercises,
                   workingNotes,
                   groupIdx,
-                  1
+                  1,
+                  workingBiometrics
                 )[0] ?? 1;
               localRunningOrders.set(groupIdx, first);
               return first;
@@ -3577,6 +4906,79 @@ export class CronometerSidebarController {
               continue;
             }
 
+            if (cp.kind === 'exercise') {
+              const timeStr = cp.hms ? this.formatOptimisticTime(cp.hms.hour, cp.hms.minute) : '';
+              const negativeCalories =
+                cp.exercise.calories === 0 ? 0 : -Math.abs(cp.exercise.calories);
+              const step = applyOptimisticAddExercise(
+                workingSnapshot,
+                workingExercises,
+                {
+                  ...cp.item,
+                  kind: 'exercise',
+                  time: timeStr,
+                  meal: cp.destGroupLabel,
+                },
+                {
+                  entryId: cp.tempId,
+                  userId: this.deps.directClient.getContext().userId ?? 0,
+                  activityId: cp.exercise.activityId,
+                  categoryId: cp.exercise.categoryId,
+                  extraInt: cp.exercise.extraInt,
+                  calories: negativeCalories,
+                  field7: 0,
+                  field8: 0,
+                  minutes: cp.exercise.minutes,
+                  name: cp.exercise.name || cp.item.name,
+                  group: cp.destGroup,
+                  order: nextLocalOrder(cp.destGroup),
+                  source: null,
+                  time: timeStr,
+                  seconds: cp.hms?.second ?? 0,
+                  weight: cp.exercise.weight,
+                  shortVal: 0,
+                }
+              );
+              workingSnapshot = step.snapshot;
+              workingExercises = step.exercises;
+              continue;
+            }
+
+            if (cp.kind === 'biometric') {
+              const timeStr = cp.hms ? this.formatOptimisticTime(cp.hms.hour, cp.hms.minute) : '';
+              const step = applyOptimisticAddBiometric(
+                workingSnapshot,
+                workingBiometrics,
+                {
+                  ...cp.item,
+                  kind: 'biometric',
+                  time: timeStr,
+                  meal: cp.destGroupLabel,
+                },
+                {
+                  entryId: cp.tempId,
+                  userId: this.deps.directClient.getContext().userId ?? 0,
+                  metricId: cp.biometric.metricId,
+                  unitId: cp.biometric.unitId,
+                  amount: cp.biometric.amount,
+                  group: cp.destGroup,
+                  order: nextLocalOrder(cp.destGroup),
+                  time: timeStr,
+                  seconds: cp.hms?.second ?? 0,
+                  meta: cp.biometric.meta,
+                  externalId: null,
+                  source: null,
+                  shortVal: 0,
+                  extraIntObj: cp.biometric.extraIntObj,
+                  field9: cp.biometric.field9,
+                  field10: cp.biometric.field10,
+                }
+              );
+              workingSnapshot = step.snapshot;
+              workingBiometrics = step.biometrics;
+              continue;
+            }
+
             const p = sourceProfiles?.get(cp.serving.foodId);
             if (p) extraProfiles.push(p);
             const timeStr = this.formatOptimisticTime(cp.hms.hour, cp.hms.minute);
@@ -3603,6 +5005,8 @@ export class CronometerSidebarController {
             workingSnapshot = step.snapshot;
             workingServings = step.servings;
           }
+          this.deps.daySync.setCapturedExercises(targetIso, workingExercises);
+          this.deps.daySync.setCapturedBiometrics(targetIso, workingBiometrics);
           this.deps.daySync.setCapturedNotes(targetIso, workingNotes);
           this.commitOptimisticDayState(targetIso, workingSnapshot, workingServings, extraProfiles);
         }
@@ -3628,6 +5032,8 @@ export class CronometerSidebarController {
               fetchedTarget?.servings ?? this.deps.daySync.getCapturedServings(targetIso) ?? [];
             const targetExercises =
               fetchedTarget?.exercises ?? this.deps.daySync.getCapturedExercises(targetIso) ?? [];
+            const targetBiometrics =
+              fetchedTarget?.biometrics ?? this.deps.daySync.getCapturedBiometrics(targetIso) ?? [];
             const targetNotes =
               fetchedTarget?.notes ?? this.deps.daySync.getCapturedNotes(targetIso) ?? [];
 
@@ -3647,7 +5053,8 @@ export class CronometerSidebarController {
                     targetExercises,
                     targetNotes,
                     groupIdx,
-                    1
+                    1,
+                    targetBiometrics
                   )[0] ?? 1;
                 runningOrders.set(groupIdx, first);
                 return first;
@@ -3673,6 +5080,43 @@ export class CronometerSidebarController {
                 });
                 ctx.registerReconciledServingId(cp.tempId, saved.entryId);
                 this.replaceTempNoteIdInCache(targetIso, cp.tempId, saved.entryId);
+              } else if (cp.kind === 'exercise') {
+                const added = await this.deps.directClient.addExercise({
+                  date: targetDate,
+                  activityId: cp.exercise.activityId,
+                  activitySpecId: cp.exercise.categoryId,
+                  calorieOverride: cp.exercise.extraInt !== 0,
+                  calories:
+                    cp.exercise.calories === 0 ? 0 : -Math.abs(cp.exercise.calories),
+                  minutes: cp.exercise.minutes,
+                  name: cp.exercise.name || cp.item.name,
+                  group: cp.destGroup,
+                  order,
+                  hour: cp.hms?.hour ?? null,
+                  minute: cp.hms?.minute ?? null,
+                  second: cp.hms?.second ?? null,
+                  weightLbs: cp.exercise.weight,
+                });
+                ctx.registerReconciledServingId(cp.tempId, added.entryId);
+                this.replaceTempExerciseIdInCache(targetIso, cp.tempId, added.entryId);
+              } else if (cp.kind === 'biometric') {
+                const added = await this.deps.directClient.addBiometric({
+                  date: targetDate,
+                  metricId: cp.biometric.metricId,
+                  unitId: cp.biometric.unitId,
+                  amount: cp.biometric.amount,
+                  group: cp.destGroup,
+                  order,
+                  hour: cp.hms?.hour ?? null,
+                  minute: cp.hms?.minute ?? null,
+                  second: cp.hms?.second ?? null,
+                  meta: cp.biometric.meta,
+                  extraIntObj: cp.biometric.extraIntObj,
+                  field9: cp.biometric.field9,
+                  field10: cp.biometric.field10,
+                });
+                ctx.registerReconciledServingId(cp.tempId, added.entryId);
+                this.replaceTempBiometricIdInCache(targetIso, cp.tempId, added.entryId);
               } else {
                 await this.deps.directClient.addFoodServing({
                   date: targetDate,
@@ -3733,9 +5177,9 @@ export class CronometerSidebarController {
     const snapshot = this.daySnapshots.get(isoDate) ?? null;
     if (!date || !snapshot || draggedRowIndices.length === 0) return;
 
-    const { servings, exercises, notes, profilesById } =
+    const { servings, exercises, biometrics, notes, profilesById, biometricCatalog } =
       await this.ensureDayEntriesAndProfilesForIso(isoDate, date);
-    const allEntries = buildDayOrderedEntryRefs(servings, exercises, notes);
+    const allEntries = buildDayOrderedEntryRefs(servings, exercises, notes, biometrics);
     if (allEntries.length === 0) {
       this.showToast(
         'Could not locate diary entry order in Cronometer. Try clicking Refresh first.',
@@ -3759,8 +5203,10 @@ export class CronometerSidebarController {
       rowIndices: indicesToMatch,
       servings,
       exercises,
+      biometrics,
       notes,
       profilesById,
+      biometricCatalog,
       mealGroupIndexByName,
     });
 
@@ -3796,7 +5242,7 @@ export class CronometerSidebarController {
     const destLabel = targetGroupOpt?.label || targetGroupName || 'group';
     const next = applyOptimisticMoveOrReorderEntries(
       snapshot,
-      { servings, exercises, notes },
+      { servings, exercises, biometrics, notes },
       {
         movedRowIndices: draggedRowIndices,
         targetGroupLabel: destLabel,
@@ -3807,6 +5253,7 @@ export class CronometerSidebarController {
     );
     this.deps.dayView.runSelectCommand?.('none');
     this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
+    this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
     this.deps.daySync.setCapturedNotes(isoDate, next.notes);
     this.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
 
@@ -3844,7 +5291,7 @@ export class CronometerSidebarController {
             const parsedTime = parseServingTimeParts(ex.time, ex.seconds ?? 0);
             orderPayload.push({
               kind: 'exercise',
-              entryId: ex.entryId,
+              entryId: ctx.resolveServingId(ex.entryId),
               activityId: ex.activityId,
               categoryId: ex.categoryId,
               extraInt: ex.extraInt,
@@ -3861,6 +5308,28 @@ export class CronometerSidebarController {
               second: parsedTime?.second ?? null,
               weight: ex.weight,
               shortVal: ex.shortVal ?? 0,
+            });
+          } else if (entry.kind === 'biometric') {
+            const bio = entry.biometric;
+            const parsedTime = parseServingTimeParts(bio.time, bio.seconds ?? 0);
+            orderPayload.push({
+              kind: 'biometric',
+              entryId: ctx.resolveServingId(bio.entryId),
+              metricId: bio.metricId,
+              unitId: bio.unitId,
+              amount: bio.amount,
+              group: change.newGroup,
+              order: change.newOrder,
+              hour: parsedTime?.hour ?? null,
+              minute: parsedTime?.minute ?? null,
+              second: parsedTime?.second ?? null,
+              meta: bio.meta,
+              externalId: bio.externalId,
+              source: bio.source,
+              shortVal: bio.shortVal ?? 0,
+              extraIntObj: bio.extraIntObj,
+              field9: bio.field9,
+              field10: bio.field10,
             });
           } else {
             const n = entry.note;
@@ -5103,13 +6572,19 @@ export class CronometerSidebarController {
       daySelectedRowCount: this.daySelectedRowCount,
       daySingleFoodSelected: this.daySingleFoodSelected,
       daySelectedFoodCount: this.daySelectedFoodCount,
+      daySingleExerciseSelected: this.daySingleExerciseSelected,
+      daySingleBiometricSelected: this.daySingleBiometricSelected,
       daySingleNoteSelected: this.daySingleNoteSelected,
       daySelectedEditableCount: this.daySelectedEditableCount,
       dayClipboardCount: this.foodClipboard?.entries.length ?? 0,
       dayClipboardSummary: buildClipboardSummaryLabel(this.foodClipboard),
       dayHasFoods: Boolean(activeSnapshot && activeSnapshot.foodCount > 0),
       dayHasCopyableItems: Boolean(
-        activeSnapshot && (activeSnapshot.foodCount > 0 || activeSnapshot.noteCount > 0)
+        activeSnapshot &&
+          (activeSnapshot.foodCount > 0 ||
+            activeSnapshot.exerciseCount > 0 ||
+            (activeSnapshot.biometricCount ?? 0) > 0 ||
+            activeSnapshot.noteCount > 0)
       ),
       syncStatus: this.syncStatus,
     };
@@ -5602,6 +7077,7 @@ export class CronometerSidebarController {
           const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
           const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
           const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
+          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
           const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
           const domGroupNames = scrapeDomMealGroupNames(document);
           if (domGroupNames.length > 0) {
@@ -5661,7 +7137,8 @@ export class CronometerSidebarController {
               currentExercises,
               currentNotes,
               targetGroupOpt.index,
-              1
+              1,
+              currentBiometrics
             )[0] ?? 1;
           const tempServingId = createPendingServingId();
           const displayName = (

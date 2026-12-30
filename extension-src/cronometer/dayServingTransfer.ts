@@ -14,7 +14,12 @@ import type { CachedFoodNutrientProfile } from '../infrastructure/foodNutrientCa
 import { formatShortDisplayDate, parseIsoDateKey } from './calendarPanel.ts';
 import { matchSelectedFoodRowsToServings } from './daySelection.ts';
 import type { DayFoodItem } from './daySyncController.ts';
+import {
+  BiometricCatalogData,
+  normalizeBiometricUnitLabel,
+} from './directRpcProtocol.ts';
 import type {
+  DayBiometricRef,
   DayExerciseRef,
   DayNoteRef,
   DayOrderedEntryRef,
@@ -52,7 +57,51 @@ export interface NoteClipboardEntry {
   seconds: number;
 }
 
-export type DayClipboardEntry = FoodClipboardEntry | NoteClipboardEntry;
+export interface ExerciseClipboardEntry {
+  kind: 'exercise';
+  activityId: number;
+  activitySpecId: number;
+  name: string;
+  minutes: number;
+  /** Cronometer wire calories (negative double). */
+  calories: number;
+  calorieOverride: boolean;
+  weightLbs: number;
+  group: number;
+  groupLabel: string;
+  time: string;
+  seconds: number;
+  source: string | null;
+  shortVal: number | null;
+  field7: number;
+  field8: number;
+}
+
+export interface BiometricClipboardEntry {
+  kind: 'biometric';
+  metricId: number;
+  metricName: string;
+  unitId: number;
+  unitName: string;
+  amount: number;
+  group: number;
+  groupLabel: string;
+  time: string;
+  seconds: number;
+  meta: string | null;
+  externalId: string | null;
+  source: string | null;
+  shortVal: number | null;
+  extraIntObj: number | null;
+  field9: number;
+  field10: number;
+}
+
+export type DayClipboardEntry =
+  | FoodClipboardEntry
+  | NoteClipboardEntry
+  | ExerciseClipboardEntry
+  | BiometricClipboardEntry;
 
 export interface FoodClipboardState {
   sourceIsoDate: string;
@@ -261,11 +310,12 @@ export function normalizeExerciseMatchName(raw: string): string {
     .toLowerCase();
 }
 
-/** Combines Serving, Exercise, and Note refs into a unified ordered-entry list with stable keys. */
+/** Combines Serving, Exercise, Biometric, and Note refs into a unified ordered-entry list with stable keys. */
 export function buildDayOrderedEntryRefs(
   servings: readonly DayServingRef[],
   exercises: readonly DayExerciseRef[],
-  notes: readonly DayNoteRef[]
+  notes: readonly DayNoteRef[],
+  biometrics: readonly DayBiometricRef[] = []
 ): DayOrderedEntryRef[] {
   const result: DayOrderedEntryRef[] = [];
   for (const serving of servings) {
@@ -288,6 +338,16 @@ export function buildDayOrderedEntryRefs(
       exercise,
     });
   }
+  for (const biometric of biometrics) {
+    if (!biometric.entryId) continue;
+    result.push({
+      kind: 'biometric',
+      key: `biometric:${biometric.entryId}`,
+      group: biometric.group,
+      order: biometric.order,
+      biometric,
+    });
+  }
   for (const note of notes) {
     if (!note.entryId) continue;
     result.push({
@@ -303,14 +363,15 @@ export function buildDayOrderedEntryRefs(
 
 /**
  * Computes sequential 1-based `order` values strictly after all existing foods,
- * exercises, and notes in `targetGroupIndex`.
+ * exercises, biometrics, and notes in `targetGroupIndex`.
  */
 export function computeNextGroupOrderForAllEntries(
   servings: readonly DayServingRef[],
   exercises: readonly DayExerciseRef[],
   notes: readonly DayNoteRef[],
   targetGroupIndex: number,
-  count: number
+  count: number,
+  biometrics: readonly DayBiometricRef[] = []
 ): number[] {
   if (!Number.isInteger(count) || count <= 0) return [];
   let maxOrder = 0;
@@ -319,6 +380,9 @@ export function computeNextGroupOrderForAllEntries(
   }
   for (const ex of exercises) {
     if (ex.group === targetGroupIndex && ex.order > maxOrder) maxOrder = ex.order;
+  }
+  for (const bio of biometrics) {
+    if (bio.group === targetGroupIndex && bio.order > maxOrder) maxOrder = bio.order;
   }
   for (const n of notes) {
     if (n.group === targetGroupIndex && n.order > maxOrder) maxOrder = n.order;
@@ -331,16 +395,18 @@ export function computeNextGroupOrderForAllEntries(
 }
 
 /**
- * Deterministically maps Day View row indices (foods, exercises, and notes) to their
- * corresponding server `DayOrderedEntryRef` objects from `getDayInfo`.
+ * Deterministically maps Day View row indices (foods, exercises, biometrics, and notes)
+ * to their corresponding server `DayOrderedEntryRef` objects from `getDayInfo`.
  */
 export function matchDayRowsToOrderedEntries(params: {
   foods: readonly DayFoodItem[];
   rowIndices: readonly number[];
   servings: readonly DayServingRef[];
   exercises: readonly DayExerciseRef[];
+  biometrics?: readonly DayBiometricRef[];
   notes: readonly DayNoteRef[];
   profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>;
+  biometricCatalog?: BiometricCatalogData | null;
   mealGroupIndexByName?: ReadonlyMap<string, number>;
 }): Map<number, DayOrderedEntryRef> {
   const matched = new Map<number, DayOrderedEntryRef>();
@@ -478,6 +544,69 @@ export function matchDayRowsToOrderedEntries(params: {
     }
   }
 
+  // 4. Match biometric rows against DayBiometricRef[]
+  const biometricIndices = uniqueIndices.filter((i) => params.foods[i]?.kind === 'biometric');
+  const biometrics = params.biometrics ?? [];
+  if (biometricIndices.length > 0 && biometrics.length > 0) {
+    const usedBioIds = new Set<string>();
+    const catalogById = params.biometricCatalog?.metricsById ?? null;
+    for (const rowIdx of biometricIndices) {
+      const item = params.foods[rowIdx];
+      const wantedName = item.name.replace(/\s+/g, ' ').trim().toLowerCase();
+      const wantedUnit = normalizeBiometricUnitLabel(item.weightType).toLowerCase();
+      const wantedTime = (item.time || '').trim();
+      const wantedGroup = params.mealGroupIndexByName?.get(item.meal.trim().toLowerCase());
+
+      let best: DayBiometricRef | null = null;
+      let bestScore = -1;
+      for (const bio of biometrics) {
+        if (usedBioIds.has(bio.entryId)) continue;
+        const metric = catalogById ? catalogById[bio.metricId] : undefined;
+        const metricName = (metric?.name ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const unitObj = metric?.units.find((u) => u.unitId === bio.unitId);
+        const unitName = normalizeBiometricUnitLabel(unitObj?.name ?? '').toLowerCase();
+
+        let score = 0;
+        if (wantedName && metricName) {
+          if (metricName === wantedName) {
+            score += 100;
+          } else if (metricName.includes(wantedName) || wantedName.includes(metricName)) {
+            score += 60;
+          }
+        }
+        if (
+          typeof item.weight === 'number' &&
+          Number.isFinite(item.weight) &&
+          Math.abs(item.weight - bio.amount) < 0.05
+        ) {
+          score += 40;
+        }
+        if (wantedUnit && unitName && wantedUnit === unitName) score += 20;
+        if (wantedGroup !== undefined && bio.group === wantedGroup) score += 25;
+        if (wantedTime && bio.time === wantedTime) score += 15;
+        if (score > bestScore) {
+          bestScore = score;
+          best = bio;
+        }
+      }
+      // Fallback when catalog wasn't loaded and only one unmatched biometric remains
+      if ((!best || bestScore <= 0) && biometrics.length === 1 && !usedBioIds.has(biometrics[0].entryId)) {
+        best = biometrics[0];
+        bestScore = 1;
+      }
+      if (best && bestScore > 0) {
+        usedBioIds.add(best.entryId);
+        matched.set(rowIdx, {
+          kind: 'biometric',
+          key: `biometric:${best.entryId}`,
+          group: best.group,
+          order: best.order,
+          biometric: best,
+        });
+      }
+    }
+  }
+
   return matched;
 }
 
@@ -580,10 +709,16 @@ export function computeUnifiedReorderedGroupUpdates(params: {
 export function buildClipboardSummaryLabel(clipboard: FoodClipboardState | null): string {
   if (!clipboard || clipboard.entries.length === 0) return '';
   let foodCount = 0;
+  let exerciseCount = 0;
+  let biometricCount = 0;
   let noteCount = 0;
   for (const entry of clipboard.entries) {
     if (entry.kind === 'note') {
       noteCount += 1;
+    } else if (entry.kind === 'exercise') {
+      exerciseCount += 1;
+    } else if (entry.kind === 'biometric') {
+      biometricCount += 1;
     } else {
       foodCount += 1;
     }
@@ -591,6 +726,12 @@ export function buildClipboardSummaryLabel(clipboard: FoodClipboardState | null)
   const parts: string[] = [];
   if (foodCount > 0) {
     parts.push(`${foodCount} ${foodCount === 1 ? 'food' : 'foods'}`);
+  }
+  if (exerciseCount > 0) {
+    parts.push(`${exerciseCount} ${exerciseCount === 1 ? 'exercise' : 'exercises'}`);
+  }
+  if (biometricCount > 0) {
+    parts.push(`${biometricCount} ${biometricCount === 1 ? 'biometric' : 'biometrics'}`);
   }
   if (noteCount > 0) {
     parts.push(`${noteCount} ${noteCount === 1 ? 'note' : 'notes'}`);
