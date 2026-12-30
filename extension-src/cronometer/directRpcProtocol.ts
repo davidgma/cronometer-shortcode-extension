@@ -1231,9 +1231,41 @@ export interface ParsedPhotoUploadNoteResponse {
   userId: number;
 }
 
+/** Decodes standard named and numeric HTML character entities in a single pass. */
+function decodeHtmlEntities(text: string): string {
+  return text.replace(
+    /&(quot|apos|amp|lt|gt|#x[0-9a-fA-F]+|#\d+);/g,
+    (match, entity: string) => {
+      switch (entity) {
+        case 'quot':
+          return '"';
+        case 'apos':
+          return "'";
+        case 'amp':
+          return '&';
+        case 'lt':
+          return '<';
+        case 'gt':
+          return '>';
+        default: {
+          const codePoint =
+            entity.startsWith('#x') || entity.startsWith('#X')
+              ? Number.parseInt(entity.slice(2), 16)
+              : Number.parseInt(entity.slice(1), 10);
+          if (Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff) {
+            return String.fromCodePoint(codePoint);
+          }
+          return match;
+        }
+      }
+    }
+  );
+}
+
 /**
- * Parses the JSON response returned by `POST https://cronometer.com/photoupload`
- * (tolerating optional HTML `<pre>` wrappers used by legacy GWT form targets).
+ * Parses the JSON response returned by `POST https://cronometer.com/photoupload`,
+ * tolerating both HTML `<pre>` wrappers and HTML-entity-escaped JSON (`&quot;`)
+ * returned for legacy GWT hidden-iframe form targets.
  */
 export function parsePhotoUploadNoteResponse(
   rawText: string
@@ -1244,48 +1276,49 @@ export function parsePhotoUploadNoteResponse(
   if (preMatch) {
     candidate = preMatch[1].trim();
   }
-  const firstBrace = candidate.indexOf('{');
-  const lastBrace = candidate.lastIndexOf('}');
-  if (firstBrace < 0 || lastBrace <= firstBrace) return null;
 
-  try {
-    const obj = JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as {
-      noteId?: unknown;
-      text?: unknown;
-      time?: unknown;
-      day?: unknown;
-      order?: unknown;
-      userId?: unknown;
-    };
-    const noteId = typeof obj.noteId === 'number' ? obj.noteId : Number(obj.noteId);
-    if (!Number.isInteger(noteId) || noteId <= 0) return null;
-
-    const packedOrder = typeof obj.order === 'number' ? obj.order : Number(obj.order ?? 0);
-    const { group, order } = unpackGroupOrder(Number.isFinite(packedOrder) ? packedOrder : 0);
-
-    const rawTime = typeof obj.time === 'string' ? obj.time.trim() : '';
-    let time = '';
-    let seconds = 0;
-    const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
-    if (timeMatch) {
-      time = `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`;
-      seconds = timeMatch[3] ? Number.parseInt(timeMatch[3], 10) : 0;
+  const parseJsonObject = (input: string): Record<string, unknown> | null => {
+    const firstBrace = input.indexOf('{');
+    const lastBrace = input.lastIndexOf('}');
+    if (firstBrace < 0 || lastBrace <= firstBrace) return null;
+    try {
+      const parsed = JSON.parse(input.slice(firstBrace, lastBrace + 1)) as unknown;
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
     }
+  };
 
-    return {
-      noteId,
-      entryId: encodeGwtBase64Long(noteId),
-      text: typeof obj.text === 'string' ? obj.text : '',
-      time,
-      seconds: Number.isFinite(seconds) ? seconds : 0,
-      day: typeof obj.day === 'string' ? obj.day : '',
-      group,
-      order,
-      userId: typeof obj.userId === 'number' && Number.isInteger(obj.userId) ? obj.userId : 0,
-    };
-  } catch {
-    return null;
+  // Try raw JSON first so unescaped payloads stay verbatim; fall back to HTML-entity decoding.
+  const obj = parseJsonObject(candidate) ?? parseJsonObject(decodeHtmlEntities(candidate));
+  if (!obj) return null;
+
+  const noteId = typeof obj.noteId === 'number' ? obj.noteId : Number(obj.noteId);
+  if (!Number.isInteger(noteId) || noteId <= 0) return null;
+
+  const packedOrder = typeof obj.order === 'number' ? obj.order : Number(obj.order ?? 0);
+  const { group, order } = unpackGroupOrder(Number.isFinite(packedOrder) ? packedOrder : 0);
+
+  const rawTime = typeof obj.time === 'string' ? obj.time.trim() : '';
+  let time = '';
+  let seconds = 0;
+  const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (timeMatch) {
+    time = `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`;
+    seconds = timeMatch[3] ? Number.parseInt(timeMatch[3], 10) : 0;
   }
+
+  return {
+    noteId,
+    entryId: encodeGwtBase64Long(noteId),
+    text: typeof obj.text === 'string' ? obj.text : '',
+    time,
+    seconds: Number.isFinite(seconds) ? seconds : 0,
+    day: typeof obj.day === 'string' ? obj.day : '',
+    group,
+    order,
+    userId: typeof obj.userId === 'number' && Number.isInteger(obj.userId) ? obj.userId : 0,
+  };
 }
 
 /** Parses YYYYMMDD (from diaryExporter) into numeric day/month/year parts. */

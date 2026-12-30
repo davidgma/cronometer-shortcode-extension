@@ -442,7 +442,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.350";
+  var APP_VERSION = "1.351";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -3002,6 +3002,32 @@
       source: "web"
     };
   }
+  function decodeHtmlEntities(text) {
+    return text.replace(
+      /&(quot|apos|amp|lt|gt|#x[0-9a-fA-F]+|#\d+);/g,
+      (match, entity) => {
+        switch (entity) {
+          case "quot":
+            return '"';
+          case "apos":
+            return "'";
+          case "amp":
+            return "&";
+          case "lt":
+            return "<";
+          case "gt":
+            return ">";
+          default: {
+            const codePoint = entity.startsWith("#x") || entity.startsWith("#X") ? Number.parseInt(entity.slice(2), 16) : Number.parseInt(entity.slice(1), 10);
+            if (Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 1114111) {
+              return String.fromCodePoint(codePoint);
+            }
+            return match;
+          }
+        }
+      }
+    );
+  }
   function parsePhotoUploadNoteResponse(rawText) {
     if (typeof rawText !== "string" || !rawText.trim()) return null;
     let candidate = rawText.trim();
@@ -3009,37 +3035,42 @@
     if (preMatch) {
       candidate = preMatch[1].trim();
     }
-    const firstBrace = candidate.indexOf("{");
-    const lastBrace = candidate.lastIndexOf("}");
-    if (firstBrace < 0 || lastBrace <= firstBrace) return null;
-    try {
-      const obj = JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
-      const noteId = typeof obj.noteId === "number" ? obj.noteId : Number(obj.noteId);
-      if (!Number.isInteger(noteId) || noteId <= 0) return null;
-      const packedOrder = typeof obj.order === "number" ? obj.order : Number(obj.order ?? 0);
-      const { group, order } = unpackGroupOrder(Number.isFinite(packedOrder) ? packedOrder : 0);
-      const rawTime = typeof obj.time === "string" ? obj.time.trim() : "";
-      let time = "";
-      let seconds = 0;
-      const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
-      if (timeMatch) {
-        time = `${timeMatch[1].padStart(2, "0")}:${timeMatch[2]}`;
-        seconds = timeMatch[3] ? Number.parseInt(timeMatch[3], 10) : 0;
+    const parseJsonObject = (input) => {
+      const firstBrace = input.indexOf("{");
+      const lastBrace = input.lastIndexOf("}");
+      if (firstBrace < 0 || lastBrace <= firstBrace) return null;
+      try {
+        const parsed = JSON.parse(input.slice(firstBrace, lastBrace + 1));
+        return parsed && typeof parsed === "object" ? parsed : null;
+      } catch {
+        return null;
       }
-      return {
-        noteId,
-        entryId: encodeGwtBase64Long(noteId),
-        text: typeof obj.text === "string" ? obj.text : "",
-        time,
-        seconds: Number.isFinite(seconds) ? seconds : 0,
-        day: typeof obj.day === "string" ? obj.day : "",
-        group,
-        order,
-        userId: typeof obj.userId === "number" && Number.isInteger(obj.userId) ? obj.userId : 0
-      };
-    } catch {
-      return null;
+    };
+    const obj = parseJsonObject(candidate) ?? parseJsonObject(decodeHtmlEntities(candidate));
+    if (!obj) return null;
+    const noteId = typeof obj.noteId === "number" ? obj.noteId : Number(obj.noteId);
+    if (!Number.isInteger(noteId) || noteId <= 0) return null;
+    const packedOrder = typeof obj.order === "number" ? obj.order : Number(obj.order ?? 0);
+    const { group, order } = unpackGroupOrder(Number.isFinite(packedOrder) ? packedOrder : 0);
+    const rawTime = typeof obj.time === "string" ? obj.time.trim() : "";
+    let time = "";
+    let seconds = 0;
+    const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (timeMatch) {
+      time = `${timeMatch[1].padStart(2, "0")}:${timeMatch[2]}`;
+      seconds = timeMatch[3] ? Number.parseInt(timeMatch[3], 10) : 0;
     }
+    return {
+      noteId,
+      entryId: encodeGwtBase64Long(noteId),
+      text: typeof obj.text === "string" ? obj.text : "",
+      time,
+      seconds: Number.isFinite(seconds) ? seconds : 0,
+      day: typeof obj.day === "string" ? obj.day : "",
+      group,
+      order,
+      userId: typeof obj.userId === "number" && Number.isInteger(obj.userId) ? obj.userId : 0
+    };
   }
   function parseYyyyMmDdParts(dateStr, fallbackDate = /* @__PURE__ */ new Date()) {
     const match = String(dateStr || "").match(/^(\d{4})(\d{2})(\d{2})$/);

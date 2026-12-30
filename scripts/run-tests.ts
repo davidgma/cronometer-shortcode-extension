@@ -4561,6 +4561,17 @@ async function runAll(): Promise<void> {
     assert.equal(preWrappedResp.order, 1);
     assert.equal(preWrappedResp.time, '');
 
+    const htmlEscapedResp = parsePhotoUploadNoteResponse(
+      '{&quot;offset&quot;:0,&quot;meta&quot;:{},&quot;noteId&quot;:43440215,&quot;text&quot;:&quot;test &amp; &#39;ok&#39; &lt;1&gt;&quot;,&quot;time&quot;:&quot;10:58:00&quot;,&quot;userId&quot;:7862,&quot;day&quot;:&quot;2026-12-30&quot;,&quot;order&quot;:65547}'
+    );
+    assert.ok(htmlEscapedResp);
+    assert.equal(htmlEscapedResp.noteId, 43440215);
+    assert.equal(htmlEscapedResp.entryId, encodeGwtBase64Long(43440215));
+    assert.equal(htmlEscapedResp.text, "test & 'ok' <1>");
+    assert.equal(htmlEscapedResp.time, '10:58');
+    assert.equal(htmlEscapedResp.group, 1);
+    assert.equal(htmlEscapedResp.order, 11);
+
     // 5. Optimistic Add / Edit / Mixed Delete for notes
     const baseSnap = {
       isoDate: '2026-12-29',
