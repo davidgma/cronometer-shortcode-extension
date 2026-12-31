@@ -26,6 +26,7 @@ import {
 import { DaySelectMenuCommand } from './daySelection.ts';
 import { DaySyncQueueStatus } from './daySyncQueue.ts';
 import { NUTRIENT_GROUPS } from './nutrientCatalog.ts';
+import { TrendsPresetId } from './trendsEngine.ts';
 import {
   ApiWatchTarget,
   DayMainTabId,
@@ -35,6 +36,7 @@ import {
   PrimaryTabId,
   SidebarPosition,
   ThemeMode,
+  TrendsMainTabId,
   ViewMode,
 } from './types.ts';
 
@@ -97,7 +99,26 @@ export function parseNutrientSheetMainTabId(
   };
 }
 
-/** Resolves icon and human-readable label for static, day, and nutrient spreadsheet main tabs. */
+/** Formats a start/end date pair into a canonical Workbench Trends main-tab ID (`trends:YYYY-MM-DD..YYYY-MM-DD`). */
+export function toTrendsMainTabId(start: CalendarDate, end: CalendarDate): TrendsMainTabId {
+  return `trends:${toIsoDateKey(start)}..${toIsoDateKey(end)}`;
+}
+
+/** Parses a `trends:YYYY-MM-DD..YYYY-MM-DD` main-tab ID back into validated start/end dates (or null). */
+export function parseTrendsMainTabId(
+  tabId: MainTabId | null | undefined
+): { start: CalendarDate; end: CalendarDate; startIso: string; endIso: string } | null {
+  if (!tabId || !tabId.startsWith('trends:')) return null;
+  const parts = tabId.slice(7).split('..');
+  if (parts.length !== 2) return null;
+  const [startIso, endIso] = parts;
+  const start = parseIsoDateKey(startIso);
+  const end = parseIsoDateKey(endIso);
+  if (!start || !end) return null;
+  return { start, end, startIso, endIso };
+}
+
+/** Resolves icon and human-readable label for static, day, nutrient spreadsheet, and trends main tabs. */
 export function getMainTabMeta(tabId: MainTabId): { icon: string; label: string } {
   if (tabId === 'cronometer' || tabId === 'preferences') {
     return MAIN_TAB_META[tabId];
@@ -117,7 +138,14 @@ export function getMainTabMeta(tabId: MainTabId): { icon: string; label: string 
       label: `${scopeLabel} · ${formatShortDisplayDate(parsedSheet.date)}`,
     };
   }
-  return { icon: '📅', label: tabId.replace(/^(day|sheet):/, '') };
+  const parsedTrends = parseTrendsMainTabId(tabId);
+  if (parsedTrends) {
+    return {
+      icon: '📈',
+      label: `${formatShortDisplayDate(parsedTrends.start)} – ${formatShortDisplayDate(parsedTrends.end)}`,
+    };
+  }
+  return { icon: '📅', label: tabId.replace(/^(day|sheet|trends):/, '') };
 }
 
 const ACTIVITY_ICONS: Record<PrimaryTabId, string> = {
@@ -248,6 +276,7 @@ export interface WorkbenchShellCallbacks {
   onStartWatch(target: ApiWatchTarget): void;
   onStopWatch(): void;
   onOpenApiProfiles(): void;
+  onOpenTrendsPreset?(preset: TrendsPresetId): void;
 }
 
 export interface WorkbenchShellPort {
@@ -1855,6 +1884,26 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
           onClick: () => {
             this.closeMenus();
             this.callbacks?.onSelectMenuTab(tab);
+          },
+        })
+      );
+    }
+
+    viewGroup.dropdown.appendChild(this.createDivider());
+    const trendPresets: Array<{ preset: TrendsPresetId; label: string }> = [
+      { preset: '7d', label: 'Trends: Last 7 Days' },
+      { preset: '14d', label: 'Trends: Last 14 Days' },
+      { preset: '30d', label: 'Trends: Last 30 Days' },
+      { preset: 'thisMonth', label: 'Trends: This Month' },
+    ];
+    for (const item of trendPresets) {
+      viewGroup.dropdown.appendChild(
+        this.createMenuItem({
+          id: `cronometer-wb-menu-trends-${item.preset}`,
+          label: item.label,
+          onClick: () => {
+            this.closeMenus();
+            this.callbacks?.onOpenTrendsPreset?.(item.preset);
           },
         })
       );

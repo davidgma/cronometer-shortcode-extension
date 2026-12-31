@@ -71,6 +71,8 @@ export interface CalendarPanelRenderState {
 export interface CalendarPanelCallbacks {
   onSelectDate(date: CalendarDate): void;
   onSelectRange?(start: CalendarDate, end: CalendarDate, dayDiff: number): void;
+  onOpenTrendsRange?(start: CalendarDate, end: CalendarDate): void;
+  onOpenTrendsPreset?(preset: '7d' | '14d' | '30d' | 'thisMonth'): void;
 }
 
 export interface CalendarPanelPort {
@@ -567,6 +569,61 @@ export function buildCalendarPanelCss(): string {
       font-weight: 700;
     }
 
+    .sc-cal-range-trends-btn {
+      margin-top: 6px;
+      width: 100%;
+      padding: 5px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--cal-sel-border);
+      background: var(--cal-sel-bg);
+      color: var(--cal-text);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: filter 0.12s ease;
+    }
+
+    .sc-cal-range-trends-btn:hover {
+      filter: brightness(0.96);
+    }
+
+    .sc-cal-trends-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 7px;
+      border: 1px solid var(--cal-border);
+      border-radius: 6px;
+      background: var(--cal-panel-bg);
+    }
+
+    .sc-cal-trends-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--cal-muted);
+      margin-right: 2px;
+    }
+
+    .sc-cal-trends-btn {
+      border: 1px solid var(--cal-border-strong);
+      border-radius: 4px;
+      background: var(--cal-card-bg);
+      color: var(--cal-text);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 6px;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+
+    .sc-cal-trends-btn:hover {
+      background: var(--cal-range-bg);
+      border-color: var(--cal-sel-border);
+    }
+
     @container sc-calendar (max-width: 239px) {
       .sc-cal-root {
         padding: 4px;
@@ -804,10 +861,12 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
   private buildInfoPanelHtml(): string {
     if (this.rangeStart && this.rangeEnd && this.rangeDiff !== null) {
       const dayWord = this.rangeDiff === 1 ? 'day' : 'days';
+      const inclusiveDays = this.rangeDiff + 1;
       return `
         <div class="sc-cal-info">
           <div><strong>${escapeHtml(formatShortDisplayDate(this.rangeStart))} – ${escapeHtml(formatShortDisplayDate(this.rangeEnd))}</strong></div>
-          <div class="sc-cal-info-diff">Difference between dates: ${this.rangeDiff} ${dayWord}</div>
+          <div class="sc-cal-info-diff">Difference between dates: ${this.rangeDiff} ${dayWord} (${inclusiveDays} days inclusive)</div>
+          <button type="button" class="sc-cal-range-trends-btn" data-cal-action="open-range-trends">📈 View Range Trends</button>
         </div>
       `;
     }
@@ -851,6 +910,14 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
             <button type="button" class="sc-cal-nav-btn" data-cal-nav="next-month" title="Next month (+1 month)" aria-label="Next month">&rsaquo;</button>
             <button type="button" class="sc-cal-nav-btn" data-cal-nav="next-year" title="Next year (+12 months)" aria-label="Next year">&raquo;</button>
           </div>
+        </div>
+
+        <div class="sc-cal-trends-bar" role="group" aria-label="Quick Trends presets">
+          <span class="sc-cal-trends-label">📈 Trends:</span>
+          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="7d" title="Open 7-day Trends">7d</button>
+          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="14d" title="Open 14-day Trends">14d</button>
+          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="30d" title="Open 30-day Trends">30d</button>
+          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="thisMonth" title="Open This Month Trends">Month</button>
         </div>
 
         ${this.buildInfoPanelHtml()}
@@ -923,6 +990,33 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
         this.rangeDiff = null;
         this.renderCalendarDom();
         this.callbacks?.onSelectDate(parsed);
+      });
+    }
+
+    const rangeTrendsBtn = this.rootEl.querySelector<HTMLButtonElement>(
+      '[data-cal-action="open-range-trends"]'
+    );
+    if (rangeTrendsBtn) {
+      rangeTrendsBtn.addEventListener('click', () => {
+        if (this.rangeStart && this.rangeEnd) {
+          this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
+        }
+      });
+    }
+
+    for (const presetBtn of Array.from(
+      this.rootEl.querySelectorAll<HTMLButtonElement>('[data-cal-trends-preset]')
+    )) {
+      presetBtn.addEventListener('click', () => {
+        const preset = presetBtn.dataset.calTrendsPreset as
+          | '7d'
+          | '14d'
+          | '30d'
+          | 'thisMonth'
+          | undefined;
+        if (preset) {
+          this.callbacks?.onOpenTrendsPreset?.(preset);
+        }
       });
     }
   }

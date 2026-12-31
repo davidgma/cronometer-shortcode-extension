@@ -291,11 +291,24 @@ import {
   openMainTabState,
   parseDayMainTabId,
   parseNutrientSheetMainTabId,
+  parseTrendsMainTabId,
   STATUS_BAR_HEIGHT,
   TAB_BAR_HEIGHT,
   toDayMainTabId,
   toNutrientSheetMainTabId,
+  toTrendsMainTabId,
 } from '../extension-src/cronometer/workbenchShell.ts';
+import {
+  IndexedDbDayEntriesCache,
+  isDayCacheEligible,
+} from '../extension-src/infrastructure/dayEntriesCache.ts';
+import {
+  buildPresetDateRange,
+  computeRangeNutrientContributors,
+  computeRangeTrendsSummary,
+  enumerateDateRange,
+  TRENDS_MAX_RANGE_DAYS,
+} from '../extension-src/cronometer/trendsEngine.ts';
 import {
   addMonths,
   buildCalendarPanelCss,
@@ -5737,6 +5750,231 @@ async function runAll(): Promise<void> {
       }),
       '1 food, 1 exercise, 1 biometric, 1 note from Wed 30/12/2026'
     );
+  });
+
+  await test('Phase 2A-1 Trends engine, IndexedDB day cache, and Trends tab IDs', async () => {
+    // 1. Trends tab IDs and metadata
+    const start = { year: 2026, month: 12, day: 1 };
+    const end = { year: 2026, month: 12, day: 30 };
+    const trendsTabId = toTrendsMainTabId(start, end);
+    assert.equal(trendsTabId, 'trends:2026-12-01..2026-12-30');
+    assert.deepEqual(parseTrendsMainTabId(trendsTabId), {
+      start,
+      end,
+      startIso: '2026-12-01',
+      endIso: '2026-12-30',
+    });
+    assert.equal(parseTrendsMainTabId('trends:bad..range' as never), null);
+    const meta = getMainTabMeta(trendsTabId);
+    assert.equal(meta.icon, '📈');
+    assert.ok(meta.label.includes('01/12/2026') && meta.label.includes('30/12/2026'));
+
+    // 2. Date range enumeration, order normalization, 90-day cap, and presets
+    const revEnum = enumerateDateRange(
+      { year: 2026, month: 12, day: 5 },
+      { year: 2026, month: 12, day: 1 }
+    );
+    assert.equal(revEnum.wasClamped, false);
+    assert.equal(revEnum.dates.length, 5);
+    assert.equal(toIsoDateKey(revEnum.start), '2026-12-01');
+    assert.equal(toIsoDateKey(revEnum.end), '2026-12-05');
+
+    const capped = enumerateDateRange(
+      { year: 2026, month: 1, day: 1 },
+      { year: 2026, month: 12, day: 31 }
+    );
+    assert.equal(capped.wasClamped, true);
+    assert.equal(capped.dates.length, TRENDS_MAX_RANGE_DAYS);
+    assert.equal(toIsoDateKey(capped.end), '2026-12-31');
+
+    const today = { year: 2026, month: 12, day: 31 };
+    const p7 = buildPresetDateRange('7d', today);
+    assert.equal(toIsoDateKey(p7.start), '2026-12-25');
+    assert.equal(toIsoDateKey(p7.end), '2026-12-31');
+    const p14 = buildPresetDateRange('14d', today);
+    assert.equal(enumerateDateRange(p14.start, p14.end).dates.length, 14);
+    const p30 = buildPresetDateRange('30d', today);
+    assert.equal(enumerateDateRange(p30.start, p30.end).dates.length, 30);
+    const pMonth = buildPresetDateRange('thisMonth', today);
+    assert.equal(toIsoDateKey(pMonth.start), '2026-12-01');
+    assert.equal(toIsoDateKey(pMonth.end), '2026-12-31');
+
+    // 3. Historical day cache eligibility (> 2 days old) & in-memory fallback CRUD
+    assert.equal(isDayCacheEligible('2026-12-31', today), false);
+    assert.equal(isDayCacheEligible('2026-12-30', today), false);
+    assert.equal(isDayCacheEligible('2026-12-29', today), false);
+    assert.equal(isDayCacheEligible('2026-12-28', today), true);
+    assert.equal(isDayCacheEligible('2026-11-01', today), true);
+
+    const dayCache = new IndexedDbDayEntriesCache();
+    await dayCache.putMany([
+      {
+        isoDate: '2026-12-20',
+        cachedAt: 1000,
+        entries: {
+          date: { year: 2026, month: 12, day: 20 },
+          servings: [],
+          exercises: [],
+          biometrics: [],
+          notes: [],
+        },
+      },
+    ]);
+    assert.equal(await dayCache.count(), 1);
+    const got = await dayCache.getMany(['2026-12-20', '2026-12-19']);
+    assert.equal(got.size, 1);
+    assert.ok(got.has('2026-12-20'));
+    await dayCache.delete('2026-12-20');
+    assert.equal(await dayCache.count(), 0);
+    dayCache.dispose();
+
+    // 4. Multi-day Trends computation (excluding vs including empty days) & top food contributors
+    const rangeDates = enumerateDateRange(
+      { year: 2026, month: 12, day: 1 },
+      { year: 2026, month: 12, day: 3 }
+    ).dates;
+    const profiles = new Map([
+      [
+        101,
+        {
+          foodId: 101,
+          name: 'Orange Juice',
+          nutrients: { 208: 45, 204: 0.2, 205: 10.4, 291: 0.2, 203: 0.7, 401: 50 },
+          cachedAt: 1,
+        },
+      ],
+      [
+        102,
+        {
+          foodId: 102,
+          name: 'Chicken Breast',
+          nutrients: { 208: 165, 204: 3.6, 205: 0, 291: 0, 203: 31, 401: 0 },
+          cachedAt: 1,
+        },
+      ],
+    ]);
+
+    const entriesByIso = new Map([
+      [
+        '2026-12-01',
+        {
+          date: rangeDates[0],
+          servings: [
+            { servingId: 's1', foodId: 101, measureId: 1, quantity: 200, group: 0, order: 1, time: '08:00' },
+            { servingId: 's2', foodId: 102, measureId: 1, quantity: 100, group: 1, order: 1, time: '12:00' },
+          ],
+          exercises: [
+            {
+              entryId: 'e1',
+              activityId: 1,
+              categoryId: 1,
+              extraInt: 0,
+              calories: -100,
+              field7: 0,
+              field8: 0,
+              minutes: 30,
+              name: 'Walking',
+              group: 0,
+              order: 2,
+              source: null,
+              time: '09:00',
+              userId: 1,
+              weight: 150,
+            },
+          ],
+          biometrics: [],
+          notes: [],
+        },
+      ],
+      // Day 2: empty (0 foods)
+      [
+        '2026-12-02',
+        {
+          date: rangeDates[1],
+          servings: [],
+          exercises: [],
+          biometrics: [],
+          notes: [],
+        },
+      ],
+      // Day 3: 100g Orange Juice (50mg Vit C, 45 kcal)
+      [
+        '2026-12-03',
+        {
+          date: rangeDates[2],
+          servings: [
+            { servingId: 's3', foodId: 101, measureId: 1, quantity: 100, group: 0, order: 1, time: '08:30' },
+          ],
+          exercises: [],
+          biometrics: [],
+          notes: [],
+        },
+      ],
+    ]);
+
+    const prefs = createDefaultDayViewNutrients();
+    prefs.vitamin_c = { ...prefs.vitamin_c, enabled: true, rda: 90, max: 95 };
+    // Day 1 intake: 200/100*45 + 100/100*165 = 90 + 165 = 255 kcal; Day 3 intake: 45 kcal => sum 300 kcal
+    const compExcludeEmpty = computeRangeTrendsSummary({
+      dates: rangeDates,
+      entriesByIso,
+      profilesById: profiles,
+      nutrientPrefs: prefs,
+      calorieTargetKcal: 2000,
+      includeEmptyDays: false,
+    });
+    assert.equal(compExcludeEmpty.totalDays, 3);
+    assert.equal(compExcludeEmpty.loggedDays, 2);
+    assert.equal(compExcludeEmpty.emptyDays, 1);
+    assert.equal(compExcludeEmpty.divisorDays, 2);
+    assert.equal(Math.round(compExcludeEmpty.avgIntakeCalories), 150);
+    assert.equal(Math.round(compExcludeEmpty.avgExerciseCalories), 50);
+    assert.equal(Math.round(compExcludeEmpty.avgNetCalories), 100);
+
+    const vitCRow = compExcludeEmpty.groups
+      .flatMap((g) => g.rows)
+      .find((r) => r.key === 'vitamin_c')!;
+    assert.ok(vitCRow);
+    // Day 1 = 100mg (meets 90mg RDA and exceeds 95mg max), Day 3 = 50mg (under RDA) => avg = 75mg, min 50, max 100
+    assert.equal(Math.round(vitCRow.avgAmount), 75);
+    assert.equal(Math.round(vitCRow.minAmount), 50);
+    assert.equal(Math.round(vitCRow.maxAmount), 100);
+    assert.equal(vitCRow.daysMet, 1);
+    assert.equal(vitCRow.daysOverMax, 1);
+
+    const compIncludeEmpty = computeRangeTrendsSummary({
+      dates: rangeDates,
+      entriesByIso,
+      profilesById: profiles,
+      nutrientPrefs: prefs,
+      calorieTargetKcal: 2000,
+      includeEmptyDays: true,
+    });
+    assert.equal(compIncludeEmpty.divisorDays, 3);
+    assert.equal(Math.round(compIncludeEmpty.avgIntakeCalories), 100);
+    const vitCIncl = compIncludeEmpty.groups
+      .flatMap((g) => g.rows)
+      .find((r) => r.key === 'vitamin_c')!;
+    assert.equal(Math.round(vitCIncl.avgAmount), 50);
+    assert.equal(Math.round(vitCIncl.minAmount), 0);
+
+    const drilldown = computeRangeNutrientContributors({
+      nutrientKey: 'vitamin_c',
+      computation: compExcludeEmpty,
+      entriesByIso,
+      profilesById: profiles,
+      nutrientPrefs: prefs,
+    });
+    assert.ok(drilldown);
+    assert.equal(drilldown.contributors.length, 1);
+    assert.equal(drilldown.contributors[0].foodId, 101);
+    assert.equal(drilldown.contributors[0].daysAppeared, 2);
+    assert.equal(drilldown.contributors[0].servingCount, 2);
+    assert.equal(Math.round(drilldown.contributors[0].totalAmount), 150);
+    assert.equal(Math.round(drilldown.contributors[0].avgDailyAmount), 75);
+    assert.equal(Math.round(drilldown.contributors[0].percentOfRangeTotal ?? 0), 100);
+    assert.equal(drilldown.dailyPoints.length, 3);
+    assert.equal(drilldown.dailyPoints[1].isLogged, false);
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

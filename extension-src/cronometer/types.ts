@@ -27,7 +27,13 @@ export type SecondaryTabId = 'mappings' | 'drinks' | 'endings' | 'water' | 'summ
 export type ConfigSectionKey = 'shortcodes' | 'mappings' | 'drinks' | 'endings' | 'exclusions';
 export type DayMainTabId = `day:${string}`;
 export type NutrientSheetMainTabId = `sheet:${string}`;
-export type MainTabId = 'cronometer' | 'preferences' | DayMainTabId | NutrientSheetMainTabId;
+export type TrendsMainTabId = `trends:${string}..${string}`;
+export type MainTabId =
+  | 'cronometer'
+  | 'preferences'
+  | DayMainTabId
+  | NutrientSheetMainTabId
+  | TrendsMainTabId;
 export type PreferencesSubTabId = 'general' | 'icons' | 'nutrients' | 'apiProfiles' | ConfigSectionKey;
 export type SidebarPosition = 'left' | 'right';
 export type ViewMode = 'classic' | 'workbench';

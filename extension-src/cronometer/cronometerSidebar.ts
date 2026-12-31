@@ -8,6 +8,7 @@
  * and legacy CronometerSummaryFolderDB compatibility.
  */
 
+import { DayEntriesCachePort } from '../infrastructure/dayEntriesCache.ts';
 import { FolderHandleStorePort } from '../infrastructure/folderHandleStore.ts';
 import {
   CachedFoodNutrientProfile,
@@ -124,9 +125,11 @@ import {
   sanitizeSummaryPath,
 } from './sidebar/formsExportCoordinator.ts';
 import { NutrientsCoordinator } from './sidebar/nutrientsCoordinator.ts';
+import { TrendsCoordinator } from './sidebar/trendsCoordinator.ts';
 import { PreferencesViewPort } from './preferencesView.ts';
 import { CronometerAutomator, parseShortcodeCommands } from './shortcodeEngine.ts';
 import { buildCronometerSidebarHtml } from './sidebarTemplate.ts';
+import { TrendsViewPort } from './trendsView.ts';
 import {
   ApiWatchTarget,
   CalendarPinnedMode,
@@ -146,6 +149,7 @@ import {
   SidebarPosition,
   ThemeMode,
   ToastTone,
+  TrendsMainTabId,
   UserPreferences,
   ViewMode,
 } from './types.ts';
@@ -160,6 +164,7 @@ import {
   openMainTabState,
   parseDayMainTabId,
   parseNutrientSheetMainTabId,
+  parseTrendsMainTabId,
   PRIMARY_TAB_LABELS,
   STATUS_BAR_HEIGHT,
   toDayMainTabId,
@@ -203,6 +208,7 @@ export interface CronometerSidebarDeps {
   messageBus: MessageBusPort;
   folderStore: FolderHandleStorePort;
   foodNutrientCache: FoodNutrientCachePort;
+  dayEntriesCache: DayEntriesCachePort;
   iconCatalog: IconCatalogServicePort;
   automator: CronometerAutomator;
   directClient: CronometerDirectClientPort;
@@ -221,6 +227,7 @@ export interface CronometerSidebarDeps {
   dayFoodInspectorModal: DayFoodInspectorPort;
   nutrientBreakdownModal: NutrientBreakdownModalPort;
   nutrientSpreadsheetView: NutrientSpreadsheetViewPort;
+  trendsView: TrendsViewPort;
   daySync: CronometerDaySyncPort;
   syncQueue: DaySyncQueuePort;
   detailExporter: CronometerDetailExporter;
@@ -321,6 +328,7 @@ export class CronometerSidebarController {
   private readonly nutrientsCoordinator: NutrientsCoordinator;
   private readonly dayEntryCrudCoordinator: DayEntryCrudCoordinator;
   private readonly dayTransferCoordinator: DayTransferCoordinator;
+  private readonly trendsCoordinator: TrendsCoordinator;
 
   constructor(deps: CronometerSidebarDeps) {
     this.deps = deps;
@@ -578,6 +586,35 @@ export class CronometerSidebarController {
           this.showToast(message, tone, duration, bottomOffset),
       }
     );
+
+    this.trendsCoordinator = new TrendsCoordinator(
+      {
+        directClient: deps.directClient,
+        dayEntriesCache: deps.dayEntriesCache,
+        foodNutrientCache: deps.foodNutrientCache,
+        trendsView: deps.trendsView,
+      },
+      {
+        getLayoutSnapshot: () => ({
+          viewMode: this.viewMode,
+          theme: this.theme,
+          activeMainTab: this.activeMainTab,
+          workbenchSideOpen: this.workbenchSideOpen,
+          workbenchSideWidth: this.workbenchSideWidth,
+        }),
+        getNutrientPrefs: () => this.dayViewNutrients,
+        getNutrientGroupOrder: () => this.dayViewNutrientGroupOrder,
+        getEffectiveCalorieTargetKcal: () =>
+          this.dailyCalorieTargetOverride ?? this.detectedCalorieTargetKcal,
+        openTrendsMainTab: (tabId) => {
+          this.openTrendsTab(tabId);
+        },
+        onRefreshNutrientCacheCount: () => {
+          void this.refreshNutrientCacheCount();
+        },
+        showToast: (message, tone, duration) => this.showToast(message, tone, duration),
+      }
+    );
   }
 
   public async start(): Promise<void> {
@@ -729,6 +766,23 @@ export class CronometerSidebarController {
       onCloseTab: (tabId) => this.closeMainTab(tabId),
       onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req),
     });
+    this.deps.trendsView.mount({
+      onToggleIncludeEmptyDays: (tabId, includeEmptyDays) => {
+        this.trendsCoordinator.setIncludeEmptyDays(tabId, includeEmptyDays);
+      },
+      onRefreshRange: (tabId) => {
+        void this.trendsCoordinator.loadTrendsTab(tabId as TrendsMainTabId, { forceRefresh: true });
+      },
+      onCancelLoad: (tabId) => {
+        this.trendsCoordinator.cancelLoad(tabId);
+      },
+      onOpenPreset: (preset) => {
+        void this.trendsCoordinator.openTrendsPreset(preset);
+      },
+      onOpenDayView: (date) => {
+        void this.openDayTab(date);
+      },
+    });
     this.deps.workbenchShell.mount({
       onToggleView: () => this.toggleViewMode(),
       onToggleTheme: () => this.toggleTheme(),
@@ -836,6 +890,9 @@ export class CronometerSidebarController {
       onStartWatch: (target) => this.startApiWatch(target),
       onStopWatch: () => this.stopApiWatch(true),
       onOpenApiProfiles: () => this.openPreferencesTab('apiProfiles'),
+      onOpenTrendsPreset: (preset) => {
+        void this.trendsCoordinator.openTrendsPreset(preset);
+      },
     });
 
     // Capture-phase intercept on Cronometer's diary top-bar chevron to open/activate Day View
@@ -1195,9 +1252,12 @@ export class CronometerSidebarController {
     this.deps.dayFoodInspectorModal.dispose();
     this.deps.nutrientBreakdownModal.dispose();
     this.deps.nutrientSpreadsheetView.dispose();
+    this.trendsCoordinator.dispose();
+    this.deps.trendsView.dispose();
     this.deps.daySync.dispose();
     this.deps.syncQueue.dispose();
     this.deps.foodNutrientCache.dispose();
+    this.deps.dayEntriesCache.dispose();
     this.deps.iconCatalog.dispose();
     this.deps.storage.dispose();
     this.deps.messageBus.dispose();
@@ -1508,6 +1568,12 @@ export class CronometerSidebarController {
       this.deps.calendarPanel.mount(calendarHost, {
         onSelectDate: (date) => {
           void this.openDayTab(date);
+        },
+        onOpenTrendsRange: (start, end) => {
+          void this.trendsCoordinator.openTrendsRange(start, end);
+        },
+        onOpenTrendsPreset: (preset) => {
+          void this.trendsCoordinator.openTrendsPreset(preset);
         },
       });
     }
@@ -1991,8 +2057,17 @@ export class CronometerSidebarController {
     return this.nutrientsCoordinator.refreshNutrientCacheCount();
   }
 
+  private openTrendsTab(tabId: TrendsMainTabId): void {
+    this.ensureWorkbenchView();
+    const next = openMainTabState(this.openMainTabs, tabId);
+    this.openMainTabs = next.openMainTabs;
+    this.activeMainTab = next.activeMainTab;
+    this.updatePinnedUI();
+  }
+
   private invalidateAndRecomputeNutrients(): void {
     this.nutrientsCoordinator.invalidateAndRecomputeNutrients();
+    this.trendsCoordinator.recomputeAllOpenTabs();
   }
 
   private openNutrientBreakdownModal(
@@ -2132,6 +2207,7 @@ export class CronometerSidebarController {
 
     for (const date of touchedDates) {
       const iso = toIsoDateKey(date);
+      void this.trendsCoordinator.invalidateCachedDay(iso);
       if (this.deps.syncQueue.hasPendingWork(iso)) continue;
 
       const onSamePageDate =
@@ -2395,6 +2471,7 @@ export class CronometerSidebarController {
     this.activeMainTab = tabId;
     const dayDate = parseDayMainTabId(tabId);
     const sheetInfo = parseNutrientSheetMainTabId(tabId);
+    const trendsInfo = parseTrendsMainTabId(tabId);
     if (dayDate) {
       this.deps.calendarPanel.setSelectedDate(dayDate);
     }
@@ -2404,6 +2481,8 @@ export class CronometerSidebarController {
       void this.syncAndLoadDayTab(dayDate, { forceFetchDayInfo: needsFreshDayInfo });
     } else if (sheetInfo && !this.dayNutrientProfiles.has(sheetInfo.isoDate)) {
       void this.loadDayNutrients(sheetInfo.date);
+    } else if (trendsInfo) {
+      this.trendsCoordinator.ensureTabLoaded(tabId as TrendsMainTabId);
     }
   }
 
@@ -2417,6 +2496,8 @@ export class CronometerSidebarController {
       } else if (parseNutrientSheetMainTabId(tabId)) {
         this.sheetScopedSelections.delete(tabId);
         this.deps.nutrientSpreadsheetView.clearTabState(tabId);
+      } else if (parseTrendsMainTabId(tabId)) {
+        this.trendsCoordinator.clearTabState(tabId);
       }
     }
     const next = closeMainTabState(this.openMainTabs, this.activeMainTab, tabId);
@@ -2424,6 +2505,7 @@ export class CronometerSidebarController {
     this.activeMainTab = next.activeMainTab;
     const nextDayDate = parseDayMainTabId(this.activeMainTab);
     const nextSheet = parseNutrientSheetMainTabId(this.activeMainTab);
+    const nextTrends = parseTrendsMainTabId(this.activeMainTab);
     if (nextDayDate) {
       this.deps.calendarPanel.setSelectedDate(nextDayDate);
     }
@@ -2432,6 +2514,8 @@ export class CronometerSidebarController {
       void this.syncAndLoadDayTab(nextDayDate);
     } else if (nextSheet && !this.dayNutrientProfiles.has(nextSheet.isoDate)) {
       void this.loadDayNutrients(nextSheet.date);
+    } else if (nextTrends && this.activeMainTab) {
+      this.trendsCoordinator.ensureTabLoaded(this.activeMainTab as TrendsMainTabId);
     }
   }
 
@@ -2444,6 +2528,7 @@ export class CronometerSidebarController {
     this.deps.dayView.clearAllTabStates?.();
     this.sheetScopedSelections.clear();
     this.deps.nutrientSpreadsheetView.clearAllTabStates();
+    this.trendsCoordinator.clearAllTabStates();
     this.deps.preferencesView.clearScrollPositions?.();
     this.openMainTabs = [];
     this.activeMainTab = null;
@@ -2849,6 +2934,7 @@ export class CronometerSidebarController {
     this.renderPreferencesView();
     this.renderDayView();
     this.renderNutrientSpreadsheetView();
+    this.trendsCoordinator.renderActiveTrendsView();
     this.renderCalendarPanel();
 
     if (!this.sidebarEl) return;

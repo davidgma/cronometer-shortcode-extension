@@ -6,6 +6,7 @@
  * infrastructure services into CronometerSidebarController with a single-instance guard.
  */
 
+import { IndexedDbDayEntriesCache } from '../infrastructure/dayEntriesCache.ts';
 import { IndexedDbFolderStore } from '../infrastructure/folderHandleStore.ts';
 import { IndexedDbFoodNutrientCache } from '../infrastructure/foodNutrientCache.ts';
 import { ChromeMessageBus } from '../infrastructure/messageBus.ts';
@@ -30,6 +31,7 @@ import { NutrientBreakdownModal } from './nutrientBreakdownModal.ts';
 import { CronometerNutrientSpreadsheetView } from './nutrientSpreadsheetView.ts';
 import { CronometerPreferencesView } from './preferencesView.ts';
 import { CronometerAutomator } from './shortcodeEngine.ts';
+import { CronometerTrendsView } from './trendsView.ts';
 import { CronometerWorkbenchShell } from './workbenchShell.ts';
 
 declare global {
@@ -45,6 +47,7 @@ if (!window.hasCronometerShortcodeCompanion) {
   const messageBus = new ChromeMessageBus();
   const folderStore = new IndexedDbFolderStore();
   const foodNutrientCache = new IndexedDbFoodNutrientCache();
+  const dayEntriesCache = new IndexedDbDayEntriesCache();
   const iconCatalog = new IconCatalogService(storage, messageBus);
   const automator = new CronometerAutomator();
   const directClient = new CronometerDirectApiClient();
@@ -63,6 +66,7 @@ if (!window.hasCronometerShortcodeCompanion) {
   const dayFoodInspectorModal = new DayFoodInspectorModal();
   const nutrientBreakdownModal = new NutrientBreakdownModal();
   const nutrientSpreadsheetView = new CronometerNutrientSpreadsheetView();
+  const trendsView = new CronometerTrendsView();
   const daySync = new CronometerDaySyncController();
   const syncQueue = new DaySyncQueue();
   const detailExporter = new CronometerDetailExporter(folderStore);
@@ -72,6 +76,7 @@ if (!window.hasCronometerShortcodeCompanion) {
     messageBus,
     folderStore,
     foodNutrientCache,
+    dayEntriesCache,
     iconCatalog,
     automator,
     directClient,
@@ -90,6 +95,7 @@ if (!window.hasCronometerShortcodeCompanion) {
     dayFoodInspectorModal,
     nutrientBreakdownModal,
     nutrientSpreadsheetView,
+    trendsView,
     daySync,
     syncQueue,
     detailExporter,

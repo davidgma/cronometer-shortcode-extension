@@ -1,18 +1,4 @@
 (() => {
-  // extension-src/shared/chromeEnv.ts
-  function getChromeApi() {
-    const globalObj = globalThis;
-    return globalObj.chrome ?? null;
-  }
-  function getShowDirectoryPicker() {
-    const win = globalThis;
-    return typeof win.showDirectoryPicker === "function" ? win.showDirectoryPicker.bind(win) : null;
-  }
-  function getShowSaveFilePicker() {
-    const win = globalThis;
-    return typeof win.showSaveFilePicker === "function" ? win.showSaveFilePicker.bind(win) : null;
-  }
-
   // extension-src/shared/errors.ts
   var ValidationError = class extends Error {
     constructor(message, field) {
@@ -92,9 +78,1056 @@
     return result;
   }
 
-  // extension-src/infrastructure/folderHandleStore.ts
-  var DB_NAME = "CronometerCompanionDB";
+  // extension-src/cronometer/calendarPanel.ts
+  var MONTH_NAMES = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December"
+  ];
+  var SHORT_WEEKDAYS_SUN_FIRST = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  var WEEKDAY_HEADERS_2 = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+  var WEEKDAY_HEADERS_1 = ["M", "T", "W", "T", "F", "S", "S"];
+  var MS_PER_UTC_DAY = 864e5;
+  var CALENDAR_STYLE_ID = "cronometer-sc-calendar-style";
+  function fromLocalJsDate(d = /* @__PURE__ */ new Date()) {
+    return {
+      year: d.getFullYear(),
+      month: d.getMonth() + 1,
+      day: d.getDate()
+    };
+  }
+  function toIsoDateKey(d) {
+    const yyyy = String(d.year).padStart(4, "0");
+    const mm = String(d.month).padStart(2, "0");
+    const dd = String(d.day).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
+  function parseIsoDateKey(iso) {
+    const match = String(iso ?? "").trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return null;
+    const year = Number.parseInt(match[1], 10);
+    const month = Number.parseInt(match[2], 10);
+    const day = Number.parseInt(match[3], 10);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const probe = new Date(Date.UTC(year, month - 1, day));
+    if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) {
+      return null;
+    }
+    return { year, month, day };
+  }
+  function toUtcDayNumber(d) {
+    return Math.floor(Date.UTC(d.year, d.month - 1, d.day) / MS_PER_UTC_DAY);
+  }
+  function diffDaysUtc(a, b) {
+    return toUtcDayNumber(b) - toUtcDayNumber(a);
+  }
+  function compareCalendarDates(a, b) {
+    return toUtcDayNumber(a) - toUtcDayNumber(b);
+  }
+  function isSameCalendarDate(a, b) {
+    if (!a || !b) return false;
+    return a.year === b.year && a.month === b.month && a.day === b.day;
+  }
+  function normalizeDateRange(a, b) {
+    const diff = diffDaysUtc(a, b);
+    if (diff >= 0) {
+      return { start: a, end: b, dayDiff: diff };
+    }
+    return { start: b, end: a, dayDiff: Math.abs(diff) };
+  }
+  function addMonths(year, month, deltaMonths) {
+    const zeroBasedTotal = year * 12 + (month - 1) + deltaMonths;
+    const nextYear = Math.floor(zeroBasedTotal / 12);
+    const nextMonthZero = (zeroBasedTotal % 12 + 12) % 12;
+    return { year: nextYear, month: nextMonthZero + 1 };
+  }
+  function resolvePinnedFutureMonth(centerYear, centerMonth, config) {
+    if (config.mode === "fixed") {
+      const safeMonth = Math.max(1, Math.min(12, Math.trunc(config.fixedMonth || 1)));
+      const safeYear = Math.max(2020, Math.min(2099, Math.trunc(config.fixedYear || 2030)));
+      return {
+        year: safeYear,
+        month: safeMonth,
+        badgeLabel: "Pinned month"
+      };
+    }
+    const offset = Math.max(1, Math.min(20, Math.trunc(config.yearOffset || 1)));
+    return {
+      year: centerYear + offset,
+      month: centerMonth,
+      badgeLabel: `+${offset} ${offset === 1 ? "year" : "years"} ahead`
+    };
+  }
+  function buildMonthGrid(year, month) {
+    const firstOfMonth = new Date(Date.UTC(year, month - 1, 1));
+    const startOffset = (firstOfMonth.getUTCDay() + 6) % 7;
+    const gridStartUtc = Date.UTC(year, month - 1, 1 - startOffset);
+    const cells = [];
+    for (let i = 0; i < 42; i++) {
+      const dt = new Date(gridStartUtc + i * MS_PER_UTC_DAY);
+      const cellDate = {
+        year: dt.getUTCFullYear(),
+        month: dt.getUTCMonth() + 1,
+        day: dt.getUTCDate()
+      };
+      cells.push({
+        date: cellDate,
+        isoKey: toIsoDateKey(cellDate),
+        inCurrentMonth: cellDate.year === year && cellDate.month === month
+      });
+    }
+    return cells;
+  }
+  function formatShortDisplayDate(d) {
+    const dowIdx = new Date(Date.UTC(d.year, d.month - 1, d.day)).getUTCDay();
+    const dow = SHORT_WEEKDAYS_SUN_FIRST[dowIdx];
+    const dd = String(d.day).padStart(2, "0");
+    const mm = String(d.month).padStart(2, "0");
+    return `${dow} ${dd}/${mm}/${d.year}`;
+  }
+  function formatLiveClockLabel(now = /* @__PURE__ */ new Date()) {
+    const datePart = formatShortDisplayDate(fromLocalJsDate(now));
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mi = String(now.getMinutes()).padStart(2, "0");
+    const ss = String(now.getSeconds()).padStart(2, "0");
+    return `Today: ${datePart} \xB7 ${hh}:${mi}:${ss}`;
+  }
+  function formatMonthHeading(year, month) {
+    return `${MONTH_NAMES[month - 1] ?? "January"} ${year}`;
+  }
+  function formatThreeMonthRangeTitle(centerYear, centerMonth) {
+    const prev = addMonths(centerYear, centerMonth, -1);
+    const next = addMonths(centerYear, centerMonth, 1);
+    if (prev.year === next.year) {
+      return `${MONTH_NAMES[prev.month - 1]} \u2013 ${MONTH_NAMES[next.month - 1]} ${next.year}`;
+    }
+    return `${MONTH_NAMES[prev.month - 1]} ${prev.year} \u2013 ${MONTH_NAMES[next.month - 1]} ${next.year}`;
+  }
+  function buildCalendarPanelCss() {
+    return `
+    .sc-cal-root {
+      container-type: inline-size;
+      container-name: sc-calendar;
+      width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
+      overflow-x: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      user-select: text;
+      --cal-bg: #ffffff;
+      --cal-text: #000000;
+      --cal-muted: #475569;
+      --cal-overflow: #94a3b8;
+      --cal-border: #e2e8f0;
+      --cal-border-strong: #cbd5e1;
+      --cal-panel-bg: #f8fafc;
+      --cal-card-bg: #ffffff;
+      --cal-center-border: #93c5fd;
+      --cal-center-bg: #fcfdff;
+      --cal-pinned-border: #86efac;
+      --cal-pinned-bg: #fcfffd;
+      --cal-day-hover: #f1f5f9;
+      --cal-today-bg: #dcfce7;
+      --cal-today-ring: #16a34a;
+      --cal-today-btn-bg: #f0fdf4;
+      --cal-today-btn-hover: #dcfce7;
+      --cal-nav-hover: #e2e8f0;
+      --cal-sel-bg: #bfdbfe;
+      --cal-sel-border: #2563eb;
+      --cal-range-bg: #dbeafe;
+      --cal-diff-text: #1d4ed8;
+      background-color: var(--cal-bg);
+      color: var(--cal-text);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .sc-cal-root[data-theme="dark"] {
+      --cal-bg: #0f172a;
+      --cal-text: #f8fafc;
+      --cal-muted: #94a3b8;
+      --cal-overflow: #64748b;
+      --cal-border: #334155;
+      --cal-border-strong: #475569;
+      --cal-panel-bg: #1e293b;
+      --cal-card-bg: #1e293b;
+      --cal-center-border: #3b82f6;
+      --cal-center-bg: #172554;
+      --cal-pinned-border: #22c55e;
+      --cal-pinned-bg: #052e16;
+      --cal-day-hover: #334155;
+      --cal-today-bg: #14532d;
+      --cal-today-ring: #22c55e;
+      --cal-today-btn-bg: #14532d;
+      --cal-today-btn-hover: #166534;
+      --cal-nav-hover: #334155;
+      --cal-sel-bg: #1d4ed8;
+      --cal-sel-border: #60a5fa;
+      --cal-range-bg: #1e3a8a;
+      --cal-diff-text: #60a5fa;
+    }
+
+    .sc-cal-inner {
+      width: 100%;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .sc-cal-clock {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--cal-muted);
+      font-variant-numeric: tabular-nums;
+      padding: 6px 8px;
+      border: 1px solid var(--cal-border);
+      border-radius: 6px;
+      background: var(--cal-panel-bg);
+      line-height: 1.35;
+      word-break: break-word;
+    }
+
+    .sc-cal-nav {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--cal-border);
+      min-width: 0;
+    }
+
+    .sc-cal-range-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--cal-text);
+      line-height: 1.3;
+      min-width: 0;
+    }
+
+    .sc-cal-nav-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      max-width: 100%;
+    }
+
+    .sc-cal-nav-btn {
+      border: 1px solid var(--cal-border-strong);
+      border-radius: 6px;
+      background: var(--cal-panel-bg);
+      color: var(--cal-text);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 3px 8px;
+      line-height: 1.3;
+      cursor: pointer;
+      transition: background-color 0.15s ease;
+    }
+
+    .sc-cal-nav-btn:hover {
+      background: var(--cal-nav-hover);
+    }
+
+    .sc-cal-nav-btn-today {
+      border-color: var(--cal-today-ring);
+      background: var(--cal-today-btn-bg);
+      color: var(--cal-text);
+      font-weight: 600;
+    }
+
+    .sc-cal-nav-btn-today:hover {
+      background: var(--cal-today-btn-hover);
+    }
+
+    .sc-cal-info {
+      border: 1px solid var(--cal-border);
+      border-radius: 8px;
+      background: var(--cal-panel-bg);
+      padding: 8px 10px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--cal-text);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-variant-numeric: tabular-nums;
+      min-width: 0;
+      word-break: break-word;
+    }
+
+    .sc-cal-info-muted {
+      color: var(--cal-muted);
+      font-size: 11.5px;
+    }
+
+    .sc-cal-info-diff {
+      color: var(--cal-diff-text);
+      font-weight: 600;
+    }
+
+    .sc-cal-months {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .sc-cal-pinned-divider {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 2px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--cal-muted);
+    }
+
+    .sc-cal-pinned-divider::before,
+    .sc-cal-pinned-divider::after {
+      content: '';
+      flex: 1;
+      height: 1px;
+      background: var(--cal-border);
+    }
+
+    .sc-cal-card {
+      border: 1px solid var(--cal-border);
+      border-radius: 8px;
+      background: var(--cal-card-bg);
+      padding: 6px;
+      min-width: 0;
+      box-sizing: border-box;
+    }
+
+    .sc-cal-card-center {
+      border-color: var(--cal-center-border);
+      background: var(--cal-center-bg);
+    }
+
+    .sc-cal-card-pinned {
+      border-color: var(--cal-pinned-border);
+      background: var(--cal-pinned-bg);
+    }
+
+    .sc-cal-month-heading {
+      text-align: center;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--cal-text);
+      margin: 0 0 5px 0;
+      line-height: 1.3;
+    }
+
+    .sc-cal-grid {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 1px;
+      min-width: 0;
+    }
+
+    .sc-cal-weekday {
+      text-align: center;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--cal-muted);
+      padding: 2px 0 4px 0;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .sc-cal-wd-short {
+      display: none;
+    }
+
+    .sc-cal-wd-long {
+      display: inline;
+    }
+
+    .sc-cal-day {
+      min-width: 0;
+      width: 100%;
+      height: clamp(24px, 9cqi, 30px);
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--cal-text);
+      font-family: inherit;
+      font-size: clamp(11px, 3.6cqi, 12.5px);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-sizing: border-box;
+      transition: background-color 0.12s ease;
+    }
+
+    .sc-cal-day:hover {
+      background: var(--cal-day-hover);
+    }
+
+    .sc-cal-day-overflow {
+      color: var(--cal-overflow);
+      font-weight: 400;
+    }
+
+    .sc-cal-day-today {
+      background: var(--cal-today-bg);
+      box-shadow: inset 0 0 0 1.5px var(--cal-today-ring);
+      color: var(--cal-text);
+      font-weight: 700;
+    }
+
+    .sc-cal-day-today:hover {
+      background: var(--cal-today-bg);
+    }
+
+    .sc-cal-day-range {
+      background: var(--cal-range-bg);
+      color: var(--cal-text);
+      font-weight: 500;
+    }
+
+    .sc-cal-day-range:hover {
+      background: var(--cal-range-bg);
+    }
+
+    .sc-cal-day-selected {
+      background: var(--cal-sel-bg);
+      border-color: var(--cal-sel-border);
+      color: var(--cal-text);
+      font-weight: 700;
+    }
+
+    .sc-cal-day-selected:hover {
+      background: var(--cal-sel-bg);
+    }
+
+    .sc-cal-day-today.sc-cal-day-range {
+      background: var(--cal-range-bg);
+      box-shadow: inset 0 0 0 1.5px var(--cal-today-ring);
+      font-weight: 700;
+    }
+
+    .sc-cal-day-today.sc-cal-day-selected {
+      background: var(--cal-sel-bg);
+      border-color: var(--cal-sel-border);
+      box-shadow: inset 0 0 0 1.5px var(--cal-today-ring);
+      font-weight: 700;
+    }
+
+    .sc-cal-range-trends-btn {
+      margin-top: 6px;
+      width: 100%;
+      padding: 5px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--cal-sel-border);
+      background: var(--cal-sel-bg);
+      color: var(--cal-text);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: filter 0.12s ease;
+    }
+
+    .sc-cal-range-trends-btn:hover {
+      filter: brightness(0.96);
+    }
+
+    .sc-cal-trends-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 7px;
+      border: 1px solid var(--cal-border);
+      border-radius: 6px;
+      background: var(--cal-panel-bg);
+    }
+
+    .sc-cal-trends-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--cal-muted);
+      margin-right: 2px;
+    }
+
+    .sc-cal-trends-btn {
+      border: 1px solid var(--cal-border-strong);
+      border-radius: 4px;
+      background: var(--cal-card-bg);
+      color: var(--cal-text);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 6px;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+
+    .sc-cal-trends-btn:hover {
+      background: var(--cal-range-bg);
+      border-color: var(--cal-sel-border);
+    }
+
+    @container sc-calendar (max-width: 239px) {
+      .sc-cal-root {
+        padding: 4px;
+        gap: 6px;
+      }
+      .sc-cal-card {
+        padding: 4px;
+      }
+      .sc-cal-month-heading {
+        font-size: 11.5px;
+        margin-bottom: 3px;
+      }
+      .sc-cal-wd-long {
+        display: none;
+      }
+      .sc-cal-wd-short {
+        display: inline;
+      }
+      .sc-cal-weekday {
+        font-size: 10px;
+      }
+      .sc-cal-day {
+        height: 23px;
+        font-size: 10.5px;
+      }
+      .sc-cal-nav-btn {
+        padding: 2px 6px;
+        font-size: 11px;
+      }
+      .sc-cal-range-title {
+        font-size: 11.5px;
+      }
+      .sc-cal-clock,
+      .sc-cal-info {
+        font-size: 11px;
+        padding: 6px;
+      }
+    }
+
+    @container sc-calendar (min-width: 421px) {
+      .sc-cal-inner {
+        max-width: 400px;
+        margin: 0 auto;
+      }
+      .sc-cal-day {
+        height: 32px;
+        font-size: 12.5px;
+      }
+    }
+  `;
+  }
+  var CronometerCalendarPanel = class {
+    constructor() {
+      this.hostEl = null;
+      this.rootEl = null;
+      this.styleEl = null;
+      this.callbacks = null;
+      this.theme = "light";
+      this.pinnedConfig = {
+        mode: "relativeYear",
+        yearOffset: 1,
+        fixedMonth: 1,
+        fixedYear: 2030
+      };
+      this.today = fromLocalJsDate();
+      this.centerYear = this.today.year;
+      this.centerMonth = this.today.month;
+      this.selectedPrimary = null;
+      this.rangeStart = null;
+      this.rangeEnd = null;
+      this.rangeDiff = null;
+      this.clockIntervalId = null;
+    }
+    mount(hostEl, callbacks) {
+      this.hostEl = hostEl;
+      this.callbacks = callbacks;
+      this.ensureStyles();
+      if (!this.rootEl) {
+        const root = document.createElement("div");
+        root.id = "cronometer-sc-calendar-root";
+        root.className = "sc-cal-root";
+        root.dataset.theme = this.theme;
+        this.hostEl.innerHTML = "";
+        this.hostEl.appendChild(root);
+        this.rootEl = root;
+      }
+      this.startLiveClock();
+      this.renderCalendarDom();
+    }
+    render(state) {
+      this.theme = state.theme;
+      this.pinnedConfig = { ...state.pinnedConfig };
+      if (this.rootEl) {
+        this.rootEl.dataset.theme = this.theme;
+        this.renderCalendarDom();
+      }
+    }
+    setSelectedDate(date) {
+      if (isSameCalendarDate(this.selectedPrimary, date) && this.rangeStart === null && this.rangeEnd === null) {
+        return;
+      }
+      this.selectedPrimary = date ? { ...date } : null;
+      this.rangeStart = null;
+      this.rangeEnd = null;
+      this.rangeDiff = null;
+      if (this.rootEl) {
+        this.renderCalendarDom();
+      }
+    }
+    getSelection() {
+      return {
+        primary: this.selectedPrimary ? { ...this.selectedPrimary } : null,
+        start: this.rangeStart ? { ...this.rangeStart } : null,
+        end: this.rangeEnd ? { ...this.rangeEnd } : null,
+        dayDiff: this.rangeDiff
+      };
+    }
+    dispose() {
+      if (this.clockIntervalId !== null) {
+        window.clearInterval(this.clockIntervalId);
+        this.clockIntervalId = null;
+      }
+      this.rootEl?.remove();
+      this.styleEl?.remove();
+      this.rootEl = null;
+      this.styleEl = null;
+      this.hostEl = null;
+      this.callbacks = null;
+    }
+    ensureStyles() {
+      if (this.styleEl && document.head.contains(this.styleEl)) return;
+      const existing = document.getElementById(CALENDAR_STYLE_ID);
+      if (existing) {
+        this.styleEl = existing;
+        return;
+      }
+      const style = document.createElement("style");
+      style.id = CALENDAR_STYLE_ID;
+      style.textContent = buildCalendarPanelCss();
+      document.head.appendChild(style);
+      this.styleEl = style;
+    }
+    startLiveClock() {
+      if (this.clockIntervalId !== null) return;
+      this.clockIntervalId = window.setInterval(() => {
+        const now = /* @__PURE__ */ new Date();
+        const currentToday = fromLocalJsDate(now);
+        if (!isSameCalendarDate(currentToday, this.today)) {
+          this.today = currentToday;
+          this.renderCalendarDom();
+          return;
+        }
+        const clockEl = this.rootEl?.querySelector("[data-cal-clock]");
+        if (clockEl) {
+          clockEl.textContent = formatLiveClockLabel(now);
+        }
+      }, 1e3);
+    }
+    buildMonthCardHtml(year, month, variant) {
+      const cells = buildMonthGrid(year, month);
+      const cardClass = variant === "center" ? "sc-cal-card sc-cal-card-center" : variant === "pinned" ? "sc-cal-card sc-cal-card-pinned" : "sc-cal-card";
+      const weekdaysHtml = WEEKDAY_HEADERS_2.map(
+        (wd, idx) => `<div class="sc-cal-weekday" aria-hidden="true"><span class="sc-cal-wd-long">${wd}</span><span class="sc-cal-wd-short">${WEEKDAY_HEADERS_1[idx]}</span></div>`
+      ).join("");
+      const daysHtml = cells.map((cell) => {
+        const classes = ["sc-cal-day"];
+        if (!cell.inCurrentMonth) {
+          classes.push("sc-cal-day-overflow");
+        } else {
+          if (isSameCalendarDate(cell.date, this.today)) {
+            classes.push("sc-cal-day-today");
+          }
+          if (this.rangeStart && this.rangeEnd) {
+            const cmpStart = compareCalendarDates(cell.date, this.rangeStart);
+            const cmpEnd = compareCalendarDates(cell.date, this.rangeEnd);
+            if (cmpStart === 0 || cmpEnd === 0) {
+              classes.push("sc-cal-day-selected");
+            } else if (cmpStart > 0 && cmpEnd < 0) {
+              classes.push("sc-cal-day-range");
+            }
+          } else if (isSameCalendarDate(cell.date, this.selectedPrimary)) {
+            classes.push("sc-cal-day-selected");
+          }
+        }
+        const ariaLabel = formatShortDisplayDate(cell.date);
+        const isSelected = classes.includes("sc-cal-day-selected");
+        return `<button type="button" class="${classes.join(" ")}" data-cal-date="${cell.isoKey}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? "true" : "false"}">${cell.date.day}</button>`;
+      }).join("");
+      return `
+      <section class="${cardClass}" aria-label="${escapeHtml(formatMonthHeading(year, month))}">
+        <div class="sc-cal-month-heading" role="heading" aria-level="4">${escapeHtml(formatMonthHeading(year, month))}</div>
+        <div class="sc-cal-grid">${weekdaysHtml}</div>
+        <div class="sc-cal-grid">${daysHtml}</div>
+      </section>
+    `;
+    }
+    buildInfoPanelHtml() {
+      if (this.rangeStart && this.rangeEnd && this.rangeDiff !== null) {
+        const dayWord = this.rangeDiff === 1 ? "day" : "days";
+        const inclusiveDays = this.rangeDiff + 1;
+        return `
+        <div class="sc-cal-info">
+          <div><strong>${escapeHtml(formatShortDisplayDate(this.rangeStart))} \u2013 ${escapeHtml(formatShortDisplayDate(this.rangeEnd))}</strong></div>
+          <div class="sc-cal-info-diff">Difference between dates: ${this.rangeDiff} ${dayWord} (${inclusiveDays} days inclusive)</div>
+          <button type="button" class="sc-cal-range-trends-btn" data-cal-action="open-range-trends">\u{1F4C8} View Range Trends</button>
+        </div>
+      `;
+      }
+      if (this.selectedPrimary) {
+        return `
+        <div class="sc-cal-info">
+          <div><strong>Selected date:</strong> ${escapeHtml(formatShortDisplayDate(this.selectedPrimary))}</div>
+          <div class="sc-cal-info-muted">Hold Shift and click another date to select a range.</div>
+        </div>
+      `;
+      }
+      return `
+      <div class="sc-cal-info">
+        <div class="sc-cal-info-muted">Click a date to select it, or Shift-click a second date to measure a range.</div>
+      </div>
+    `;
+    }
+    renderCalendarDom() {
+      if (!this.rootEl) return;
+      const prevMonth = addMonths(this.centerYear, this.centerMonth, -1);
+      const nextMonth = addMonths(this.centerYear, this.centerMonth, 1);
+      const pinnedMonth = resolvePinnedFutureMonth(
+        this.centerYear,
+        this.centerMonth,
+        this.pinnedConfig
+      );
+      this.rootEl.dataset.theme = this.theme;
+      this.rootEl.innerHTML = `
+      <div class="sc-cal-inner">
+        <div class="sc-cal-clock" data-cal-clock>${escapeHtml(formatLiveClockLabel(/* @__PURE__ */ new Date()))}</div>
+
+        <div class="sc-cal-nav">
+          <div class="sc-cal-range-title">${escapeHtml(formatThreeMonthRangeTitle(this.centerYear, this.centerMonth))}</div>
+          <div class="sc-cal-nav-controls">
+            <button type="button" class="sc-cal-nav-btn" data-cal-nav="prev-year" title="Previous year (\u221212 months)" aria-label="Previous year">&laquo;</button>
+            <button type="button" class="sc-cal-nav-btn" data-cal-nav="prev-month" title="Previous month (\u22121 month)" aria-label="Previous month">&lsaquo;</button>
+            <button type="button" class="sc-cal-nav-btn sc-cal-nav-btn-today" data-cal-nav="today" title="Jump to current month">Today</button>
+            <button type="button" class="sc-cal-nav-btn" data-cal-nav="next-month" title="Next month (+1 month)" aria-label="Next month">&rsaquo;</button>
+            <button type="button" class="sc-cal-nav-btn" data-cal-nav="next-year" title="Next year (+12 months)" aria-label="Next year">&raquo;</button>
+          </div>
+        </div>
+
+        <div class="sc-cal-trends-bar" role="group" aria-label="Quick Trends presets">
+          <span class="sc-cal-trends-label">\u{1F4C8} Trends:</span>
+          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="7d" title="Open 7-day Trends">7d</button>
+          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="14d" title="Open 14-day Trends">14d</button>
+          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="30d" title="Open 30-day Trends">30d</button>
+          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="thisMonth" title="Open This Month Trends">Month</button>
+        </div>
+
+        ${this.buildInfoPanelHtml()}
+
+        <div class="sc-cal-months">
+          ${this.buildMonthCardHtml(prevMonth.year, prevMonth.month, "normal")}
+          ${this.buildMonthCardHtml(this.centerYear, this.centerMonth, "center")}
+          ${this.buildMonthCardHtml(nextMonth.year, nextMonth.month, "normal")}
+
+          <div class="sc-cal-pinned-divider"><span>${escapeHtml(pinnedMonth.badgeLabel)}</span></div>
+          ${this.buildMonthCardHtml(pinnedMonth.year, pinnedMonth.month, "pinned")}
+        </div>
+      </div>
+    `;
+      this.bindRenderedEvents();
+    }
+    bindRenderedEvents() {
+      if (!this.rootEl) return;
+      for (const btn of Array.from(this.rootEl.querySelectorAll("[data-cal-nav]"))) {
+        btn.addEventListener("click", () => {
+          const nav = btn.dataset.calNav;
+          if (nav === "prev-year") {
+            const next = addMonths(this.centerYear, this.centerMonth, -12);
+            this.centerYear = next.year;
+            this.centerMonth = next.month;
+          } else if (nav === "prev-month") {
+            const next = addMonths(this.centerYear, this.centerMonth, -1);
+            this.centerYear = next.year;
+            this.centerMonth = next.month;
+          } else if (nav === "next-month") {
+            const next = addMonths(this.centerYear, this.centerMonth, 1);
+            this.centerYear = next.year;
+            this.centerMonth = next.month;
+          } else if (nav === "next-year") {
+            const next = addMonths(this.centerYear, this.centerMonth, 12);
+            this.centerYear = next.year;
+            this.centerMonth = next.month;
+          } else if (nav === "today") {
+            this.today = fromLocalJsDate();
+            this.centerYear = this.today.year;
+            this.centerMonth = this.today.month;
+          }
+          this.renderCalendarDom();
+        });
+      }
+      for (const dayBtn of Array.from(
+        this.rootEl.querySelectorAll("[data-cal-date]")
+      )) {
+        dayBtn.addEventListener("click", (ev) => {
+          const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? "");
+          if (!parsed) return;
+          if (ev.shiftKey && this.selectedPrimary) {
+            const range = normalizeDateRange(this.selectedPrimary, parsed);
+            this.rangeStart = range.start;
+            this.rangeEnd = range.end;
+            this.rangeDiff = range.dayDiff;
+            this.renderCalendarDom();
+            this.callbacks?.onSelectRange?.(range.start, range.end, range.dayDiff);
+            return;
+          }
+          this.selectedPrimary = parsed;
+          this.rangeStart = null;
+          this.rangeEnd = null;
+          this.rangeDiff = null;
+          this.renderCalendarDom();
+          this.callbacks?.onSelectDate(parsed);
+        });
+      }
+      const rangeTrendsBtn = this.rootEl.querySelector(
+        '[data-cal-action="open-range-trends"]'
+      );
+      if (rangeTrendsBtn) {
+        rangeTrendsBtn.addEventListener("click", () => {
+          if (this.rangeStart && this.rangeEnd) {
+            this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
+          }
+        });
+      }
+      for (const presetBtn of Array.from(
+        this.rootEl.querySelectorAll("[data-cal-trends-preset]")
+      )) {
+        presetBtn.addEventListener("click", () => {
+          const preset = presetBtn.dataset.calTrendsPreset;
+          if (preset) {
+            this.callbacks?.onOpenTrendsPreset?.(preset);
+          }
+        });
+      }
+    }
+  };
+
+  // extension-src/infrastructure/dayEntriesCache.ts
+  var DAY_CACHE_FRESH_WINDOW_DAYS = 2;
+  var DB_NAME = "CronometerDayEntriesCacheDB";
   var DB_VERSION = 1;
+  var STORE_NAME = "days";
+  function isDayCacheEligible(isoDate, today = fromLocalJsDate(/* @__PURE__ */ new Date())) {
+    const parsed = parseIsoDateKey(isoDate);
+    if (!parsed) return false;
+    const daysAgo = diffDaysUtc(parsed, today);
+    return daysAgo > DAY_CACHE_FRESH_WINDOW_DAYS;
+  }
+  function isValidCachedDayRecord(value) {
+    if (!value || typeof value !== "object") return false;
+    const rec = value;
+    if (typeof rec.isoDate !== "string" || !parseIsoDateKey(rec.isoDate)) return false;
+    if (typeof rec.cachedAt !== "number" || !Number.isFinite(rec.cachedAt)) return false;
+    const entries = rec.entries;
+    if (!entries || typeof entries !== "object") return false;
+    return Array.isArray(entries.servings) && Array.isArray(entries.exercises) && Array.isArray(entries.biometrics) && Array.isArray(entries.notes);
+  }
+  var IndexedDbDayEntriesCache = class {
+    constructor() {
+      this.memory = /* @__PURE__ */ new Map();
+      this.dbPromise = null;
+      this.openDbInstance = null;
+    }
+    get hasIndexedDb() {
+      return typeof indexedDB !== "undefined" && indexedDB !== null;
+    }
+    openDb() {
+      if (this.dbPromise) return this.dbPromise;
+      this.dbPromise = new Promise((resolve, reject) => {
+        try {
+          const req = indexedDB.open(DB_NAME, DB_VERSION);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+              db.createObjectStore(STORE_NAME, { keyPath: "isoDate" });
+            }
+          };
+          req.onsuccess = () => {
+            this.openDbInstance = req.result;
+            resolve(req.result);
+          };
+          req.onerror = () => {
+            this.dbPromise = null;
+            reject(new StorageError(req.error?.message || "Failed to open day entries cache DB."));
+          };
+        } catch (err) {
+          this.dbPromise = null;
+          reject(
+            new StorageError(
+              err instanceof Error ? err.message : "Failed to open day entries cache DB."
+            )
+          );
+        }
+      });
+      return this.dbPromise;
+    }
+    async getMany(isoDates) {
+      const result = /* @__PURE__ */ new Map();
+      const uniqueDates = Array.from(
+        new Set(isoDates.filter((d) => typeof d === "string" && parseIsoDateKey(d) !== null))
+      );
+      if (uniqueDates.length === 0) return result;
+      const missingForIdb = [];
+      for (const isoDate of uniqueDates) {
+        const mem = this.memory.get(isoDate);
+        if (mem) {
+          result.set(isoDate, mem);
+        } else {
+          missingForIdb.push(isoDate);
+        }
+      }
+      if (missingForIdb.length === 0 || !this.hasIndexedDb) {
+        return result;
+      }
+      try {
+        const db = await this.openDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, "readonly");
+          const store = tx.objectStore(STORE_NAME);
+          for (const isoDate of missingForIdb) {
+            const req = store.get(isoDate);
+            req.onsuccess = () => {
+              const val = req.result;
+              if (isValidCachedDayRecord(val)) {
+                this.memory.set(isoDate, val);
+                result.set(isoDate, val);
+              }
+            };
+          }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error("Day entries cache read failed."));
+          tx.onabort = () => reject(tx.error ?? new Error("Day entries cache read aborted."));
+        });
+      } catch {
+      }
+      return result;
+    }
+    async putMany(records) {
+      const valid = records.filter((rec) => isValidCachedDayRecord(rec));
+      if (valid.length === 0) return;
+      for (const rec of valid) {
+        const normalizedIso = toIsoDateKey(parseIsoDateKey(rec.isoDate));
+        this.memory.set(normalizedIso, { ...rec, isoDate: normalizedIso });
+      }
+      if (!this.hasIndexedDb) return;
+      try {
+        const db = await this.openDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, "readwrite");
+          const store = tx.objectStore(STORE_NAME);
+          for (const rec of valid) {
+            const normalizedIso = toIsoDateKey(parseIsoDateKey(rec.isoDate));
+            store.put({ ...rec, isoDate: normalizedIso });
+          }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error("Day entries cache write failed."));
+          tx.onabort = () => reject(tx.error ?? new Error("Day entries cache write aborted."));
+        });
+      } catch {
+      }
+    }
+    async delete(isoDate) {
+      const parsed = parseIsoDateKey(isoDate);
+      if (!parsed) return;
+      const normalizedIso = toIsoDateKey(parsed);
+      this.memory.delete(normalizedIso);
+      if (!this.hasIndexedDb) return;
+      try {
+        const db = await this.openDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, "readwrite");
+          tx.objectStore(STORE_NAME).delete(normalizedIso);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error("Day entries cache delete failed."));
+          tx.onabort = () => reject(tx.error ?? new Error("Day entries cache delete aborted."));
+        });
+      } catch {
+      }
+    }
+    async count() {
+      if (!this.hasIndexedDb) return this.memory.size;
+      try {
+        const db = await this.openDb();
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, "readonly");
+          const req = tx.objectStore(STORE_NAME).count();
+          req.onsuccess = () => resolve(typeof req.result === "number" ? req.result : this.memory.size);
+          req.onerror = () => reject(req.error ?? new Error("Day entries cache count failed."));
+        });
+      } catch {
+        return this.memory.size;
+      }
+    }
+    async clear() {
+      this.memory.clear();
+      if (!this.hasIndexedDb) return;
+      try {
+        const db = await this.openDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, "readwrite");
+          tx.objectStore(STORE_NAME).clear();
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error("Day entries cache clear failed."));
+          tx.onabort = () => reject(tx.error ?? new Error("Day entries cache clear aborted."));
+        });
+      } catch {
+      }
+    }
+    dispose() {
+      this.openDbInstance?.close();
+      this.openDbInstance = null;
+      this.dbPromise = null;
+      this.memory.clear();
+    }
+  };
+
+  // extension-src/shared/chromeEnv.ts
+  function getChromeApi() {
+    const globalObj = globalThis;
+    return globalObj.chrome ?? null;
+  }
+  function getShowDirectoryPicker() {
+    const win = globalThis;
+    return typeof win.showDirectoryPicker === "function" ? win.showDirectoryPicker.bind(win) : null;
+  }
+  function getShowSaveFilePicker() {
+    const win = globalThis;
+    return typeof win.showSaveFilePicker === "function" ? win.showSaveFilePicker.bind(win) : null;
+  }
+
+  // extension-src/infrastructure/folderHandleStore.ts
+  var DB_NAME2 = "CronometerCompanionDB";
+  var DB_VERSION2 = 1;
   var HANDLES_STORE = "handles";
   var SETTINGS_STORE = "settings";
   var LEGACY_SUMMARY_DB = "CronometerSummaryFolderDB";
@@ -103,7 +1136,7 @@
   var IndexedDbFolderStore = class {
     openDb() {
       return new Promise((resolve, reject) => {
-        const request = indexedDB.open(DB_NAME, DB_VERSION);
+        const request = indexedDB.open(DB_NAME2, DB_VERSION2);
         request.onupgradeneeded = (event) => {
           const db = event.target.result;
           if (!db.objectStoreNames.contains(HANDLES_STORE)) {
@@ -244,9 +1277,9 @@
   };
 
   // extension-src/infrastructure/foodNutrientCache.ts
-  var DB_NAME2 = "CronometerFoodNutrientCacheDB";
-  var DB_VERSION2 = 1;
-  var STORE_NAME = "foods";
+  var DB_NAME3 = "CronometerFoodNutrientCacheDB";
+  var DB_VERSION3 = 1;
+  var STORE_NAME2 = "foods";
   function normalizeCachedProfile(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const obj = raw;
@@ -281,11 +1314,11 @@
       if (this.dbPromise) return this.dbPromise;
       this.dbPromise = new Promise((resolve) => {
         try {
-          const request = indexedDB.open(DB_NAME2, DB_VERSION2);
+          const request = indexedDB.open(DB_NAME3, DB_VERSION3);
           request.onupgradeneeded = (event) => {
             const db = event.target.result;
-            if (!db.objectStoreNames.contains(STORE_NAME)) {
-              db.createObjectStore(STORE_NAME, { keyPath: "foodId" });
+            if (!db.objectStoreNames.contains(STORE_NAME2)) {
+              db.createObjectStore(STORE_NAME2, { keyPath: "foodId" });
             }
           };
           request.onsuccess = (event) => {
@@ -343,8 +1376,8 @@
       }
       await new Promise((resolve) => {
         try {
-          const tx = db.transaction(STORE_NAME, "readonly");
-          const store = tx.objectStore(STORE_NAME);
+          const tx = db.transaction(STORE_NAME2, "readonly");
+          const store = tx.objectStore(STORE_NAME2);
           for (const foodId of missingFromMemory) {
             const req = store.get(foodId);
             req.onsuccess = () => {
@@ -379,8 +1412,8 @@
       if (!db) return;
       await new Promise((resolve, reject) => {
         try {
-          const tx = db.transaction(STORE_NAME, "readwrite");
-          const store = tx.objectStore(STORE_NAME);
+          const tx = db.transaction(STORE_NAME2, "readwrite");
+          const store = tx.objectStore(STORE_NAME2);
           for (const profile of valid) {
             store.put(profile);
           }
@@ -401,8 +1434,8 @@
       }
       return new Promise((resolve) => {
         try {
-          const tx = db.transaction(STORE_NAME, "readonly");
-          const req = tx.objectStore(STORE_NAME).count();
+          const tx = db.transaction(STORE_NAME2, "readonly");
+          const req = tx.objectStore(STORE_NAME2).count();
           req.onsuccess = () => resolve(typeof req.result === "number" ? req.result : this.memoryCache.size);
           req.onerror = () => resolve(this.memoryCache.size);
         } catch {
@@ -419,8 +1452,8 @@
       }
       await new Promise((resolve, reject) => {
         try {
-          const tx = db.transaction(STORE_NAME, "readwrite");
-          const req = tx.objectStore(STORE_NAME).clear();
+          const tx = db.transaction(STORE_NAME2, "readwrite");
+          const req = tx.objectStore(STORE_NAME2).clear();
           req.onsuccess = () => resolve();
           req.onerror = () => reject(new StorageError("Failed to clear food nutrient cache.", "clear", req.error));
         } catch (err) {
@@ -442,7 +1475,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.356";
+  var APP_VERSION = "1.357";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -917,775 +1950,6 @@
         }
       }
       this.listeners.length = 0;
-    }
-  };
-
-  // extension-src/cronometer/calendarPanel.ts
-  var MONTH_NAMES = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December"
-  ];
-  var SHORT_WEEKDAYS_SUN_FIRST = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  var WEEKDAY_HEADERS_2 = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-  var WEEKDAY_HEADERS_1 = ["M", "T", "W", "T", "F", "S", "S"];
-  var MS_PER_UTC_DAY = 864e5;
-  var CALENDAR_STYLE_ID = "cronometer-sc-calendar-style";
-  function fromLocalJsDate(d = /* @__PURE__ */ new Date()) {
-    return {
-      year: d.getFullYear(),
-      month: d.getMonth() + 1,
-      day: d.getDate()
-    };
-  }
-  function toIsoDateKey(d) {
-    const yyyy = String(d.year).padStart(4, "0");
-    const mm = String(d.month).padStart(2, "0");
-    const dd = String(d.day).padStart(2, "0");
-    return `${yyyy}-${mm}-${dd}`;
-  }
-  function parseIsoDateKey(iso) {
-    const match = String(iso ?? "").trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (!match) return null;
-    const year = Number.parseInt(match[1], 10);
-    const month = Number.parseInt(match[2], 10);
-    const day = Number.parseInt(match[3], 10);
-    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-    const probe = new Date(Date.UTC(year, month - 1, day));
-    if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) {
-      return null;
-    }
-    return { year, month, day };
-  }
-  function toUtcDayNumber(d) {
-    return Math.floor(Date.UTC(d.year, d.month - 1, d.day) / MS_PER_UTC_DAY);
-  }
-  function diffDaysUtc(a, b) {
-    return toUtcDayNumber(b) - toUtcDayNumber(a);
-  }
-  function compareCalendarDates(a, b) {
-    return toUtcDayNumber(a) - toUtcDayNumber(b);
-  }
-  function isSameCalendarDate(a, b) {
-    if (!a || !b) return false;
-    return a.year === b.year && a.month === b.month && a.day === b.day;
-  }
-  function normalizeDateRange(a, b) {
-    const diff = diffDaysUtc(a, b);
-    if (diff >= 0) {
-      return { start: a, end: b, dayDiff: diff };
-    }
-    return { start: b, end: a, dayDiff: Math.abs(diff) };
-  }
-  function addMonths(year, month, deltaMonths) {
-    const zeroBasedTotal = year * 12 + (month - 1) + deltaMonths;
-    const nextYear = Math.floor(zeroBasedTotal / 12);
-    const nextMonthZero = (zeroBasedTotal % 12 + 12) % 12;
-    return { year: nextYear, month: nextMonthZero + 1 };
-  }
-  function resolvePinnedFutureMonth(centerYear, centerMonth, config) {
-    if (config.mode === "fixed") {
-      const safeMonth = Math.max(1, Math.min(12, Math.trunc(config.fixedMonth || 1)));
-      const safeYear = Math.max(2020, Math.min(2099, Math.trunc(config.fixedYear || 2030)));
-      return {
-        year: safeYear,
-        month: safeMonth,
-        badgeLabel: "Pinned month"
-      };
-    }
-    const offset = Math.max(1, Math.min(20, Math.trunc(config.yearOffset || 1)));
-    return {
-      year: centerYear + offset,
-      month: centerMonth,
-      badgeLabel: `+${offset} ${offset === 1 ? "year" : "years"} ahead`
-    };
-  }
-  function buildMonthGrid(year, month) {
-    const firstOfMonth = new Date(Date.UTC(year, month - 1, 1));
-    const startOffset = (firstOfMonth.getUTCDay() + 6) % 7;
-    const gridStartUtc = Date.UTC(year, month - 1, 1 - startOffset);
-    const cells = [];
-    for (let i = 0; i < 42; i++) {
-      const dt = new Date(gridStartUtc + i * MS_PER_UTC_DAY);
-      const cellDate = {
-        year: dt.getUTCFullYear(),
-        month: dt.getUTCMonth() + 1,
-        day: dt.getUTCDate()
-      };
-      cells.push({
-        date: cellDate,
-        isoKey: toIsoDateKey(cellDate),
-        inCurrentMonth: cellDate.year === year && cellDate.month === month
-      });
-    }
-    return cells;
-  }
-  function formatShortDisplayDate(d) {
-    const dowIdx = new Date(Date.UTC(d.year, d.month - 1, d.day)).getUTCDay();
-    const dow = SHORT_WEEKDAYS_SUN_FIRST[dowIdx];
-    const dd = String(d.day).padStart(2, "0");
-    const mm = String(d.month).padStart(2, "0");
-    return `${dow} ${dd}/${mm}/${d.year}`;
-  }
-  function formatLiveClockLabel(now = /* @__PURE__ */ new Date()) {
-    const datePart = formatShortDisplayDate(fromLocalJsDate(now));
-    const hh = String(now.getHours()).padStart(2, "0");
-    const mi = String(now.getMinutes()).padStart(2, "0");
-    const ss = String(now.getSeconds()).padStart(2, "0");
-    return `Today: ${datePart} \xB7 ${hh}:${mi}:${ss}`;
-  }
-  function formatMonthHeading(year, month) {
-    return `${MONTH_NAMES[month - 1] ?? "January"} ${year}`;
-  }
-  function formatThreeMonthRangeTitle(centerYear, centerMonth) {
-    const prev = addMonths(centerYear, centerMonth, -1);
-    const next = addMonths(centerYear, centerMonth, 1);
-    if (prev.year === next.year) {
-      return `${MONTH_NAMES[prev.month - 1]} \u2013 ${MONTH_NAMES[next.month - 1]} ${next.year}`;
-    }
-    return `${MONTH_NAMES[prev.month - 1]} ${prev.year} \u2013 ${MONTH_NAMES[next.month - 1]} ${next.year}`;
-  }
-  function buildCalendarPanelCss() {
-    return `
-    .sc-cal-root {
-      container-type: inline-size;
-      container-name: sc-calendar;
-      width: 100%;
-      min-width: 0;
-      box-sizing: border-box;
-      overflow-x: hidden;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      user-select: text;
-      --cal-bg: #ffffff;
-      --cal-text: #000000;
-      --cal-muted: #475569;
-      --cal-overflow: #94a3b8;
-      --cal-border: #e2e8f0;
-      --cal-border-strong: #cbd5e1;
-      --cal-panel-bg: #f8fafc;
-      --cal-card-bg: #ffffff;
-      --cal-center-border: #93c5fd;
-      --cal-center-bg: #fcfdff;
-      --cal-pinned-border: #86efac;
-      --cal-pinned-bg: #fcfffd;
-      --cal-day-hover: #f1f5f9;
-      --cal-today-bg: #dcfce7;
-      --cal-today-ring: #16a34a;
-      --cal-today-btn-bg: #f0fdf4;
-      --cal-today-btn-hover: #dcfce7;
-      --cal-nav-hover: #e2e8f0;
-      --cal-sel-bg: #bfdbfe;
-      --cal-sel-border: #2563eb;
-      --cal-range-bg: #dbeafe;
-      --cal-diff-text: #1d4ed8;
-      background-color: var(--cal-bg);
-      color: var(--cal-text);
-      padding: 8px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .sc-cal-root[data-theme="dark"] {
-      --cal-bg: #0f172a;
-      --cal-text: #f8fafc;
-      --cal-muted: #94a3b8;
-      --cal-overflow: #64748b;
-      --cal-border: #334155;
-      --cal-border-strong: #475569;
-      --cal-panel-bg: #1e293b;
-      --cal-card-bg: #1e293b;
-      --cal-center-border: #3b82f6;
-      --cal-center-bg: #172554;
-      --cal-pinned-border: #22c55e;
-      --cal-pinned-bg: #052e16;
-      --cal-day-hover: #334155;
-      --cal-today-bg: #14532d;
-      --cal-today-ring: #22c55e;
-      --cal-today-btn-bg: #14532d;
-      --cal-today-btn-hover: #166534;
-      --cal-nav-hover: #334155;
-      --cal-sel-bg: #1d4ed8;
-      --cal-sel-border: #60a5fa;
-      --cal-range-bg: #1e3a8a;
-      --cal-diff-text: #60a5fa;
-    }
-
-    .sc-cal-inner {
-      width: 100%;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .sc-cal-clock {
-      font-size: 11.5px;
-      font-weight: 500;
-      color: var(--cal-muted);
-      font-variant-numeric: tabular-nums;
-      padding: 6px 8px;
-      border: 1px solid var(--cal-border);
-      border-radius: 6px;
-      background: var(--cal-panel-bg);
-      line-height: 1.35;
-      word-break: break-word;
-    }
-
-    .sc-cal-nav {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--cal-border);
-      min-width: 0;
-    }
-
-    .sc-cal-range-title {
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--cal-text);
-      line-height: 1.3;
-      min-width: 0;
-    }
-
-    .sc-cal-nav-controls {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 4px;
-      max-width: 100%;
-    }
-
-    .sc-cal-nav-btn {
-      border: 1px solid var(--cal-border-strong);
-      border-radius: 6px;
-      background: var(--cal-panel-bg);
-      color: var(--cal-text);
-      font-size: 12px;
-      font-weight: 500;
-      padding: 3px 8px;
-      line-height: 1.3;
-      cursor: pointer;
-      transition: background-color 0.15s ease;
-    }
-
-    .sc-cal-nav-btn:hover {
-      background: var(--cal-nav-hover);
-    }
-
-    .sc-cal-nav-btn-today {
-      border-color: var(--cal-today-ring);
-      background: var(--cal-today-btn-bg);
-      color: var(--cal-text);
-      font-weight: 600;
-    }
-
-    .sc-cal-nav-btn-today:hover {
-      background: var(--cal-today-btn-hover);
-    }
-
-    .sc-cal-info {
-      border: 1px solid var(--cal-border);
-      border-radius: 8px;
-      background: var(--cal-panel-bg);
-      padding: 8px 10px;
-      font-size: 12px;
-      line-height: 1.45;
-      color: var(--cal-text);
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      font-variant-numeric: tabular-nums;
-      min-width: 0;
-      word-break: break-word;
-    }
-
-    .sc-cal-info-muted {
-      color: var(--cal-muted);
-      font-size: 11.5px;
-    }
-
-    .sc-cal-info-diff {
-      color: var(--cal-diff-text);
-      font-weight: 600;
-    }
-
-    .sc-cal-months {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      min-width: 0;
-    }
-
-    .sc-cal-pinned-divider {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin-top: 2px;
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--cal-muted);
-    }
-
-    .sc-cal-pinned-divider::before,
-    .sc-cal-pinned-divider::after {
-      content: '';
-      flex: 1;
-      height: 1px;
-      background: var(--cal-border);
-    }
-
-    .sc-cal-card {
-      border: 1px solid var(--cal-border);
-      border-radius: 8px;
-      background: var(--cal-card-bg);
-      padding: 6px;
-      min-width: 0;
-      box-sizing: border-box;
-    }
-
-    .sc-cal-card-center {
-      border-color: var(--cal-center-border);
-      background: var(--cal-center-bg);
-    }
-
-    .sc-cal-card-pinned {
-      border-color: var(--cal-pinned-border);
-      background: var(--cal-pinned-bg);
-    }
-
-    .sc-cal-month-heading {
-      text-align: center;
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--cal-text);
-      margin: 0 0 5px 0;
-      line-height: 1.3;
-    }
-
-    .sc-cal-grid {
-      display: grid;
-      grid-template-columns: repeat(7, minmax(0, 1fr));
-      gap: 1px;
-      min-width: 0;
-    }
-
-    .sc-cal-weekday {
-      text-align: center;
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--cal-muted);
-      padding: 2px 0 4px 0;
-      min-width: 0;
-      overflow: hidden;
-    }
-
-    .sc-cal-wd-short {
-      display: none;
-    }
-
-    .sc-cal-wd-long {
-      display: inline;
-    }
-
-    .sc-cal-day {
-      min-width: 0;
-      width: 100%;
-      height: clamp(24px, 9cqi, 30px);
-      padding: 0;
-      border: 1px solid transparent;
-      border-radius: 4px;
-      background: transparent;
-      color: var(--cal-text);
-      font-family: inherit;
-      font-size: clamp(11px, 3.6cqi, 12.5px);
-      font-weight: 500;
-      font-variant-numeric: tabular-nums;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      box-sizing: border-box;
-      transition: background-color 0.12s ease;
-    }
-
-    .sc-cal-day:hover {
-      background: var(--cal-day-hover);
-    }
-
-    .sc-cal-day-overflow {
-      color: var(--cal-overflow);
-      font-weight: 400;
-    }
-
-    .sc-cal-day-today {
-      background: var(--cal-today-bg);
-      box-shadow: inset 0 0 0 1.5px var(--cal-today-ring);
-      color: var(--cal-text);
-      font-weight: 700;
-    }
-
-    .sc-cal-day-today:hover {
-      background: var(--cal-today-bg);
-    }
-
-    .sc-cal-day-range {
-      background: var(--cal-range-bg);
-      color: var(--cal-text);
-      font-weight: 500;
-    }
-
-    .sc-cal-day-range:hover {
-      background: var(--cal-range-bg);
-    }
-
-    .sc-cal-day-selected {
-      background: var(--cal-sel-bg);
-      border-color: var(--cal-sel-border);
-      color: var(--cal-text);
-      font-weight: 700;
-    }
-
-    .sc-cal-day-selected:hover {
-      background: var(--cal-sel-bg);
-    }
-
-    .sc-cal-day-today.sc-cal-day-range {
-      background: var(--cal-range-bg);
-      box-shadow: inset 0 0 0 1.5px var(--cal-today-ring);
-      font-weight: 700;
-    }
-
-    .sc-cal-day-today.sc-cal-day-selected {
-      background: var(--cal-sel-bg);
-      border-color: var(--cal-sel-border);
-      box-shadow: inset 0 0 0 1.5px var(--cal-today-ring);
-      font-weight: 700;
-    }
-
-    @container sc-calendar (max-width: 239px) {
-      .sc-cal-root {
-        padding: 4px;
-        gap: 6px;
-      }
-      .sc-cal-card {
-        padding: 4px;
-      }
-      .sc-cal-month-heading {
-        font-size: 11.5px;
-        margin-bottom: 3px;
-      }
-      .sc-cal-wd-long {
-        display: none;
-      }
-      .sc-cal-wd-short {
-        display: inline;
-      }
-      .sc-cal-weekday {
-        font-size: 10px;
-      }
-      .sc-cal-day {
-        height: 23px;
-        font-size: 10.5px;
-      }
-      .sc-cal-nav-btn {
-        padding: 2px 6px;
-        font-size: 11px;
-      }
-      .sc-cal-range-title {
-        font-size: 11.5px;
-      }
-      .sc-cal-clock,
-      .sc-cal-info {
-        font-size: 11px;
-        padding: 6px;
-      }
-    }
-
-    @container sc-calendar (min-width: 421px) {
-      .sc-cal-inner {
-        max-width: 400px;
-        margin: 0 auto;
-      }
-      .sc-cal-day {
-        height: 32px;
-        font-size: 12.5px;
-      }
-    }
-  `;
-  }
-  var CronometerCalendarPanel = class {
-    constructor() {
-      this.hostEl = null;
-      this.rootEl = null;
-      this.styleEl = null;
-      this.callbacks = null;
-      this.theme = "light";
-      this.pinnedConfig = {
-        mode: "relativeYear",
-        yearOffset: 1,
-        fixedMonth: 1,
-        fixedYear: 2030
-      };
-      this.today = fromLocalJsDate();
-      this.centerYear = this.today.year;
-      this.centerMonth = this.today.month;
-      this.selectedPrimary = null;
-      this.rangeStart = null;
-      this.rangeEnd = null;
-      this.rangeDiff = null;
-      this.clockIntervalId = null;
-    }
-    mount(hostEl, callbacks) {
-      this.hostEl = hostEl;
-      this.callbacks = callbacks;
-      this.ensureStyles();
-      if (!this.rootEl) {
-        const root = document.createElement("div");
-        root.id = "cronometer-sc-calendar-root";
-        root.className = "sc-cal-root";
-        root.dataset.theme = this.theme;
-        this.hostEl.innerHTML = "";
-        this.hostEl.appendChild(root);
-        this.rootEl = root;
-      }
-      this.startLiveClock();
-      this.renderCalendarDom();
-    }
-    render(state) {
-      this.theme = state.theme;
-      this.pinnedConfig = { ...state.pinnedConfig };
-      if (this.rootEl) {
-        this.rootEl.dataset.theme = this.theme;
-        this.renderCalendarDom();
-      }
-    }
-    setSelectedDate(date) {
-      if (isSameCalendarDate(this.selectedPrimary, date) && this.rangeStart === null && this.rangeEnd === null) {
-        return;
-      }
-      this.selectedPrimary = date ? { ...date } : null;
-      this.rangeStart = null;
-      this.rangeEnd = null;
-      this.rangeDiff = null;
-      if (this.rootEl) {
-        this.renderCalendarDom();
-      }
-    }
-    getSelection() {
-      return {
-        primary: this.selectedPrimary ? { ...this.selectedPrimary } : null,
-        start: this.rangeStart ? { ...this.rangeStart } : null,
-        end: this.rangeEnd ? { ...this.rangeEnd } : null,
-        dayDiff: this.rangeDiff
-      };
-    }
-    dispose() {
-      if (this.clockIntervalId !== null) {
-        window.clearInterval(this.clockIntervalId);
-        this.clockIntervalId = null;
-      }
-      this.rootEl?.remove();
-      this.styleEl?.remove();
-      this.rootEl = null;
-      this.styleEl = null;
-      this.hostEl = null;
-      this.callbacks = null;
-    }
-    ensureStyles() {
-      if (this.styleEl && document.head.contains(this.styleEl)) return;
-      const existing = document.getElementById(CALENDAR_STYLE_ID);
-      if (existing) {
-        this.styleEl = existing;
-        return;
-      }
-      const style = document.createElement("style");
-      style.id = CALENDAR_STYLE_ID;
-      style.textContent = buildCalendarPanelCss();
-      document.head.appendChild(style);
-      this.styleEl = style;
-    }
-    startLiveClock() {
-      if (this.clockIntervalId !== null) return;
-      this.clockIntervalId = window.setInterval(() => {
-        const now = /* @__PURE__ */ new Date();
-        const currentToday = fromLocalJsDate(now);
-        if (!isSameCalendarDate(currentToday, this.today)) {
-          this.today = currentToday;
-          this.renderCalendarDom();
-          return;
-        }
-        const clockEl = this.rootEl?.querySelector("[data-cal-clock]");
-        if (clockEl) {
-          clockEl.textContent = formatLiveClockLabel(now);
-        }
-      }, 1e3);
-    }
-    buildMonthCardHtml(year, month, variant) {
-      const cells = buildMonthGrid(year, month);
-      const cardClass = variant === "center" ? "sc-cal-card sc-cal-card-center" : variant === "pinned" ? "sc-cal-card sc-cal-card-pinned" : "sc-cal-card";
-      const weekdaysHtml = WEEKDAY_HEADERS_2.map(
-        (wd, idx) => `<div class="sc-cal-weekday" aria-hidden="true"><span class="sc-cal-wd-long">${wd}</span><span class="sc-cal-wd-short">${WEEKDAY_HEADERS_1[idx]}</span></div>`
-      ).join("");
-      const daysHtml = cells.map((cell) => {
-        const classes = ["sc-cal-day"];
-        if (!cell.inCurrentMonth) {
-          classes.push("sc-cal-day-overflow");
-        } else {
-          if (isSameCalendarDate(cell.date, this.today)) {
-            classes.push("sc-cal-day-today");
-          }
-          if (this.rangeStart && this.rangeEnd) {
-            const cmpStart = compareCalendarDates(cell.date, this.rangeStart);
-            const cmpEnd = compareCalendarDates(cell.date, this.rangeEnd);
-            if (cmpStart === 0 || cmpEnd === 0) {
-              classes.push("sc-cal-day-selected");
-            } else if (cmpStart > 0 && cmpEnd < 0) {
-              classes.push("sc-cal-day-range");
-            }
-          } else if (isSameCalendarDate(cell.date, this.selectedPrimary)) {
-            classes.push("sc-cal-day-selected");
-          }
-        }
-        const ariaLabel = formatShortDisplayDate(cell.date);
-        const isSelected = classes.includes("sc-cal-day-selected");
-        return `<button type="button" class="${classes.join(" ")}" data-cal-date="${cell.isoKey}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? "true" : "false"}">${cell.date.day}</button>`;
-      }).join("");
-      return `
-      <section class="${cardClass}" aria-label="${escapeHtml(formatMonthHeading(year, month))}">
-        <div class="sc-cal-month-heading" role="heading" aria-level="4">${escapeHtml(formatMonthHeading(year, month))}</div>
-        <div class="sc-cal-grid">${weekdaysHtml}</div>
-        <div class="sc-cal-grid">${daysHtml}</div>
-      </section>
-    `;
-    }
-    buildInfoPanelHtml() {
-      if (this.rangeStart && this.rangeEnd && this.rangeDiff !== null) {
-        const dayWord = this.rangeDiff === 1 ? "day" : "days";
-        return `
-        <div class="sc-cal-info">
-          <div><strong>${escapeHtml(formatShortDisplayDate(this.rangeStart))} \u2013 ${escapeHtml(formatShortDisplayDate(this.rangeEnd))}</strong></div>
-          <div class="sc-cal-info-diff">Difference between dates: ${this.rangeDiff} ${dayWord}</div>
-        </div>
-      `;
-      }
-      if (this.selectedPrimary) {
-        return `
-        <div class="sc-cal-info">
-          <div><strong>Selected date:</strong> ${escapeHtml(formatShortDisplayDate(this.selectedPrimary))}</div>
-          <div class="sc-cal-info-muted">Hold Shift and click another date to select a range.</div>
-        </div>
-      `;
-      }
-      return `
-      <div class="sc-cal-info">
-        <div class="sc-cal-info-muted">Click a date to select it, or Shift-click a second date to measure a range.</div>
-      </div>
-    `;
-    }
-    renderCalendarDom() {
-      if (!this.rootEl) return;
-      const prevMonth = addMonths(this.centerYear, this.centerMonth, -1);
-      const nextMonth = addMonths(this.centerYear, this.centerMonth, 1);
-      const pinnedMonth = resolvePinnedFutureMonth(
-        this.centerYear,
-        this.centerMonth,
-        this.pinnedConfig
-      );
-      this.rootEl.dataset.theme = this.theme;
-      this.rootEl.innerHTML = `
-      <div class="sc-cal-inner">
-        <div class="sc-cal-clock" data-cal-clock>${escapeHtml(formatLiveClockLabel(/* @__PURE__ */ new Date()))}</div>
-
-        <div class="sc-cal-nav">
-          <div class="sc-cal-range-title">${escapeHtml(formatThreeMonthRangeTitle(this.centerYear, this.centerMonth))}</div>
-          <div class="sc-cal-nav-controls">
-            <button type="button" class="sc-cal-nav-btn" data-cal-nav="prev-year" title="Previous year (\u221212 months)" aria-label="Previous year">&laquo;</button>
-            <button type="button" class="sc-cal-nav-btn" data-cal-nav="prev-month" title="Previous month (\u22121 month)" aria-label="Previous month">&lsaquo;</button>
-            <button type="button" class="sc-cal-nav-btn sc-cal-nav-btn-today" data-cal-nav="today" title="Jump to current month">Today</button>
-            <button type="button" class="sc-cal-nav-btn" data-cal-nav="next-month" title="Next month (+1 month)" aria-label="Next month">&rsaquo;</button>
-            <button type="button" class="sc-cal-nav-btn" data-cal-nav="next-year" title="Next year (+12 months)" aria-label="Next year">&raquo;</button>
-          </div>
-        </div>
-
-        ${this.buildInfoPanelHtml()}
-
-        <div class="sc-cal-months">
-          ${this.buildMonthCardHtml(prevMonth.year, prevMonth.month, "normal")}
-          ${this.buildMonthCardHtml(this.centerYear, this.centerMonth, "center")}
-          ${this.buildMonthCardHtml(nextMonth.year, nextMonth.month, "normal")}
-
-          <div class="sc-cal-pinned-divider"><span>${escapeHtml(pinnedMonth.badgeLabel)}</span></div>
-          ${this.buildMonthCardHtml(pinnedMonth.year, pinnedMonth.month, "pinned")}
-        </div>
-      </div>
-    `;
-      this.bindRenderedEvents();
-    }
-    bindRenderedEvents() {
-      if (!this.rootEl) return;
-      for (const btn of Array.from(this.rootEl.querySelectorAll("[data-cal-nav]"))) {
-        btn.addEventListener("click", () => {
-          const nav = btn.dataset.calNav;
-          if (nav === "prev-year") {
-            const next = addMonths(this.centerYear, this.centerMonth, -12);
-            this.centerYear = next.year;
-            this.centerMonth = next.month;
-          } else if (nav === "prev-month") {
-            const next = addMonths(this.centerYear, this.centerMonth, -1);
-            this.centerYear = next.year;
-            this.centerMonth = next.month;
-          } else if (nav === "next-month") {
-            const next = addMonths(this.centerYear, this.centerMonth, 1);
-            this.centerYear = next.year;
-            this.centerMonth = next.month;
-          } else if (nav === "next-year") {
-            const next = addMonths(this.centerYear, this.centerMonth, 12);
-            this.centerYear = next.year;
-            this.centerMonth = next.month;
-          } else if (nav === "today") {
-            this.today = fromLocalJsDate();
-            this.centerYear = this.today.year;
-            this.centerMonth = this.today.month;
-          }
-          this.renderCalendarDom();
-        });
-      }
-      for (const dayBtn of Array.from(
-        this.rootEl.querySelectorAll("[data-cal-date]")
-      )) {
-        dayBtn.addEventListener("click", (ev) => {
-          const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? "");
-          if (!parsed) return;
-          if (ev.shiftKey && this.selectedPrimary) {
-            const range = normalizeDateRange(this.selectedPrimary, parsed);
-            this.rangeStart = range.start;
-            this.rangeEnd = range.end;
-            this.rangeDiff = range.dayDiff;
-            this.renderCalendarDom();
-            this.callbacks?.onSelectRange?.(range.start, range.end, range.dayDiff);
-            return;
-          }
-          this.selectedPrimary = parsed;
-          this.rangeStart = null;
-          this.rangeEnd = null;
-          this.rangeDiff = null;
-          this.renderCalendarDom();
-          this.callbacks?.onSelectDate(parsed);
-        });
-      }
     }
   };
 
@@ -15436,6 +15700,19 @@ ${clone.outerHTML}`;
       scope: rawScope
     };
   }
+  function toTrendsMainTabId(start, end) {
+    return `trends:${toIsoDateKey(start)}..${toIsoDateKey(end)}`;
+  }
+  function parseTrendsMainTabId(tabId) {
+    if (!tabId || !tabId.startsWith("trends:")) return null;
+    const parts = tabId.slice(7).split("..");
+    if (parts.length !== 2) return null;
+    const [startIso, endIso] = parts;
+    const start = parseIsoDateKey(startIso);
+    const end = parseIsoDateKey(endIso);
+    if (!start || !end) return null;
+    return { start, end, startIso, endIso };
+  }
   function getMainTabMeta(tabId) {
     if (tabId === "cronometer" || tabId === "preferences") {
       return MAIN_TAB_META[tabId];
@@ -15452,7 +15729,14 @@ ${clone.outerHTML}`;
         label: `${scopeLabel} \xB7 ${formatShortDisplayDate(parsedSheet.date)}`
       };
     }
-    return { icon: "\u{1F4C5}", label: tabId.replace(/^(day|sheet):/, "") };
+    const parsedTrends = parseTrendsMainTabId(tabId);
+    if (parsedTrends) {
+      return {
+        icon: "\u{1F4C8}",
+        label: `${formatShortDisplayDate(parsedTrends.start)} \u2013 ${formatShortDisplayDate(parsedTrends.end)}`
+      };
+    }
+    return { icon: "\u{1F4C5}", label: tabId.replace(/^(day|sheet|trends):/, "") };
   }
   var ACTIVITY_ICONS = {
     log: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>',
@@ -16856,6 +17140,25 @@ ${clone.outerHTML}`;
             onClick: () => {
               this.closeMenus();
               this.callbacks?.onSelectMenuTab(tab);
+            }
+          })
+        );
+      }
+      viewGroup.dropdown.appendChild(this.createDivider());
+      const trendPresets = [
+        { preset: "7d", label: "Trends: Last 7 Days" },
+        { preset: "14d", label: "Trends: Last 14 Days" },
+        { preset: "30d", label: "Trends: Last 30 Days" },
+        { preset: "thisMonth", label: "Trends: This Month" }
+      ];
+      for (const item of trendPresets) {
+        viewGroup.dropdown.appendChild(
+          this.createMenuItem({
+            id: `cronometer-wb-menu-trends-${item.preset}`,
+            label: item.label,
+            onClick: () => {
+              this.closeMenus();
+              this.callbacks?.onOpenTrendsPreset?.(item.preset);
             }
           })
         );
@@ -23688,6 +23991,731 @@ ${clone.outerHTML}`;
     }
   };
 
+  // extension-src/cronometer/trendsEngine.ts
+  var TRENDS_MAX_RANGE_DAYS = 90;
+  var TRENDS_SOFT_WARN_DAYS = 31;
+  var MACRO_ENTRIES2 = {
+    fat: NUTRIENT_CATALOG.find((e) => e.key === "fat"),
+    netCarbs: NUTRIENT_CATALOG.find((e) => e.key === "net_carbs"),
+    protein: NUTRIENT_CATALOG.find((e) => e.key === "protein")
+  };
+  function addDaysUtc(date, deltaDays) {
+    const ms = Date.UTC(date.year, date.month - 1, date.day + deltaDays);
+    const d = new Date(ms);
+    return {
+      year: d.getUTCFullYear(),
+      month: d.getUTCMonth() + 1,
+      day: d.getUTCDate()
+    };
+  }
+  function enumerateDateRange(rawStart, rawEnd, maxDays = TRENDS_MAX_RANGE_DAYS) {
+    const safeMax = Math.max(1, Math.floor(maxDays));
+    const { start, end } = normalizeDateRange(rawStart, rawEnd);
+    const startUtc = Date.UTC(start.year, start.month - 1, start.day);
+    const endUtc = Date.UTC(end.year, end.month - 1, end.day);
+    const requestedDayCount = Math.max(1, Math.round((endUtc - startUtc) / 864e5) + 1);
+    const wasClamped = requestedDayCount > safeMax;
+    const effectiveStart = wasClamped ? addDaysUtc(end, -(safeMax - 1)) : start;
+    const effectiveCount = wasClamped ? safeMax : requestedDayCount;
+    const dates = [];
+    for (let i = 0; i < effectiveCount; i += 1) {
+      dates.push(addDaysUtc(effectiveStart, i));
+    }
+    return {
+      start: dates[0],
+      end: dates[dates.length - 1],
+      dates,
+      wasClamped,
+      requestedDayCount
+    };
+  }
+  function buildPresetDateRange(preset, today = fromLocalJsDate(/* @__PURE__ */ new Date())) {
+    if (preset === "7d") {
+      return { start: addDaysUtc(today, -6), end: today };
+    }
+    if (preset === "14d") {
+      return { start: addDaysUtc(today, -13), end: today };
+    }
+    if (preset === "30d") {
+      return { start: addDaysUtc(today, -29), end: today };
+    }
+    return {
+      start: { year: today.year, month: today.month, day: 1 },
+      end: today
+    };
+  }
+  function computeMacroPctsFromGrams(fatG, netCarbsG, proteinG) {
+    const fatKcal = Math.max(0, fatG) * 9;
+    const carbsKcal = Math.max(0, netCarbsG) * 4;
+    const proteinKcal = Math.max(0, proteinG) * 4;
+    const totalKcal = fatKcal + carbsKcal + proteinKcal;
+    if (totalKcal <= 1e-6) {
+      return { fatPct: 0, carbsPct: 0, proteinPct: 0 };
+    }
+    const fatPct = Math.round(fatKcal / totalKcal * 100);
+    const carbsPct = Math.round(carbsKcal / totalKcal * 100);
+    const proteinPct = Math.max(0, 100 - fatPct - carbsPct);
+    return { fatPct, carbsPct, proteinPct };
+  }
+  function computeRangeTrendsSummary(params) {
+    const orderedDates = [...params.dates];
+    const fallbackDate = fromLocalJsDate(/* @__PURE__ */ new Date());
+    const start = orderedDates[0] ?? fallbackDate;
+    const end = orderedDates[orderedDates.length - 1] ?? start;
+    const missingSet = /* @__PURE__ */ new Set();
+    const days = [];
+    let totalServings = 0;
+    let totalExercises = 0;
+    let totalBiometrics = 0;
+    let totalNotes = 0;
+    for (const date of orderedDates) {
+      const isoDate = toIsoDateKey(date);
+      const parsed = params.entriesByIso.get(isoDate);
+      const servings = parsed?.servings ?? [];
+      const exercises = parsed?.exercises ?? [];
+      const biometrics = parsed?.biometrics ?? [];
+      const notes = parsed?.notes ?? [];
+      totalServings += servings.length;
+      totalExercises += exercises.length;
+      totalBiometrics += biometrics.length;
+      totalNotes += notes.length;
+      let intakeCalories = 0;
+      let fatGrams = 0;
+      let netCarbsGrams = 0;
+      let proteinGrams = 0;
+      for (const serving of servings) {
+        const profile = params.profilesById.get(serving.foodId);
+        if (!profile) {
+          missingSet.add(serving.foodId);
+          continue;
+        }
+        const scale = Number.isFinite(serving.quantity) ? Math.max(0, serving.quantity) / 100 : 0;
+        const kcalPer100 = Object.prototype.hasOwnProperty.call(profile.nutrients, 208) && Number.isFinite(profile.nutrients[208]) ? Math.max(0, profile.nutrients[208]) : 0;
+        intakeCalories += kcalPer100 * scale;
+        fatGrams += resolveFoodNutrientPer100(MACRO_ENTRIES2.fat, "g", profile.nutrients) * scale;
+        netCarbsGrams += resolveFoodNutrientPer100(MACRO_ENTRIES2.netCarbs, "g", profile.nutrients) * scale;
+        proteinGrams += resolveFoodNutrientPer100(MACRO_ENTRIES2.protein, "g", profile.nutrients) * scale;
+      }
+      let exerciseCalories = 0;
+      for (const ex of exercises) {
+        if (Number.isFinite(ex.calories)) {
+          exerciseCalories += Math.abs(ex.calories);
+        }
+      }
+      const macroPcts = computeMacroPctsFromGrams(fatGrams, netCarbsGrams, proteinGrams);
+      const dayComputation = computeDayNutrientSummary(
+        servings,
+        params.profilesById,
+        params.nutrientPrefs,
+        params.groupOrder
+      );
+      for (const mid of dayComputation.missingFoodIds) {
+        missingSet.add(mid);
+      }
+      days.push({
+        isoDate,
+        date,
+        foodCount: servings.length,
+        exerciseCount: exercises.length,
+        biometricCount: biometrics.length,
+        noteCount: notes.length,
+        isLogged: servings.length > 0,
+        intakeCalories,
+        exerciseCalories,
+        netCalories: intakeCalories - exerciseCalories,
+        fatGrams,
+        netCarbsGrams,
+        proteinGrams,
+        fatPct: macroPcts.fatPct,
+        carbsPct: macroPcts.carbsPct,
+        proteinPct: macroPcts.proteinPct,
+        dayComputation
+      });
+    }
+    const totalDays = days.length;
+    const loggedDayList = days.filter((d) => d.isLogged);
+    const loggedDays = loggedDayList.length;
+    const emptyDays = totalDays - loggedDays;
+    const activeDays = params.includeEmptyDays ? days : loggedDayList;
+    const divisorDays = activeDays.length;
+    let sumIntake = 0;
+    let sumExercise = 0;
+    let sumFatG = 0;
+    let sumNetCarbsG = 0;
+    let sumProteinG = 0;
+    const dailyAmountsByKey = /* @__PURE__ */ new Map();
+    for (const day of activeDays) {
+      sumIntake += day.intakeCalories;
+      sumExercise += day.exerciseCalories;
+      sumFatG += day.fatGrams;
+      sumNetCarbsG += day.netCarbsGrams;
+      sumProteinG += day.proteinGrams;
+      for (const group of day.dayComputation.groups) {
+        for (const row of group.rows) {
+          let arr = dailyAmountsByKey.get(row.key);
+          if (!arr) {
+            arr = [];
+            dailyAmountsByKey.set(row.key, arr);
+          }
+          arr.push(row.amount);
+        }
+      }
+    }
+    const avgIntakeCalories = divisorDays > 0 ? sumIntake / divisorDays : 0;
+    const avgExerciseCalories = divisorDays > 0 ? sumExercise / divisorDays : 0;
+    const avgNetCalories = avgIntakeCalories - avgExerciseCalories;
+    const avgFatGrams = divisorDays > 0 ? sumFatG / divisorDays : 0;
+    const avgNetCarbsGrams = divisorDays > 0 ? sumNetCarbsG / divisorDays : 0;
+    const avgProteinGrams = divisorDays > 0 ? sumProteinG / divisorDays : 0;
+    const avgMacroPcts = computeMacroPctsFromGrams(avgFatGrams, avgNetCarbsGrams, avgProteinGrams);
+    const calorieTargetKcal = typeof params.calorieTargetKcal === "number" && Number.isFinite(params.calorieTargetKcal) && params.calorieTargetKcal > 0 ? params.calorieTargetKcal : null;
+    const avgCalorieTargetPct = calorieTargetKcal !== null && divisorDays > 0 ? avgIntakeCalories / calorieTargetKcal * 100 : null;
+    const orderedGroups = getOrderedNutrientGroups(params.groupOrder);
+    const groups = [];
+    for (const groupMeta of orderedGroups) {
+      const entries = getNutrientsByGroup(groupMeta.id);
+      const rows = [];
+      for (const entry of entries) {
+        const pref = params.nutrientPrefs[entry.key];
+        if (!pref?.enabled) continue;
+        const values = dailyAmountsByKey.get(entry.key) ?? [];
+        let totalAmount = 0;
+        let minAmount = values.length > 0 ? Number.POSITIVE_INFINITY : 0;
+        let maxAmount = 0;
+        let daysMet = 0;
+        let daysOverMax = 0;
+        for (const amt of values) {
+          totalAmount += amt;
+          if (amt < minAmount) minAmount = amt;
+          if (amt > maxAmount) maxAmount = amt;
+          const dayEval = evaluateNutrientBarStatus(amt, pref.rda, pref.max);
+          if (dayEval.status === "overMax") {
+            daysOverMax += 1;
+          }
+          if (dayEval.percentRda !== null && dayEval.percentRda >= 100) {
+            daysMet += 1;
+          }
+        }
+        if (!Number.isFinite(minAmount)) minAmount = 0;
+        const avgAmount = divisorDays > 0 ? totalAmount / divisorDays : 0;
+        const avgEval = evaluateNutrientBarStatus(avgAmount, pref.rda, pref.max);
+        rows.push({
+          key: entry.key,
+          name: entry.name,
+          group: entry.group,
+          indent: entry.indent,
+          unit: pref.unit,
+          avgAmount,
+          totalAmount,
+          minAmount,
+          maxAmount,
+          rda: pref.rda,
+          max: pref.max,
+          percentRda: avgEval.percentRda,
+          barPercent: avgEval.barPercent,
+          status: avgEval.status,
+          daysMet,
+          daysOverMax,
+          activeDayCount: divisorDays
+        });
+      }
+      if (rows.length > 0) {
+        groups.push({
+          id: groupMeta.id,
+          label: groupMeta.label,
+          rows
+        });
+      }
+    }
+    return {
+      start,
+      end,
+      includeEmptyDays: params.includeEmptyDays,
+      totalDays,
+      loggedDays,
+      emptyDays,
+      divisorDays,
+      avgIntakeCalories,
+      avgExerciseCalories,
+      avgNetCalories,
+      calorieTargetKcal,
+      avgCalorieTargetPct,
+      avgFatGrams,
+      avgNetCarbsGrams,
+      avgProteinGrams,
+      avgFatPct: avgMacroPcts.fatPct,
+      avgCarbsPct: avgMacroPcts.carbsPct,
+      avgProteinPct: avgMacroPcts.proteinPct,
+      totalServings,
+      totalExercises,
+      totalBiometrics,
+      totalNotes,
+      missingFoodIds: Array.from(missingSet),
+      days,
+      groups
+    };
+  }
+  function computeRangeNutrientContributors(params) {
+    const entry = getNutrientCatalogEntry(params.nutrientKey);
+    if (!entry) return null;
+    let targetRow = null;
+    for (const group of params.computation.groups) {
+      const found = group.rows.find((r) => r.key === params.nutrientKey);
+      if (found) {
+        targetRow = found;
+        break;
+      }
+    }
+    if (!targetRow) return null;
+    const pref = params.nutrientPrefs[entry.key] ?? {
+      enabled: entry.defaultEnabled,
+      rda: entry.defaultRda,
+      max: entry.defaultMax,
+      unit: entry.defaultUnit
+    };
+    const byFood = /* @__PURE__ */ new Map();
+    const dailyPoints = [];
+    let rangeTotal = 0;
+    for (const day of params.computation.days) {
+      const parsed = params.entriesByIso.get(day.isoDate);
+      const servings = parsed?.servings ?? [];
+      let dayAmt = 0;
+      const includeInContributors = params.computation.includeEmptyDays || day.isLogged;
+      for (const serving of servings) {
+        const profile = params.profilesById.get(serving.foodId);
+        if (!profile) continue;
+        const grams = Number.isFinite(serving.quantity) ? Math.max(0, serving.quantity) : 0;
+        const per100 = resolveFoodNutrientPer100(entry, pref.unit, profile.nutrients);
+        const amt = Math.max(0, per100 * (grams / 100));
+        dayAmt += amt;
+        if (includeInContributors && amt > 1e-9) {
+          let acc = byFood.get(serving.foodId);
+          if (!acc) {
+            acc = {
+              foodId: serving.foodId,
+              foodName: profile.name || `Food #${serving.foodId}`,
+              totalAmount: 0,
+              totalGrams: 0,
+              servingCount: 0,
+              daySet: /* @__PURE__ */ new Set()
+            };
+            byFood.set(serving.foodId, acc);
+          }
+          acc.totalAmount += amt;
+          acc.totalGrams += grams;
+          acc.servingCount += 1;
+          acc.daySet.add(day.isoDate);
+        }
+      }
+      if (includeInContributors) {
+        rangeTotal += dayAmt;
+      }
+      const dayEval = evaluateNutrientBarStatus(dayAmt, pref.rda, pref.max);
+      dailyPoints.push({
+        isoDate: day.isoDate,
+        date: day.date,
+        isLogged: day.isLogged,
+        amount: dayAmt,
+        percentRda: dayEval.percentRda,
+        status: dayEval.status
+      });
+    }
+    const divisorDays = params.computation.divisorDays;
+    const contributors = Array.from(byFood.values()).map((acc) => ({
+      foodId: acc.foodId,
+      foodName: acc.foodName,
+      totalAmount: acc.totalAmount,
+      avgDailyAmount: divisorDays > 0 ? acc.totalAmount / divisorDays : 0,
+      percentOfRangeTotal: rangeTotal > 1e-9 ? acc.totalAmount / rangeTotal * 100 : null,
+      totalGrams: acc.totalGrams,
+      servingCount: acc.servingCount,
+      daysAppeared: acc.daySet.size
+    })).sort((a, b) => {
+      if (b.totalAmount !== a.totalAmount) return b.totalAmount - a.totalAmount;
+      if (b.daysAppeared !== a.daysAppeared) return b.daysAppeared - a.daysAppeared;
+      return a.foodName.localeCompare(b.foodName, void 0, { sensitivity: "base" });
+    });
+    return {
+      nutrient: targetRow,
+      contributors,
+      dailyPoints,
+      totalAmount: rangeTotal,
+      divisorDays
+    };
+  }
+
+  // extension-src/cronometer/sidebar/trendsCoordinator.ts
+  var DAY_FETCH_CONCURRENCY = 4;
+  var FOOD_PROFILE_FETCH_CONCURRENCY = 6;
+  var TrendsCoordinator = class {
+    constructor(deps, host) {
+      this.tabs = /* @__PURE__ */ new Map();
+      this.deps = deps;
+      this.host = host;
+    }
+    async openTrendsRange(rawStart, rawEnd) {
+      const enumerated = enumerateDateRange(rawStart, rawEnd, TRENDS_MAX_RANGE_DAYS);
+      if (enumerated.wasClamped) {
+        this.host.showToast(
+          `Range capped to ${TRENDS_MAX_RANGE_DAYS} days (${enumerated.requestedDayCount} days requested).`,
+          "info",
+          3800
+        );
+      }
+      const tabId = toTrendsMainTabId(enumerated.start, enumerated.end);
+      const existing = this.tabs.get(tabId);
+      if (!existing) {
+        this.tabs.set(tabId, this.createInitialTabState(tabId, enumerated.start, enumerated.end, enumerated.dates));
+      }
+      this.host.openTrendsMainTab(tabId);
+      const state = this.tabs.get(tabId);
+      if (state && !state.loading && state.computation === null) {
+        await this.loadTrendsTab(tabId, { forceRefresh: false });
+      } else {
+        this.renderActiveTrendsView();
+      }
+    }
+    async openTrendsPreset(preset) {
+      const { start, end } = buildPresetDateRange(preset);
+      await this.openTrendsRange(start, end);
+    }
+    ensureTabLoaded(tabId) {
+      let state = this.tabs.get(tabId);
+      if (!state) {
+        const parsed = parseTrendsMainTabId(tabId);
+        if (!parsed) return;
+        const enumerated = enumerateDateRange(parsed.start, parsed.end, TRENDS_MAX_RANGE_DAYS);
+        state = this.createInitialTabState(tabId, enumerated.start, enumerated.end, enumerated.dates);
+        this.tabs.set(tabId, state);
+      }
+      if (!state.loading && state.computation === null) {
+        void this.loadTrendsTab(tabId, { forceRefresh: false });
+      } else {
+        this.renderActiveTrendsView();
+      }
+    }
+    async loadTrendsTab(tabId, options = {}) {
+      let state = this.tabs.get(tabId);
+      if (!state) {
+        const parsed = parseTrendsMainTabId(tabId);
+        if (!parsed) return;
+        const enumerated = enumerateDateRange(parsed.start, parsed.end, TRENDS_MAX_RANGE_DAYS);
+        state = this.createInitialTabState(tabId, enumerated.start, enumerated.end, enumerated.dates);
+        this.tabs.set(tabId, state);
+      }
+      const seq = ++state.loadSeq;
+      const forceRefresh = Boolean(options.forceRefresh);
+      const today = fromLocalJsDate(/* @__PURE__ */ new Date());
+      state.loading = true;
+      state.error = null;
+      state.cachedDayHits = 0;
+      state.liveDayFetches = 0;
+      state.progress = {
+        phase: "days",
+        completed: 0,
+        total: state.dates.length,
+        cachedHits: 0
+      };
+      this.renderActiveTrendsView();
+      try {
+        const isoDates = state.dates.map((d) => toIsoDateKey(d));
+        const eligibleCacheDates = forceRefresh ? [] : isoDates.filter((iso) => isDayCacheEligible(iso, today));
+        const cachedMap = eligibleCacheDates.length > 0 ? await this.deps.dayEntriesCache.getMany(eligibleCacheDates) : /* @__PURE__ */ new Map();
+        if (seq !== state.loadSeq) return;
+        const entriesByIso = /* @__PURE__ */ new Map();
+        const datesToFetch = [];
+        for (const date of state.dates) {
+          const iso = toIsoDateKey(date);
+          const cached = cachedMap.get(iso);
+          if (cached) {
+            entriesByIso.set(iso, cached.entries);
+            state.cachedDayHits += 1;
+          } else {
+            datesToFetch.push(date);
+          }
+        }
+        let completedDays = state.cachedDayHits;
+        state.progress = {
+          phase: "days",
+          completed: completedDays,
+          total: state.dates.length,
+          cachedHits: state.cachedDayHits
+        };
+        this.renderActiveTrendsView();
+        const newlyCacheableRecords = [];
+        let failedDayCount = 0;
+        if (datesToFetch.length > 0) {
+          let cursor = 0;
+          const workerCount = Math.min(DAY_FETCH_CONCURRENCY, datesToFetch.length);
+          const worker = async () => {
+            while (cursor < datesToFetch.length && seq === state.loadSeq) {
+              const idx = cursor++;
+              const targetDate = datesToFetch[idx];
+              const iso = toIsoDateKey(targetDate);
+              try {
+                const parsed = await this.deps.directClient.fetchDayInfoEntries(targetDate);
+                if (seq !== state.loadSeq) return;
+                const resolved = parsed ?? {
+                  date: targetDate,
+                  servings: [],
+                  exercises: [],
+                  biometrics: [],
+                  notes: []
+                };
+                entriesByIso.set(iso, resolved);
+                state.liveDayFetches += 1;
+                if (parsed !== null && isDayCacheEligible(iso, today)) {
+                  newlyCacheableRecords.push({
+                    isoDate: iso,
+                    entries: resolved,
+                    cachedAt: Date.now()
+                  });
+                }
+              } catch {
+                failedDayCount += 1;
+                entriesByIso.set(iso, {
+                  date: targetDate,
+                  servings: [],
+                  exercises: [],
+                  biometrics: [],
+                  notes: []
+                });
+              } finally {
+                if (seq === state.loadSeq) {
+                  completedDays += 1;
+                  state.progress = {
+                    phase: "days",
+                    completed: completedDays,
+                    total: state.dates.length,
+                    cachedHits: state.cachedDayHits
+                  };
+                  this.renderActiveTrendsView();
+                }
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        }
+        if (seq !== state.loadSeq) return;
+        if (newlyCacheableRecords.length > 0) {
+          await this.deps.dayEntriesCache.putMany(newlyCacheableRecords);
+        }
+        if (seq !== state.loadSeq) return;
+        const uniqueFoodIds = /* @__PURE__ */ new Set();
+        for (const parsed of entriesByIso.values()) {
+          for (const serving of parsed.servings) {
+            if (Number.isInteger(serving.foodId) && serving.foodId > 0) {
+              uniqueFoodIds.add(serving.foodId);
+            }
+          }
+        }
+        const profilesById = await this.deps.foodNutrientCache.getMany(Array.from(uniqueFoodIds));
+        if (seq !== state.loadSeq) return;
+        const missingFoodIds = Array.from(uniqueFoodIds).filter((id) => !profilesById.has(id));
+        if (missingFoodIds.length > 0) {
+          let fetchedProfiles = 0;
+          const newlyFetchedProfiles = [];
+          state.progress = {
+            phase: "profiles",
+            completed: 0,
+            total: missingFoodIds.length,
+            cachedHits: state.cachedDayHits
+          };
+          this.renderActiveTrendsView();
+          let pCursor = 0;
+          const pWorkers = Math.min(FOOD_PROFILE_FETCH_CONCURRENCY, missingFoodIds.length);
+          const profileWorker = async () => {
+            while (pCursor < missingFoodIds.length && seq === state.loadSeq) {
+              const foodId = missingFoodIds[pCursor++];
+              try {
+                const profile = await this.deps.directClient.fetchFoodNutrientProfile(foodId);
+                if (seq !== state.loadSeq) return;
+                if (profile) {
+                  profilesById.set(foodId, profile);
+                  newlyFetchedProfiles.push(profile);
+                }
+              } catch {
+              } finally {
+                if (seq === state.loadSeq) {
+                  fetchedProfiles += 1;
+                  state.progress = {
+                    phase: "profiles",
+                    completed: fetchedProfiles,
+                    total: missingFoodIds.length,
+                    cachedHits: state.cachedDayHits
+                  };
+                  this.renderActiveTrendsView();
+                }
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: pWorkers }, () => profileWorker()));
+          if (seq !== state.loadSeq) return;
+          if (newlyFetchedProfiles.length > 0) {
+            await this.deps.foodNutrientCache.putMany(newlyFetchedProfiles);
+            this.host.onRefreshNutrientCacheCount();
+          }
+        }
+        if (seq !== state.loadSeq) return;
+        state.entriesByIso = entriesByIso;
+        state.profilesById = profilesById;
+        state.computation = this.computeForState(state);
+        state.loading = false;
+        state.progress = null;
+        if (failedDayCount > 0) {
+          state.error = `${failedDayCount} ${failedDayCount === 1 ? "day" : "days"} could not be fetched from Cronometer. Click Refresh Range to retry.`;
+        }
+        this.renderActiveTrendsView();
+      } catch (err) {
+        if (seq !== state.loadSeq) return;
+        state.loading = false;
+        state.progress = null;
+        state.error = err instanceof Error ? err.message : "Could not load Trends data for this date range.";
+        this.renderActiveTrendsView();
+      }
+    }
+    setIncludeEmptyDays(tabId, includeEmptyDays) {
+      const state = this.tabs.get(tabId);
+      if (!state || state.includeEmptyDays === includeEmptyDays) return;
+      state.includeEmptyDays = includeEmptyDays;
+      if (state.computation !== null) {
+        state.computation = this.computeForState(state);
+      }
+      this.renderActiveTrendsView();
+    }
+    cancelLoad(tabId) {
+      const state = this.tabs.get(tabId);
+      if (!state || !state.loading) return;
+      state.loadSeq += 1;
+      state.loading = false;
+      state.progress = null;
+      state.error = "Range load cancelled.";
+      this.renderActiveTrendsView();
+    }
+    async invalidateCachedDay(isoDate) {
+      await this.deps.dayEntriesCache.delete(isoDate);
+      for (const state of this.tabs.values()) {
+        if (state.entriesByIso.has(isoDate)) {
+          state.entriesByIso.delete(isoDate);
+          state.computation = null;
+        }
+      }
+      const activeTab = this.host.getLayoutSnapshot().activeMainTab;
+      if (activeTab && parseTrendsMainTabId(activeTab)) {
+        const activeState = this.tabs.get(activeTab);
+        if (activeState && activeState.computation === null && !activeState.loading) {
+          void this.loadTrendsTab(activeTab, { forceRefresh: false });
+        }
+      }
+    }
+    recomputeAllOpenTabs() {
+      for (const state of this.tabs.values()) {
+        if (state.computation !== null) {
+          state.computation = this.computeForState(state);
+        }
+      }
+      this.renderActiveTrendsView();
+    }
+    renderActiveTrendsView() {
+      const layout = this.host.getLayoutSnapshot();
+      const parsedActive = layout.viewMode === "workbench" ? parseTrendsMainTabId(layout.activeMainTab) : null;
+      const leftOffset = getWorkbenchLeftOffset(layout.workbenchSideOpen, layout.workbenchSideWidth);
+      if (!parsedActive || !layout.activeMainTab) {
+        this.deps.trendsView.render({
+          visible: false,
+          tabId: null,
+          leftOffset,
+          theme: layout.theme,
+          start: null,
+          end: null,
+          totalDays: 0,
+          includeEmptyDays: false,
+          loading: false,
+          progress: null,
+          cachedDayHits: 0,
+          liveDayFetches: 0,
+          error: null,
+          computation: null,
+          entriesByIso: /* @__PURE__ */ new Map(),
+          profilesById: /* @__PURE__ */ new Map(),
+          nutrientPrefs: this.host.getNutrientPrefs()
+        });
+        return;
+      }
+      const tabId = layout.activeMainTab;
+      const state = this.tabs.get(tabId);
+      const start = state?.start ?? parsedActive.start;
+      const end = state?.end ?? parsedActive.end;
+      this.deps.trendsView.render({
+        visible: true,
+        tabId,
+        leftOffset,
+        theme: layout.theme,
+        start,
+        end,
+        totalDays: state?.dates.length ?? 0,
+        includeEmptyDays: state?.includeEmptyDays ?? false,
+        loading: state?.loading ?? false,
+        progress: state?.progress ?? null,
+        cachedDayHits: state?.cachedDayHits ?? 0,
+        liveDayFetches: state?.liveDayFetches ?? 0,
+        error: state?.error ?? null,
+        computation: state?.computation ?? null,
+        entriesByIso: state?.entriesByIso ?? /* @__PURE__ */ new Map(),
+        profilesById: state?.profilesById ?? /* @__PURE__ */ new Map(),
+        nutrientPrefs: this.host.getNutrientPrefs()
+      });
+    }
+    clearTabState(tabId) {
+      const typed = tabId;
+      const state = this.tabs.get(typed);
+      if (state) {
+        state.loadSeq += 1;
+        this.tabs.delete(typed);
+      }
+      this.deps.trendsView.clearTabState(tabId);
+    }
+    clearAllTabStates() {
+      for (const state of this.tabs.values()) {
+        state.loadSeq += 1;
+      }
+      this.tabs.clear();
+      this.deps.trendsView.clearAllTabStates();
+    }
+    dispose() {
+      this.clearAllTabStates();
+    }
+    createInitialTabState(tabId, start, end, dates) {
+      return {
+        tabId,
+        start,
+        end,
+        dates,
+        includeEmptyDays: false,
+        loading: false,
+        loadSeq: 0,
+        progress: null,
+        cachedDayHits: 0,
+        liveDayFetches: 0,
+        error: null,
+        entriesByIso: /* @__PURE__ */ new Map(),
+        profilesById: /* @__PURE__ */ new Map(),
+        computation: null
+      };
+    }
+    computeForState(state) {
+      return computeRangeTrendsSummary({
+        dates: state.dates,
+        entriesByIso: state.entriesByIso,
+        profilesById: state.profilesById,
+        nutrientPrefs: this.host.getNutrientPrefs(),
+        groupOrder: this.host.getNutrientGroupOrder(),
+        calorieTargetKcal: this.host.getEffectiveCalorieTargetKcal(),
+        includeEmptyDays: state.includeEmptyDays
+      });
+    }
+  };
+
   // extension-src/cronometer/shortcodeEngine.ts
   function parseShortcodeCommands(text, shortcodes) {
     const tokens = String(text || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -24592,6 +25620,33 @@ ${clone.outerHTML}`;
           showToast: (message, tone, duration, bottomOffset) => this.showToast(message, tone, duration, bottomOffset)
         }
       );
+      this.trendsCoordinator = new TrendsCoordinator(
+        {
+          directClient: deps.directClient,
+          dayEntriesCache: deps.dayEntriesCache,
+          foodNutrientCache: deps.foodNutrientCache,
+          trendsView: deps.trendsView
+        },
+        {
+          getLayoutSnapshot: () => ({
+            viewMode: this.viewMode,
+            theme: this.theme,
+            activeMainTab: this.activeMainTab,
+            workbenchSideOpen: this.workbenchSideOpen,
+            workbenchSideWidth: this.workbenchSideWidth
+          }),
+          getNutrientPrefs: () => this.dayViewNutrients,
+          getNutrientGroupOrder: () => this.dayViewNutrientGroupOrder,
+          getEffectiveCalorieTargetKcal: () => this.dailyCalorieTargetOverride ?? this.detectedCalorieTargetKcal,
+          openTrendsMainTab: (tabId) => {
+            this.openTrendsTab(tabId);
+          },
+          onRefreshNutrientCacheCount: () => {
+            void this.refreshNutrientCacheCount();
+          },
+          showToast: (message, tone, duration) => this.showToast(message, tone, duration)
+        }
+      );
     }
     async start() {
       this.loadFonts();
@@ -24725,6 +25780,23 @@ ${clone.outerHTML}`;
         onCloseTab: (tabId) => this.closeMainTab(tabId),
         onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req)
       });
+      this.deps.trendsView.mount({
+        onToggleIncludeEmptyDays: (tabId, includeEmptyDays) => {
+          this.trendsCoordinator.setIncludeEmptyDays(tabId, includeEmptyDays);
+        },
+        onRefreshRange: (tabId) => {
+          void this.trendsCoordinator.loadTrendsTab(tabId, { forceRefresh: true });
+        },
+        onCancelLoad: (tabId) => {
+          this.trendsCoordinator.cancelLoad(tabId);
+        },
+        onOpenPreset: (preset) => {
+          void this.trendsCoordinator.openTrendsPreset(preset);
+        },
+        onOpenDayView: (date) => {
+          void this.openDayTab(date);
+        }
+      });
       this.deps.workbenchShell.mount({
         onToggleView: () => this.toggleViewMode(),
         onToggleTheme: () => this.toggleTheme(),
@@ -24831,7 +25903,10 @@ ${clone.outerHTML}`;
         },
         onStartWatch: (target) => this.startApiWatch(target),
         onStopWatch: () => this.stopApiWatch(true),
-        onOpenApiProfiles: () => this.openPreferencesTab("apiProfiles")
+        onOpenApiProfiles: () => this.openPreferencesTab("apiProfiles"),
+        onOpenTrendsPreset: (preset) => {
+          void this.trendsCoordinator.openTrendsPreset(preset);
+        }
       });
       const onDiaryChevronClick = (ev) => {
         if (!this.overrideDiaryChevronToDayView || ev.button !== 0) return;
@@ -25148,9 +26223,12 @@ ${clone.outerHTML}`;
       this.deps.dayFoodInspectorModal.dispose();
       this.deps.nutrientBreakdownModal.dispose();
       this.deps.nutrientSpreadsheetView.dispose();
+      this.trendsCoordinator.dispose();
+      this.deps.trendsView.dispose();
       this.deps.daySync.dispose();
       this.deps.syncQueue.dispose();
       this.deps.foodNutrientCache.dispose();
+      this.deps.dayEntriesCache.dispose();
       this.deps.iconCatalog.dispose();
       this.deps.storage.dispose();
       this.deps.messageBus.dispose();
@@ -25360,6 +26438,12 @@ ${clone.outerHTML}`;
         this.deps.calendarPanel.mount(calendarHost, {
           onSelectDate: (date) => {
             void this.openDayTab(date);
+          },
+          onOpenTrendsRange: (start, end) => {
+            void this.trendsCoordinator.openTrendsRange(start, end);
+          },
+          onOpenTrendsPreset: (preset) => {
+            void this.trendsCoordinator.openTrendsPreset(preset);
           }
         });
       }
@@ -25761,8 +26845,16 @@ ${clone.outerHTML}`;
     async refreshNutrientCacheCount() {
       return this.nutrientsCoordinator.refreshNutrientCacheCount();
     }
+    openTrendsTab(tabId) {
+      this.ensureWorkbenchView();
+      const next = openMainTabState(this.openMainTabs, tabId);
+      this.openMainTabs = next.openMainTabs;
+      this.activeMainTab = next.activeMainTab;
+      this.updatePinnedUI();
+    }
     invalidateAndRecomputeNutrients() {
       this.nutrientsCoordinator.invalidateAndRecomputeNutrients();
+      this.trendsCoordinator.recomputeAllOpenTabs();
     }
     openNutrientBreakdownModal(isoDate, groupId, nutrientKey, selectionContext) {
       this.nutrientsCoordinator.openNutrientBreakdownModal(
@@ -25879,6 +26971,7 @@ ${clone.outerHTML}`;
       const liveParts = parseYyyyMmDdParts(getCronometerPageDateStr());
       for (const date of touchedDates) {
         const iso = toIsoDateKey(date);
+        void this.trendsCoordinator.invalidateCachedDay(iso);
         if (this.deps.syncQueue.hasPendingWork(iso)) continue;
         const onSamePageDate = liveParts.year === date.year && liveParts.month === date.month && liveParts.day === date.day;
         if (onSamePageDate) {
@@ -26046,6 +27139,7 @@ ${clone.outerHTML}`;
       this.activeMainTab = tabId;
       const dayDate = parseDayMainTabId(tabId);
       const sheetInfo = parseNutrientSheetMainTabId(tabId);
+      const trendsInfo = parseTrendsMainTabId(tabId);
       if (dayDate) {
         this.deps.calendarPanel.setSelectedDate(dayDate);
       }
@@ -26055,6 +27149,8 @@ ${clone.outerHTML}`;
         void this.syncAndLoadDayTab(dayDate, { forceFetchDayInfo: needsFreshDayInfo });
       } else if (sheetInfo && !this.dayNutrientProfiles.has(sheetInfo.isoDate)) {
         void this.loadDayNutrients(sheetInfo.date);
+      } else if (trendsInfo) {
+        this.trendsCoordinator.ensureTabLoaded(tabId);
       }
     }
     closeMainTab(tabId) {
@@ -26067,6 +27163,8 @@ ${clone.outerHTML}`;
         } else if (parseNutrientSheetMainTabId(tabId)) {
           this.sheetScopedSelections.delete(tabId);
           this.deps.nutrientSpreadsheetView.clearTabState(tabId);
+        } else if (parseTrendsMainTabId(tabId)) {
+          this.trendsCoordinator.clearTabState(tabId);
         }
       }
       const next = closeMainTabState(this.openMainTabs, this.activeMainTab, tabId);
@@ -26074,6 +27172,7 @@ ${clone.outerHTML}`;
       this.activeMainTab = next.activeMainTab;
       const nextDayDate = parseDayMainTabId(this.activeMainTab);
       const nextSheet = parseNutrientSheetMainTabId(this.activeMainTab);
+      const nextTrends = parseTrendsMainTabId(this.activeMainTab);
       if (nextDayDate) {
         this.deps.calendarPanel.setSelectedDate(nextDayDate);
       }
@@ -26082,6 +27181,8 @@ ${clone.outerHTML}`;
         void this.syncAndLoadDayTab(nextDayDate);
       } else if (nextSheet && !this.dayNutrientProfiles.has(nextSheet.isoDate)) {
         void this.loadDayNutrients(nextSheet.date);
+      } else if (nextTrends && this.activeMainTab) {
+        this.trendsCoordinator.ensureTabLoaded(this.activeMainTab);
       }
     }
     closeActiveMainTab() {
@@ -26092,6 +27193,7 @@ ${clone.outerHTML}`;
       this.deps.dayView.clearAllTabStates?.();
       this.sheetScopedSelections.clear();
       this.deps.nutrientSpreadsheetView.clearAllTabStates();
+      this.trendsCoordinator.clearAllTabStates();
       this.deps.preferencesView.clearScrollPositions?.();
       this.openMainTabs = [];
       this.activeMainTab = null;
@@ -26424,6 +27526,7 @@ ${clone.outerHTML}`;
       this.renderPreferencesView();
       this.renderDayView();
       this.renderNutrientSpreadsheetView();
+      this.trendsCoordinator.renderActiveTrendsView();
       this.renderCalendarPanel();
       if (!this.sidebarEl) return;
       this.sidebarEl.dataset.theme = this.theme;
@@ -36686,6 +37789,1028 @@ ${clone.outerHTML}`;
     }
   };
 
+  // extension-src/cronometer/trendsView.ts
+  var WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  var MONTH_SHORT_NAMES = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec"
+  ];
+  function formatShortDate(date) {
+    const monthLabel = MONTH_SHORT_NAMES[date.month - 1] ?? String(date.month);
+    return `${date.day} ${monthLabel} ${date.year}`;
+  }
+  function formatDayRowDate(date) {
+    const utc = new Date(Date.UTC(date.year, date.month - 1, date.day));
+    const wd = WEEKDAY_SHORT[utc.getUTCDay()] ?? "";
+    const monthLabel = MONTH_SHORT_NAMES[date.month - 1] ?? String(date.month);
+    return `${wd}, ${date.day} ${monthLabel}`;
+  }
+  function formatWholeNumber(value) {
+    if (!Number.isFinite(value)) return "0";
+    return new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 }).format(Math.round(value));
+  }
+  function formatOneDecimal(value) {
+    if (!Number.isFinite(value)) return "0";
+    const rounded = Math.round(value * 10) / 10;
+    return new Intl.NumberFormat("en-GB", {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1
+    }).format(rounded);
+  }
+  function packRangeCardsIntoColumns(groups, columnCount) {
+    if (groups.length === 0) return [];
+    const cols = Math.max(1, Math.min(Math.floor(columnCount) || 1, groups.length));
+    const columns = Array.from({ length: cols }, () => []);
+    const heights = Array.from({ length: cols }, () => 0);
+    for (const group of groups) {
+      let bestIdx = 0;
+      for (let i = 1; i < cols; i += 1) {
+        if (heights[i] < heights[bestIdx]) {
+          bestIdx = i;
+        }
+      }
+      columns[bestIdx].push(group);
+      heights[bestIdx] += 2.4 + group.rows.length;
+    }
+    return columns.filter((col) => col.length > 0);
+  }
+  function buildTrendsViewCss() {
+    return `
+    #cronometer-wb-trends-view {
+      --tr-bg: #f8fafc;
+      --tr-surface: #ffffff;
+      --tr-panel: #f1f5f9;
+      --tr-border: #e2e8f0;
+      --tr-border-strong: #cbd5e1;
+      --tr-text: #1e293b;
+      --tr-text-strong: #0f172a;
+      --tr-muted: #64748b;
+      --tr-row-hover: #eff6ff;
+      --tr-blue: #2563eb;
+      --tr-blue-tint: rgba(37, 99, 235, 0.1);
+      --tr-blue-border: rgba(37, 99, 235, 0.35);
+      --tr-green: #16a34a;
+      --tr-green-tint: rgba(22, 163, 74, 0.12);
+      --tr-green-border: rgba(22, 163, 74, 0.35);
+      --tr-red: #dc2626;
+      --tr-red-tint: rgba(220, 38, 38, 0.12);
+      --tr-red-border: rgba(220, 38, 38, 0.35);
+      --tr-bar-track: #e2e8f0;
+      --tr-bar-under: #94a3b8;
+      --tr-bar-met: #16a34a;
+      --tr-bar-over: #dc2626;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      color: var(--tr-text);
+      background-color: var(--tr-bg);
+      box-sizing: border-box;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    #cronometer-wb-trends-view[data-theme="dark"] {
+      --tr-bg: #0f172a;
+      --tr-surface: #1e293b;
+      --tr-panel: #162032;
+      --tr-border: #334155;
+      --tr-border-strong: #475569;
+      --tr-text: #e2e8f0;
+      --tr-text-strong: #f8fafc;
+      --tr-muted: #94a3b8;
+      --tr-row-hover: rgba(59, 130, 246, 0.14);
+      --tr-blue: #3b82f6;
+      --tr-blue-tint: rgba(59, 130, 246, 0.16);
+      --tr-blue-border: rgba(59, 130, 246, 0.45);
+      --tr-green: #22c55e;
+      --tr-green-tint: rgba(34, 197, 94, 0.16);
+      --tr-green-border: rgba(34, 197, 94, 0.45);
+      --tr-red: #ef4444;
+      --tr-red-tint: rgba(239, 68, 68, 0.16);
+      --tr-red-border: rgba(239, 68, 68, 0.45);
+      --tr-bar-track: #0f172a;
+      --tr-bar-under: #64748b;
+      --tr-bar-met: #22c55e;
+      --tr-bar-over: #ef4444;
+    }
+
+    .sc-tr-shell {
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 16px 20px 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-sizing: border-box;
+    }
+
+    .sc-tr-header {
+      background-color: var(--tr-surface);
+      border: 1px solid var(--tr-border-strong);
+      border-radius: 8px;
+      padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .sc-tr-title-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 220px;
+    }
+
+    .sc-tr-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--tr-text-strong);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sc-tr-subtitle {
+      font-size: 12px;
+      color: var(--tr-muted);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .sc-tr-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      background-color: var(--tr-blue-tint);
+      color: var(--tr-blue);
+      border: 1px solid var(--tr-blue-border);
+    }
+
+    .sc-tr-badge.is-green {
+      background-color: var(--tr-green-tint);
+      color: var(--tr-green);
+      border-color: var(--tr-green-border);
+    }
+
+    .sc-tr-badge.is-red {
+      background-color: var(--tr-red-tint);
+      color: var(--tr-red);
+      border-color: var(--tr-red-border);
+    }
+
+    .sc-tr-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-tr-presets {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--tr-border-strong);
+      border-radius: 6px;
+      overflow: hidden;
+      background-color: var(--tr-panel);
+    }
+
+    .sc-tr-preset-btn {
+      border: none;
+      border-right: 1px solid var(--tr-border);
+      background: transparent;
+      color: var(--tr-text);
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.12s ease, color 0.12s ease;
+    }
+
+    .sc-tr-preset-btn:last-child {
+      border-right: none;
+    }
+
+    .sc-tr-preset-btn:hover {
+      background-color: var(--tr-blue-tint);
+      color: var(--tr-blue);
+    }
+
+    .sc-tr-toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--tr-border-strong);
+      background-color: var(--tr-panel);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--tr-text);
+      cursor: pointer;
+    }
+
+    .sc-tr-btn {
+      border: 1px solid var(--tr-blue-border);
+      background-color: var(--tr-blue-tint);
+      color: var(--tr-blue);
+      border-radius: 6px;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+
+    .sc-tr-btn:hover:not(:disabled) {
+      border-color: var(--tr-blue);
+    }
+
+    .sc-tr-btn:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    .sc-tr-btn.is-danger {
+      border-color: var(--tr-red-border);
+      background-color: var(--tr-red-tint);
+      color: var(--tr-red);
+    }
+
+    .sc-tr-notice {
+      border-radius: 7px;
+      padding: 9px 12px;
+      font-size: 12px;
+      line-height: 1.45;
+      border: 1px solid var(--tr-blue-border);
+      background-color: var(--tr-blue-tint);
+      color: var(--tr-text-strong);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .sc-tr-notice.is-error {
+      border-color: var(--tr-red-border);
+      background-color: var(--tr-red-tint);
+      color: var(--tr-red);
+    }
+
+    .sc-tr-progress-card {
+      background-color: var(--tr-surface);
+      border: 1px solid var(--tr-border-strong);
+      border-radius: 8px;
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .sc-tr-progress-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--tr-text-strong);
+    }
+
+    .sc-tr-progress-track {
+      height: 8px;
+      border-radius: 999px;
+      background-color: var(--tr-bar-track);
+      overflow: hidden;
+    }
+
+    .sc-tr-progress-fill {
+      height: 100%;
+      background-color: var(--tr-blue);
+      transition: width 0.16s ease;
+    }
+
+    .sc-tr-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-tr-kpi-card {
+      background-color: var(--tr-surface);
+      border: 1px solid var(--tr-border-strong);
+      border-radius: 8px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .sc-tr-kpi-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--tr-muted);
+    }
+
+    .sc-tr-kpi-value {
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--tr-text-strong);
+      line-height: 1.2;
+    }
+
+    .sc-tr-kpi-sub {
+      font-size: 11.5px;
+      color: var(--tr-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sc-tr-macro-bar {
+      display: flex;
+      height: 7px;
+      border-radius: 999px;
+      overflow: hidden;
+      background-color: var(--tr-bar-track);
+      margin-top: 4px;
+    }
+
+    .sc-tr-macro-fat { background-color: #dc2626; }
+    .sc-tr-macro-carbs { background-color: #2563eb; }
+    .sc-tr-macro-protein { background-color: #16a34a; }
+
+    .sc-tr-section {
+      background-color: var(--tr-surface);
+      border: 1px solid var(--tr-border-strong);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .sc-tr-section-head {
+      background-color: var(--tr-panel);
+      border-bottom: 1px solid var(--tr-border);
+      padding: 9px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .sc-tr-section-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--tr-text-strong);
+      margin: 0;
+    }
+
+    .sc-tr-section-hint {
+      font-size: 11.5px;
+      color: var(--tr-muted);
+    }
+
+    .sc-tr-nutrients-wrap {
+      display: flex;
+      flex-direction: row;
+      align-items: flex-start;
+      gap: 14px;
+      padding: 12px;
+      overflow-x: auto;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-tr-nutrient-col {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 14px;
+      flex: 1 1 0;
+      min-width: 300px;
+    }
+
+    .sc-tr-nutrient-card {
+      border: 1px solid var(--tr-border-strong);
+      border-radius: 7px;
+      background-color: var(--tr-surface);
+      overflow-x: auto;
+    }
+
+    .sc-tr-nutrient-card-head {
+      background-color: var(--tr-panel);
+      border-bottom: 1px solid var(--tr-border);
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--tr-text-strong);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .sc-tr-nutrient-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+      line-height: 1.35;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-tr-nutrient-table tbody tr {
+      border-bottom: 1px solid var(--tr-border);
+      cursor: pointer;
+      transition: background-color 0.1s ease;
+    }
+
+    .sc-tr-nutrient-table tbody tr:last-child {
+      border-bottom: none;
+    }
+
+    .sc-tr-nutrient-table tbody tr:hover,
+    .sc-tr-nutrient-table tbody tr.is-selected {
+      background-color: var(--tr-row-hover);
+    }
+
+    .sc-tr-nut-name {
+      padding: 4px 8px 4px 10px;
+      white-space: nowrap;
+      width: 100%;
+      color: var(--tr-text);
+    }
+
+    .sc-tr-nut-name.is-root {
+      font-weight: 600;
+      color: var(--tr-text-strong);
+    }
+
+    .sc-tr-nut-qty {
+      padding: 4px 7px;
+      text-align: right;
+      white-space: nowrap;
+      color: var(--tr-text-strong);
+      font-weight: 500;
+    }
+
+    .sc-tr-nut-bar-cell {
+      padding: 4px 6px;
+      width: 68px;
+      min-width: 68px;
+    }
+
+    .sc-tr-nut-bar-track {
+      height: 7px;
+      border-radius: 4px;
+      background-color: var(--tr-bar-track);
+      overflow: hidden;
+    }
+
+    .sc-tr-nut-bar-fill {
+      height: 100%;
+      border-radius: 4px;
+    }
+
+    .sc-tr-nut-bar-fill.is-under { background-color: var(--tr-bar-under); }
+    .sc-tr-nut-bar-fill.is-met { background-color: var(--tr-bar-met); }
+    .sc-tr-nut-bar-fill.is-over { background-color: var(--tr-bar-over); }
+    .sc-tr-nut-bar-fill.is-none { background-color: transparent; }
+
+    .sc-tr-nut-pct {
+      padding: 4px 6px;
+      text-align: right;
+      white-space: nowrap;
+      font-weight: 600;
+      min-width: 38px;
+    }
+
+    .sc-tr-nut-pct.is-met { color: var(--tr-green); }
+    .sc-tr-nut-pct.is-over { color: var(--tr-red); }
+    .sc-tr-nut-pct.is-under { color: var(--tr-muted); }
+
+    .sc-tr-nut-adherence {
+      padding: 4px 9px 4px 4px;
+      text-align: right;
+      white-space: nowrap;
+      font-size: 10.5px;
+      color: var(--tr-muted);
+    }
+
+    .sc-tr-nut-adherence.is-over {
+      color: var(--tr-red);
+      font-weight: 600;
+    }
+
+    .sc-tr-drilldown {
+      background-color: var(--tr-surface);
+      border: 2px solid var(--tr-blue-border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .sc-tr-drilldown-head {
+      background-color: var(--tr-blue-tint);
+      border-bottom: 1px solid var(--tr-blue-border);
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .sc-tr-drilldown-grid {
+      display: grid;
+      grid-template-columns: minmax(280px, 1.35fr) minmax(240px, 1fr);
+      gap: 0;
+    }
+
+    @media (max-width: 900px) {
+      .sc-tr-drilldown-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .sc-tr-drilldown-pane {
+      padding: 12px 14px;
+      max-height: 360px;
+      overflow-y: auto;
+      border-right: 1px solid var(--tr-border);
+    }
+
+    .sc-tr-drilldown-pane:last-child {
+      border-right: none;
+    }
+
+    .sc-tr-pane-heading {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--tr-text-strong);
+      margin: 0 0 8px 0;
+    }
+
+    .sc-tr-data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-tr-data-table th {
+      text-align: left;
+      padding: 6px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--tr-muted);
+      border-bottom: 1px solid var(--tr-border-strong);
+      background-color: var(--tr-panel);
+      position: sticky;
+      top: 0;
+    }
+
+    .sc-tr-data-table th.is-num,
+    .sc-tr-data-table td.is-num {
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .sc-tr-data-table td {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--tr-border);
+      color: var(--tr-text);
+    }
+
+    .sc-tr-data-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .sc-tr-data-table tbody tr.is-clickable {
+      cursor: pointer;
+    }
+
+    .sc-tr-data-table tbody tr.is-clickable:hover {
+      background-color: var(--tr-row-hover);
+    }
+
+    .sc-tr-data-table tbody tr.is-empty-day td {
+      color: var(--tr-muted);
+      opacity: 0.78;
+    }
+
+    .sc-tr-day-link {
+      color: var(--tr-blue);
+      font-weight: 600;
+    }
+
+    .sc-tr-empty-state {
+      padding: 28px 18px;
+      text-align: center;
+      color: var(--tr-muted);
+      font-size: 13px;
+    }
+  `;
+  }
+  var CronometerTrendsView = class {
+    constructor() {
+      this.callbacks = null;
+      this.rootEl = null;
+      this.styleEl = null;
+      this.resizeObserver = null;
+      this.lastState = null;
+      this.availableWidthPx = 1100;
+      this.scrollTopByTab = /* @__PURE__ */ new Map();
+      this.selectedNutrientByTab = /* @__PURE__ */ new Map();
+      this.daysTableExpandedByTab = /* @__PURE__ */ new Map();
+    }
+    mount(callbacks) {
+      this.callbacks = callbacks;
+      if (!this.styleEl) {
+        const style = document.createElement("style");
+        style.id = "cronometer-wb-trends-view-style";
+        style.textContent = buildTrendsViewCss();
+        document.head.appendChild(style);
+        this.styleEl = style;
+      }
+      if (!this.rootEl) {
+        const root = document.createElement("div");
+        root.id = "cronometer-wb-trends-view";
+        Object.assign(root.style, {
+          position: "fixed",
+          top: `${MENU_BAR_HEIGHT + TAB_BAR_HEIGHT}px`,
+          bottom: `${STATUS_BAR_HEIGHT}px`,
+          left: "0px",
+          right: "0px",
+          zIndex: "999995",
+          display: "none"
+        });
+        root.addEventListener("scroll", () => {
+          if (this.lastState?.tabId) {
+            this.scrollTopByTab.set(this.lastState.tabId, root.scrollTop);
+          }
+        });
+        root.addEventListener("click", (ev) => this.handleClick(ev));
+        root.addEventListener("change", (ev) => this.handleChange(ev));
+        document.body.appendChild(root);
+        this.rootEl = root;
+        if (typeof ResizeObserver !== "undefined") {
+          this.resizeObserver = new ResizeObserver((entries) => {
+            const width = entries[0]?.contentRect?.width ?? 0;
+            if (width > 0 && Math.abs(width - this.availableWidthPx) >= 48) {
+              this.availableWidthPx = width;
+              if (this.lastState?.visible) {
+                this.render(this.lastState);
+              }
+            }
+          });
+          this.resizeObserver.observe(root);
+        }
+      }
+    }
+    clearTabState(tabId) {
+      this.scrollTopByTab.delete(tabId);
+      this.selectedNutrientByTab.delete(tabId);
+      this.daysTableExpandedByTab.delete(tabId);
+    }
+    clearAllTabStates() {
+      this.scrollTopByTab.clear();
+      this.selectedNutrientByTab.clear();
+      this.daysTableExpandedByTab.clear();
+    }
+    dispose() {
+      this.resizeObserver?.disconnect();
+      this.resizeObserver = null;
+      this.rootEl?.remove();
+      this.rootEl = null;
+      this.styleEl?.remove();
+      this.styleEl = null;
+      this.callbacks = null;
+      this.lastState = null;
+      this.clearAllTabStates();
+    }
+    render(state) {
+      this.lastState = state;
+      if (!this.rootEl) return;
+      this.rootEl.dataset.theme = state.theme;
+      this.rootEl.style.left = `${state.leftOffset}px`;
+      this.rootEl.style.display = state.visible ? "block" : "none";
+      if (!state.visible || !state.tabId || !state.start || !state.end) {
+        return;
+      }
+      const measuredWidth = this.rootEl.clientWidth;
+      if (measuredWidth > 0) {
+        this.availableWidthPx = measuredWidth;
+      }
+      const tabId = state.tabId;
+      const savedScrollTop = this.scrollTopByTab.get(tabId) ?? 0;
+      this.rootEl.innerHTML = this.buildHtml(state);
+      this.rootEl.scrollTop = savedScrollTop;
+    }
+    handleChange(ev) {
+      const target = ev.target;
+      if (!target || !this.lastState?.tabId) return;
+      if (target instanceof HTMLInputElement && target.dataset.trAction === "toggle-exclude-empty") {
+        this.callbacks?.onToggleIncludeEmptyDays(this.lastState.tabId, !target.checked);
+      }
+    }
+    handleClick(ev) {
+      const target = ev.target;
+      if (!target || !this.lastState?.tabId) return;
+      const tabId = this.lastState.tabId;
+      const actionEl = target.closest("[data-tr-action]");
+      if (actionEl) {
+        const action = actionEl.dataset.trAction;
+        if (action === "refresh") {
+          this.callbacks?.onRefreshRange(tabId);
+          return;
+        }
+        if (action === "cancel") {
+          this.callbacks?.onCancelLoad(tabId);
+          return;
+        }
+        if (action === "preset") {
+          const preset = actionEl.dataset.trPreset;
+          if (preset) {
+            this.callbacks?.onOpenPreset(preset);
+          }
+          return;
+        }
+        if (action === "close-drilldown") {
+          this.selectedNutrientByTab.delete(tabId);
+          this.render(this.lastState);
+          return;
+        }
+        if (action === "toggle-days-table") {
+          const current = this.isDaysTableExpanded(tabId, this.lastState.totalDays);
+          this.daysTableExpandedByTab.set(tabId, !current);
+          this.render(this.lastState);
+          return;
+        }
+      }
+      const nutrientRowEl = target.closest("[data-tr-nutrient-key]");
+      if (nutrientRowEl) {
+        const key = nutrientRowEl.dataset.trNutrientKey;
+        if (key) {
+          const current = this.selectedNutrientByTab.get(tabId);
+          if (current === key) {
+            this.selectedNutrientByTab.delete(tabId);
+          } else {
+            this.selectedNutrientByTab.set(tabId, key);
+          }
+          this.render(this.lastState);
+        }
+        return;
+      }
+      const dayRowEl = target.closest("[data-tr-open-day]");
+      if (dayRowEl) {
+        const iso = dayRowEl.dataset.trOpenDay;
+        const parsed = iso ? parseIsoDateKey(iso) : null;
+        if (parsed) {
+          this.callbacks?.onOpenDayView(parsed);
+        }
+      }
+    }
+    isDaysTableExpanded(tabId, totalDays) {
+      const stored = this.daysTableExpandedByTab.get(tabId);
+      if (stored !== void 0) return stored;
+      return totalDays <= 14;
+    }
+    buildHtml(state) {
+      const tabId = state.tabId;
+      const rangeLabel = `${formatShortDate(state.start)} \u2013 ${formatShortDate(state.end)}`;
+      const dayPlural = state.totalDays === 1 ? "day" : "days";
+      const excludeEmptyChecked = !state.includeEmptyDays;
+      const cacheParts = [];
+      if (state.cachedDayHits > 0) cacheParts.push(`${state.cachedDayHits} cached`);
+      if (state.liveDayFetches > 0) cacheParts.push(`${state.liveDayFetches} fetched`);
+      const cacheMeta = cacheParts.length > 0 ? cacheParts.join(" \xB7 ") : "";
+      const parts = [];
+      parts.push('<div class="sc-tr-shell">');
+      parts.push('<div class="sc-tr-header">');
+      parts.push('<div class="sc-tr-title-group">');
+      parts.push(
+        `<h2 class="sc-tr-title"><span>\u{1F4C8} Trends: ${escapeHtml(rangeLabel)}</span><span class="sc-tr-badge">${state.totalDays} ${dayPlural}</span></h2>`
+      );
+      parts.push('<div class="sc-tr-subtitle">');
+      if (cacheMeta) {
+        parts.push(`<span>${escapeHtml(cacheMeta)}</span>`);
+      }
+      if (state.computation) {
+        const basisLabel = state.includeEmptyDays ? `Averages across all ${state.computation.totalDays} calendar days` : `Averages across ${state.computation.loggedDays} logged ${state.computation.loggedDays === 1 ? "day" : "days"} (${state.computation.emptyDays} empty excluded)`;
+        parts.push(`<span>${escapeHtml(basisLabel)}</span>`);
+      }
+      parts.push("</div></div>");
+      parts.push('<div class="sc-tr-controls">');
+      parts.push('<div class="sc-tr-presets" role="group" aria-label="Quick date range presets">');
+      const presets = [
+        { id: "7d", label: "7d" },
+        { id: "14d", label: "14d" },
+        { id: "30d", label: "30d" },
+        { id: "thisMonth", label: "This Month" }
+      ];
+      for (const p of presets) {
+        parts.push(
+          `<button type="button" class="sc-tr-preset-btn" data-tr-action="preset" data-tr-preset="${p.id}">${p.label}</button>`
+        );
+      }
+      parts.push("</div>");
+      parts.push(
+        `<label class="sc-tr-toggle-label" title="When checked, days with 0 logged foods are excluded from daily averages"><input type="checkbox" data-tr-action="toggle-exclude-empty"${excludeEmptyChecked ? " checked" : ""} /><span>Exclude empty days</span></label>`
+      );
+      parts.push(
+        `<button type="button" class="sc-tr-btn" data-tr-action="refresh"${state.loading ? " disabled" : ""} title="Bypass local cache and re-fetch every day in this range from Cronometer">\u21BB Refresh Range</button>`
+      );
+      parts.push("</div></div>");
+      if (state.totalDays > TRENDS_SOFT_WARN_DAYS) {
+        parts.push(
+          '<div class="sc-tr-notice"><span>Ranges over 31 days may take a few seconds on the first load. Past days older than 2 days are cached locally for instant reuse.</span></div>'
+        );
+      }
+      if (state.error) {
+        parts.push(
+          `<div class="sc-tr-notice is-error"><span>${escapeHtml(state.error)}</span></div>`
+        );
+      }
+      if (state.loading && state.progress) {
+        const pct = state.progress.total > 0 ? Math.max(2, Math.min(100, Math.round(state.progress.completed / state.progress.total * 100))) : 15;
+        const phaseText = state.progress.phase === "days" ? `Loading diary days (${state.progress.completed} / ${state.progress.total})\u2026` : `Loading food nutrient profiles (${state.progress.completed} / ${state.progress.total})\u2026`;
+        parts.push('<div class="sc-tr-progress-card">');
+        parts.push(
+          `<div class="sc-tr-progress-row"><span>${escapeHtml(phaseText)}</span><button type="button" class="sc-tr-btn is-danger" data-tr-action="cancel">Cancel</button></div>`
+        );
+        parts.push(
+          `<div class="sc-tr-progress-track"><div class="sc-tr-progress-fill" style="width:${pct}%"></div></div>`
+        );
+        parts.push("</div>");
+      }
+      const comp = state.computation;
+      if (!comp) {
+        if (!state.loading && !state.error) {
+          parts.push('<div class="sc-tr-empty-state">No data loaded yet for this date range.</div>');
+        }
+        parts.push("</div>");
+        return parts.join("");
+      }
+      parts.push(this.buildKpiGridHtml(comp));
+      const selectedKey = this.selectedNutrientByTab.get(tabId);
+      if (selectedKey) {
+        const drilldown = computeRangeNutrientContributors({
+          nutrientKey: selectedKey,
+          computation: comp,
+          entriesByIso: state.entriesByIso,
+          profilesById: state.profilesById,
+          nutrientPrefs: state.nutrientPrefs
+        });
+        if (drilldown) {
+          parts.push(this.buildDrilldownHtml(drilldown));
+        }
+      }
+      parts.push(this.buildNutrientsSectionHtml(comp, selectedKey ?? null));
+      const expanded = this.isDaysTableExpanded(tabId, comp.totalDays);
+      parts.push(this.buildDailyTableSectionHtml(comp, expanded));
+      parts.push("</div>");
+      return parts.join("");
+    }
+    buildKpiGridHtml(comp) {
+      const targetBadge = comp.avgCalorieTargetPct !== null && comp.calorieTargetKcal !== null ? `<span class="sc-tr-badge ${comp.avgCalorieTargetPct > 105 ? "is-red" : "is-green"}">${Math.round(comp.avgCalorieTargetPct)}% of ${formatWholeNumber(comp.calorieTargetKcal)} kcal</span>` : "";
+      return `<div class="sc-tr-kpi-grid"><div class="sc-tr-kpi-card"><div class="sc-tr-kpi-label">Logged Days</div><div class="sc-tr-kpi-value">${comp.loggedDays} / ${comp.totalDays}</div><div class="sc-tr-kpi-sub"><span>${comp.totalServings} servings</span><span>\xB7</span><span>${comp.emptyDays} empty</span></div></div><div class="sc-tr-kpi-card"><div class="sc-tr-kpi-label">Avg Daily Intake</div><div class="sc-tr-kpi-value">${formatWholeNumber(comp.avgIntakeCalories)} kcal</div><div class="sc-tr-kpi-sub">${targetBadge || "<span>No calorie target set</span>"}</div></div><div class="sc-tr-kpi-card"><div class="sc-tr-kpi-label">Avg Exercise & Net</div><div class="sc-tr-kpi-value">${formatWholeNumber(comp.avgNetCalories)} kcal net</div><div class="sc-tr-kpi-sub"><span>Burned: ${formatWholeNumber(comp.avgExerciseCalories)} kcal/day</span><span>(${comp.totalExercises} logged)</span></div></div><div class="sc-tr-kpi-card"><div class="sc-tr-kpi-label">Avg Macro Split (Fat / Net Carbs / Protein)</div><div class="sc-tr-kpi-value">${comp.avgFatPct}% / ${comp.avgCarbsPct}% / ${comp.avgProteinPct}%</div><div class="sc-tr-kpi-sub"><span>${formatOneDecimal(comp.avgFatGrams)}g F</span><span>\xB7</span><span>${formatOneDecimal(comp.avgNetCarbsGrams)}g C</span><span>\xB7</span><span>${formatOneDecimal(comp.avgProteinGrams)}g P</span></div><div class="sc-tr-macro-bar"><div class="sc-tr-macro-fat" style="width:${comp.avgFatPct}%"></div><div class="sc-tr-macro-carbs" style="width:${comp.avgCarbsPct}%"></div><div class="sc-tr-macro-protein" style="width:${comp.avgProteinPct}%"></div></div></div></div>`;
+    }
+    buildNutrientsSectionHtml(comp, selectedKey) {
+      const colCount = computeNutrientMasonryColumnCount(
+        Math.max(320, this.availableWidthPx - 64),
+        comp.groups.length
+      );
+      const columns = packRangeCardsIntoColumns(comp.groups, colCount);
+      const hint = comp.divisorDays === 0 ? 'No logged days in range \u2014 uncheck "Exclude empty days" or log foods to see averages.' : "Click any nutrient row to inspect top contributing foods and day-by-day totals.";
+      const parts = [];
+      parts.push('<div class="sc-tr-section">');
+      parts.push(
+        `<div class="sc-tr-section-head"><h3 class="sc-tr-section-title">Daily Nutrient Averages</h3><span class="sc-tr-section-hint">${escapeHtml(hint)}</span></div>`
+      );
+      if (comp.groups.length === 0) {
+        parts.push(
+          '<div class="sc-tr-empty-state">No enabled nutrients in Preferences \u2192 Nutrients.</div>'
+        );
+        parts.push("</div>");
+        return parts.join("");
+      }
+      parts.push('<div class="sc-tr-nutrients-wrap">');
+      for (const col of columns) {
+        parts.push('<div class="sc-tr-nutrient-col">');
+        for (const card of col) {
+          parts.push('<div class="sc-tr-nutrient-card">');
+          parts.push(
+            `<div class="sc-tr-nutrient-card-head"><span>${escapeHtml(card.label)}</span><span class="sc-tr-section-hint">${card.rows.length} tracked</span></div>`
+          );
+          parts.push('<table class="sc-tr-nutrient-table"><tbody>');
+          for (const row of card.rows) {
+            parts.push(this.buildNutrientRowHtml(row, row.key === selectedKey));
+          }
+          parts.push("</tbody></table></div>");
+        }
+        parts.push("</div>");
+      }
+      parts.push("</div></div>");
+      return parts.join("");
+    }
+    buildNutrientRowHtml(row, isSelected) {
+      const padLeft = 10 + row.indent * 12;
+      const fillClass = row.status === "overMax" ? "is-over" : row.status === "met" ? "is-met" : row.status === "under" ? "is-under" : "is-none";
+      const pctClass = row.status === "overMax" ? "is-over" : row.status === "met" ? "is-met" : "is-under";
+      const adherenceText = row.daysOverMax > 0 ? `${row.daysOverMax}/${row.activeDayCount} over` : row.rda !== null && row.activeDayCount > 0 ? `${row.daysMet}/${row.activeDayCount} met` : "";
+      const adherenceClass = row.daysOverMax > 0 ? "is-over" : "";
+      const tooltipParts = [
+        `Daily avg: ${formatNutrientQuantity(row.avgAmount)} ${row.unit}`,
+        `Range min\u2013max: ${formatNutrientQuantity(row.minAmount)} \u2013 ${formatNutrientQuantity(row.maxAmount)} ${row.unit}`,
+        `Range total: ${formatNutrientQuantity(row.totalAmount)} ${row.unit}`
+      ];
+      if (row.rda !== null) tooltipParts.push(`Target: ${formatNutrientQuantity(row.rda)} ${row.unit}`);
+      if (row.max !== null) tooltipParts.push(`Max: ${formatNutrientQuantity(row.max)} ${row.unit}`);
+      return `<tr class="${isSelected ? "is-selected" : ""}" data-tr-nutrient-key="${escapeHtml(row.key)}" title="${escapeHtml(tooltipParts.join(" \xB7 "))}"><td class="sc-tr-nut-name${row.indent === 0 ? " is-root" : ""}" style="padding-left:${padLeft}px">${escapeHtml(row.name)}</td><td class="sc-tr-nut-qty">${escapeHtml(formatNutrientQuantity(row.avgAmount))} ${escapeHtml(row.unit)}</td><td class="sc-tr-nut-bar-cell"><div class="sc-tr-nut-bar-track"><div class="sc-tr-nut-bar-fill ${fillClass}" style="width:${Math.round(row.barPercent)}%"></div></div></td><td class="sc-tr-nut-pct ${pctClass}">${escapeHtml(formatNutrientPercent(row.percentRda))}</td><td class="sc-tr-nut-adherence ${adherenceClass}">${escapeHtml(adherenceText)}</td></tr>`;
+    }
+    buildDrilldownHtml(drilldown) {
+      const n = drilldown.nutrient;
+      const parts = [];
+      parts.push('<div class="sc-tr-drilldown">');
+      parts.push(
+        `<div class="sc-tr-drilldown-head"><div><strong>${escapeHtml(n.name)} \u2014 Range Breakdown</strong> <span class="sc-tr-badge">Avg ${escapeHtml(formatNutrientQuantity(n.avgAmount))} ${escapeHtml(n.unit)}/day</span> <span class="sc-tr-badge">Min ${escapeHtml(formatNutrientQuantity(n.minAmount))} \u2013 Max ${escapeHtml(formatNutrientQuantity(n.maxAmount))} ${escapeHtml(n.unit)}</span></div><button type="button" class="sc-tr-btn" data-tr-action="close-drilldown">\u2715 Close</button></div>`
+      );
+      parts.push('<div class="sc-tr-drilldown-grid">');
+      parts.push('<div class="sc-tr-drilldown-pane">');
+      parts.push(
+        `<h4 class="sc-tr-pane-heading">Top Contributing Foods (${drilldown.contributors.length})</h4>`
+      );
+      if (drilldown.contributors.length === 0) {
+        parts.push('<div class="sc-tr-empty-state">No food contributions recorded for this nutrient.</div>');
+      } else {
+        parts.push(
+          '<table class="sc-tr-data-table"><thead><tr><th>Food</th><th class="is-num">Daily Avg</th><th class="is-num">Range Total</th><th class="is-num">% Share</th><th class="is-num">Days</th></tr></thead><tbody>'
+        );
+        const topList = drilldown.contributors.slice(0, 40);
+        for (const item of topList) {
+          const shareStr = item.percentOfRangeTotal !== null ? `${Math.round(item.percentOfRangeTotal)}%` : "\u2014";
+          parts.push(
+            `<tr><td title="${escapeHtml(`${item.foodName} \xB7 ${item.servingCount} servings \xB7 ${formatOneDecimal(item.totalGrams)}g total`)}">${escapeHtml(item.foodName)}</td><td class="is-num">${escapeHtml(formatNutrientQuantity(item.avgDailyAmount))} ${escapeHtml(n.unit)}</td><td class="is-num">${escapeHtml(formatNutrientQuantity(item.totalAmount))} ${escapeHtml(n.unit)}</td><td class="is-num">${shareStr}</td><td class="is-num">${item.daysAppeared}</td></tr>`
+          );
+        }
+        parts.push("</tbody></table>");
+      }
+      parts.push("</div>");
+      parts.push('<div class="sc-tr-drilldown-pane">');
+      parts.push('<h4 class="sc-tr-pane-heading">Day-by-Day Totals (click a day to open Day View)</h4>');
+      parts.push(
+        '<table class="sc-tr-data-table"><thead><tr><th>Date</th><th class="is-num">Amount</th><th class="is-num">% Target</th></tr></thead><tbody>'
+      );
+      for (const pt of drilldown.dailyPoints) {
+        const pctCls = pt.status === "overMax" ? "is-over" : pt.status === "met" ? "is-met" : "is-under";
+        parts.push(
+          `<tr class="is-clickable${pt.isLogged ? "" : " is-empty-day"}" data-tr-open-day="${escapeHtml(pt.isoDate)}" title="Open ${escapeHtml(pt.isoDate)} in Day View"><td><span class="sc-tr-day-link">${escapeHtml(formatDayRowDate(pt.date))}</span>${pt.isLogged ? "" : " (empty)"}</td><td class="is-num">${escapeHtml(formatNutrientQuantity(pt.amount))} ${escapeHtml(n.unit)}</td><td class="is-num sc-tr-nut-pct ${pctCls}">${escapeHtml(formatNutrientPercent(pt.percentRda))}</td></tr>`
+        );
+      }
+      parts.push("</tbody></table>");
+      parts.push("</div>");
+      parts.push("</div></div>");
+      return parts.join("");
+    }
+    buildDailyTableSectionHtml(comp, expanded) {
+      const parts = [];
+      parts.push('<div class="sc-tr-section">');
+      parts.push(
+        `<div class="sc-tr-section-head"><h3 class="sc-tr-section-title">Daily Overview (${comp.totalDays} ${comp.totalDays === 1 ? "day" : "days"})</h3><button type="button" class="sc-tr-btn" data-tr-action="toggle-days-table">${expanded ? "Hide Daily Table" : "Show Daily Table"}</button></div>`
+      );
+      if (expanded) {
+        parts.push(
+          '<div style="overflow-x:auto"><table class="sc-tr-data-table"><thead><tr><th>Date</th><th class="is-num">Foods</th><th class="is-num">Intake</th><th class="is-num">Burned</th><th class="is-num">Net</th><th class="is-num">Fat</th><th class="is-num">Net Carbs</th><th class="is-num">Protein</th><th class="is-num">Macro Split</th></tr></thead><tbody>'
+        );
+        for (const day of comp.days) {
+          parts.push(
+            `<tr class="is-clickable${day.isLogged ? "" : " is-empty-day"}" data-tr-open-day="${escapeHtml(day.isoDate)}" title="Open ${escapeHtml(day.isoDate)} in Day View"><td><span class="sc-tr-day-link">${escapeHtml(formatDayRowDate(day.date))}</span></td><td class="is-num">${day.foodCount}</td><td class="is-num">${formatWholeNumber(day.intakeCalories)} kcal</td><td class="is-num">${day.exerciseCalories > 0 ? `${formatWholeNumber(day.exerciseCalories)} kcal` : "\u2014"}</td><td class="is-num">${formatWholeNumber(day.netCalories)} kcal</td><td class="is-num">${formatOneDecimal(day.fatGrams)}g</td><td class="is-num">${formatOneDecimal(day.netCarbsGrams)}g</td><td class="is-num">${formatOneDecimal(day.proteinGrams)}g</td><td class="is-num">${day.isLogged ? `${day.fatPct}% / ${day.carbsPct}% / ${day.proteinPct}%` : "\u2014"}</td></tr>`
+          );
+        }
+        parts.push("</tbody></table></div>");
+      }
+      parts.push("</div>");
+      return parts.join("");
+    }
+  };
+
   // extension-src/cronometer/entry.ts
   if (!window.hasCronometerShortcodeCompanion) {
     window.hasCronometerShortcodeCompanion = true;
@@ -36693,6 +38818,7 @@ ${clone.outerHTML}`;
     const messageBus = new ChromeMessageBus();
     const folderStore = new IndexedDbFolderStore();
     const foodNutrientCache = new IndexedDbFoodNutrientCache();
+    const dayEntriesCache = new IndexedDbDayEntriesCache();
     const iconCatalog = new IconCatalogService(storage, messageBus);
     const automator = new CronometerAutomator();
     const directClient = new CronometerDirectApiClient();
@@ -36711,6 +38837,7 @@ ${clone.outerHTML}`;
     const dayFoodInspectorModal = new DayFoodInspectorModal();
     const nutrientBreakdownModal = new NutrientBreakdownModal();
     const nutrientSpreadsheetView = new CronometerNutrientSpreadsheetView();
+    const trendsView = new CronometerTrendsView();
     const daySync = new CronometerDaySyncController();
     const syncQueue = new DaySyncQueue();
     const detailExporter = new CronometerDetailExporter(folderStore);
@@ -36719,6 +38846,7 @@ ${clone.outerHTML}`;
       messageBus,
       folderStore,
       foodNutrientCache,
+      dayEntriesCache,
       iconCatalog,
       automator,
       directClient,
@@ -36737,6 +38865,7 @@ ${clone.outerHTML}`;
       dayFoodInspectorModal,
       nutrientBreakdownModal,
       nutrientSpreadsheetView,
+      trendsView,
       daySync,
       syncQueue,
       detailExporter
