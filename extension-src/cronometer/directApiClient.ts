@@ -347,6 +347,29 @@ export function resolveTargetGroupAndOrder(
   return { group, order };
 }
 
+function isNavElementVisible(el: HTMLElement): boolean {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return true;
+  }
+  const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
+  if (typeof el.getBoundingClientRect === 'function') {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 || rect.height > 0;
+  }
+  return true;
+}
+
+function queryPreferredVisibleElement(doc: Document, selector: string): HTMLElement | null {
+  if (typeof doc.querySelectorAll === 'function') {
+    const matches = Array.from(doc.querySelectorAll<HTMLElement>(selector));
+    const visible = matches.find((el) => isNavElementVisible(el));
+    if (visible) return visible;
+    if (matches.length > 0) return matches[0];
+  }
+  return doc.querySelector<HTMLElement>(selector);
+}
+
 /**
  * Locates Cronometer's Previous Day and Next Day navigation controls around the
  * diary date header so Direct mode can trigger a lightweight GWT soft-refresh.
@@ -354,17 +377,20 @@ export function resolveTargetGroupAndOrder(
 export function findCronometerDateNavButtons(
   doc: Document = document
 ): { prevBtn: HTMLElement; nextBtn: HTMLElement } | null {
-  const explicitPrev = doc.querySelector<HTMLElement>(
+  const explicitPrev = queryPreferredVisibleElement(
+    doc,
     '.diary-date-nav button.diary-date-previous, button.diary-date-previous, .diary-date-previous, button[title*="Previous" i], button[aria-label*="Previous" i], .diary-date-prev, .date-prev, .prev-day'
   );
-  const explicitNext = doc.querySelector<HTMLElement>(
+  const explicitNext = queryPreferredVisibleElement(
+    doc,
     '.diary-date-nav button.diary-date-next, button.diary-date-next, .diary-date-next, button[title*="Next" i], button[aria-label*="Next" i], .diary-date-next, .date-next, .next-day'
   );
   if (explicitPrev && explicitNext) {
     return { prevBtn: explicitPrev, nextBtn: explicitNext };
   }
 
-  const dateEl = doc.querySelector<HTMLElement>(
+  const dateEl = queryPreferredVisibleElement(
+    doc,
     ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date"
   );
   if (!dateEl) return null;

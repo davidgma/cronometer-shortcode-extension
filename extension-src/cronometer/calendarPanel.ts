@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Purpose: Pure UTC calendar math helpers and OOP responsive 4-month vertical
- * calendar panel (Previous, Centre, Next + Pinned Future Month) with CSS
- * container queries, live 1-second clock, Shift-click range selection, and
- * Light/Dark theme support.
+ * Purpose: Pure UTC calendar math helpers and OOP responsive compact calendar
+ * panel (Centre month with ±2 overflow weeks + Pinned Future Month with ±1
+ * overflow week) with CSS container queries, midnight rollover check,
+ * Shift-click range selection, double-click Day View opening, and Light/Dark
+ * theme support.
  * Docs:
  * - CSS Container Queries: https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_containment/Container_queries
  * - Date.UTC: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/UTC
@@ -69,6 +70,7 @@ export interface CalendarPanelRenderState {
 }
 
 export interface CalendarPanelCallbacks {
+  /** Fired when the user opens a date (double-click on a calendar day cell). */
   onSelectDate(date: CalendarDate): void;
   onSelectRange?(start: CalendarDate, end: CalendarDate, dayDiff: number): void;
   onOpenTrendsRange?(start: CalendarDate, end: CalendarDate): void;
@@ -214,13 +216,20 @@ export function buildMonthGrid(year: number, month: number): CalendarGridCell[] 
   return cells;
 }
 
-export type CompactMonthGridMode = 'full' | 'last2Weeks' | 'first2Weeks' | 'pinnedExpanded';
+export type CompactMonthGridMode =
+  | 'full'
+  | 'last2Weeks'
+  | 'first2Weeks'
+  | 'centerExpanded'
+  | 'pinnedExpanded';
 
 /**
  * Builds a compact Monday-first month grid tailored to each calendar slot:
- * - `full`: tight natural week rows (4–6 rows) for the center month
+ * - `full`: tight natural week rows (4–6 rows) for a month
  * - `last2Weeks`: last 2 Monday–Sunday weeks of the previous month (14 cells)
  * - `first2Weeks`: first 2 Monday–Sunday weeks of the next month (14 cells)
+ * - `centerExpanded`: natural month rows plus 2 full extra weeks before and 2 full
+ *   extra weeks after (typically 9 rows), with out-of-month days flagged `inCurrentMonth: false`
  * - `pinnedExpanded`: natural month rows plus 1 full extra week before and 1 full
  *   extra week after (typically 7 rows), with out-of-month days flagged `inCurrentMonth: false`.
  */
@@ -244,6 +253,9 @@ export function buildCompactMonthGrid(
   } else if (mode === 'first2Weeks') {
     totalRows = 2;
     startUtc = naturalStartUtc;
+  } else if (mode === 'centerExpanded') {
+    totalRows = naturalRows + 4;
+    startUtc = naturalStartUtc - 14 * MS_PER_UTC_DAY;
   } else if (mode === 'pinnedExpanded') {
     totalRows = naturalRows + 2;
     startUtc = naturalStartUtc - 7 * MS_PER_UTC_DAY;
@@ -283,6 +295,13 @@ export function formatLiveClockLabel(now: Date = new Date()): string {
   const mi = String(now.getMinutes()).padStart(2, '0');
   const ss = String(now.getSeconds()).padStart(2, '0');
   return `Today: ${datePart} · ${hh}:${mi}:${ss}`;
+}
+
+/** Formats a CalendarDate as compact "DD/MM" for inline range badges. */
+export function formatCompactDayMonth(d: CalendarDate): string {
+  const dd = String(d.day).padStart(2, '0');
+  const mm = String(d.month).padStart(2, '0');
+  return `${dd}/${mm}`;
 }
 
 /** Formats a month title such as "December 2026". */
@@ -372,38 +391,17 @@ export function buildCalendarPanelCss(): string {
       min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 8px;
-    }
-
-    .sc-cal-clock {
-      font-size: 11.5px;
-      font-weight: 500;
-      color: var(--cal-muted);
-      font-variant-numeric: tabular-nums;
-      padding: 6px 8px;
-      border: 1px solid var(--cal-border);
-      border-radius: 6px;
-      background: var(--cal-panel-bg);
-      line-height: 1.35;
-      word-break: break-word;
+      gap: 6px;
     }
 
     .sc-cal-nav {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding-bottom: 8px;
+      justify-content: center;
+      gap: 4px;
+      padding-bottom: 6px;
       border-bottom: 1px solid var(--cal-border);
-      min-width: 0;
-    }
-
-    .sc-cal-range-title {
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--cal-text);
-      line-height: 1.3;
       min-width: 0;
     }
 
@@ -411,6 +409,7 @@ export function buildCalendarPanelCss(): string {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
+      justify-content: center;
       gap: 4px;
       max-width: 100%;
     }
@@ -422,7 +421,7 @@ export function buildCalendarPanelCss(): string {
       color: var(--cal-text);
       font-size: 12px;
       font-weight: 500;
-      padding: 3px 8px;
+      padding: 2px 8px;
       line-height: 1.3;
       cursor: pointer;
       transition: background-color 0.15s ease;
@@ -443,36 +442,10 @@ export function buildCalendarPanelCss(): string {
       background: var(--cal-today-btn-hover);
     }
 
-    .sc-cal-info {
-      border: 1px solid var(--cal-border);
-      border-radius: 8px;
-      background: var(--cal-panel-bg);
-      padding: 8px 10px;
-      font-size: 12px;
-      line-height: 1.45;
-      color: var(--cal-text);
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      font-variant-numeric: tabular-nums;
-      min-width: 0;
-      word-break: break-word;
-    }
-
-    .sc-cal-info-muted {
-      color: var(--cal-muted);
-      font-size: 11.5px;
-    }
-
-    .sc-cal-info-diff {
-      color: var(--cal-diff-text);
-      font-weight: 600;
-    }
-
     .sc-cal-months {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
       min-width: 0;
     }
 
@@ -480,7 +453,7 @@ export function buildCalendarPanelCss(): string {
       display: flex;
       align-items: center;
       gap: 8px;
-      margin-top: 2px;
+      margin-top: 1px;
       font-size: 11px;
       font-weight: 600;
       color: var(--cal-muted);
@@ -498,7 +471,7 @@ export function buildCalendarPanelCss(): string {
       border: 1px solid var(--cal-border);
       border-radius: 8px;
       background: var(--cal-card-bg);
-      padding: 6px;
+      padding: 5px 6px;
       min-width: 0;
       box-sizing: border-box;
     }
@@ -518,8 +491,8 @@ export function buildCalendarPanelCss(): string {
       font-size: 12.5px;
       font-weight: 600;
       color: var(--cal-text);
-      margin: 0 0 5px 0;
-      line-height: 1.3;
+      margin: 0 0 4px 0;
+      line-height: 1.25;
     }
 
     .sc-cal-grid {
@@ -534,7 +507,7 @@ export function buildCalendarPanelCss(): string {
       font-size: 11px;
       font-weight: 600;
       color: var(--cal-muted);
-      padding: 2px 0 4px 0;
+      padding: 1px 0 3px 0;
       min-width: 0;
       overflow: hidden;
     }
@@ -550,7 +523,7 @@ export function buildCalendarPanelCss(): string {
     .sc-cal-day {
       min-width: 0;
       width: 100%;
-      height: clamp(22px, 8.2cqi, 26px);
+      height: clamp(21px, 7.8cqi, 25px);
       padding: 0;
       border: 1px solid transparent;
       border-radius: 4px;
@@ -622,34 +595,22 @@ export function buildCalendarPanelCss(): string {
       font-weight: 700;
     }
 
-    .sc-cal-range-trends-btn {
-      margin-top: 6px;
-      width: 100%;
-      padding: 5px 8px;
-      border-radius: 5px;
-      border: 1px solid var(--cal-sel-border);
-      background: var(--cal-sel-bg);
-      color: var(--cal-text);
-      font-family: inherit;
-      font-size: 11.5px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: filter 0.12s ease;
-    }
-
-    .sc-cal-range-trends-btn:hover {
-      filter: brightness(0.96);
-    }
-
     .sc-cal-trends-bar {
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 4px;
+      flex-direction: column;
+      gap: 5px;
       padding: 5px 7px;
       border: 1px solid var(--cal-border);
       border-radius: 6px;
       background: var(--cal-panel-bg);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-cal-trends-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
     }
 
     .sc-cal-trends-label {
@@ -677,10 +638,62 @@ export function buildCalendarPanelCss(): string {
       border-color: var(--cal-sel-border);
     }
 
+    .sc-cal-range-slot {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .sc-cal-range-slot:empty {
+      display: none;
+    }
+
+    .sc-cal-range-trends-btn {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 3px 7px;
+      border-radius: 4px;
+      border: 1px solid var(--cal-sel-border);
+      background: var(--cal-sel-bg);
+      color: var(--cal-text);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: filter 0.12s ease;
+    }
+
+    .sc-cal-range-trends-btn:hover {
+      filter: brightness(0.96);
+    }
+
+    .sc-cal-range-clear-btn {
+      flex: 0 0 auto;
+      border: 1px solid var(--cal-border-strong);
+      border-radius: 4px;
+      background: var(--cal-card-bg);
+      color: var(--cal-muted);
+      font-family: inherit;
+      font-size: 12px;
+      line-height: 1;
+      padding: 3px 6px;
+      cursor: pointer;
+    }
+
+    .sc-cal-range-clear-btn:hover {
+      background: var(--cal-nav-hover);
+      color: var(--cal-text);
+    }
+
     @container sc-calendar (max-width: 239px) {
       .sc-cal-root {
         padding: 4px;
-        gap: 6px;
+        gap: 5px;
       }
       .sc-cal-card {
         padding: 4px;
@@ -699,20 +712,12 @@ export function buildCalendarPanelCss(): string {
         font-size: 10px;
       }
       .sc-cal-day {
-        height: 23px;
+        height: 22px;
         font-size: 10.5px;
       }
       .sc-cal-nav-btn {
         padding: 2px 6px;
         font-size: 11px;
-      }
-      .sc-cal-range-title {
-        font-size: 11.5px;
-      }
-      .sc-cal-clock,
-      .sc-cal-info {
-        font-size: 11px;
-        padding: 6px;
       }
     }
 
@@ -722,7 +727,7 @@ export function buildCalendarPanelCss(): string {
         margin: 0 auto;
       }
       .sc-cal-day {
-        height: 32px;
+        height: 28px;
         font-size: 12.5px;
       }
     }
@@ -730,8 +735,9 @@ export function buildCalendarPanelCss(): string {
 }
 
 /**
- * OOP controller rendering the responsive 4-month vertical calendar inside the
- * left sidebar pane, owning its live 1-second clock timer and click handlers.
+ * OOP controller rendering the responsive compact calendar inside the sidebar
+ * pane, owning its midnight-rollover check, in-place selection/range updates,
+ * and double-click Day View opening.
  */
 export class CronometerCalendarPanel implements CalendarPanelPort {
   private hostEl: HTMLElement | null = null;
@@ -756,7 +762,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
   private rangeEnd: CalendarDate | null = null;
   private rangeDiff: number | null = null;
 
-  private clockIntervalId: number | null = null;
+  private midnightIntervalId: number | null = null;
 
   public mount(hostEl: HTMLElement, callbacks: CalendarPanelCallbacks): void {
     this.hostEl = hostEl;
@@ -773,7 +779,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
       this.rootEl = root;
     }
 
-    this.startLiveClock();
+    this.startMidnightWatch();
     this.renderCalendarDom();
   }
 
@@ -799,7 +805,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
     this.rangeEnd = null;
     this.rangeDiff = null;
     if (this.rootEl) {
-      this.renderCalendarDom();
+      this.syncSelectionInPlace();
     }
   }
 
@@ -813,9 +819,9 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
   }
 
   public dispose(): void {
-    if (this.clockIntervalId !== null) {
-      window.clearInterval(this.clockIntervalId);
-      this.clockIntervalId = null;
+    if (this.midnightIntervalId !== null) {
+      window.clearInterval(this.midnightIntervalId);
+      this.midnightIntervalId = null;
     }
     this.rootEl?.remove();
     this.styleEl?.remove();
@@ -839,21 +845,16 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
     this.styleEl = style;
   }
 
-  private startLiveClock(): void {
-    if (this.clockIntervalId !== null) return;
-    this.clockIntervalId = window.setInterval(() => {
-      const now = new Date();
-      const currentToday = fromLocalJsDate(now);
+  private startMidnightWatch(): void {
+    if (this.midnightIntervalId !== null) return;
+    // Lightweight 30-second rollover check keeps the Today highlight accurate across midnight.
+    this.midnightIntervalId = window.setInterval(() => {
+      const currentToday = fromLocalJsDate(new Date());
       if (!isSameCalendarDate(currentToday, this.today)) {
         this.today = currentToday;
         this.renderCalendarDom();
-        return;
       }
-      const clockEl = this.rootEl?.querySelector<HTMLElement>('[data-cal-clock]');
-      if (clockEl) {
-        clockEl.textContent = formatLiveClockLabel(now);
-      }
-    }, 1000);
+    }, 30_000);
   }
 
   private buildMonthCardHtml(
@@ -875,7 +876,8 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
         `<div class="sc-cal-weekday" aria-hidden="true"><span class="sc-cal-wd-long">${wd}</span><span class="sc-cal-wd-short">${WEEKDAY_HEADERS_1[idx]}</span></div>`
     ).join('');
 
-    const highlightOverflowDates = gridMode === 'pinnedExpanded';
+    const highlightOverflowDates =
+      gridMode === 'centerExpanded' || gridMode === 'pinnedExpanded';
 
     const daysHtml = cells
       .map((cell) => {
@@ -883,7 +885,8 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
         if (!cell.inCurrentMonth) {
           classes.push('sc-cal-day-overflow');
         }
-        if (cell.inCurrentMonth || highlightOverflowDates) {
+        const canHighlight = cell.inCurrentMonth || highlightOverflowDates;
+        if (canHighlight) {
           if (isSameCalendarDate(cell.date, this.today)) {
             classes.push('sc-cal-day-today');
           }
@@ -901,8 +904,9 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
         }
 
         const ariaLabel = formatShortDisplayDate(cell.date);
+        const tooltip = `${ariaLabel} · Double-click to open Day View · Shift-click for range`;
         const isSelected = classes.includes('sc-cal-day-selected');
-        return `<button type="button" class="${classes.join(' ')}" data-cal-date="${cell.isoKey}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? 'true' : 'false'}">${cell.date.day}</button>`;
+        return `<button type="button" class="${classes.join(' ')}" data-cal-date="${cell.isoKey}" data-cal-highlightable="${canHighlight ? '1' : '0'}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? 'true' : 'false'}">${cell.date.day}</button>`;
       })
       .join('');
 
@@ -915,77 +919,126 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
     `;
   }
 
-  private buildInfoPanelHtml(): string {
-    if (this.rangeStart && this.rangeEnd && this.rangeDiff !== null) {
-      const dayWord = this.rangeDiff === 1 ? 'day' : 'days';
-      const inclusiveDays = this.rangeDiff + 1;
-      return `
-        <div class="sc-cal-info">
-          <div><strong>${escapeHtml(formatShortDisplayDate(this.rangeStart))} – ${escapeHtml(formatShortDisplayDate(this.rangeEnd))}</strong></div>
-          <div class="sc-cal-info-diff">Difference between dates: ${this.rangeDiff} ${dayWord} (${inclusiveDays} days inclusive)</div>
-          <button type="button" class="sc-cal-range-trends-btn" data-cal-action="open-range-trends">📈 View Range Trends</button>
-        </div>
-      `;
+  private buildRangeActionHtml(): string {
+    if (!this.rangeStart || !this.rangeEnd || this.rangeDiff === null) {
+      return '';
     }
-    if (this.selectedPrimary) {
-      return `
-        <div class="sc-cal-info">
-          <div><strong>Selected date:</strong> ${escapeHtml(formatShortDisplayDate(this.selectedPrimary))}</div>
-          <div class="sc-cal-info-muted">Hold Shift and click another date to select a range.</div>
-        </div>
-      `;
-    }
+    const inclusiveDays = this.rangeDiff + 1;
+    const diffWord = this.rangeDiff === 1 ? 'day' : 'days';
+    const compactLabel = `${formatCompactDayMonth(this.rangeStart)}–${formatCompactDayMonth(this.rangeEnd)}`;
+    const tooltip = `${formatShortDisplayDate(this.rangeStart)} – ${formatShortDisplayDate(this.rangeEnd)} · ${this.rangeDiff} ${diffWord} apart (${inclusiveDays} days inclusive) · Click to view Trends`;
     return `
-      <div class="sc-cal-info">
-        <div class="sc-cal-info-muted">Click a date to select it, or Shift-click a second date to measure a range.</div>
-      </div>
+      <button type="button" class="sc-cal-range-trends-btn" data-cal-action="open-range-trends" title="${escapeHtml(tooltip)}">📈 Range (${inclusiveDays}d): ${escapeHtml(compactLabel)}</button>
+      <button type="button" class="sc-cal-range-clear-btn" data-cal-action="clear-range" title="Clear selected range" aria-label="Clear selected range">&times;</button>
     `;
+  }
+
+  /**
+   * Updates day-cell selection/range classes and the inline Trends range slot
+   * in-place without rebuilding the DOM so native double-click (`dblclick`)
+   * events fire reliably on calendar cells.
+   */
+  private syncSelectionInPlace(): void {
+    if (!this.rootEl) return;
+
+    for (const dayBtn of Array.from(
+      this.rootEl.querySelectorAll<HTMLButtonElement>('[data-cal-date]')
+    )) {
+      const canHighlight = dayBtn.dataset.calHighlightable !== '0';
+      const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? '');
+      let isSelected = false;
+      let isInRange = false;
+
+      if (canHighlight && parsed) {
+        if (this.rangeStart && this.rangeEnd) {
+          const cmpStart = compareCalendarDates(parsed, this.rangeStart);
+          const cmpEnd = compareCalendarDates(parsed, this.rangeEnd);
+          if (cmpStart === 0 || cmpEnd === 0) {
+            isSelected = true;
+          } else if (cmpStart > 0 && cmpEnd < 0) {
+            isInRange = true;
+          }
+        } else if (isSameCalendarDate(parsed, this.selectedPrimary)) {
+          isSelected = true;
+        }
+      }
+
+      dayBtn.classList.toggle('sc-cal-day-selected', isSelected);
+      dayBtn.classList.toggle('sc-cal-day-range', isInRange);
+      dayBtn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+    }
+
+    const rangeSlot = this.rootEl.querySelector<HTMLElement>('[data-cal-range-slot]');
+    if (rangeSlot) {
+      rangeSlot.innerHTML = this.buildRangeActionHtml();
+      this.bindRangeActionEvents(rangeSlot);
+    }
+  }
+
+  private bindRangeActionEvents(container: ParentNode): void {
+    const rangeTrendsBtn = container.querySelector<HTMLButtonElement>(
+      '[data-cal-action="open-range-trends"]'
+    );
+    if (rangeTrendsBtn) {
+      rangeTrendsBtn.addEventListener('click', () => {
+        if (this.rangeStart && this.rangeEnd) {
+          this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
+        }
+      });
+    }
+
+    const clearRangeBtn = container.querySelector<HTMLButtonElement>(
+      '[data-cal-action="clear-range"]'
+    );
+    if (clearRangeBtn) {
+      clearRangeBtn.addEventListener('click', () => {
+        this.rangeStart = null;
+        this.rangeEnd = null;
+        this.rangeDiff = null;
+        this.syncSelectionInPlace();
+      });
+    }
   }
 
   private renderCalendarDom(): void {
     if (!this.rootEl) return;
 
-    const prevMonth = addMonths(this.centerYear, this.centerMonth, -1);
-    const nextMonth = addMonths(this.centerYear, this.centerMonth, 1);
     const pinnedMonth = resolvePinnedFutureMonth(
       this.centerYear,
       this.centerMonth,
       this.pinnedConfig
     );
+    const todayTooltip = `Jump to today (${formatShortDisplayDate(this.today)})`;
 
     this.rootEl.dataset.theme = this.theme;
     this.rootEl.innerHTML = `
       <div class="sc-cal-inner">
-        <div class="sc-cal-clock" data-cal-clock>${escapeHtml(formatLiveClockLabel(new Date()))}</div>
-
         <div class="sc-cal-nav">
-          <div class="sc-cal-range-title">${escapeHtml(formatThreeMonthRangeTitle(this.centerYear, this.centerMonth))}</div>
           <div class="sc-cal-nav-controls">
             <button type="button" class="sc-cal-nav-btn" data-cal-nav="prev-year" title="Previous year (−12 months)" aria-label="Previous year">&laquo;</button>
             <button type="button" class="sc-cal-nav-btn" data-cal-nav="prev-month" title="Previous month (−1 month)" aria-label="Previous month">&lsaquo;</button>
-            <button type="button" class="sc-cal-nav-btn sc-cal-nav-btn-today" data-cal-nav="today" title="Jump to current month">Today</button>
+            <button type="button" class="sc-cal-nav-btn sc-cal-nav-btn-today" data-cal-nav="today" title="${escapeHtml(todayTooltip)}">Today</button>
             <button type="button" class="sc-cal-nav-btn" data-cal-nav="next-month" title="Next month (+1 month)" aria-label="Next month">&rsaquo;</button>
             <button type="button" class="sc-cal-nav-btn" data-cal-nav="next-year" title="Next year (+12 months)" aria-label="Next year">&raquo;</button>
           </div>
         </div>
 
-        ${this.buildInfoPanelHtml()}
-
         <div class="sc-cal-months">
-          ${this.buildMonthCardHtml(prevMonth.year, prevMonth.month, 'normal', 'last2Weeks')}
-          ${this.buildMonthCardHtml(this.centerYear, this.centerMonth, 'center', 'full')}
-          ${this.buildMonthCardHtml(nextMonth.year, nextMonth.month, 'normal', 'first2Weeks')}
+          ${this.buildMonthCardHtml(this.centerYear, this.centerMonth, 'center', 'centerExpanded')}
 
           <div class="sc-cal-pinned-divider"><span>${escapeHtml(pinnedMonth.badgeLabel)}</span></div>
           ${this.buildMonthCardHtml(pinnedMonth.year, pinnedMonth.month, 'pinned', 'pinnedExpanded')}
         </div>
 
         <div class="sc-cal-trends-bar" role="group" aria-label="Quick Trends presets">
-          <span class="sc-cal-trends-label">📈 Trends:</span>
-          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="7d" title="Open 7-day Trends">7d</button>
-          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="14d" title="Open 14-day Trends">14d</button>
-          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="30d" title="Open 30-day Trends">30d</button>
-          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="thisMonth" title="Open This Month Trends">Month</button>
+          <div class="sc-cal-trends-row">
+            <span class="sc-cal-trends-label">📈 Trends:</span>
+            <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="7d" title="Open 7-day Trends">7d</button>
+            <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="14d" title="Open 14-day Trends">14d</button>
+            <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="30d" title="Open 30-day Trends">30d</button>
+            <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="thisMonth" title="Open This Month Trends">Month</button>
+          </div>
+          <div class="sc-cal-range-slot" data-cal-range-slot>${this.buildRangeActionHtml()}</div>
         </div>
       </div>
     `;
@@ -1036,7 +1089,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
           this.rangeStart = range.start;
           this.rangeEnd = range.end;
           this.rangeDiff = range.dayDiff;
-          this.renderCalendarDom();
+          this.syncSelectionInPlace();
           this.callbacks?.onSelectRange?.(range.start, range.end, range.dayDiff);
           return;
         }
@@ -1045,21 +1098,23 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
         this.rangeStart = null;
         this.rangeEnd = null;
         this.rangeDiff = null;
-        this.renderCalendarDom();
+        this.syncSelectionInPlace();
+      });
+
+      dayBtn.addEventListener('dblclick', () => {
+        const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? '');
+        if (!parsed) return;
+
+        this.selectedPrimary = parsed;
+        this.rangeStart = null;
+        this.rangeEnd = null;
+        this.rangeDiff = null;
+        this.syncSelectionInPlace();
         this.callbacks?.onSelectDate(parsed);
       });
     }
 
-    const rangeTrendsBtn = this.rootEl.querySelector<HTMLButtonElement>(
-      '[data-cal-action="open-range-trends"]'
-    );
-    if (rangeTrendsBtn) {
-      rangeTrendsBtn.addEventListener('click', () => {
-        if (this.rangeStart && this.rangeEnd) {
-          this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
-        }
-      });
-    }
+    this.bindRangeActionEvents(this.rootEl);
 
     for (const presetBtn of Array.from(
       this.rootEl.querySelectorAll<HTMLButtonElement>('[data-cal-trends-preset]')

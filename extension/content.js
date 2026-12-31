@@ -181,6 +181,9 @@
     } else if (mode === "first2Weeks") {
       totalRows = 2;
       startUtc = naturalStartUtc;
+    } else if (mode === "centerExpanded") {
+      totalRows = naturalRows + 4;
+      startUtc = naturalStartUtc - 14 * MS_PER_UTC_DAY;
     } else if (mode === "pinnedExpanded") {
       totalRows = naturalRows + 2;
       startUtc = naturalStartUtc - 7 * MS_PER_UTC_DAY;
@@ -209,23 +212,13 @@
     const mm = String(d.month).padStart(2, "0");
     return `${dow} ${dd}/${mm}/${d.year}`;
   }
-  function formatLiveClockLabel(now = /* @__PURE__ */ new Date()) {
-    const datePart = formatShortDisplayDate(fromLocalJsDate(now));
-    const hh = String(now.getHours()).padStart(2, "0");
-    const mi = String(now.getMinutes()).padStart(2, "0");
-    const ss = String(now.getSeconds()).padStart(2, "0");
-    return `Today: ${datePart} \xB7 ${hh}:${mi}:${ss}`;
+  function formatCompactDayMonth(d) {
+    const dd = String(d.day).padStart(2, "0");
+    const mm = String(d.month).padStart(2, "0");
+    return `${dd}/${mm}`;
   }
   function formatMonthHeading(year, month) {
     return `${MONTH_NAMES[month - 1] ?? "January"} ${year}`;
-  }
-  function formatThreeMonthRangeTitle(centerYear, centerMonth) {
-    const prev = addMonths(centerYear, centerMonth, -1);
-    const next = addMonths(centerYear, centerMonth, 1);
-    if (prev.year === next.year) {
-      return `${MONTH_NAMES[prev.month - 1]} \u2013 ${MONTH_NAMES[next.month - 1]} ${next.year}`;
-    }
-    return `${MONTH_NAMES[prev.month - 1]} ${prev.year} \u2013 ${MONTH_NAMES[next.month - 1]} ${next.year}`;
   }
   function buildCalendarPanelCss() {
     return `
@@ -298,38 +291,17 @@
       min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 8px;
-    }
-
-    .sc-cal-clock {
-      font-size: 11.5px;
-      font-weight: 500;
-      color: var(--cal-muted);
-      font-variant-numeric: tabular-nums;
-      padding: 6px 8px;
-      border: 1px solid var(--cal-border);
-      border-radius: 6px;
-      background: var(--cal-panel-bg);
-      line-height: 1.35;
-      word-break: break-word;
+      gap: 6px;
     }
 
     .sc-cal-nav {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding-bottom: 8px;
+      justify-content: center;
+      gap: 4px;
+      padding-bottom: 6px;
       border-bottom: 1px solid var(--cal-border);
-      min-width: 0;
-    }
-
-    .sc-cal-range-title {
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--cal-text);
-      line-height: 1.3;
       min-width: 0;
     }
 
@@ -337,6 +309,7 @@
       display: flex;
       flex-wrap: wrap;
       align-items: center;
+      justify-content: center;
       gap: 4px;
       max-width: 100%;
     }
@@ -348,7 +321,7 @@
       color: var(--cal-text);
       font-size: 12px;
       font-weight: 500;
-      padding: 3px 8px;
+      padding: 2px 8px;
       line-height: 1.3;
       cursor: pointer;
       transition: background-color 0.15s ease;
@@ -369,36 +342,10 @@
       background: var(--cal-today-btn-hover);
     }
 
-    .sc-cal-info {
-      border: 1px solid var(--cal-border);
-      border-radius: 8px;
-      background: var(--cal-panel-bg);
-      padding: 8px 10px;
-      font-size: 12px;
-      line-height: 1.45;
-      color: var(--cal-text);
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      font-variant-numeric: tabular-nums;
-      min-width: 0;
-      word-break: break-word;
-    }
-
-    .sc-cal-info-muted {
-      color: var(--cal-muted);
-      font-size: 11.5px;
-    }
-
-    .sc-cal-info-diff {
-      color: var(--cal-diff-text);
-      font-weight: 600;
-    }
-
     .sc-cal-months {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
       min-width: 0;
     }
 
@@ -406,7 +353,7 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      margin-top: 2px;
+      margin-top: 1px;
       font-size: 11px;
       font-weight: 600;
       color: var(--cal-muted);
@@ -424,7 +371,7 @@
       border: 1px solid var(--cal-border);
       border-radius: 8px;
       background: var(--cal-card-bg);
-      padding: 6px;
+      padding: 5px 6px;
       min-width: 0;
       box-sizing: border-box;
     }
@@ -444,8 +391,8 @@
       font-size: 12.5px;
       font-weight: 600;
       color: var(--cal-text);
-      margin: 0 0 5px 0;
-      line-height: 1.3;
+      margin: 0 0 4px 0;
+      line-height: 1.25;
     }
 
     .sc-cal-grid {
@@ -460,7 +407,7 @@
       font-size: 11px;
       font-weight: 600;
       color: var(--cal-muted);
-      padding: 2px 0 4px 0;
+      padding: 1px 0 3px 0;
       min-width: 0;
       overflow: hidden;
     }
@@ -476,7 +423,7 @@
     .sc-cal-day {
       min-width: 0;
       width: 100%;
-      height: clamp(22px, 8.2cqi, 26px);
+      height: clamp(21px, 7.8cqi, 25px);
       padding: 0;
       border: 1px solid transparent;
       border-radius: 4px;
@@ -548,34 +495,22 @@
       font-weight: 700;
     }
 
-    .sc-cal-range-trends-btn {
-      margin-top: 6px;
-      width: 100%;
-      padding: 5px 8px;
-      border-radius: 5px;
-      border: 1px solid var(--cal-sel-border);
-      background: var(--cal-sel-bg);
-      color: var(--cal-text);
-      font-family: inherit;
-      font-size: 11.5px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: filter 0.12s ease;
-    }
-
-    .sc-cal-range-trends-btn:hover {
-      filter: brightness(0.96);
-    }
-
     .sc-cal-trends-bar {
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 4px;
+      flex-direction: column;
+      gap: 5px;
       padding: 5px 7px;
       border: 1px solid var(--cal-border);
       border-radius: 6px;
       background: var(--cal-panel-bg);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-cal-trends-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
     }
 
     .sc-cal-trends-label {
@@ -603,10 +538,62 @@
       border-color: var(--cal-sel-border);
     }
 
+    .sc-cal-range-slot {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .sc-cal-range-slot:empty {
+      display: none;
+    }
+
+    .sc-cal-range-trends-btn {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 3px 7px;
+      border-radius: 4px;
+      border: 1px solid var(--cal-sel-border);
+      background: var(--cal-sel-bg);
+      color: var(--cal-text);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: filter 0.12s ease;
+    }
+
+    .sc-cal-range-trends-btn:hover {
+      filter: brightness(0.96);
+    }
+
+    .sc-cal-range-clear-btn {
+      flex: 0 0 auto;
+      border: 1px solid var(--cal-border-strong);
+      border-radius: 4px;
+      background: var(--cal-card-bg);
+      color: var(--cal-muted);
+      font-family: inherit;
+      font-size: 12px;
+      line-height: 1;
+      padding: 3px 6px;
+      cursor: pointer;
+    }
+
+    .sc-cal-range-clear-btn:hover {
+      background: var(--cal-nav-hover);
+      color: var(--cal-text);
+    }
+
     @container sc-calendar (max-width: 239px) {
       .sc-cal-root {
         padding: 4px;
-        gap: 6px;
+        gap: 5px;
       }
       .sc-cal-card {
         padding: 4px;
@@ -625,20 +612,12 @@
         font-size: 10px;
       }
       .sc-cal-day {
-        height: 23px;
+        height: 22px;
         font-size: 10.5px;
       }
       .sc-cal-nav-btn {
         padding: 2px 6px;
         font-size: 11px;
-      }
-      .sc-cal-range-title {
-        font-size: 11.5px;
-      }
-      .sc-cal-clock,
-      .sc-cal-info {
-        font-size: 11px;
-        padding: 6px;
       }
     }
 
@@ -648,7 +627,7 @@
         margin: 0 auto;
       }
       .sc-cal-day {
-        height: 32px;
+        height: 28px;
         font-size: 12.5px;
       }
     }
@@ -674,7 +653,7 @@
       this.rangeStart = null;
       this.rangeEnd = null;
       this.rangeDiff = null;
-      this.clockIntervalId = null;
+      this.midnightIntervalId = null;
     }
     mount(hostEl, callbacks) {
       this.hostEl = hostEl;
@@ -689,7 +668,7 @@
         this.hostEl.appendChild(root);
         this.rootEl = root;
       }
-      this.startLiveClock();
+      this.startMidnightWatch();
       this.renderCalendarDom();
     }
     render(state) {
@@ -709,7 +688,7 @@
       this.rangeEnd = null;
       this.rangeDiff = null;
       if (this.rootEl) {
-        this.renderCalendarDom();
+        this.syncSelectionInPlace();
       }
     }
     getSelection() {
@@ -721,9 +700,9 @@
       };
     }
     dispose() {
-      if (this.clockIntervalId !== null) {
-        window.clearInterval(this.clockIntervalId);
-        this.clockIntervalId = null;
+      if (this.midnightIntervalId !== null) {
+        window.clearInterval(this.midnightIntervalId);
+        this.midnightIntervalId = null;
       }
       this.rootEl?.remove();
       this.styleEl?.remove();
@@ -745,21 +724,15 @@
       document.head.appendChild(style);
       this.styleEl = style;
     }
-    startLiveClock() {
-      if (this.clockIntervalId !== null) return;
-      this.clockIntervalId = window.setInterval(() => {
-        const now = /* @__PURE__ */ new Date();
-        const currentToday = fromLocalJsDate(now);
+    startMidnightWatch() {
+      if (this.midnightIntervalId !== null) return;
+      this.midnightIntervalId = window.setInterval(() => {
+        const currentToday = fromLocalJsDate(/* @__PURE__ */ new Date());
         if (!isSameCalendarDate(currentToday, this.today)) {
           this.today = currentToday;
           this.renderCalendarDom();
-          return;
         }
-        const clockEl = this.rootEl?.querySelector("[data-cal-clock]");
-        if (clockEl) {
-          clockEl.textContent = formatLiveClockLabel(now);
-        }
-      }, 1e3);
+      }, 3e4);
     }
     buildMonthCardHtml(year, month, variant, gridMode) {
       const cells = buildCompactMonthGrid(year, month, gridMode);
@@ -767,13 +740,14 @@
       const weekdaysHtml = WEEKDAY_HEADERS_2.map(
         (wd, idx) => `<div class="sc-cal-weekday" aria-hidden="true"><span class="sc-cal-wd-long">${wd}</span><span class="sc-cal-wd-short">${WEEKDAY_HEADERS_1[idx]}</span></div>`
       ).join("");
-      const highlightOverflowDates = gridMode === "pinnedExpanded";
+      const highlightOverflowDates = gridMode === "centerExpanded" || gridMode === "pinnedExpanded";
       const daysHtml = cells.map((cell) => {
         const classes = ["sc-cal-day"];
         if (!cell.inCurrentMonth) {
           classes.push("sc-cal-day-overflow");
         }
-        if (cell.inCurrentMonth || highlightOverflowDates) {
+        const canHighlight = cell.inCurrentMonth || highlightOverflowDates;
+        if (canHighlight) {
           if (isSameCalendarDate(cell.date, this.today)) {
             classes.push("sc-cal-day-today");
           }
@@ -790,8 +764,9 @@
           }
         }
         const ariaLabel = formatShortDisplayDate(cell.date);
+        const tooltip = `${ariaLabel} \xB7 Double-click to open Day View \xB7 Shift-click for range`;
         const isSelected = classes.includes("sc-cal-day-selected");
-        return `<button type="button" class="${classes.join(" ")}" data-cal-date="${cell.isoKey}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? "true" : "false"}">${cell.date.day}</button>`;
+        return `<button type="button" class="${classes.join(" ")}" data-cal-date="${cell.isoKey}" data-cal-highlightable="${canHighlight ? "1" : "0"}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? "true" : "false"}">${cell.date.day}</button>`;
       }).join("");
       return `
       <section class="${cardClass}" aria-label="${escapeHtml(formatMonthHeading(year, month))}">
@@ -801,74 +776,116 @@
       </section>
     `;
     }
-    buildInfoPanelHtml() {
-      if (this.rangeStart && this.rangeEnd && this.rangeDiff !== null) {
-        const dayWord = this.rangeDiff === 1 ? "day" : "days";
-        const inclusiveDays = this.rangeDiff + 1;
-        return `
-        <div class="sc-cal-info">
-          <div><strong>${escapeHtml(formatShortDisplayDate(this.rangeStart))} \u2013 ${escapeHtml(formatShortDisplayDate(this.rangeEnd))}</strong></div>
-          <div class="sc-cal-info-diff">Difference between dates: ${this.rangeDiff} ${dayWord} (${inclusiveDays} days inclusive)</div>
-          <button type="button" class="sc-cal-range-trends-btn" data-cal-action="open-range-trends">\u{1F4C8} View Range Trends</button>
-        </div>
-      `;
+    buildRangeActionHtml() {
+      if (!this.rangeStart || !this.rangeEnd || this.rangeDiff === null) {
+        return "";
       }
-      if (this.selectedPrimary) {
-        return `
-        <div class="sc-cal-info">
-          <div><strong>Selected date:</strong> ${escapeHtml(formatShortDisplayDate(this.selectedPrimary))}</div>
-          <div class="sc-cal-info-muted">Hold Shift and click another date to select a range.</div>
-        </div>
-      `;
-      }
+      const inclusiveDays = this.rangeDiff + 1;
+      const diffWord = this.rangeDiff === 1 ? "day" : "days";
+      const compactLabel = `${formatCompactDayMonth(this.rangeStart)}\u2013${formatCompactDayMonth(this.rangeEnd)}`;
+      const tooltip = `${formatShortDisplayDate(this.rangeStart)} \u2013 ${formatShortDisplayDate(this.rangeEnd)} \xB7 ${this.rangeDiff} ${diffWord} apart (${inclusiveDays} days inclusive) \xB7 Click to view Trends`;
       return `
-      <div class="sc-cal-info">
-        <div class="sc-cal-info-muted">Click a date to select it, or Shift-click a second date to measure a range.</div>
-      </div>
+      <button type="button" class="sc-cal-range-trends-btn" data-cal-action="open-range-trends" title="${escapeHtml(tooltip)}">\u{1F4C8} Range (${inclusiveDays}d): ${escapeHtml(compactLabel)}</button>
+      <button type="button" class="sc-cal-range-clear-btn" data-cal-action="clear-range" title="Clear selected range" aria-label="Clear selected range">&times;</button>
     `;
+    }
+    /**
+     * Updates day-cell selection/range classes and the inline Trends range slot
+     * in-place without rebuilding the DOM so native double-click (`dblclick`)
+     * events fire reliably on calendar cells.
+     */
+    syncSelectionInPlace() {
+      if (!this.rootEl) return;
+      for (const dayBtn of Array.from(
+        this.rootEl.querySelectorAll("[data-cal-date]")
+      )) {
+        const canHighlight = dayBtn.dataset.calHighlightable !== "0";
+        const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? "");
+        let isSelected = false;
+        let isInRange = false;
+        if (canHighlight && parsed) {
+          if (this.rangeStart && this.rangeEnd) {
+            const cmpStart = compareCalendarDates(parsed, this.rangeStart);
+            const cmpEnd = compareCalendarDates(parsed, this.rangeEnd);
+            if (cmpStart === 0 || cmpEnd === 0) {
+              isSelected = true;
+            } else if (cmpStart > 0 && cmpEnd < 0) {
+              isInRange = true;
+            }
+          } else if (isSameCalendarDate(parsed, this.selectedPrimary)) {
+            isSelected = true;
+          }
+        }
+        dayBtn.classList.toggle("sc-cal-day-selected", isSelected);
+        dayBtn.classList.toggle("sc-cal-day-range", isInRange);
+        dayBtn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      }
+      const rangeSlot = this.rootEl.querySelector("[data-cal-range-slot]");
+      if (rangeSlot) {
+        rangeSlot.innerHTML = this.buildRangeActionHtml();
+        this.bindRangeActionEvents(rangeSlot);
+      }
+    }
+    bindRangeActionEvents(container) {
+      const rangeTrendsBtn = container.querySelector(
+        '[data-cal-action="open-range-trends"]'
+      );
+      if (rangeTrendsBtn) {
+        rangeTrendsBtn.addEventListener("click", () => {
+          if (this.rangeStart && this.rangeEnd) {
+            this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
+          }
+        });
+      }
+      const clearRangeBtn = container.querySelector(
+        '[data-cal-action="clear-range"]'
+      );
+      if (clearRangeBtn) {
+        clearRangeBtn.addEventListener("click", () => {
+          this.rangeStart = null;
+          this.rangeEnd = null;
+          this.rangeDiff = null;
+          this.syncSelectionInPlace();
+        });
+      }
     }
     renderCalendarDom() {
       if (!this.rootEl) return;
-      const prevMonth = addMonths(this.centerYear, this.centerMonth, -1);
-      const nextMonth = addMonths(this.centerYear, this.centerMonth, 1);
       const pinnedMonth = resolvePinnedFutureMonth(
         this.centerYear,
         this.centerMonth,
         this.pinnedConfig
       );
+      const todayTooltip = `Jump to today (${formatShortDisplayDate(this.today)})`;
       this.rootEl.dataset.theme = this.theme;
       this.rootEl.innerHTML = `
       <div class="sc-cal-inner">
-        <div class="sc-cal-clock" data-cal-clock>${escapeHtml(formatLiveClockLabel(/* @__PURE__ */ new Date()))}</div>
-
         <div class="sc-cal-nav">
-          <div class="sc-cal-range-title">${escapeHtml(formatThreeMonthRangeTitle(this.centerYear, this.centerMonth))}</div>
           <div class="sc-cal-nav-controls">
             <button type="button" class="sc-cal-nav-btn" data-cal-nav="prev-year" title="Previous year (\u221212 months)" aria-label="Previous year">&laquo;</button>
             <button type="button" class="sc-cal-nav-btn" data-cal-nav="prev-month" title="Previous month (\u22121 month)" aria-label="Previous month">&lsaquo;</button>
-            <button type="button" class="sc-cal-nav-btn sc-cal-nav-btn-today" data-cal-nav="today" title="Jump to current month">Today</button>
+            <button type="button" class="sc-cal-nav-btn sc-cal-nav-btn-today" data-cal-nav="today" title="${escapeHtml(todayTooltip)}">Today</button>
             <button type="button" class="sc-cal-nav-btn" data-cal-nav="next-month" title="Next month (+1 month)" aria-label="Next month">&rsaquo;</button>
             <button type="button" class="sc-cal-nav-btn" data-cal-nav="next-year" title="Next year (+12 months)" aria-label="Next year">&raquo;</button>
           </div>
         </div>
 
-        ${this.buildInfoPanelHtml()}
-
         <div class="sc-cal-months">
-          ${this.buildMonthCardHtml(prevMonth.year, prevMonth.month, "normal", "last2Weeks")}
-          ${this.buildMonthCardHtml(this.centerYear, this.centerMonth, "center", "full")}
-          ${this.buildMonthCardHtml(nextMonth.year, nextMonth.month, "normal", "first2Weeks")}
+          ${this.buildMonthCardHtml(this.centerYear, this.centerMonth, "center", "centerExpanded")}
 
           <div class="sc-cal-pinned-divider"><span>${escapeHtml(pinnedMonth.badgeLabel)}</span></div>
           ${this.buildMonthCardHtml(pinnedMonth.year, pinnedMonth.month, "pinned", "pinnedExpanded")}
         </div>
 
         <div class="sc-cal-trends-bar" role="group" aria-label="Quick Trends presets">
-          <span class="sc-cal-trends-label">\u{1F4C8} Trends:</span>
-          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="7d" title="Open 7-day Trends">7d</button>
-          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="14d" title="Open 14-day Trends">14d</button>
-          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="30d" title="Open 30-day Trends">30d</button>
-          <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="thisMonth" title="Open This Month Trends">Month</button>
+          <div class="sc-cal-trends-row">
+            <span class="sc-cal-trends-label">\u{1F4C8} Trends:</span>
+            <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="7d" title="Open 7-day Trends">7d</button>
+            <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="14d" title="Open 14-day Trends">14d</button>
+            <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="30d" title="Open 30-day Trends">30d</button>
+            <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="thisMonth" title="Open This Month Trends">Month</button>
+          </div>
+          <div class="sc-cal-range-slot" data-cal-range-slot>${this.buildRangeActionHtml()}</div>
         </div>
       </div>
     `;
@@ -914,7 +931,7 @@
             this.rangeStart = range.start;
             this.rangeEnd = range.end;
             this.rangeDiff = range.dayDiff;
-            this.renderCalendarDom();
+            this.syncSelectionInPlace();
             this.callbacks?.onSelectRange?.(range.start, range.end, range.dayDiff);
             return;
           }
@@ -922,20 +939,20 @@
           this.rangeStart = null;
           this.rangeEnd = null;
           this.rangeDiff = null;
-          this.renderCalendarDom();
+          this.syncSelectionInPlace();
+        });
+        dayBtn.addEventListener("dblclick", () => {
+          const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? "");
+          if (!parsed) return;
+          this.selectedPrimary = parsed;
+          this.rangeStart = null;
+          this.rangeEnd = null;
+          this.rangeDiff = null;
+          this.syncSelectionInPlace();
           this.callbacks?.onSelectDate(parsed);
         });
       }
-      const rangeTrendsBtn = this.rootEl.querySelector(
-        '[data-cal-action="open-range-trends"]'
-      );
-      if (rangeTrendsBtn) {
-        rangeTrendsBtn.addEventListener("click", () => {
-          if (this.rangeStart && this.rangeEnd) {
-            this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
-          }
-        });
-      }
+      this.bindRangeActionEvents(this.rootEl);
       for (const presetBtn of Array.from(
         this.rootEl.querySelectorAll("[data-cal-trends-preset]")
       )) {
@@ -1492,7 +1509,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.358";
+  var APP_VERSION = "1.359";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -7962,17 +7979,41 @@ ${clone.outerHTML}`;
     const order = Math.max(domCount, priorCount) + 1;
     return { group, order };
   }
+  function isNavElementVisible(el) {
+    if (typeof window === "undefined" || typeof window.getComputedStyle !== "function") {
+      return true;
+    }
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    if (typeof el.getBoundingClientRect === "function") {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 || rect.height > 0;
+    }
+    return true;
+  }
+  function queryPreferredVisibleElement(doc, selector) {
+    if (typeof doc.querySelectorAll === "function") {
+      const matches = Array.from(doc.querySelectorAll(selector));
+      const visible = matches.find((el) => isNavElementVisible(el));
+      if (visible) return visible;
+      if (matches.length > 0) return matches[0];
+    }
+    return doc.querySelector(selector);
+  }
   function findCronometerDateNavButtons(doc = document) {
-    const explicitPrev = doc.querySelector(
+    const explicitPrev = queryPreferredVisibleElement(
+      doc,
       '.diary-date-nav button.diary-date-previous, button.diary-date-previous, .diary-date-previous, button[title*="Previous" i], button[aria-label*="Previous" i], .diary-date-prev, .date-prev, .prev-day'
     );
-    const explicitNext = doc.querySelector(
+    const explicitNext = queryPreferredVisibleElement(
+      doc,
       '.diary-date-nav button.diary-date-next, button.diary-date-next, .diary-date-next, button[title*="Next" i], button[aria-label*="Next" i], .diary-date-next, .date-next, .next-day'
     );
     if (explicitPrev && explicitNext) {
       return { prevBtn: explicitPrev, nextBtn: explicitNext };
     }
-    const dateEl = doc.querySelector(
+    const dateEl = queryPreferredVisibleElement(
+      doc,
       ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date"
     );
     if (!dateEl) return null;
@@ -16269,6 +16310,13 @@ ${clone.outerHTML}`;
     }
   `;
   }
+  var CRONOMETER_XXL_BREAKPOINT = 1400;
+  function buildCronometerCompactDiaryCss(availableMainWidth) {
+    if (typeof availableMainWidth !== "number" || !Number.isFinite(availableMainWidth) || availableMainWidth <= 0 || availableMainWidth >= CRONOMETER_XXL_BREAKPOINT) {
+      return "";
+    }
+    return `.row:has(> .calendar-sidebar) > .calendar-sidebar { display: none !important; }.row:has(> .calendar-sidebar) .d-xxl-none.d-xl-block { display: block !important; }.row:has(> .calendar-sidebar) .d-xxl-none.d-xl-flex { display: flex !important; }`;
+  }
   function buildWorkbenchLayoutCss(state) {
     const themeCss = buildSidebarThemeCss(state.theme);
     const overlayCss = buildPageOverlayHideCss(
@@ -16281,6 +16329,7 @@ ${clone.outerHTML}`;
       const topOffset = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT;
       const bottomOffset = STATUS_BAR_HEIGHT;
       const hidePageScroll = state.activeMainTab !== "cronometer";
+      const availableMainWidth = typeof state.viewportWidth === "number" ? state.viewportWidth - leftOffset - rightOffset : void 0;
       const insets2 = {
         left: leftOffset,
         right: rightOffset,
@@ -16289,12 +16338,14 @@ ${clone.outerHTML}`;
       };
       const modalCss2 = buildCronometerModalViewportCss(insets2);
       const fixedChromeCss2 = buildCronometerFixedChromeCss(insets2);
-      return `html { width: calc(100% - ${leftOffset + rightOffset}px) !important; margin-left: ${leftOffset}px !important; margin-right: ${rightOffset}px !important; margin-top: ${topOffset}px !important; padding-bottom: ${bottomOffset}px !important; min-height: calc(100vh - ${topOffset + bottomOffset}px) !important; box-sizing: border-box !important; ` + (hidePageScroll ? `overflow: hidden !important; ` : "") + `}body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + modalCss2 + themeCss + overlayCss;
+      const compactDiaryCss = buildCronometerCompactDiaryCss(availableMainWidth);
+      return `html { width: calc(100% - ${leftOffset + rightOffset}px) !important; margin-left: ${leftOffset}px !important; margin-right: ${rightOffset}px !important; margin-top: ${topOffset}px !important; padding-bottom: ${bottomOffset}px !important; min-height: calc(100vh - ${topOffset + bottomOffset}px) !important; box-sizing: border-box !important; ` + (hidePageScroll ? `overflow: hidden !important; ` : "") + `}body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + compactDiaryCss + modalCss2 + themeCss + overlayCss;
     }
     const classicBottom = state.watchTarget ? STATUS_BAR_HEIGHT : 0;
     if (state.classicOpen && state.classicPinned) {
       const marginProp = state.classicPosition === "left" ? "margin-left" : "margin-right";
       const clearProp = state.classicPosition === "left" ? "margin-right" : "margin-left";
+      const availableMainWidth = typeof state.viewportWidth === "number" ? state.viewportWidth - state.classicWidth : void 0;
       const insets2 = {
         left: state.classicPosition === "left" ? state.classicWidth : 0,
         right: state.classicPosition === "right" ? state.classicWidth : 0,
@@ -16303,7 +16354,8 @@ ${clone.outerHTML}`;
       };
       const modalCss2 = buildCronometerModalViewportCss(insets2);
       const fixedChromeCss2 = buildCronometerFixedChromeCss(insets2);
-      return `html { width: calc(100% - ${state.classicWidth}px) !important; ${marginProp}: ${state.classicWidth}px !important; ${clearProp}: 0px !important; margin-top: ${MENU_BAR_HEIGHT}px !important; padding-bottom: ${classicBottom}px !important; transition: width 0.3s, margin 0.3s; }body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + modalCss2 + themeCss + overlayCss;
+      const compactDiaryCss = buildCronometerCompactDiaryCss(availableMainWidth);
+      return `html { width: calc(100% - ${state.classicWidth}px) !important; ${marginProp}: ${state.classicWidth}px !important; ${clearProp}: 0px !important; margin-top: ${MENU_BAR_HEIGHT}px !important; padding-bottom: ${classicBottom}px !important; transition: width 0.3s, margin 0.3s; }body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + compactDiaryCss + modalCss2 + themeCss + overlayCss;
     }
     const insets = {
       left: 0,
@@ -26191,7 +26243,7 @@ ${clone.outerHTML}`;
       window.addEventListener("message", onSnifferTrace);
       this.cleanups.push(() => window.removeEventListener("message", onSnifferTrace));
       const onWindowResize = () => {
-        if (this.viewMode === "workbench") {
+        if (this.viewMode === "workbench" || this.isOpen && this.isPinned) {
           this.updatePinnedUI();
         }
       };
@@ -27936,7 +27988,8 @@ ${clone.outerHTML}`;
         dayHasCopyableItems: Boolean(
           activeSnapshot && (activeSnapshot.foodCount > 0 || activeSnapshot.exerciseCount > 0 || (activeSnapshot.biometricCount ?? 0) > 0 || activeSnapshot.noteCount > 0)
         ),
-        syncStatus: this.syncStatus
+        syncStatus: this.syncStatus,
+        viewportWidth: typeof window !== "undefined" ? window.innerWidth : void 0
       };
     }
     toggleSidebar() {
@@ -32036,7 +32089,7 @@ ${clone.outerHTML}`;
           usedDatePicker = true;
           let picker = this.findVisibleDatePicker();
           if (!picker) {
-            const trigger = document.querySelector(DATE_HEADER_SELECTOR);
+            const trigger = this.findDateHeaderTrigger();
             if (trigger) {
               triggerGwtClick(trigger);
               openedPopup = true;
@@ -32106,7 +32159,7 @@ ${clone.outerHTML}`;
             document.dispatchEvent(new KeyboardEvent("keydown", escOpts));
           }
           if (openedPopup && findOpenDatePopup()) {
-            const trigger = document.querySelector(DATE_HEADER_SELECTOR);
+            const trigger = this.findDateHeaderTrigger();
             if (trigger) triggerGwtClick(trigger);
           }
         }
@@ -32187,6 +32240,13 @@ ${clone.outerHTML}`;
       this.diaryObserver?.disconnect();
       this.diaryObserver = null;
     }
+    findDateHeaderTrigger() {
+      const candidates = Array.from(document.querySelectorAll(DATE_HEADER_SELECTOR));
+      for (const el of candidates) {
+        if (isElementRendered(el)) return el;
+      }
+      return candidates[0] ?? null;
+    }
     findVisibleDatePicker() {
       const pickers = Array.from(
         document.querySelectorAll(".gwt-DatePicker, table.gwt-DatePicker")
@@ -32196,10 +32256,11 @@ ${clone.outerHTML}`;
           return picker;
         }
       }
-      const selectorEl = document.querySelector(".datePickerMonthSelector");
-      if (selectorEl) {
+      const selectors = Array.from(document.querySelectorAll(".datePickerMonthSelector"));
+      for (const selectorEl of selectors) {
+        if (!isElementRendered(selectorEl)) continue;
         const parentTable = selectorEl.closest("table, .calendar-sidebar, .gwt-PopupPanel, div") ?? selectorEl.parentElement;
-        if (parentTable && parentTable.querySelector(".datePickerDay")) {
+        if (parentTable && isElementRendered(parentTable) && parentTable.querySelector(".datePickerDay")) {
           return parentTable;
         }
       }

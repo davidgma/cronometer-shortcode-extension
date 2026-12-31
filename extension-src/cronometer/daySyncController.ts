@@ -885,7 +885,7 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
         usedDatePicker = true;
         let picker = this.findVisibleDatePicker();
         if (!picker) {
-          const trigger = document.querySelector<HTMLElement>(DATE_HEADER_SELECTOR);
+          const trigger = this.findDateHeaderTrigger();
           if (trigger) {
             triggerGwtClick(trigger);
             openedPopup = true;
@@ -973,7 +973,7 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
         }
 
         if (openedPopup && findOpenDatePopup()) {
-          const trigger = document.querySelector<HTMLElement>(DATE_HEADER_SELECTOR);
+          const trigger = this.findDateHeaderTrigger();
           if (trigger) triggerGwtClick(trigger);
         }
       }
@@ -1076,6 +1076,14 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
     this.diaryObserver = null;
   }
 
+  private findDateHeaderTrigger(): HTMLElement | null {
+    const candidates = Array.from(document.querySelectorAll<HTMLElement>(DATE_HEADER_SELECTOR));
+    for (const el of candidates) {
+      if (isElementRendered(el)) return el;
+    }
+    return candidates[0] ?? null;
+  }
+
   private findVisibleDatePicker(): HTMLElement | null {
     const pickers = Array.from(
       document.querySelectorAll<HTMLElement>('.gwt-DatePicker, table.gwt-DatePicker')
@@ -1086,12 +1094,13 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
       }
     }
 
-    const selectorEl = document.querySelector<HTMLElement>('.datePickerMonthSelector');
-    if (selectorEl) {
+    const selectors = Array.from(document.querySelectorAll<HTMLElement>('.datePickerMonthSelector'));
+    for (const selectorEl of selectors) {
+      if (!isElementRendered(selectorEl)) continue;
       const parentTable =
         selectorEl.closest<HTMLElement>('table, .calendar-sidebar, .gwt-PopupPanel, div') ??
         selectorEl.parentElement;
-      if (parentTable && parentTable.querySelector('.datePickerDay')) {
+      if (parentTable && isElementRendered(parentTable) && parentTable.querySelector('.datePickerDay')) {
         return parentTable;
       }
     }

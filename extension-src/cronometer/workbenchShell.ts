@@ -250,6 +250,8 @@ export interface WorkbenchLayoutState {
   dayHasFoods?: boolean;
   dayHasCopyableItems?: boolean;
   syncStatus?: DaySyncQueueStatus;
+  /** Current browser viewport width (`window.innerWidth`) used to detect compact Cronometer diary layout. */
+  viewportWidth?: number;
 }
 
 export interface WorkbenchShellCallbacks {
@@ -863,6 +865,34 @@ export function buildCronometerModalViewportCss(insets: ModalViewportInsets): st
   `;
 }
 
+/** Bootstrap 5 `xxl` viewport breakpoint where Cronometer moves its right calendar sidebar to the compact top bar. */
+export const CRONOMETER_XXL_BREAKPOINT = 1400;
+
+/**
+ * Generates targeted CSS overriding Cronometer's Bootstrap `xxl` responsive
+ * classes whenever the middle width left to Cronometer (`viewportWidth` minus
+ * extension sidebars/bars) drops below 1400px. Because Bootstrap `@media`
+ * rules inspect the full browser window rather than Cronometer's narrowed
+ * `<html>` box, this switches Cronometer to its native compact top date bar
+ * and lets the main food listing `.col` expand to 100% of available width.
+ */
+export function buildCronometerCompactDiaryCss(availableMainWidth?: number): string {
+  if (
+    typeof availableMainWidth !== 'number' ||
+    !Number.isFinite(availableMainWidth) ||
+    availableMainWidth <= 0 ||
+    availableMainWidth >= CRONOMETER_XXL_BREAKPOINT
+  ) {
+    return '';
+  }
+
+  return (
+    `.row:has(> .calendar-sidebar) > .calendar-sidebar { display: none !important; }` +
+    `.row:has(> .calendar-sidebar) .d-xxl-none.d-xl-block { display: block !important; }` +
+    `.row:has(> .calendar-sidebar) .d-xxl-none.d-xl-flex { display: flex !important; }`
+  );
+}
+
 /**
  * Generates the injected page-framing CSS that keeps Cronometer's live GWT page
  * positioned cleanly inside either Classic View (below the top Menu Bar) or
@@ -881,6 +911,10 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
     const topOffset = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT;
     const bottomOffset = STATUS_BAR_HEIGHT;
     const hidePageScroll = state.activeMainTab !== 'cronometer';
+    const availableMainWidth =
+      typeof state.viewportWidth === 'number'
+        ? state.viewportWidth - leftOffset - rightOffset
+        : undefined;
     const insets: ModalViewportInsets = {
       left: leftOffset,
       right: rightOffset,
@@ -889,6 +923,7 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
     };
     const modalCss = buildCronometerModalViewportCss(insets);
     const fixedChromeCss = buildCronometerFixedChromeCss(insets);
+    const compactDiaryCss = buildCronometerCompactDiaryCss(availableMainWidth);
     return (
       `html { ` +
       `width: calc(100% - ${leftOffset + rightOffset}px) !important; ` +
@@ -903,6 +938,7 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
       `body { width: 100% !important; min-width: 0 !important; }` +
       `body > div { max-width: 100% !important; }` +
       fixedChromeCss +
+      compactDiaryCss +
       modalCss +
       themeCss +
       overlayCss
@@ -914,6 +950,10 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
   if (state.classicOpen && state.classicPinned) {
     const marginProp = state.classicPosition === 'left' ? 'margin-left' : 'margin-right';
     const clearProp = state.classicPosition === 'left' ? 'margin-right' : 'margin-left';
+    const availableMainWidth =
+      typeof state.viewportWidth === 'number'
+        ? state.viewportWidth - state.classicWidth
+        : undefined;
     const insets: ModalViewportInsets = {
       left: state.classicPosition === 'left' ? state.classicWidth : 0,
       right: state.classicPosition === 'right' ? state.classicWidth : 0,
@@ -922,6 +962,7 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
     };
     const modalCss = buildCronometerModalViewportCss(insets);
     const fixedChromeCss = buildCronometerFixedChromeCss(insets);
+    const compactDiaryCss = buildCronometerCompactDiaryCss(availableMainWidth);
     return (
       `html { ` +
       `width: calc(100% - ${state.classicWidth}px) !important; ` +
@@ -934,6 +975,7 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
       `body { width: 100% !important; min-width: 0 !important; }` +
       `body > div { max-width: 100% !important; }` +
       fixedChromeCss +
+      compactDiaryCss +
       modalCss +
       themeCss +
       overlayCss

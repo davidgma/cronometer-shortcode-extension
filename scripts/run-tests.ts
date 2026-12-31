@@ -276,6 +276,7 @@ import {
 } from '../extension-src/cronometer/preferencesSchema.ts';
 import {
   ACTIVITY_BAR_WIDTH,
+  buildCronometerCompactDiaryCss,
   buildCronometerFixedChromeCss,
   buildCronometerModalViewportCss,
   buildPageOverlayHideCss,
@@ -283,6 +284,7 @@ import {
   buildWorkbenchLayoutCss,
   clampWorkbenchSideWidth,
   closeMainTabState,
+  CRONOMETER_XXL_BREAKPOINT,
   DEFAULT_WORKBENCH_SIDE_WIDTH,
   getMainTabMeta,
   getWorkbenchLeftOffset,
@@ -319,6 +321,7 @@ import {
   buildCompactMonthGrid,
   buildMonthGrid,
   diffDaysUtc,
+  formatCompactDayMonth,
   formatLiveClockLabel,
   formatShortDisplayDate,
   formatThreeMonthRangeTitle,
@@ -6120,6 +6123,122 @@ async function runAll(): Promise<void> {
     const lightSidebarCss = buildSidebarThemeCss('light');
     assert.ok(lightSidebarCss.includes('#cronometer-sc-right-sidebar'));
     assert.ok(lightSidebarCss.includes('#cronometer-sc-right-workbench-panel-header'));
+  });
+
+  await test('Unified ±2 week calendar grid, compact calendar CSS, and Cronometer compact diary layout CSS work accurately', () => {
+    // Dec 2026: 5 natural weeks + 2 weeks before + 2 weeks after = 9 rows = 63 cells
+    const dec2026Center = buildCompactMonthGrid(2026, 12, 'centerExpanded');
+    assert.equal(dec2026Center.length, 63);
+    // First 2 extra weeks start Mon 16 Nov 2026 and end Sun 29 Nov 2026, all out-of-month
+    assert.deepEqual(dec2026Center[0].date, { year: 2026, month: 11, day: 16 });
+    assert.equal(dec2026Center[0].inCurrentMonth, false);
+    assert.deepEqual(dec2026Center[13].date, { year: 2026, month: 11, day: 29 });
+    assert.equal(dec2026Center[13].inCurrentMonth, false);
+    // Dec 1 and Dec 31 2026 are in-month
+    const dec1 = dec2026Center.find(
+      (c) => c.date.year === 2026 && c.date.month === 12 && c.date.day === 1
+    );
+    const dec31 = dec2026Center.find(
+      (c) => c.date.year === 2026 && c.date.month === 12 && c.date.day === 31
+    );
+    assert.ok(dec1 && dec1.inCurrentMonth);
+    assert.ok(dec31 && dec31.inCurrentMonth);
+    // Last 2 extra weeks start Mon 4 Jan 2027 and end Sun 17 Jan 2027, all out-of-month
+    assert.deepEqual(dec2026Center[49].date, { year: 2027, month: 1, day: 4 });
+    assert.equal(dec2026Center[49].inCurrentMonth, false);
+    assert.deepEqual(dec2026Center[62].date, { year: 2027, month: 1, day: 17 });
+    assert.equal(dec2026Center[62].inCurrentMonth, false);
+
+    assert.equal(formatCompactDayMonth({ year: 2026, month: 12, day: 5 }), '05/12');
+
+    // Compact calendar CSS omits removed clock/range-title/info chrome and includes inline range slot
+    const compactCalCss = buildCalendarPanelCss();
+    assert.ok(!compactCalCss.includes('.sc-cal-clock'));
+    assert.ok(!compactCalCss.includes('.sc-cal-range-title'));
+    assert.ok(!compactCalCss.includes('.sc-cal-info'));
+    assert.ok(compactCalCss.includes('.sc-cal-range-slot'));
+    assert.ok(compactCalCss.includes('.sc-cal-range-clear-btn'));
+
+    // Cronometer compact diary layout CSS triggers strictly when available middle width < 1400px
+    assert.equal(CRONOMETER_XXL_BREAKPOINT, 1400);
+    assert.equal(buildCronometerCompactDiaryCss(undefined), '');
+    assert.equal(buildCronometerCompactDiaryCss(0), '');
+    assert.equal(buildCronometerCompactDiaryCss(1400), '');
+    assert.equal(buildCronometerCompactDiaryCss(1650), '');
+
+    const compactDiaryCss = buildCronometerCompactDiaryCss(1192);
+    assert.ok(compactDiaryCss.includes('.row:has(> .calendar-sidebar) > .calendar-sidebar { display: none !important; }'));
+    assert.ok(compactDiaryCss.includes('.row:has(> .calendar-sidebar) .d-xxl-none.d-xl-block { display: block !important; }'));
+    assert.ok(compactDiaryCss.includes('.row:has(> .calendar-sidebar) .d-xxl-none.d-xl-flex { display: flex !important; }'));
+
+    // Workbench mode with 2 panels open on a 1920px viewport leaves 1920 - 364 - 344 = 1212px (< 1400px) => compact diary CSS active
+    const dualNarrowMiddleCss = buildWorkbenchLayoutCss({
+      viewMode: 'workbench',
+      theme: 'light',
+      classicOpen: false,
+      classicPinned: false,
+      classicPosition: 'right',
+      classicWidth: 350,
+      workbenchSideOpen: true,
+      workbenchSideWidth: 320,
+      activeTab: 'calendar',
+      workbenchRightOpen: true,
+      workbenchRightWidth: 300,
+      rightActiveTab: 'log',
+      openMainTabs: ['cronometer'],
+      activeMainTab: 'cronometer',
+      watchTarget: null,
+      watchCaptureCount: 0,
+      hideCookiePreferencesButton: false,
+      hideSupportButton: false,
+      viewportWidth: 1920,
+    });
+    assert.ok(dualNarrowMiddleCss.includes('.row:has(> .calendar-sidebar) > .calendar-sidebar { display: none !important; }'));
+
+    // Workbench mode with both panels collapsed on a 1920px viewport leaves 1920 - 88 = 1832px (>= 1400px) => no compact override
+    const collapsedWideMiddleCss = buildWorkbenchLayoutCss({
+      viewMode: 'workbench',
+      theme: 'light',
+      classicOpen: false,
+      classicPinned: false,
+      classicPosition: 'right',
+      classicWidth: 350,
+      workbenchSideOpen: false,
+      workbenchSideWidth: 320,
+      activeTab: 'calendar',
+      workbenchRightOpen: false,
+      workbenchRightWidth: 300,
+      rightActiveTab: 'log',
+      openMainTabs: ['cronometer'],
+      activeMainTab: 'cronometer',
+      watchTarget: null,
+      watchCaptureCount: 0,
+      hideCookiePreferencesButton: false,
+      hideSupportButton: false,
+      viewportWidth: 1920,
+    });
+    assert.ok(!collapsedWideMiddleCss.includes('.calendar-sidebar { display: none !important; }'));
+
+    // Classic pinned mode shrinking middle width below 1400px also activates compact diary CSS
+    const classicPinnedNarrowCss = buildWorkbenchLayoutCss({
+      viewMode: 'classic',
+      theme: 'light',
+      classicOpen: true,
+      classicPinned: true,
+      classicPosition: 'right',
+      classicWidth: 420,
+      workbenchSideOpen: false,
+      workbenchSideWidth: 320,
+      activeTab: 'calendar',
+      openMainTabs: ['cronometer'],
+      activeMainTab: 'cronometer',
+      watchTarget: null,
+      watchCaptureCount: 0,
+      hideCookiePreferencesButton: false,
+      hideSupportButton: false,
+      viewportWidth: 1700,
+    });
+    assert.ok(classicPinnedNarrowCss.includes('.row:has(> .calendar-sidebar) > .calendar-sidebar { display: none !important; }'));
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

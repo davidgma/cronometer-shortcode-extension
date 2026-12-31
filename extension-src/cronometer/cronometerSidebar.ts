@@ -953,7 +953,7 @@ export class CronometerSidebarController {
     this.cleanups.push(() => window.removeEventListener('message', onSnifferTrace));
 
     const onWindowResize = (): void => {
-      if (this.viewMode === 'workbench') {
+      if (this.viewMode === 'workbench' || (this.isOpen && this.isPinned)) {
         this.updatePinnedUI();
       }
     };
@@ -3152,6 +3152,7 @@ export class CronometerSidebarController {
             activeSnapshot.noteCount > 0)
       ),
       syncStatus: this.syncStatus,
+      viewportWidth: typeof window !== 'undefined' ? window.innerWidth : undefined,
     };
   }
 
