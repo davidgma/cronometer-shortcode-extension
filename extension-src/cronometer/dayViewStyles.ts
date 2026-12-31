@@ -118,6 +118,19 @@ export function buildDayViewCss(): string {
       color: var(--dv-green);
     }
 
+    .sc-dv-complete-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      background-color: var(--dv-green-tint);
+      border: 1px solid var(--dv-green-border);
+      color: var(--dv-green);
+    }
+
     .sc-dv-note-badge {
       display: inline-flex;
       align-items: center;
@@ -193,6 +206,45 @@ export function buildDayViewCss(): string {
     .sc-dv-btn-add:hover:not(:disabled) {
       background-color: #15803d;
       border-color: #15803d;
+    }
+
+    .sc-dv-btn-complete {
+      color: var(--dv-green);
+      border-color: var(--dv-green-border);
+    }
+
+    .sc-dv-btn-complete:hover:not(:disabled) {
+      background-color: var(--dv-green-tint);
+      border-color: var(--dv-green);
+    }
+
+    .sc-dv-btn-complete.is-complete {
+      background-color: var(--dv-green-tint);
+      border-color: var(--dv-green);
+      color: var(--dv-green);
+      font-weight: 600;
+    }
+
+    .sc-dv-btn-danger {
+      color: var(--dv-red);
+      border-color: var(--dv-red-border);
+    }
+
+    .sc-dv-btn-danger:hover:not(:disabled) {
+      background-color: #dc2626;
+      border-color: #dc2626;
+      color: #ffffff;
+    }
+
+    #cronometer-wb-day-view[data-theme="dark"] .sc-dv-btn-danger {
+      color: #f87171;
+      border-color: rgba(248, 113, 113, 0.4);
+    }
+
+    #cronometer-wb-day-view[data-theme="dark"] .sc-dv-btn-danger:hover:not(:disabled) {
+      background-color: #dc2626;
+      border-color: #dc2626;
+      color: #ffffff;
     }
 
     .sc-dv-body {
@@ -856,8 +908,8 @@ export function buildDayViewCss(): string {
       cursor: pointer;
     }
 
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:hover,
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:focus-visible {
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:hover:not(:disabled),
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:focus-visible:not(:disabled) {
       background-color: #2563eb;
       color: #ffffff;
       outline: none;
@@ -871,8 +923,8 @@ export function buildDayViewCss(): string {
       color: #f87171;
     }
 
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-item.sc-dv-ctx-danger:hover,
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-item.sc-dv-ctx-danger:focus-visible {
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item.sc-dv-ctx-danger:hover:not(:disabled),
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item.sc-dv-ctx-danger:focus-visible:not(:disabled) {
       background-color: #dc2626;
       color: #ffffff;
     }

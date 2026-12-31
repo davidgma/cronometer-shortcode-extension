@@ -67,6 +67,7 @@ export interface CalendarSelectionState {
 export interface CalendarPanelRenderState {
   theme: ThemeMode;
   pinnedConfig: CalendarPinnedConfig;
+  completedIsoDates?: ReadonlySet<string>;
 }
 
 export interface CalendarPanelCallbacks {
@@ -521,6 +522,7 @@ export function buildCalendarPanelCss(): string {
     }
 
     .sc-cal-day {
+      position: relative;
       min-width: 0;
       width: 100%;
       height: clamp(21px, 7.8cqi, 25px);
@@ -543,6 +545,19 @@ export function buildCalendarPanelCss(): string {
 
     .sc-cal-day:hover {
       background: var(--cal-day-hover);
+    }
+
+    .sc-cal-day-complete::after {
+      content: '';
+      position: absolute;
+      bottom: 2px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--cal-today-ring);
+      pointer-events: none;
     }
 
     .sc-cal-day-overflow {
@@ -761,6 +776,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
   private rangeStart: CalendarDate | null = null;
   private rangeEnd: CalendarDate | null = null;
   private rangeDiff: number | null = null;
+  private completedIsoDates: ReadonlySet<string> = new Set<string>();
 
   private midnightIntervalId: number | null = null;
 
@@ -786,6 +802,9 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
   public render(state: CalendarPanelRenderState): void {
     this.theme = state.theme;
     this.pinnedConfig = { ...state.pinnedConfig };
+    if (state.completedIsoDates) {
+      this.completedIsoDates = new Set(state.completedIsoDates);
+    }
     if (this.rootEl) {
       this.rootEl.dataset.theme = this.theme;
       this.renderCalendarDom();
@@ -886,7 +905,11 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
           classes.push('sc-cal-day-overflow');
         }
         const canHighlight = cell.inCurrentMonth || highlightOverflowDates;
+        const isComplete = this.completedIsoDates.has(cell.isoKey);
         if (canHighlight) {
+          if (isComplete) {
+            classes.push('sc-cal-day-complete');
+          }
           if (isSameCalendarDate(cell.date, this.today)) {
             classes.push('sc-cal-day-today');
           }
@@ -903,8 +926,9 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
           }
         }
 
-        const ariaLabel = formatShortDisplayDate(cell.date);
-        const tooltip = `${ariaLabel} · Double-click to open Day View · Shift-click for range`;
+        const baseDateLabel = formatShortDisplayDate(cell.date);
+        const ariaLabel = isComplete ? `${baseDateLabel} (Completed)` : baseDateLabel;
+        const tooltip = `${baseDateLabel}${isComplete ? ' · Completed' : ''} · Double-click to open Day View · Shift-click for range`;
         const isSelected = classes.includes('sc-cal-day-selected');
         return `<button type="button" class="${classes.join(' ')}" data-cal-date="${cell.isoKey}" data-cal-highlightable="${canHighlight ? '1' : '0'}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? 'true' : 'false'}">${cell.date.day}</button>`;
       })

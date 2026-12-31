@@ -32,10 +32,14 @@ import {
   ExerciseClipboardEntry,
   FoodClipboardEntry,
   FoodClipboardState,
+  formatHmsHhMm,
   matchDayRowsToOrderedEntries,
   NoteClipboardEntry,
   parseServingTimeParts,
   resolvePastedTimestamp,
+  resolvePasteEntryTargetGroup,
+  roundDateToNearestFiveMinutes,
+  shouldPreserveOriginalGroupsOnPaste,
   UnifiedOrderChange,
 } from '../dayServingTransfer.ts';
 import { CronometerDaySyncPort, DayDiarySnapshot, DayFoodItem } from '../daySyncController.ts';
@@ -45,6 +49,10 @@ import {
   applyOptimisticAddFood,
   applyOptimisticAddNote,
   applyOptimisticDeleteEntries,
+  applyOptimisticEditBiometric,
+  applyOptimisticEditExercise,
+  applyOptimisticEditFood,
+  applyOptimisticEditNote,
   applyOptimisticMoveOrReorderEntries,
   createPendingServingId,
   DaySyncQueuePort,
@@ -94,6 +102,7 @@ export interface DayTransferHost {
   getTheme(): ThemeMode;
   getKnownDiaryGroups(): string[];
   getDaySnapshot(isoDate: string): DayDiarySnapshot | undefined;
+  isDayComplete?(isoDate: string): boolean;
   getDayNutrientProfiles(): Map<string, Map<number, CachedFoodNutrientProfile>>;
   captureKnownDiaryGroups(groups: string[], persist: boolean): void;
   buildEmptyDaySnapshot(isoDate: string): DayDiarySnapshot;
@@ -146,6 +155,29 @@ export class DayTransferCoordinator {
 
   public getClipboardSummary(): string {
     return buildClipboardSummaryLabel(this.foodClipboard);
+  }
+
+  public shouldPreserveOriginalGroupsOnPaste(targetIsoDate: string): boolean {
+    return shouldPreserveOriginalGroupsOnPaste(this.foodClipboard, targetIsoDate);
+  }
+
+  private isDayMarkedComplete(isoDate: string): boolean {
+    return (
+      Boolean(this.host.isDayComplete?.(isoDate)) ||
+      this.deps.daySync.getCapturedComplete?.(isoDate) === true
+    );
+  }
+
+  private guardEditableDay(isoDate: string): boolean {
+    if (this.isDayMarkedComplete(isoDate)) {
+      this.host.showToast(
+        'This day is marked complete. Mark it incomplete to make edits.',
+        'info',
+        3000
+      );
+      return false;
+    }
+    return true;
   }
 
   private async resolveMatchedEditableEntries(
@@ -210,7 +242,17 @@ export class DayTransferCoordinator {
     return { servings, exercises, biometrics, notes, biometricCatalog, mealGroups, paired };
   }
 
-  public async requestDeleteFoodRows(isoDate: string, rowIndices: number[]): Promise<void> {
+  public async requestDeleteFoodRows(
+    isoDate: string,
+    rowIndices: number[],
+    options?: {
+      heading?: string;
+      confirmLabel?: string;
+      deletingLabel?: string;
+      toastVerb?: string;
+    }
+  ): Promise<void> {
+    if (!this.guardEditableDay(isoDate)) return;
     const date = parseIsoDateKey(isoDate);
     const snapshot = this.host.getDaySnapshot(isoDate);
     if (!date || !snapshot) return;
@@ -312,7 +354,9 @@ export class DayTransferCoordinator {
     this.deps.dayDeleteConfirmModal.open({
       date,
       theme: this.host.getTheme(),
-      heading,
+      heading: options?.heading || heading,
+      confirmLabel: options?.confirmLabel,
+      deletingLabel: options?.deletingLabel,
       items: confirmItems,
       onConfirm: async () => {
         const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
@@ -392,9 +436,223 @@ export class DayTransferCoordinator {
                   : onlyNotes
                     ? `${totalCount} notes`
                     : `${totalCount} diary items`;
-        this.host.showToast(`Deleted ${deletedSummary}.`, 'success', 2400);
+        const toastVerb = options?.toastVerb || 'Deleted';
+        this.host.showToast(`${toastVerb} ${deletedSummary}.`, 'success', 2400);
       },
     });
+  }
+
+  /** Copies every editable diary entry on `isoDate` into the diary clipboard. */
+  public async copyEntireDayToClipboard(isoDate: string): Promise<void> {
+    const date = parseIsoDateKey(isoDate);
+    const snapshot = this.host.getDaySnapshot(isoDate);
+    if (!date || !snapshot || snapshot.foods.length === 0) {
+      this.host.showToast(
+        date ? `No diary items to copy on ${formatShortDisplayDate(date)}.` : 'No diary items to copy.',
+        'info',
+        2200
+      );
+      return;
+    }
+    const allIndices = snapshot.foods.map((_, idx) => idx);
+    await this.copyFoodRowsToClipboard(isoDate, allIndices);
+  }
+
+  /** Opens a confirmation dialog to remove every diary entry on `isoDate`. */
+  public async requestClearEntireDay(isoDate: string): Promise<void> {
+    if (!this.guardEditableDay(isoDate)) return;
+    const date = parseIsoDateKey(isoDate);
+    const snapshot = this.host.getDaySnapshot(isoDate);
+    if (!date || !snapshot || snapshot.foods.length === 0) {
+      this.host.showToast(
+        date ? `${formatShortDisplayDate(date)} is already empty.` : 'Day is already empty.',
+        'info',
+        2200
+      );
+      return;
+    }
+    const allIndices = snapshot.foods.map((_, idx) => idx);
+    await this.requestDeleteFoodRows(isoDate, allIndices, {
+      heading: `Clear Entire Day (${formatShortDisplayDate(date)})?`,
+      confirmLabel: `Clear Day (${allIndices.length})`,
+      deletingLabel: 'Clearing…',
+      toastVerb: 'Cleared',
+    });
+  }
+
+  /**
+   * Stamps all selected diary rows (foods, exercises, biometrics, and notes)
+   * with the current time rounded to the nearest 5 minutes (clamped at 23:55),
+   * updating the UI optimistically and syncing via `DaySyncQueue`.
+   */
+  public async addRoundedTimestampToRows(
+    isoDate: string,
+    rowIndices: number[],
+    now: Date = new Date()
+  ): Promise<void> {
+    if (!this.guardEditableDay(isoDate)) return;
+    const date = parseIsoDateKey(isoDate);
+    const snapshot = this.host.getDaySnapshot(isoDate);
+    if (!date || !snapshot) return;
+
+    const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
+    if (!resolved || resolved.paired.length === 0) return;
+
+    const hms = roundDateToNearestFiveMinutes(now);
+    const timeStr = formatHmsHhMm(hms);
+
+    let workingSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+    let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
+    let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
+    let workingBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
+    let workingNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
+
+    for (const { rowIndex, entry } of resolved.paired) {
+      if (entry.kind === 'food') {
+        const next = applyOptimisticEditFood(workingSnapshot, workingServings, {
+          rowIndex,
+          servingId: entry.serving.servingId,
+          updatedItem: { time: timeStr },
+          updatedServing: { time: timeStr, seconds: hms.second },
+        });
+        workingSnapshot = next.snapshot;
+        workingServings = next.servings;
+      } else if (entry.kind === 'exercise') {
+        const next = applyOptimisticEditExercise(workingSnapshot, workingExercises, {
+          rowIndex,
+          entryId: entry.exercise.entryId,
+          updatedItem: { time: timeStr },
+          updatedExercise: { time: timeStr, seconds: hms.second },
+        });
+        workingSnapshot = next.snapshot;
+        workingExercises = next.exercises;
+      } else if (entry.kind === 'biometric') {
+        const next = applyOptimisticEditBiometric(workingSnapshot, workingBiometrics, {
+          rowIndex,
+          entryId: entry.biometric.entryId,
+          updatedItem: { time: timeStr },
+          updatedBiometric: { time: timeStr, seconds: hms.second },
+        });
+        workingSnapshot = next.snapshot;
+        workingBiometrics = next.biometrics;
+      } else {
+        const next = applyOptimisticEditNote(workingSnapshot, workingNotes, {
+          rowIndex,
+          entryId: entry.note.entryId,
+          updatedItem: { time: timeStr },
+          updatedNote: { time: timeStr, seconds: hms.second },
+        });
+        workingSnapshot = next.snapshot;
+        workingNotes = next.notes;
+      }
+    }
+
+    this.deps.daySync.setCapturedExercises(isoDate, workingExercises);
+    this.deps.daySync.setCapturedBiometrics(isoDate, workingBiometrics);
+    this.deps.daySync.setCapturedNotes(isoDate, workingNotes);
+    this.host.commitOptimisticDayState(isoDate, workingSnapshot, workingServings);
+
+    const paired = resolved.paired;
+    const { itemNounSingular, itemNounPlural } = describeMatchedEntryKinds(
+      paired.map((p) => p.entry)
+    );
+    const noun = paired.length === 1 ? itemNounSingular : itemNounPlural;
+
+    this.deps.syncQueue.enqueue({
+      isoDate,
+      label: `Setting timestamp ${timeStr} on ${paired.length} ${noun}…`,
+      run: async (ctx) => {
+        for (const { item, entry } of paired) {
+          if (entry.kind === 'food') {
+            const s = entry.serving;
+            const realServingId = ctx.resolveServingId(s.servingId);
+            await this.deps.directClient.editFoodServing({
+              date,
+              servingId: realServingId,
+              foodId: s.foodId,
+              foodName: item.name || `Food #${s.foodId}`,
+              measure: null,
+              measureId: s.measureId,
+              quantity: s.quantity,
+              hour: hms.hour,
+              minute: hms.minute,
+              second: hms.second,
+              group: s.group,
+              order: s.order,
+              translationId: s.translationId ?? 0,
+              shortVal: s.shortVal,
+              flag1: s.flag1,
+              flag2: s.flag2,
+            });
+          } else if (entry.kind === 'exercise') {
+            const ex = entry.exercise;
+            const realEntryId = ctx.resolveServingId(ex.entryId);
+            await this.deps.directClient.editExercise({
+              date,
+              entryId: realEntryId,
+              activityId: ex.activityId,
+              activitySpecId: ex.categoryId,
+              calorieOverride: ex.extraInt !== 0,
+              calories: ex.calories,
+              minutes: ex.minutes,
+              name: ex.name,
+              group: ex.group,
+              order: ex.order,
+              hour: hms.hour,
+              minute: hms.minute,
+              second: hms.second,
+              weightLbs: ex.weight,
+              field7: ex.field7,
+              field8: ex.field8,
+              source: ex.source,
+              shortVal: ex.shortVal ?? 0,
+            });
+          } else if (entry.kind === 'biometric') {
+            const bio = entry.biometric;
+            const realEntryId = ctx.resolveServingId(bio.entryId);
+            await this.deps.directClient.editBiometric({
+              date,
+              entryId: realEntryId,
+              metricId: bio.metricId,
+              unitId: bio.unitId,
+              amount: bio.amount,
+              group: bio.group,
+              order: bio.order,
+              hour: hms.hour,
+              minute: hms.minute,
+              second: hms.second,
+              meta: bio.meta,
+              externalId: bio.externalId,
+              source: bio.source,
+              shortVal: bio.shortVal ?? 0,
+              extraIntObj: bio.extraIntObj,
+              field9: bio.field9,
+              field10: bio.field10,
+            });
+          } else {
+            const n = entry.note;
+            const realNoteId = ctx.resolveServingId(n.entryId);
+            await this.deps.directClient.saveDiaryNote({
+              date,
+              noteId: realNoteId,
+              text: n.text,
+              group: n.group,
+              order: n.order,
+              hour: hms.hour,
+              minute: hms.minute,
+              second: hms.second,
+              deleteExistingPhoto: false,
+            });
+          }
+        }
+      },
+    });
+
+    this.host.showToast(
+      `Set timestamp ${timeStr} on ${paired.length} ${noun}.`,
+      'success',
+      2400
+    );
   }
 
   public async copyFoodRowsToClipboard(
@@ -503,6 +761,7 @@ export class DayTransferCoordinator {
   }
 
   public async pasteFoodClipboard(isoDate: string, targetGroupName?: string): Promise<void> {
+    if (!this.guardEditableDay(isoDate)) return;
     const clipboard = this.foodClipboard;
     if (!clipboard || clipboard.entries.length === 0) {
       this.host.showToast('Diary clipboard is empty.', 'info', 2200);
@@ -529,6 +788,13 @@ export class DayTransferCoordinator {
         this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
         this.deps.daySync.setCapturedBiometrics(isoDate, fetched.biometrics);
         this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
+        if (typeof fetched.isComplete === 'boolean') {
+          this.deps.daySync.setCapturedComplete?.(isoDate, fetched.isComplete, true);
+          if (fetched.isComplete) {
+            this.guardEditableDay(isoDate);
+            return;
+          }
+        }
         workingServings = fetched.servings;
         workingExercises = fetched.exercises;
         workingBiometrics = fetched.biometrics;
@@ -620,17 +886,18 @@ export class DayTransferCoordinator {
       PlannedPasteFood | PlannedPasteExercise | PlannedPasteBiometric | PlannedPasteNote
     > = [];
 
+    const preserveOriginalGroups = shouldPreserveOriginalGroupsOnPaste(clipboard, isoDate);
+
     for (const entry of clipboard.entries) {
-      const targetGroupIndex = explicitGroup
-        ? explicitGroup.index
-        : mealGroups.some((g) => g.index === entry.group)
-          ? entry.group
-          : (mealGroups[0]?.index ?? entry.group);
-      const targetGroupLabel =
-        explicitGroup?.label ||
-        mealGroups.find((g) => g.index === targetGroupIndex)?.label ||
-        entry.groupLabel ||
-        '';
+      const resolvedGroup = resolvePasteEntryTargetGroup({
+        clipboard,
+        entry,
+        targetIsoDate: isoDate,
+        explicitGroup,
+        mealGroups,
+      });
+      const targetGroupIndex = resolvedGroup.index;
+      const targetGroupLabel = resolvedGroup.label;
       const order = nextOrderForGroup(targetGroupIndex);
       const tempId = createPendingServingId();
 
@@ -998,13 +1265,16 @@ export class DayTransferCoordinator {
       },
     });
 
-    const destLabel = explicitGroup
-      ? ` into ${explicitGroup.label}`
-      : ` on ${formatShortDisplayDate(targetDate)}`;
+    const destLabel = preserveOriginalGroups
+      ? ` into original groups on ${formatShortDisplayDate(targetDate)}`
+      : explicitGroup
+        ? ` into ${explicitGroup.label}`
+        : ` on ${formatShortDisplayDate(targetDate)}`;
     this.host.showToast(`Pasted ${pasteSummary}${destLabel}.`, 'success', 2400);
   }
 
   public async openMoveFoodRowsModal(isoDate: string, rowIndices: number[]): Promise<void> {
+    if (!this.guardEditableDay(isoDate)) return;
     const date = parseIsoDateKey(isoDate);
     const snapshot = this.host.getDaySnapshot(isoDate) ?? null;
     if (!date || !snapshot) return;
@@ -1198,6 +1468,28 @@ export class DayTransferCoordinator {
         preserveOriginalTime,
       }) => {
         const targetIso = toIsoDateKey(targetDate);
+        if (this.isDayMarkedComplete(targetIso)) {
+          this.host.showToast(
+            `${formatShortDisplayDate(targetDate)} is marked complete. Mark it incomplete before copying items to it.`,
+            'error',
+            3600
+          );
+          return;
+        }
+        if (this.deps.daySync.getCapturedComplete?.(targetIso) === null) {
+          const prefetchedTarget = await this.deps.directClient.fetchDayInfoEntries(targetDate);
+          if (prefetchedTarget && typeof prefetchedTarget.isComplete === 'boolean') {
+            this.deps.daySync.setCapturedComplete?.(targetIso, prefetchedTarget.isComplete, true);
+            if (prefetchedTarget.isComplete) {
+              this.host.showToast(
+                `${formatShortDisplayDate(targetDate)} is marked complete. Mark it incomplete before copying items to it.`,
+                'error',
+                3600
+              );
+              return;
+            }
+          }
+        }
         const now = new Date();
         const cachedTargetSnapshot = this.host.getDaySnapshot(targetIso) ?? null;
         const cachedTargetServings = this.deps.daySync.getCapturedServings(targetIso) ?? [];
@@ -1541,6 +1833,14 @@ export class DayTransferCoordinator {
               : `Copying ${plannedCopies.length} ${itemNounPlural} to ${formatShortDisplayDate(targetDate)}…`,
           run: async (ctx) => {
             const fetchedTarget = await this.deps.directClient.fetchDayInfoEntries(targetDate);
+            if (fetchedTarget && typeof fetchedTarget.isComplete === 'boolean') {
+              this.deps.daySync.setCapturedComplete?.(targetIso, fetchedTarget.isComplete, true);
+              if (fetchedTarget.isComplete) {
+                throw new Error(
+                  `${formatShortDisplayDate(targetDate)} is marked complete and cannot be edited.`
+                );
+              }
+            }
             const targetServings =
               fetchedTarget?.servings ?? this.deps.daySync.getCapturedServings(targetIso) ?? [];
             const targetExercises =
@@ -1712,6 +2012,7 @@ export class DayTransferCoordinator {
     targetRowIndex: number | null,
     position: DropInsertPosition
   ): Promise<void> {
+    if (!this.guardEditableDay(isoDate)) return;
     const date = parseIsoDateKey(isoDate);
     const snapshot = this.host.getDaySnapshot(isoDate) ?? null;
     if (!date || !snapshot || draggedRowIndices.length === 0) return;

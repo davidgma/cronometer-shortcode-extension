@@ -205,6 +205,98 @@ export function resolvePastedTimestamp(params: {
 }
 
 /**
+ * Rounds a local Date to the nearest 5-minute mark (seconds zeroed).
+ * Clamps at `23:55` (rather than wrapping to `00:00`) so late-night entries
+ * logged at 23:58–23:59 remain at the end of the current diary day.
+ */
+export function roundDateToNearestFiveMinutes(date: Date = new Date()): ResolvedServingHms {
+  const totalMinutes = date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60;
+  const rounded = Math.round(totalMinutes / 5) * 5;
+  const clamped = Math.max(0, Math.min(23 * 60 + 55, rounded));
+  return {
+    hour: Math.floor(clamped / 60),
+    minute: clamped % 60,
+    second: 0,
+  };
+}
+
+/** Formats a resolved hour/minute pair as zero-padded 24-hour `HH:MM`. */
+export function formatHmsHhMm(hms: Pick<ResolvedServingHms, 'hour' | 'minute'>): string {
+  const hh = String(Math.max(0, Math.min(23, Math.trunc(hms.hour)))).padStart(2, '0');
+  const mm = String(Math.max(0, Math.min(59, Math.trunc(hms.minute)))).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+/**
+ * Returns `true` when pasting `clipboard` onto `targetIsoDate` should preserve
+ * each entry's original meal group rather than collapsing everything into the
+ * currently selected group:
+ * - True only when copied items came from multiple groups (`sourceGroupIndex === null`)
+ *   AND the destination is a different day (`sourceIsoDate !== targetIsoDate`).
+ * - False when all copied items came from one group, or when pasting into the same day.
+ */
+export function shouldPreserveOriginalGroupsOnPaste(
+  clipboard: FoodClipboardState | null,
+  targetIsoDate: string
+): boolean {
+  if (!clipboard || clipboard.entries.length === 0) return false;
+  return clipboard.sourceGroupIndex === null && clipboard.sourceIsoDate !== targetIsoDate;
+}
+
+/**
+ * Resolves the destination meal group index and label for a single clipboard entry,
+ * applying the cross-day multi-group preservation rule.
+ */
+export function resolvePasteEntryTargetGroup(params: {
+  clipboard: FoodClipboardState;
+  entry: DayClipboardEntry;
+  targetIsoDate: string;
+  explicitGroup: { index: number; label: string } | null;
+  mealGroups: ReadonlyArray<{ index: number; label: string }>;
+}): { index: number; label: string; preservedOriginalGroup: boolean } {
+  const preserveOriginalGroup = shouldPreserveOriginalGroupsOnPaste(
+    params.clipboard,
+    params.targetIsoDate
+  );
+
+  if (!preserveOriginalGroup && params.explicitGroup) {
+    return {
+      index: params.explicitGroup.index,
+      label: params.explicitGroup.label,
+      preservedOriginalGroup: false,
+    };
+  }
+
+  const byIndex = params.mealGroups.find((g) => g.index === params.entry.group);
+  if (byIndex) {
+    return {
+      index: byIndex.index,
+      label: byIndex.label || params.entry.groupLabel || '',
+      preservedOriginalGroup: preserveOriginalGroup,
+    };
+  }
+
+  const wantedLabel = params.entry.groupLabel.trim().toLowerCase();
+  if (wantedLabel) {
+    const byLabel = params.mealGroups.find((g) => g.label.trim().toLowerCase() === wantedLabel);
+    if (byLabel) {
+      return {
+        index: byLabel.index,
+        label: byLabel.label,
+        preservedOriginalGroup: preserveOriginalGroup,
+      };
+    }
+  }
+
+  const fallback = params.mealGroups[0];
+  return {
+    index: fallback?.index ?? params.entry.group,
+    label: fallback?.label || params.entry.groupLabel || '',
+    preservedOriginalGroup: preserveOriginalGroup,
+  };
+}
+
+/**
  * Computes `count` sequential 1-based `order` values for appending items to `targetGroupIndex`.
  */
 export function computeSequentialGroupOrders(

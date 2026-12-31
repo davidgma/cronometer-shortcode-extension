@@ -97,6 +97,7 @@ export interface DayDiarySnapshot {
   calorieType: string;
   calorieTargetKcal?: number | null;
   macros?: MacroTargetsSnapshot;
+  isComplete?: boolean;
   syncedAtIso: string;
   syncWarning?: string;
 }
@@ -113,6 +114,9 @@ export interface CronometerDaySyncPort {
   setCapturedBiometrics(isoDate: string, biometrics: readonly DayBiometricRef[]): void;
   getCapturedNotes(isoDate: string): DayNoteRef[] | null;
   setCapturedNotes(isoDate: string, notes: readonly DayNoteRef[]): void;
+  getCapturedComplete?(isoDate: string): boolean | null;
+  setCapturedComplete?(isoDate: string, isComplete: boolean, notify?: boolean): void;
+  onDayCompleteUpdated?(listener: (isoDate: string, isComplete: boolean) => void): () => void;
   onDayInfoLoaded(listener: (loadedDate: CalendarDate | null) => void): () => void;
   observeDiaryChanges(listener: () => void): () => void;
   dispose(): void;
@@ -670,11 +674,13 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
   private inFlightDayInfoDate: CalendarDate | null = null;
   private dayInfoWaiters: Array<(date: CalendarDate | null) => void> = [];
   private readonly dayInfoListeners = new Set<(date: CalendarDate | null) => void>();
+  private readonly dayCompleteListeners = new Set<(isoDate: string, isComplete: boolean) => void>();
   private readonly diaryChangeListeners = new Set<() => void>();
   private readonly servingsByIsoDate = new Map<string, DayServingRef[]>();
   private readonly exercisesByIsoDate = new Map<string, DayExerciseRef[]>();
   private readonly biometricsByIsoDate = new Map<string, DayBiometricRef[]>();
   private readonly notesByIsoDate = new Map<string, DayNoteRef[]>();
+  private readonly completeByIsoDate = new Map<string, boolean>();
   private diaryObserver: MutationObserver | null = null;
   private diaryDebounceTimer: number | null = null;
   private lastObservedDiaryState = '';
@@ -702,6 +708,18 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
         return;
       }
 
+      if (data.type === 'day-complete-updated') {
+        if (typeof data.responseText === 'string' && data.responseText.length > 0) {
+          const parsed = parseGetDayInfoResponse(data.responseText);
+          if (parsed.date && typeof parsed.isComplete === 'boolean') {
+            const iso = toIsoDateKey(parsed.date);
+            // Only update the completion flag — setDayComplete returns empty entry lists.
+            this.setCapturedComplete(iso, parsed.isComplete, true);
+          }
+        }
+        return;
+      }
+
       if (data.type === 'day-info-loaded') {
         const requestDate = data.requestBody
           ? parseGetDayInfoDateFromRpcBody(data.requestBody)
@@ -719,6 +737,9 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
             this.exercisesByIsoDate.set(iso, parsed.exercises);
             this.biometricsByIsoDate.set(iso, parsed.biometrics);
             this.notesByIsoDate.set(iso, parsed.notes);
+            if (typeof parsed.isComplete === 'boolean') {
+              this.setCapturedComplete(iso, parsed.isComplete, true);
+            }
           }
         }
 
@@ -805,6 +826,33 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
 
   public setCapturedNotes(isoDate: string, notes: readonly DayNoteRef[]): void {
     this.notesByIsoDate.set(isoDate, [...notes]);
+  }
+
+  public getCapturedComplete(isoDate: string): boolean | null {
+    const val = this.completeByIsoDate.get(isoDate);
+    return typeof val === 'boolean' ? val : null;
+  }
+
+  public setCapturedComplete(isoDate: string, isComplete: boolean, notify = true): void {
+    const prev = this.completeByIsoDate.get(isoDate);
+    this.completeByIsoDate.set(isoDate, isComplete);
+    if (!notify || prev === isComplete) return;
+    for (const listener of Array.from(this.dayCompleteListeners)) {
+      try {
+        listener(isoDate, isComplete);
+      } catch {
+        // Isolate listener errors
+      }
+    }
+  }
+
+  public onDayCompleteUpdated(
+    listener: (isoDate: string, isComplete: boolean) => void
+  ): () => void {
+    this.dayCompleteListeners.add(listener);
+    return () => {
+      this.dayCompleteListeners.delete(listener);
+    };
   }
 
   public onDayInfoLoaded(listener: (loadedDate: CalendarDate | null) => void): () => void {
@@ -1010,10 +1058,12 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
     this.stopDiaryObserver();
     this.diaryChangeListeners.clear();
     this.dayInfoListeners.clear();
+    this.dayCompleteListeners.clear();
     this.servingsByIsoDate.clear();
     this.exercisesByIsoDate.clear();
     this.biometricsByIsoDate.clear();
     this.notesByIsoDate.clear();
+    this.completeByIsoDate.clear();
     for (const resolve of this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length)) {
       resolve(null);
     }

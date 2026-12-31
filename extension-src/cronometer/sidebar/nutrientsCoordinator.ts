@@ -308,11 +308,17 @@ export class NutrientsCoordinator {
       });
       this.host.renderDayView();
 
-      const fetched = await this.deps.directClient.fetchDayInfoServings(date);
+      const fetched = await this.deps.directClient.fetchDayInfoEntries(date);
       if (this.dayNutrientsSeq.get(iso) !== seq) return;
       if (fetched !== null) {
-        this.deps.daySync.setCapturedServings(iso, fetched);
-        servings = fetched;
+        this.deps.daySync.setCapturedServings(iso, fetched.servings);
+        this.deps.daySync.setCapturedExercises(iso, fetched.exercises);
+        this.deps.daySync.setCapturedBiometrics(iso, fetched.biometrics);
+        this.deps.daySync.setCapturedNotes(iso, fetched.notes);
+        if (typeof fetched.isComplete === 'boolean') {
+          this.deps.daySync.setCapturedComplete?.(iso, fetched.isComplete, true);
+        }
+        servings = fetched.servings;
       } else {
         // Re-check passive cache in case getDayInfo completed while awaiting
         servings = this.deps.daySync.getCapturedServings(iso);

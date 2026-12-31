@@ -32,6 +32,8 @@ export interface CachedDayEntriesRecord {
 export interface DayEntriesCachePort {
   getMany(isoDates: readonly string[]): Promise<Map<string, CachedDayEntriesRecord>>;
   putMany(records: readonly CachedDayEntriesRecord[]): Promise<void>;
+  getAllCompletedIsoDates?(): Promise<string[]>;
+  updateDayComplete?(isoDate: string, isComplete: boolean): Promise<void>;
   delete(isoDate: string): Promise<void>;
   count(): Promise<number>;
   clear(): Promise<void>;
@@ -195,6 +197,83 @@ export class IndexedDbDayEntriesCache implements DayEntriesCachePort {
     } catch {
       // Memory mirror already holds the entries for the current session
     }
+  }
+
+  /** Returns all cached ISO date keys whose stored `DayInfo` has `isComplete === true`. */
+  public async getAllCompletedIsoDates(): Promise<string[]> {
+    const completed = new Set<string>();
+    for (const [iso, rec] of this.memory.entries()) {
+      if (rec.entries.isComplete === true) {
+        completed.add(iso);
+      }
+    }
+
+    if (!this.hasIndexedDb) {
+      return Array.from(completed);
+    }
+
+    try {
+      const db = await this.openDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).getAll();
+        req.onsuccess = () => {
+          const all = Array.isArray(req.result) ? req.result : [];
+          for (const raw of all) {
+            if (isValidCachedDayRecord(raw)) {
+              this.memory.set(raw.isoDate, raw);
+              if (raw.entries.isComplete === true) {
+                completed.add(raw.isoDate);
+              } else {
+                completed.delete(raw.isoDate);
+              }
+            }
+          }
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Day entries cache scan failed.'));
+        tx.onabort = () => reject(tx.error ?? new Error('Day entries cache scan aborted.'));
+      });
+    } catch {
+      // Return whatever is in the memory mirror
+    }
+
+    return Array.from(completed);
+  }
+
+  /** Updates `isComplete` on an already-cached day record (creating a minimal entry if absent). */
+  public async updateDayComplete(isoDate: string, isComplete: boolean): Promise<void> {
+    const parsed = parseIsoDateKey(isoDate);
+    if (!parsed) return;
+    const normalizedIso = toIsoDateKey(parsed);
+    const existing = (await this.getMany([normalizedIso])).get(normalizedIso);
+    if (existing) {
+      await this.putMany([
+        {
+          ...existing,
+          entries: {
+            ...existing.entries,
+            isComplete,
+          },
+          cachedAt: Date.now(),
+        },
+      ]);
+      return;
+    }
+    await this.putMany([
+      {
+        isoDate: normalizedIso,
+        entries: {
+          date: parsed,
+          isComplete,
+          servings: [],
+          exercises: [],
+          biometrics: [],
+          notes: [],
+        },
+        cachedAt: Date.now(),
+      },
+    ]);
   }
 
   public async delete(isoDate: string): Promise<void> {

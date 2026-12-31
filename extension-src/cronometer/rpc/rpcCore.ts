@@ -57,6 +57,10 @@ export interface GetDayInfoParams {
   dayType?: string;
 }
 
+export interface SetDayCompleteParams extends GetDayInfoParams {
+  complete: boolean;
+}
+
 /** Packs diary group (high 16 bits) and item order (low 16 bits) into Cronometer's int field. */
 export function packGroupOrder(group: number, order: number): number {
   const safeGroup = Math.max(0, Math.min(0xffff, Math.trunc(group)));
@@ -237,6 +241,70 @@ export function buildGetDayInfoPayload(params: GetDayInfoParams): string {
     params.day,
     params.month,
     params.year,
+    params.userId,
+  ];
+
+  return `7|0|${stringTable.length}|${stringTable.join('|')}|${dataTail.join('|')}|`;
+}
+
+/**
+ * Builds a valid GWT-RPC v7 `setDayComplete` payload matching Cronometer's
+ * `CronometerService.setDayComplete(String authToken, Day day, boolean complete, int userId)`
+ * wire contract.
+ */
+export function buildSetDayCompletePayload(params: SetDayCompleteParams): string {
+  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
+  }
+  if (!Number.isInteger(params.userId) || params.userId <= 0) {
+    throw new ValidationError('Invalid Cronometer userId.', 'userId');
+  }
+  if (
+    !Number.isInteger(params.day) ||
+    params.day < 1 ||
+    params.day > 31 ||
+    !Number.isInteger(params.month) ||
+    params.month < 1 ||
+    params.month > 12 ||
+    !Number.isInteger(params.year) ||
+    params.year < 2000 ||
+    params.year > 2199
+  ) {
+    throw new ValidationError('Invalid Cronometer diary date.', 'date');
+  }
+
+  const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+  const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+  const dayType = params.dayType || DEFAULT_DAY_TYPE;
+
+  const stringTable = [
+    moduleBase,
+    gwtStrongName,
+    CRONOMETER_RPC_SERVICE,
+    'setDayComplete',
+    'java.lang.String/2004016611',
+    dayType,
+    'Z',
+    'I',
+    params.authToken,
+  ];
+
+  const dataTail = [
+    1,
+    2,
+    3,
+    4,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    6,
+    params.day,
+    params.month,
+    params.year,
+    params.complete ? 1 : 0,
     params.userId,
   ];
 

@@ -102,6 +102,7 @@ export type DayOrderedEntryRef =
 
 export interface ParsedDayInfoResponse {
   date: CalendarDate | null;
+  isComplete?: boolean | null;
   servings: DayServingRef[];
   exercises: DayExerciseRef[];
   biometrics: DayBiometricRef[];
@@ -218,8 +219,12 @@ function pad2(n: number): string {
  * before committing so arbitrary numbers matching `servingTypeIdx` cannot misfire.
  */
 export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoResponse {
-  const emptyResult = (date: CalendarDate | null = null): ParsedDayInfoResponse => ({
+  const emptyResult = (
+    date: CalendarDate | null = null,
+    isComplete: boolean | null = null
+  ): ParsedDayInfoResponse => ({
     date,
+    isComplete,
     servings: [],
     exercises: [],
     biometrics: [],
@@ -277,9 +282,19 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
   const shortTypeIdx = findTypeIndex('java.lang.Short/');
   const intTypeIdx = findTypeIndex('java.lang.Integer/');
 
-  // Extract top-level DayInfo date (near end of payload before stringTable)
+  // Extract top-level DayInfo date & complete flag (near end of payload before stringTable)
+  // Wire layout at tail: [..., year, month, day, dayTypeIdx, completeFlag(0|1), dayInfoTypeIdx]
   let dayInfoDate: CalendarDate | null = null;
+  let dayInfoComplete: boolean | null = null;
   const payloadEnd = arr.length - 4;
+  if (dayInfoTypeIdx > 0 && payloadEnd >= 1 && arr[payloadEnd] === dayInfoTypeIdx) {
+    const rawComplete = arr[payloadEnd - 1];
+    if (rawComplete === 1) {
+      dayInfoComplete = true;
+    } else if (rawComplete === 0) {
+      dayInfoComplete = false;
+    }
+  }
   if (dayInfoTypeIdx > 0 && dayTypeIdx > 0) {
     const searchMin = Math.max(0, payloadEnd - 12);
     for (let i = payloadEnd; i >= searchMin; i--) {
@@ -296,7 +311,7 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
   }
 
   if (servingTypeIdx < 0 && exerciseTypeIdx < 0 && biometricTypeIdx < 0 && noteTypeIdx < 0) {
-    return emptyResult(dayInfoDate);
+    return emptyResult(dayInfoDate, dayInfoComplete);
   }
 
   const readDayField = (p: number): number | null => {
@@ -772,7 +787,14 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     idx -= 1;
   }
 
-  return { date: dayInfoDate, servings, exercises, biometrics, notes };
+  return {
+    date: dayInfoDate,
+    isComplete: dayInfoComplete,
+    servings,
+    exercises,
+    biometrics,
+    notes,
+  };
 }
 
 /**

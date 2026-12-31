@@ -281,6 +281,24 @@ class CronometerPageRpcSniffer {
     }
   }
 
+  private broadcastDayCompleteEvent(rpcBody?: string, responseText?: string): void {
+    try {
+      window.postMessage(
+        {
+          source: SNIFFER_SOURCE,
+          type: 'day-complete-updated',
+          timestamp: Date.now(),
+          requestBody: rpcBody ? rpcBody.slice(0, 600) : undefined,
+          responseText:
+            typeof responseText === 'string' && responseText.length > 0 ? responseText : undefined,
+        },
+        window.location.origin
+      );
+    } catch {
+      // Passive sniffer must never disrupt host page
+    }
+  }
+
   private inspectRequest(url: string, body: unknown, gwtPermutation?: string): void {
     try {
       const patch: Partial<RpcSessionContext> = {};
@@ -491,6 +509,18 @@ class CronometerPageRpcSniffer {
           .catch(() => {
             // Native fetch rejection is handled by caller
           });
+      } else if (rpcMethodForDay === 'setDayComplete') {
+        promise
+          .then((res) =>
+            res
+              .clone()
+              .text()
+              .then((text) => self.broadcastDayCompleteEvent(requestBody, text))
+              .catch(() => self.broadcastDayCompleteEvent(requestBody))
+          )
+          .catch(() => {
+            // Native fetch rejection is handled by caller
+          });
       }
 
       if (shouldTrace && url && isCronometerApiUrl(url)) {
@@ -611,6 +641,22 @@ class CronometerPageRpcSniffer {
                 // Ignore non-text XHR response types
               }
               self.broadcastDayInfoEvent('day-info-loaded', rawBody, responseText);
+            },
+            { once: true }
+          );
+        } else if (xhrRpcMethod === 'setDayComplete') {
+          this.addEventListener(
+            'loadend',
+            () => {
+              let responseText: string | undefined;
+              try {
+                if (typeof this.responseText === 'string') {
+                  responseText = this.responseText;
+                }
+              } catch {
+                // Ignore non-text XHR response types
+              }
+              self.broadcastDayCompleteEvent(rawBody, responseText);
             },
             { once: true }
           );

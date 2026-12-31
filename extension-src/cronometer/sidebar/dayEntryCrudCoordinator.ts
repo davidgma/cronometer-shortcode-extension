@@ -90,6 +90,7 @@ export interface DayEntryCrudHost {
   getKnownDiaryGroups(): string[];
   getExcludedFoodSources(): string[];
   getDaySnapshot(isoDate: string): DayDiarySnapshot | undefined;
+  isDayComplete?(isoDate: string): boolean;
   getDayNutrientProfiles(): Map<string, Map<number, CachedFoodNutrientProfile>>;
   captureKnownDiaryGroups(groups: string[], persist: boolean): void;
   resolveEffectiveCalorieTarget(snapshot: DayDiarySnapshot | null): {
@@ -130,8 +131,24 @@ export class DayEntryCrudCoordinator {
     this.host = host;
   }
 
+  private guardEditableDay(isoDate: string): boolean {
+    const locked =
+      Boolean(this.host.isDayComplete?.(isoDate)) ||
+      this.deps.daySync.getCapturedComplete?.(isoDate) === true;
+    if (locked) {
+      this.host.showToast(
+        'This day is marked complete. Mark it incomplete to make edits.',
+        'info',
+        3000
+      );
+      return false;
+    }
+    return true;
+  }
+
   public openAddFoodModal(date: CalendarDate, explicitGroupName?: string): void {
     const iso = toIsoDateKey(date);
+    if (!this.guardEditableDay(iso)) return;
     const snapshot = this.host.getDaySnapshot(iso) ?? null;
     const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
     const mealGroups = buildDayMealGroupOptionsWithDom(
@@ -272,6 +289,7 @@ export class DayEntryCrudCoordinator {
   }
 
   public async openEditFoodForRow(isoDate: string, rowIndex: number): Promise<void> {
+    if (!this.guardEditableDay(isoDate)) return;
     const date = parseIsoDateKey(isoDate);
     const snapshot = this.host.getDaySnapshot(isoDate);
     if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
@@ -415,6 +433,7 @@ export class DayEntryCrudCoordinator {
 
   public openAddNoteModal(date: CalendarDate, explicitGroupName?: string): void {
     const iso = toIsoDateKey(date);
+    if (!this.guardEditableDay(iso)) return;
     const snapshot = this.host.getDaySnapshot(iso) ?? null;
     const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
     const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
@@ -527,6 +546,7 @@ export class DayEntryCrudCoordinator {
   }
 
   public async openEditNoteForRow(isoDate: string, rowIndex: number): Promise<void> {
+    if (!this.guardEditableDay(isoDate)) return;
     const date = parseIsoDateKey(isoDate);
     const snapshot = this.host.getDaySnapshot(isoDate);
     if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
@@ -642,6 +662,7 @@ export class DayEntryCrudCoordinator {
 
   public openAddExerciseModal(date: CalendarDate, explicitGroupName?: string): void {
     const iso = toIsoDateKey(date);
+    if (!this.guardEditableDay(iso)) return;
     const snapshot = this.host.getDaySnapshot(iso) ?? null;
     const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
     const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
@@ -784,6 +805,7 @@ export class DayEntryCrudCoordinator {
   }
 
   public async openEditExerciseForRow(isoDate: string, rowIndex: number): Promise<void> {
+    if (!this.guardEditableDay(isoDate)) return;
     const date = parseIsoDateKey(isoDate);
     const snapshot = this.host.getDaySnapshot(isoDate);
     if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
@@ -936,6 +958,7 @@ export class DayEntryCrudCoordinator {
 
   public openAddBiometricModal(date: CalendarDate, explicitGroupName?: string): void {
     const iso = toIsoDateKey(date);
+    if (!this.guardEditableDay(iso)) return;
     const snapshot = this.host.getDaySnapshot(iso) ?? null;
     const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
     const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
@@ -1068,6 +1091,7 @@ export class DayEntryCrudCoordinator {
   }
 
   public async openEditBiometricForRow(isoDate: string, rowIndex: number): Promise<void> {
+    if (!this.guardEditableDay(isoDate)) return;
     const date = parseIsoDateKey(isoDate);
     const snapshot = this.host.getDaySnapshot(isoDate);
     if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;

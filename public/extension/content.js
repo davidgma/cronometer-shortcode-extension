@@ -421,6 +421,7 @@
     }
 
     .sc-cal-day {
+      position: relative;
       min-width: 0;
       width: 100%;
       height: clamp(21px, 7.8cqi, 25px);
@@ -443,6 +444,19 @@
 
     .sc-cal-day:hover {
       background: var(--cal-day-hover);
+    }
+
+    .sc-cal-day-complete::after {
+      content: '';
+      position: absolute;
+      bottom: 2px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--cal-today-ring);
+      pointer-events: none;
     }
 
     .sc-cal-day-overflow {
@@ -653,6 +667,7 @@
       this.rangeStart = null;
       this.rangeEnd = null;
       this.rangeDiff = null;
+      this.completedIsoDates = /* @__PURE__ */ new Set();
       this.midnightIntervalId = null;
     }
     mount(hostEl, callbacks) {
@@ -674,6 +689,9 @@
     render(state) {
       this.theme = state.theme;
       this.pinnedConfig = { ...state.pinnedConfig };
+      if (state.completedIsoDates) {
+        this.completedIsoDates = new Set(state.completedIsoDates);
+      }
       if (this.rootEl) {
         this.rootEl.dataset.theme = this.theme;
         this.renderCalendarDom();
@@ -747,7 +765,11 @@
           classes.push("sc-cal-day-overflow");
         }
         const canHighlight = cell.inCurrentMonth || highlightOverflowDates;
+        const isComplete = this.completedIsoDates.has(cell.isoKey);
         if (canHighlight) {
+          if (isComplete) {
+            classes.push("sc-cal-day-complete");
+          }
           if (isSameCalendarDate(cell.date, this.today)) {
             classes.push("sc-cal-day-today");
           }
@@ -763,8 +785,9 @@
             classes.push("sc-cal-day-selected");
           }
         }
-        const ariaLabel = formatShortDisplayDate(cell.date);
-        const tooltip = `${ariaLabel} \xB7 Double-click to open Day View \xB7 Shift-click for range`;
+        const baseDateLabel = formatShortDisplayDate(cell.date);
+        const ariaLabel = isComplete ? `${baseDateLabel} (Completed)` : baseDateLabel;
+        const tooltip = `${baseDateLabel}${isComplete ? " \xB7 Completed" : ""} \xB7 Double-click to open Day View \xB7 Shift-click for range`;
         const isSelected = classes.includes("sc-cal-day-selected");
         return `<button type="button" class="${classes.join(" ")}" data-cal-date="${cell.isoKey}" data-cal-highlightable="${canHighlight ? "1" : "0"}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? "true" : "false"}">${cell.date.day}</button>`;
       }).join("");
@@ -1090,6 +1113,77 @@
         });
       } catch {
       }
+    }
+    /** Returns all cached ISO date keys whose stored `DayInfo` has `isComplete === true`. */
+    async getAllCompletedIsoDates() {
+      const completed = /* @__PURE__ */ new Set();
+      for (const [iso, rec] of this.memory.entries()) {
+        if (rec.entries.isComplete === true) {
+          completed.add(iso);
+        }
+      }
+      if (!this.hasIndexedDb) {
+        return Array.from(completed);
+      }
+      try {
+        const db = await this.openDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, "readonly");
+          const req = tx.objectStore(STORE_NAME).getAll();
+          req.onsuccess = () => {
+            const all = Array.isArray(req.result) ? req.result : [];
+            for (const raw of all) {
+              if (isValidCachedDayRecord(raw)) {
+                this.memory.set(raw.isoDate, raw);
+                if (raw.entries.isComplete === true) {
+                  completed.add(raw.isoDate);
+                } else {
+                  completed.delete(raw.isoDate);
+                }
+              }
+            }
+          };
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error("Day entries cache scan failed."));
+          tx.onabort = () => reject(tx.error ?? new Error("Day entries cache scan aborted."));
+        });
+      } catch {
+      }
+      return Array.from(completed);
+    }
+    /** Updates `isComplete` on an already-cached day record (creating a minimal entry if absent). */
+    async updateDayComplete(isoDate, isComplete) {
+      const parsed = parseIsoDateKey(isoDate);
+      if (!parsed) return;
+      const normalizedIso = toIsoDateKey(parsed);
+      const existing = (await this.getMany([normalizedIso])).get(normalizedIso);
+      if (existing) {
+        await this.putMany([
+          {
+            ...existing,
+            entries: {
+              ...existing.entries,
+              isComplete
+            },
+            cachedAt: Date.now()
+          }
+        ]);
+        return;
+      }
+      await this.putMany([
+        {
+          isoDate: normalizedIso,
+          entries: {
+            date: parsed,
+            isComplete,
+            servings: [],
+            exercises: [],
+            biometrics: [],
+            notes: []
+          },
+          cachedAt: Date.now()
+        }
+      ]);
     }
     async delete(isoDate) {
       const parsed = parseIsoDateKey(isoDate);
@@ -1510,7 +1604,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.361";
+  var APP_VERSION = "1.363";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -2704,6 +2798,50 @@
       params.day,
       params.month,
       params.year,
+      params.userId
+    ];
+    return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
+  }
+  function buildSetDayCompletePayload(params) {
+    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+    if (!Number.isInteger(params.userId) || params.userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3 || params.year > 2199) {
+      throw new ValidationError("Invalid Cronometer diary date.", "date");
+    }
+    const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
+    const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
+    const dayType = params.dayType || DEFAULT_DAY_TYPE;
+    const stringTable = [
+      moduleBase,
+      gwtStrongName,
+      CRONOMETER_RPC_SERVICE,
+      "setDayComplete",
+      "java.lang.String/2004016611",
+      dayType,
+      "Z",
+      "I",
+      params.authToken
+    ];
+    const dataTail = [
+      1,
+      2,
+      3,
+      4,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      6,
+      params.day,
+      params.month,
+      params.year,
+      params.complete ? 1 : 0,
       params.userId
     ];
     return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
@@ -5209,8 +5347,9 @@
     return String(n).padStart(2, "0");
   }
   function parseGetDayInfoResponse(rawResponse) {
-    const emptyResult = (date = null) => ({
+    const emptyResult = (date = null, isComplete = null) => ({
       date,
+      isComplete,
       servings: [],
       exercises: [],
       biometrics: [],
@@ -5260,7 +5399,16 @@
     const shortTypeIdx = findTypeIndex("java.lang.Short/");
     const intTypeIdx = findTypeIndex("java.lang.Integer/");
     let dayInfoDate = null;
+    let dayInfoComplete = null;
     const payloadEnd = arr.length - 4;
+    if (dayInfoTypeIdx > 0 && payloadEnd >= 1 && arr[payloadEnd] === dayInfoTypeIdx) {
+      const rawComplete = arr[payloadEnd - 1];
+      if (rawComplete === 1) {
+        dayInfoComplete = true;
+      } else if (rawComplete === 0) {
+        dayInfoComplete = false;
+      }
+    }
     if (dayInfoTypeIdx > 0 && dayTypeIdx > 0) {
       const searchMin = Math.max(0, payloadEnd - 12);
       for (let i = payloadEnd; i >= searchMin; i--) {
@@ -5276,7 +5424,7 @@
       }
     }
     if (servingTypeIdx < 0 && exerciseTypeIdx < 0 && biometricTypeIdx < 0 && noteTypeIdx < 0) {
-      return emptyResult(dayInfoDate);
+      return emptyResult(dayInfoDate, dayInfoComplete);
     }
     const readDayField = (p) => {
       if (p < 0) return null;
@@ -5653,7 +5801,14 @@
       }
       idx -= 1;
     }
-    return { date: dayInfoDate, servings, exercises, biometrics, notes };
+    return {
+      date: dayInfoDate,
+      isComplete: dayInfoComplete,
+      servings,
+      exercises,
+      biometrics,
+      notes
+    };
   }
   function extractFoodNutrientProfile(rawFoodJson, nowMs = Date.now()) {
     if (!rawFoodJson || typeof rawFoodJson !== "object" || Array.isArray(rawFoodJson)) {
@@ -6401,6 +6556,63 @@
       return nowHms;
     }
     return parseServingTimeParts(params.originalTime, params.originalSeconds ?? 0) ?? nowHms;
+  }
+  function roundDateToNearestFiveMinutes(date = /* @__PURE__ */ new Date()) {
+    const totalMinutes = date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60;
+    const rounded = Math.round(totalMinutes / 5) * 5;
+    const clamped = Math.max(0, Math.min(23 * 60 + 55, rounded));
+    return {
+      hour: Math.floor(clamped / 60),
+      minute: clamped % 60,
+      second: 0
+    };
+  }
+  function formatHmsHhMm(hms) {
+    const hh = String(Math.max(0, Math.min(23, Math.trunc(hms.hour)))).padStart(2, "0");
+    const mm = String(Math.max(0, Math.min(59, Math.trunc(hms.minute)))).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+  function shouldPreserveOriginalGroupsOnPaste(clipboard, targetIsoDate) {
+    if (!clipboard || clipboard.entries.length === 0) return false;
+    return clipboard.sourceGroupIndex === null && clipboard.sourceIsoDate !== targetIsoDate;
+  }
+  function resolvePasteEntryTargetGroup(params) {
+    const preserveOriginalGroup = shouldPreserveOriginalGroupsOnPaste(
+      params.clipboard,
+      params.targetIsoDate
+    );
+    if (!preserveOriginalGroup && params.explicitGroup) {
+      return {
+        index: params.explicitGroup.index,
+        label: params.explicitGroup.label,
+        preservedOriginalGroup: false
+      };
+    }
+    const byIndex = params.mealGroups.find((g) => g.index === params.entry.group);
+    if (byIndex) {
+      return {
+        index: byIndex.index,
+        label: byIndex.label || params.entry.groupLabel || "",
+        preservedOriginalGroup: preserveOriginalGroup
+      };
+    }
+    const wantedLabel = params.entry.groupLabel.trim().toLowerCase();
+    if (wantedLabel) {
+      const byLabel = params.mealGroups.find((g) => g.label.trim().toLowerCase() === wantedLabel);
+      if (byLabel) {
+        return {
+          index: byLabel.index,
+          label: byLabel.label,
+          preservedOriginalGroup: preserveOriginalGroup
+        };
+      }
+    }
+    const fallback = params.mealGroups[0];
+    return {
+      index: fallback?.index ?? params.entry.group,
+      label: fallback?.label || params.entry.groupLabel || "",
+      preservedOriginalGroup: preserveOriginalGroup
+    };
   }
   function normalizeExerciseMatchName(raw) {
     return String(raw ?? "").replace(/,\s*null\s*$/i, "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -9545,6 +9757,60 @@ ${clone.outerHTML}`;
     async fetchDayInfoServings(date) {
       const parsed = await this.fetchDayInfoEntries(date);
       return parsed ? parsed.servings : null;
+    }
+    /**
+     * Marks a Cronometer diary day complete or incomplete via GWT-RPC `setDayComplete`,
+     * returning the server-confirmed completion flag from the `DayInfo` response.
+     */
+    async setDayComplete(date, complete) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => window.setTimeout(resolve, 60));
+      }
+      const { userId, authToken } = this.context;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!userId || !authToken || !gwtPermutation) {
+        throw new ValidationError(
+          "Direct API session context not captured yet. Reload the Cronometer page once or open a day normally."
+        );
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
+      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const rpcBody = buildSetDayCompletePayload({
+        authToken,
+        userId,
+        day: date.day,
+        month: date.month,
+        year: date.year,
+        complete,
+        moduleBase,
+        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        dayType: this.context.dayType || addProfile.dayType
+      });
+      const response = await fetch(rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": moduleBase,
+          "x-gwt-permutation": gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        throw new ValidationError(
+          `Cronometer rejected setDayComplete (${response.status}): ${responseText.slice(0, 180)}`
+        );
+      }
+      const parsed = parseGetDayInfoResponse(responseText);
+      return typeof parsed.isComplete === "boolean" ? parsed.isComplete : complete;
     }
     async fetchFoodSearchHits(userId, query, maxResults) {
       const profile = typeof maxResults === "number" && Number.isFinite(maxResults) && maxResults > 0 ? {
@@ -14881,6 +15147,19 @@ ${clone.outerHTML}`;
       color: var(--dv-green);
     }
 
+    .sc-dv-complete-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      background-color: var(--dv-green-tint);
+      border: 1px solid var(--dv-green-border);
+      color: var(--dv-green);
+    }
+
     .sc-dv-note-badge {
       display: inline-flex;
       align-items: center;
@@ -14956,6 +15235,45 @@ ${clone.outerHTML}`;
     .sc-dv-btn-add:hover:not(:disabled) {
       background-color: #15803d;
       border-color: #15803d;
+    }
+
+    .sc-dv-btn-complete {
+      color: var(--dv-green);
+      border-color: var(--dv-green-border);
+    }
+
+    .sc-dv-btn-complete:hover:not(:disabled) {
+      background-color: var(--dv-green-tint);
+      border-color: var(--dv-green);
+    }
+
+    .sc-dv-btn-complete.is-complete {
+      background-color: var(--dv-green-tint);
+      border-color: var(--dv-green);
+      color: var(--dv-green);
+      font-weight: 600;
+    }
+
+    .sc-dv-btn-danger {
+      color: var(--dv-red);
+      border-color: var(--dv-red-border);
+    }
+
+    .sc-dv-btn-danger:hover:not(:disabled) {
+      background-color: #dc2626;
+      border-color: #dc2626;
+      color: #ffffff;
+    }
+
+    #cronometer-wb-day-view[data-theme="dark"] .sc-dv-btn-danger {
+      color: #f87171;
+      border-color: rgba(248, 113, 113, 0.4);
+    }
+
+    #cronometer-wb-day-view[data-theme="dark"] .sc-dv-btn-danger:hover:not(:disabled) {
+      background-color: #dc2626;
+      border-color: #dc2626;
+      color: #ffffff;
     }
 
     .sc-dv-body {
@@ -15619,8 +15937,8 @@ ${clone.outerHTML}`;
       cursor: pointer;
     }
 
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:hover,
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:focus-visible {
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:hover:not(:disabled),
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item:focus-visible:not(:disabled) {
       background-color: #2563eb;
       color: #ffffff;
       outline: none;
@@ -15634,8 +15952,8 @@ ${clone.outerHTML}`;
       color: #f87171;
     }
 
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-item.sc-dv-ctx-danger:hover,
-    #cronometer-wb-dv-context-menu .sc-dv-ctx-item.sc-dv-ctx-danger:focus-visible {
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item.sc-dv-ctx-danger:hover:not(:disabled),
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-item.sc-dv-ctx-danger:focus-visible:not(:disabled) {
       background-color: #dc2626;
       color: #ffffff;
     }
@@ -16444,12 +16762,17 @@ ${clone.outerHTML}`;
       this.editFoodItemEl = null;
       this.editFoodLabelEl = null;
       this.deleteFoodItemEl = null;
+      this.addTimestampItemEl = null;
       this.copyFoodItemEl = null;
       this.pasteFoodItemEl = null;
       this.pasteFoodLabelEl = null;
       this.moveFoodGroupItemEl = null;
       this.copyFoodToDateItemEl = null;
+      this.copyEntireDayItemEl = null;
       this.copyDayToDateItemEl = null;
+      this.clearEntireDayItemEl = null;
+      this.toggleDayCompleteItemEl = null;
+      this.toggleDayCompleteLabelEl = null;
       this.inspectFoodItemEl = null;
       this.defineIconItemEl = null;
       this.tabsSubmenuEl = null;
@@ -16610,25 +16933,27 @@ ${clone.outerHTML}`;
       }
       const isDayTabActive = isWorkbench && parseDayMainTabId(state.activeMainTab) !== null;
       this.isSelectMenuEnabled = isDayTabActive;
+      const dayIsComplete = Boolean(state.dayIsComplete);
+      const canMutateDay = isDayTabActive && !dayIsComplete;
       if (this.addFoodItemEl) {
-        this.addFoodItemEl.disabled = !isDayTabActive;
-        this.addFoodItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
-        this.addFoodItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
+        this.addFoodItemEl.disabled = !canMutateDay;
+        this.addFoodItemEl.style.opacity = canMutateDay ? "1" : "0.45";
+        this.addFoodItemEl.style.cursor = canMutateDay ? "pointer" : "default";
       }
       if (this.addExerciseItemEl) {
-        this.addExerciseItemEl.disabled = !isDayTabActive;
-        this.addExerciseItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
-        this.addExerciseItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
+        this.addExerciseItemEl.disabled = !canMutateDay;
+        this.addExerciseItemEl.style.opacity = canMutateDay ? "1" : "0.45";
+        this.addExerciseItemEl.style.cursor = canMutateDay ? "pointer" : "default";
       }
       if (this.addBiometricItemEl) {
-        this.addBiometricItemEl.disabled = !isDayTabActive;
-        this.addBiometricItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
-        this.addBiometricItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
+        this.addBiometricItemEl.disabled = !canMutateDay;
+        this.addBiometricItemEl.style.opacity = canMutateDay ? "1" : "0.45";
+        this.addBiometricItemEl.style.cursor = canMutateDay ? "pointer" : "default";
       }
       if (this.addNoteItemEl) {
-        this.addNoteItemEl.disabled = !isDayTabActive;
-        this.addNoteItemEl.style.opacity = isDayTabActive ? "1" : "0.45";
-        this.addNoteItemEl.style.cursor = isDayTabActive ? "pointer" : "default";
+        this.addNoteItemEl.disabled = !canMutateDay;
+        this.addNoteItemEl.style.opacity = canMutateDay ? "1" : "0.45";
+        this.addNoteItemEl.style.cursor = canMutateDay ? "pointer" : "default";
       }
       if (!isDayTabActive && this.isSelectSubmenuOpen) {
         this.setSelectSubmenuOpen(false);
@@ -16650,7 +16975,7 @@ ${clone.outerHTML}`;
       const selectedFoodCount = state.daySelectedFoodCount ?? (state.daySingleFoodSelected ? 1 : 0);
       const selectedEditableCount = state.daySelectedEditableCount ?? selectedFoodCount;
       const hasSelectedEditable = isDayTabActive && selectedEditableCount > 0;
-      const canEditSingle = isDayTabActive && (Boolean(state.daySingleFoodSelected) || Boolean(state.daySingleExerciseSelected) || Boolean(state.daySingleBiometricSelected) || Boolean(state.daySingleNoteSelected));
+      const canEditSingle = canMutateDay && (Boolean(state.daySingleFoodSelected) || Boolean(state.daySingleExerciseSelected) || Boolean(state.daySingleBiometricSelected) || Boolean(state.daySingleNoteSelected));
       const clipboardCount = state.dayClipboardCount ?? 0;
       const setMenuBtnEnabled = (el, enabled) => {
         if (!el) return;
@@ -16662,21 +16987,31 @@ ${clone.outerHTML}`;
       if (this.editFoodLabelEl) {
         this.editFoodLabelEl.textContent = state.daySingleExerciseSelected ? "Edit Exercise\u2026" : state.daySingleBiometricSelected ? "Edit Biometric\u2026" : state.daySingleNoteSelected ? "Edit Note\u2026" : "Edit Serving\u2026";
       }
-      setMenuBtnEnabled(this.deleteFoodItemEl, hasSelectedEditable);
+      setMenuBtnEnabled(this.deleteFoodItemEl, hasSelectedEditable && !dayIsComplete);
+      setMenuBtnEnabled(this.addTimestampItemEl, hasSelectedEditable && !dayIsComplete);
       setMenuBtnEnabled(this.copyFoodItemEl, hasSelectedEditable);
-      setMenuBtnEnabled(this.pasteFoodItemEl, isDayTabActive && clipboardCount > 0);
+      setMenuBtnEnabled(this.pasteFoodItemEl, canMutateDay && clipboardCount > 0);
+      const preservesGroups = Boolean(state.dayClipboardPreservesGroups);
       if (this.pasteFoodLabelEl) {
-        this.pasteFoodLabelEl.textContent = clipboardCount > 0 ? `Paste ${state.dayClipboardSummary || `${clipboardCount} ${clipboardCount === 1 ? "Item" : "Items"}`}` : "Paste Item(s)";
+        const baseSummary = state.dayClipboardSummary || `${clipboardCount} ${clipboardCount === 1 ? "Item" : "Items"}`;
+        this.pasteFoodLabelEl.textContent = clipboardCount > 0 ? `Paste ${baseSummary}${preservesGroups ? " (original groups)" : ""}` : "Paste Item(s)";
       }
       if (this.pasteFoodItemEl) {
-        this.pasteFoodItemEl.title = clipboardCount > 0 && state.dayClipboardSummary ? `Paste ${state.dayClipboardSummary}` : "Copy food, exercise, biometric, or note rows first to paste";
+        this.pasteFoodItemEl.title = dayIsComplete ? "Day is marked complete \u2014 mark incomplete to paste" : clipboardCount > 0 && state.dayClipboardSummary ? `Paste ${state.dayClipboardSummary}${preservesGroups ? " into original groups" : ""}` : "Copy food, exercise, biometric, or note rows first to paste";
       }
-      setMenuBtnEnabled(this.moveFoodGroupItemEl, hasSelectedEditable);
+      setMenuBtnEnabled(this.moveFoodGroupItemEl, hasSelectedEditable && !dayIsComplete);
       setMenuBtnEnabled(this.copyFoodToDateItemEl, hasSelectedEditable);
-      setMenuBtnEnabled(
-        this.copyDayToDateItemEl,
-        isDayTabActive && Boolean(state.dayHasCopyableItems ?? state.dayHasFoods)
-      );
+      const dayHasItems = isDayTabActive && Boolean(state.dayHasCopyableItems ?? state.dayHasFoods);
+      setMenuBtnEnabled(this.copyEntireDayItemEl, dayHasItems);
+      setMenuBtnEnabled(this.copyDayToDateItemEl, dayHasItems);
+      setMenuBtnEnabled(this.clearEntireDayItemEl, dayHasItems && !dayIsComplete);
+      setMenuBtnEnabled(this.toggleDayCompleteItemEl, isDayTabActive);
+      if (this.toggleDayCompleteLabelEl) {
+        this.toggleDayCompleteLabelEl.textContent = dayIsComplete ? "Mark Day Incomplete" : "Mark Day Complete";
+      }
+      if (this.toggleDayCompleteItemEl) {
+        this.toggleDayCompleteItemEl.title = dayIsComplete ? "Mark this day incomplete to unlock editing" : "Mark this day complete to lock editing";
+      }
       setMenuBtnEnabled(this.inspectFoodItemEl, isDayTabActive && Boolean(state.daySingleFoodSelected));
       setMenuBtnEnabled(
         this.defineIconItemEl,
@@ -16764,12 +17099,17 @@ ${clone.outerHTML}`;
       this.editFoodItemEl = null;
       this.editFoodLabelEl = null;
       this.deleteFoodItemEl = null;
+      this.addTimestampItemEl = null;
       this.copyFoodItemEl = null;
       this.pasteFoodItemEl = null;
       this.pasteFoodLabelEl = null;
       this.moveFoodGroupItemEl = null;
       this.copyFoodToDateItemEl = null;
+      this.copyEntireDayItemEl = null;
       this.copyDayToDateItemEl = null;
+      this.clearEntireDayItemEl = null;
+      this.toggleDayCompleteItemEl = null;
+      this.toggleDayCompleteLabelEl = null;
       this.inspectFoodItemEl = null;
       this.defineIconItemEl = null;
       this.tabsSubmenuEl = null;
@@ -17224,6 +17564,16 @@ ${clone.outerHTML}`;
         }
       });
       editGroup.dropdown.appendChild(deleteFoodItem);
+      const addTimestampItem = this.createMenuItem({
+        id: "cronometer-wb-menu-add-timestamp",
+        label: "Add Timestamp (nearest 5 min)",
+        onClick: () => {
+          if (addTimestampItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onAddRoundedTimestamp?.();
+        }
+      });
+      editGroup.dropdown.appendChild(addTimestampItem);
       editGroup.dropdown.appendChild(this.createDivider());
       const copyFoodItem = this.createMenuItem({
         id: "cronometer-wb-menu-copy-food",
@@ -17268,6 +17618,16 @@ ${clone.outerHTML}`;
         }
       });
       editGroup.dropdown.appendChild(copyFoodToDateItem);
+      const copyEntireDayItem = this.createMenuItem({
+        id: "cronometer-wb-menu-copy-day",
+        label: "Copy Entire Day",
+        onClick: () => {
+          if (copyEntireDayItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onCopyEntireDay?.();
+        }
+      });
+      editGroup.dropdown.appendChild(copyEntireDayItem);
       const copyDayToDateItem = this.createMenuItem({
         id: "cronometer-wb-menu-copy-day-date",
         label: "Copy Entire Day to Date\u2026",
@@ -17278,6 +17638,27 @@ ${clone.outerHTML}`;
         }
       });
       editGroup.dropdown.appendChild(copyDayToDateItem);
+      const clearEntireDayItem = this.createMenuItem({
+        id: "cronometer-wb-menu-clear-day",
+        label: "Clear Entire Day\u2026",
+        onClick: () => {
+          if (clearEntireDayItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onClearEntireDay?.();
+        }
+      });
+      editGroup.dropdown.appendChild(clearEntireDayItem);
+      const toggleDayCompleteItem = this.createMenuItem({
+        id: "cronometer-wb-menu-toggle-day-complete",
+        label: "Mark Day Complete",
+        onClick: () => {
+          if (toggleDayCompleteItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onToggleDayComplete?.();
+        }
+      });
+      const toggleDayCompleteLabel = toggleDayCompleteItem.querySelector("span");
+      editGroup.dropdown.appendChild(toggleDayCompleteItem);
       editGroup.dropdown.appendChild(this.createDivider());
       const inspectFoodItem = this.createMenuItem({
         id: "cronometer-wb-menu-inspect-food",
@@ -17524,12 +17905,17 @@ ${clone.outerHTML}`;
       this.editFoodItemEl = editFoodItem;
       this.editFoodLabelEl = editFoodLabel;
       this.deleteFoodItemEl = deleteFoodItem;
+      this.addTimestampItemEl = addTimestampItem;
       this.copyFoodItemEl = copyFoodItem;
       this.pasteFoodItemEl = pasteFoodItem;
       this.pasteFoodLabelEl = pasteFoodLabel;
       this.moveFoodGroupItemEl = moveFoodGroupItem;
       this.copyFoodToDateItemEl = copyFoodToDateItem;
+      this.copyEntireDayItemEl = copyEntireDayItem;
       this.copyDayToDateItemEl = copyDayToDateItem;
+      this.clearEntireDayItemEl = clearEntireDayItem;
+      this.toggleDayCompleteItemEl = toggleDayCompleteItem;
+      this.toggleDayCompleteLabelEl = toggleDayCompleteLabel;
       this.inspectFoodItemEl = inspectFoodItem;
       this.defineIconItemEl = defineIconItem;
       this.tabsSubmenuEl = tabsSubmenu;
@@ -18653,9 +19039,17 @@ ${clone.outerHTML}`;
       const selection = this.getSelectionState(this.activeIsoDate, snapshot);
       const count = selection.selectedIds.size;
       if (count === 0) return "";
+      const isComplete = Boolean(state.isComplete);
       return `
       <span class="sc-dv-selection-bar">
         <span class="sc-dv-selection-badge">${count} of ${snapshot.foods.length} selected</span>
+        <button
+          type="button"
+          class="sc-dv-btn sc-dv-btn-sm"
+          data-dv-action="add-timestamp"
+          title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : "Set timestamp on selected items rounded to nearest 5 minutes"}"
+          ${isComplete ? "disabled" : ""}
+        >Add timestamp (5m)</button>
         <button
           type="button"
           class="sc-dv-btn sc-dv-btn-sm"
@@ -18684,11 +19078,32 @@ ${clone.outerHTML}`;
         nutrientGroupsCount
       );
       this.lastNutrientColumnCount = nutrientColumnCount;
+      const isComplete = Boolean(state.isComplete);
       const existingBody = this.mountedShellIso === isoDate ? this.containerEl.querySelector("[data-dv-body]") : null;
       if (existingBody) {
         this.clearActiveResize();
         const subtitleEl = this.containerEl.querySelector("[data-dv-subtitle]");
         if (subtitleEl) subtitleEl.textContent = subtitleText;
+        const completeBadgeSlot = this.containerEl.querySelector("[data-dv-complete-badge]");
+        if (completeBadgeSlot) {
+          completeBadgeSlot.innerHTML = isComplete ? '<span class="sc-dv-complete-badge" title="This day is marked complete \u2014 editing is locked">\u2713 Complete</span>' : "";
+        }
+        const toggleCompleteBtn = this.containerEl.querySelector(
+          '[data-dv-action="toggle-complete"]'
+        );
+        if (toggleCompleteBtn) {
+          toggleCompleteBtn.textContent = isComplete ? "Mark Incomplete" : "Mark Complete";
+          toggleCompleteBtn.classList.toggle("is-complete", isComplete);
+          toggleCompleteBtn.title = isComplete ? "Mark day incomplete to unlock editing" : "Mark day complete to lock editing";
+        }
+        for (const addAction of ["add-food", "add-exercise", "add-biometric", "add-note"]) {
+          const addBtn = this.containerEl.querySelector(
+            `[data-dv-action="${addAction}"]`
+          );
+          if (addBtn) {
+            addBtn.disabled = isComplete;
+          }
+        }
         const refreshBtn = this.containerEl.querySelector(
           '[data-dv-action="refresh"]'
         );
@@ -18697,6 +19112,17 @@ ${clone.outerHTML}`;
           '[data-dv-action="reset-widths"]'
         );
         if (resetWidthsBtn) resetWidthsBtn.disabled = isDefaultWidths;
+        const copyDayBtn = this.containerEl.querySelector(
+          '[data-dv-action="copy-day"]'
+        );
+        if (copyDayBtn) copyDayBtn.disabled = totalEntryCount === 0;
+        const clearDayBtn = this.containerEl.querySelector(
+          '[data-dv-action="clear-day"]'
+        );
+        if (clearDayBtn) {
+          clearDayBtn.disabled = totalEntryCount === 0 || isComplete;
+          clearDayBtn.title = isComplete ? "Day is marked complete \u2014 mark incomplete to clear" : `Clear all items on ${formatShortDisplayDate(date)} (asks for confirmation)`;
+        }
         const bannersEl = this.containerEl.querySelector("[data-dv-banners]");
         if (bannersEl && bannersHtml !== this.lastBannersHtml) {
           bannersEl.innerHTML = bannersHtml;
@@ -18763,14 +19189,16 @@ ${clone.outerHTML}`;
           <div class="sc-dv-title-row">
             <h2 class="sc-dv-title">${escapeHtml(formatFullDisplayDate(date))}</h2>
             ${isToday ? '<span class="sc-dv-today-badge">Today</span>' : ""}
+            <span data-dv-complete-badge style="display: contents;">${isComplete ? '<span class="sc-dv-complete-badge" title="This day is marked complete \u2014 editing is locked">\u2713 Complete</span>' : ""}</span>
           </div>
           <div class="sc-dv-subtitle" data-dv-subtitle>${escapeHtml(subtitleText)}</div>
         </div>
         <div class="sc-dv-actions">
-          <button type="button" class="sc-dv-btn sc-dv-btn-add" data-dv-action="add-food" title="Add Food to ${escapeHtml(formatShortDisplayDate(date))} (A)">+ Add Food</button>
-          <button type="button" class="sc-dv-btn" data-dv-action="add-exercise" title="Add Exercise to ${escapeHtml(formatShortDisplayDate(date))} (E)">+ Add Exercise</button>
-          <button type="button" class="sc-dv-btn" data-dv-action="add-biometric" title="Add Biometric to ${escapeHtml(formatShortDisplayDate(date))} (B)">+ Add Biometric</button>
-          <button type="button" class="sc-dv-btn" data-dv-action="add-note" title="Add Note to ${escapeHtml(formatShortDisplayDate(date))} (N)">+ Add Note</button>
+          <button type="button" class="sc-dv-btn sc-dv-btn-add" data-dv-action="add-food" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Food to ${escapeHtml(formatShortDisplayDate(date))} (A)`}" ${isComplete ? "disabled" : ""}>+ Add Food</button>
+          <button type="button" class="sc-dv-btn" data-dv-action="add-exercise" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Exercise to ${escapeHtml(formatShortDisplayDate(date))} (E)`}" ${isComplete ? "disabled" : ""}>+ Add Exercise</button>
+          <button type="button" class="sc-dv-btn" data-dv-action="add-biometric" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Biometric to ${escapeHtml(formatShortDisplayDate(date))} (B)`}" ${isComplete ? "disabled" : ""}>+ Add Biometric</button>
+          <button type="button" class="sc-dv-btn" data-dv-action="add-note" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Note to ${escapeHtml(formatShortDisplayDate(date))} (N)`}" ${isComplete ? "disabled" : ""}>+ Add Note</button>
+          <button type="button" class="sc-dv-btn sc-dv-btn-complete${isComplete ? " is-complete" : ""}" data-dv-action="toggle-complete" title="${isComplete ? "Mark day incomplete to unlock editing" : "Mark day complete to lock editing"}">${isComplete ? "Mark Incomplete" : "Mark Complete"}</button>
           <button type="button" class="sc-dv-btn" data-dv-action="refresh" ${state.loading ? "disabled" : ""}>Refresh</button>
           <button type="button" class="sc-dv-btn sc-dv-btn-primary" data-dv-action="open-cronometer">Cronometer Page</button>
           <button type="button" class="sc-dv-btn" data-dv-action="close" title="Close ${escapeHtml(formatShortDisplayDate(date))}">Close</button>
@@ -18788,6 +19216,20 @@ ${clone.outerHTML}`;
               <span data-dv-selection-toolbar>${this.buildSelectionToolbarHtml(state)}</span>
             </div>
             <div class="sc-dv-toolbar-controls">
+              <button
+                type="button"
+                class="sc-dv-btn sc-dv-btn-sm"
+                data-dv-action="copy-day"
+                title="Copy all items on ${escapeHtml(formatShortDisplayDate(date))} to clipboard"
+                ${totalEntryCount === 0 ? "disabled" : ""}
+              >Copy Day</button>
+              <button
+                type="button"
+                class="sc-dv-btn sc-dv-btn-sm sc-dv-btn-danger"
+                data-dv-action="clear-day"
+                title="${isComplete ? "Day is marked complete \u2014 mark incomplete to clear" : `Clear all items on ${escapeHtml(formatShortDisplayDate(date))} (asks for confirmation)`}"
+                ${totalEntryCount === 0 || isComplete ? "disabled" : ""}
+              >Clear Day</button>
               <button
                 type="button"
                 class="sc-dv-btn sc-dv-btn-sm"
@@ -19198,7 +19640,7 @@ ${clone.outerHTML}`;
         resolveLucideSvg: state.resolveLucideSvg,
         fallbackSpec: fallbackIcon
       });
-      const canDragRow = this.sortKey === null && !this.filterQuery.trim();
+      const canDragRow = !state.isComplete && this.sortKey === null && !this.filterQuery.trim();
       const dragAttrs = canDragRow ? ` draggable="true" data-dv-row-group="${escapeHtml(item.meal.trim())}"` : ` data-dv-row-group="${escapeHtml(item.meal.trim())}"`;
       if (kind === "note") {
         return `
@@ -19286,6 +19728,7 @@ ${clone.outerHTML}`;
         this.containerEl.querySelectorAll("[data-dv-action]")
       )) {
         btn.addEventListener("click", () => {
+          if (btn.disabled) return;
           const action = btn.dataset.dvAction;
           if (action === "add-food") {
             this.callbacks?.onOpenAddFood?.(date);
@@ -19295,6 +19738,8 @@ ${clone.outerHTML}`;
             this.callbacks?.onOpenAddBiometric?.(date);
           } else if (action === "add-note") {
             this.callbacks?.onOpenAddNote?.(date);
+          } else if (action === "toggle-complete") {
+            this.callbacks?.onToggleDayComplete?.(isoDate);
           } else if (action === "refresh") {
             this.callbacks?.onRefresh(date);
           } else if (action === "open-cronometer") {
@@ -19303,6 +19748,10 @@ ${clone.outerHTML}`;
             this.callbacks?.onCloseTab(isoDate);
           } else if (action === "reset-widths") {
             this.callbacks?.onColumnWidthsChange(createDefaultDayViewColumnWidths());
+          } else if (action === "copy-day") {
+            this.callbacks?.onCopyEntireDay?.(isoDate);
+          } else if (action === "clear-day") {
+            this.callbacks?.onClearEntireDay?.(isoDate);
           }
         });
       }
@@ -19316,6 +19765,18 @@ ${clone.outerHTML}`;
     }
     bindSelectionToolbarEvents() {
       if (!this.containerEl) return;
+      const timestampBtn = this.containerEl.querySelector(
+        '[data-dv-action="add-timestamp"]'
+      );
+      if (timestampBtn && !timestampBtn.dataset.dvBound) {
+        timestampBtn.dataset.dvBound = "1";
+        timestampBtn.addEventListener("click", () => {
+          const selected = this.getSelectedEditableRowIndices();
+          if (selected && selected.rowIndices.length > 0) {
+            this.callbacks?.onAddRoundedTimestamp?.(selected.isoDate, selected.rowIndices);
+          }
+        });
+      }
       const clearBtn = this.containerEl.querySelector(
         '[data-dv-action="clear-selection"]'
       );
@@ -19427,7 +19888,9 @@ ${clone.outerHTML}`;
           this.rerenderSelectionDependentSections();
         });
         rowEl.addEventListener("dblclick", (ev) => {
-          if (ev.button !== 0 || !this.lastState?.snapshot || !this.activeIsoDate) return;
+          if (ev.button !== 0 || !this.lastState?.snapshot || !this.activeIsoDate || this.lastState.isComplete) {
+            return;
+          }
           const rowId = rowEl.dataset.dvRowId;
           if (!rowId) return;
           const idx = Number.parseInt(rowId, 10);
@@ -19572,7 +20035,7 @@ ${clone.outerHTML}`;
           this.openGroupContextMenu(ev.clientX, ev.clientY, this.lastState.date, mealName);
         });
         groupEl.addEventListener("dragover", (ev) => {
-          if (!this.draggedRowIndices || this.draggedRowIndices.length === 0) return;
+          if (this.lastState?.isComplete || !this.draggedRowIndices || this.draggedRowIndices.length === 0) return;
           ev.preventDefault();
           if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
           this.clearDropIndicators(groupEl);
@@ -19582,7 +20045,7 @@ ${clone.outerHTML}`;
           groupEl.classList.remove("is-drop-target");
         });
         groupEl.addEventListener("drop", (ev) => {
-          if (!this.draggedRowIndices || this.draggedRowIndices.length === 0 || !this.activeIsoDate) {
+          if (this.lastState?.isComplete || !this.draggedRowIndices || this.draggedRowIndices.length === 0 || !this.activeIsoDate) {
             return;
           }
           const mealName = (groupEl.dataset.dvGroupRow || "").trim();
@@ -19721,7 +20184,8 @@ ${clone.outerHTML}`;
           }
         }
       }
-      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "v") {
+      const isDayComplete = Boolean(this.lastState.isComplete);
+      if (!isDayComplete && (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "v") {
         const clipboardCount = this.lastState.clipboardCount ?? 0;
         if (clipboardCount > 0 && this.callbacks?.onPasteFoodClipboard) {
           ev.preventDefault();
@@ -19731,31 +20195,31 @@ ${clone.outerHTML}`;
           return;
         }
       }
-      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "a") {
+      if (!isDayComplete && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "a") {
         ev.preventDefault();
         ev.stopPropagation();
         this.callbacks?.onOpenAddFood?.(this.lastState.date);
         return;
       }
-      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "e") {
+      if (!isDayComplete && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "e") {
         ev.preventDefault();
         ev.stopPropagation();
         this.callbacks?.onOpenAddExercise?.(this.lastState.date);
         return;
       }
-      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "b") {
+      if (!isDayComplete && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "b") {
         ev.preventDefault();
         ev.stopPropagation();
         this.callbacks?.onOpenAddBiometric?.(this.lastState.date);
         return;
       }
-      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "n") {
+      if (!isDayComplete && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "n") {
         ev.preventDefault();
         ev.stopPropagation();
         this.callbacks?.onOpenAddNote?.(this.lastState.date);
         return;
       }
-      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key === "Enter") {
+      if (!isDayComplete && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key === "Enter") {
         const singleFood = this.getSingleSelectedFoodRow();
         if (singleFood && this.callbacks?.onEditFoodRow) {
           ev.preventDefault();
@@ -19785,7 +20249,7 @@ ${clone.outerHTML}`;
           return;
         }
       }
-      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === "Delete" || ev.key === "Backspace")) {
+      if (!isDayComplete && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === "Delete" || ev.key === "Backspace")) {
         const selectedItems = this.getSelectedEditableRowIndices();
         if (selectedItems && selectedItems.rowIndices.length > 0 && this.callbacks?.onDeleteFoodRows) {
           ev.preventDefault();
@@ -19957,23 +20421,25 @@ ${clone.outerHTML}`;
       const multiCount = activeEditableIndices.length;
       const clipboardCount = this.lastState?.clipboardCount ?? 0;
       const clipboardLabel = this.lastState?.clipboardSummary || `${clipboardCount} ${clipboardCount === 1 ? "Item" : "Items"}`;
+      const isComplete = Boolean(this.lastState?.isComplete);
+      const lockAttr = isComplete ? ' disabled title="Day is marked complete \u2014 mark incomplete to edit"' : "";
       const editBtnHtml = isFood ? `
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-serving">
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-serving"${lockAttr}>
           <span>Edit Serving\u2026</span>
           <span class="sc-dv-ctx-shortcut">Enter</span>
         </button>
       ` : isExercise ? `
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-exercise">
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-exercise"${lockAttr}>
           <span>Edit Exercise\u2026</span>
           <span class="sc-dv-ctx-shortcut">Enter</span>
         </button>
       ` : isBiometric ? `
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-biometric">
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-biometric"${lockAttr}>
           <span>Edit Biometric\u2026</span>
           <span class="sc-dv-ctx-shortcut">Enter</span>
         </button>
       ` : isNote ? `
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-note">
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="edit-note"${lockAttr}>
           <span>Edit Note\u2026</span>
           <span class="sc-dv-ctx-shortcut">Enter</span>
         </button>
@@ -19985,19 +20451,24 @@ ${clone.outerHTML}`;
       ` : "";
       const singleCopyLabel = isExercise ? "Copy Exercise" : isBiometric ? "Copy Biometric" : isNote ? "Copy Note" : "Copy Food";
       const singleDeleteLabel = isExercise ? "Delete Exercise\u2026" : isBiometric ? "Delete Biometric\u2026" : isNote ? "Delete Note\u2026" : "Delete Serving\u2026";
+      const preservesGroupsOnPaste = Boolean(this.lastState?.clipboardPreservesGroups);
+      const pasteRowLabel = preservesGroupsOnPaste ? `Paste ${escapeHtml(clipboardLabel)} (original groups)` : groupLabel ? `Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupLabel)}` : `Paste ${escapeHtml(clipboardLabel)}`;
       const transferActionsHtml = isEditable ? `
         <div class="sc-dv-ctx-sep"></div>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-timestamp"${lockAttr}>
+          <span>${multiCount > 1 ? `Add Timestamp to ${multiCount} Selected (5m)` : "Add Timestamp (nearest 5 min)"}</span>
+        </button>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-food">
           <span>${multiCount > 1 ? `Copy ${multiCount} Selected Items` : singleCopyLabel}</span>
           <span class="sc-dv-ctx-shortcut">Ctrl+C</span>
         </button>
         ${clipboardCount > 0 ? `
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food">
-          <span>${groupLabel ? `Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupLabel)}` : `Paste ${escapeHtml(clipboardLabel)}`}</span>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food"${lockAttr}>
+          <span>${pasteRowLabel}</span>
           <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
         </button>
             ` : ""}
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="move-group">
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="move-group"${lockAttr}>
           <span>${multiCount > 1 ? `Move ${multiCount} Selected to Group\u2026` : "Move to Group\u2026"}</span>
         </button>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-to-date">
@@ -20005,29 +20476,29 @@ ${clone.outerHTML}`;
         </button>
       ` : clipboardCount > 0 ? `
         <div class="sc-dv-ctx-sep"></div>
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food">
-          <span>${groupLabel ? `Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupLabel)}` : `Paste ${escapeHtml(clipboardLabel)}`}</span>
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food"${lockAttr}>
+          <span>${pasteRowLabel}</span>
           <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
         </button>
         ` : "";
       const deleteBtnHtml = activeEditableIndices.length > 0 ? `
-        <button type="button" class="sc-dv-ctx-item sc-dv-ctx-danger" role="menuitem" data-dv-ctx-action="delete-serving">
+        <button type="button" class="sc-dv-ctx-item sc-dv-ctx-danger" role="menuitem" data-dv-ctx-action="delete-serving"${lockAttr}>
           <span>${activeEditableIndices.length > 1 ? `Delete ${activeEditableIndices.length} Selected Items\u2026` : singleDeleteLabel}</span>
           <span class="sc-dv-ctx-shortcut">Del</span>
         </button>
       ` : "";
       const addEntriesHtml = activeDate ? `
         <div class="sc-dv-ctx-sep"></div>
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food">
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food"${lockAttr}>
           <span>${groupLabel ? `Add Food to ${escapeHtml(groupLabel)}\u2026` : "Add Food\u2026"}</span>
         </button>
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-exercise">
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-exercise"${lockAttr}>
           <span>${groupLabel ? `Add Exercise to ${escapeHtml(groupLabel)}\u2026` : "Add Exercise\u2026"}</span>
         </button>
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-biometric">
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-biometric"${lockAttr}>
           <span>${groupLabel ? `Add Biometric to ${escapeHtml(groupLabel)}\u2026` : "Add Biometric\u2026"}</span>
         </button>
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note">
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note"${lockAttr}>
           <span>${groupLabel ? `Add Note to ${escapeHtml(groupLabel)}\u2026` : "Add Note\u2026"}</span>
         </button>
       ` : "";
@@ -20045,6 +20516,7 @@ ${clone.outerHTML}`;
       const bindAction = (action, fn) => {
         const btn = menu.querySelector(`[data-dv-ctx-action="${action}"]`);
         btn?.addEventListener("click", (ev) => {
+          if (btn.disabled) return;
           ev.preventDefault();
           ev.stopPropagation();
           this.closeContextMenu();
@@ -20057,6 +20529,11 @@ ${clone.outerHTML}`;
       bindAction("edit-note", () => this.callbacks?.onEditNoteRow?.(isoDate, rowIndex));
       bindAction("inspect-nutrients", () => this.callbacks?.onInspectFoodRow?.(isoDate, rowIndex));
       bindAction("define-icon", () => this.callbacks?.onDefineIcon?.(entry.name));
+      bindAction("add-timestamp", () => {
+        if (activeEditableIndices.length > 0) {
+          this.callbacks?.onAddRoundedTimestamp?.(isoDate, activeEditableIndices);
+        }
+      });
       bindAction("copy-food", () => {
         if (activeEditableIndices.length > 0) {
           this.callbacks?.onCopyFoodRows?.(isoDate, activeEditableIndices, groupLabel || void 0);
@@ -20130,25 +20607,29 @@ ${clone.outerHTML}`;
       menu.setAttribute("role", "menu");
       menu.style.left = `${clientX}px`;
       menu.style.top = `${clientY}px`;
+      const isComplete = Boolean(this.lastState?.isComplete);
+      const lockAttr = isComplete ? ' disabled title="Day is marked complete \u2014 mark incomplete to edit"' : "";
       const hasGroupItems = groupEditableIndices.length > 0;
+      const preservesGroupsOnPaste = Boolean(this.lastState?.clipboardPreservesGroups);
+      const pasteGroupLabel = preservesGroupsOnPaste ? `Paste ${escapeHtml(clipboardLabel)} (original groups)` : `Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupName)}`;
       const pasteHtml = clipboardCount > 0 ? `
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food-group">
-        <span>Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupName)}</span>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food-group"${lockAttr}>
+        <span>${pasteGroupLabel}</span>
         <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
       </button>
     ` : "";
       menu.innerHTML = `
       <div class="sc-dv-ctx-header" title="${escapeHtml(groupName)}">${escapeHtml(groupName)}</div>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food-group">
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food-group"${lockAttr}>
         <span>Add Food to ${escapeHtml(groupName)}\u2026</span>
       </button>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-exercise-group">
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-exercise-group"${lockAttr}>
         <span>Add Exercise to ${escapeHtml(groupName)}\u2026</span>
       </button>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-biometric-group">
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-biometric-group"${lockAttr}>
         <span>Add Biometric to ${escapeHtml(groupName)}\u2026</span>
       </button>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note-group">
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note-group"${lockAttr}>
         <span>Add Note to ${escapeHtml(groupName)}\u2026</span>
       </button>
       ${pasteHtml}
@@ -20663,8 +21144,21 @@ ${clone.outerHTML}`;
       this.deps = deps;
       this.host = host;
     }
+    guardEditableDay(isoDate) {
+      const locked = Boolean(this.host.isDayComplete?.(isoDate)) || this.deps.daySync.getCapturedComplete?.(isoDate) === true;
+      if (locked) {
+        this.host.showToast(
+          "This day is marked complete. Mark it incomplete to make edits.",
+          "info",
+          3e3
+        );
+        return false;
+      }
+      return true;
+    }
     openAddFoodModal(date, explicitGroupName) {
       const iso = toIsoDateKey(date);
+      if (!this.guardEditableDay(iso)) return;
       const snapshot = this.host.getDaySnapshot(iso) ?? null;
       const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
       const mealGroups = buildDayMealGroupOptionsWithDom(
@@ -20792,6 +21286,7 @@ ${clone.outerHTML}`;
       });
     }
     async openEditFoodForRow(isoDate, rowIndex) {
+      if (!this.guardEditableDay(isoDate)) return;
       const date = parseIsoDateKey(isoDate);
       const snapshot = this.host.getDaySnapshot(isoDate);
       if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
@@ -20918,6 +21413,7 @@ ${clone.outerHTML}`;
     }
     openAddNoteModal(date, explicitGroupName) {
       const iso = toIsoDateKey(date);
+      if (!this.guardEditableDay(iso)) return;
       const snapshot = this.host.getDaySnapshot(iso) ?? null;
       const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
       const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
@@ -21021,6 +21517,7 @@ ${clone.outerHTML}`;
       });
     }
     async openEditNoteForRow(isoDate, rowIndex) {
+      if (!this.guardEditableDay(isoDate)) return;
       const date = parseIsoDateKey(isoDate);
       const snapshot = this.host.getDaySnapshot(isoDate);
       if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
@@ -21126,6 +21623,7 @@ ${clone.outerHTML}`;
     }
     openAddExerciseModal(date, explicitGroupName) {
       const iso = toIsoDateKey(date);
+      if (!this.guardEditableDay(iso)) return;
       const snapshot = this.host.getDaySnapshot(iso) ?? null;
       const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
       const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
@@ -21259,6 +21757,7 @@ ${clone.outerHTML}`;
       });
     }
     async openEditExerciseForRow(isoDate, rowIndex) {
+      if (!this.guardEditableDay(isoDate)) return;
       const date = parseIsoDateKey(isoDate);
       const snapshot = this.host.getDaySnapshot(isoDate);
       if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
@@ -21398,6 +21897,7 @@ ${clone.outerHTML}`;
     }
     openAddBiometricModal(date, explicitGroupName) {
       const iso = toIsoDateKey(date);
+      if (!this.guardEditableDay(iso)) return;
       const snapshot = this.host.getDaySnapshot(iso) ?? null;
       const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
       const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
@@ -21521,6 +22021,7 @@ ${clone.outerHTML}`;
       });
     }
     async openEditBiometricForRow(isoDate, rowIndex) {
+      if (!this.guardEditableDay(isoDate)) return;
       const date = parseIsoDateKey(isoDate);
       const snapshot = this.host.getDaySnapshot(isoDate);
       if (!date || !snapshot || rowIndex < 0 || rowIndex >= snapshot.foods.length) return;
@@ -21665,6 +22166,23 @@ ${clone.outerHTML}`;
     getClipboardSummary() {
       return buildClipboardSummaryLabel(this.foodClipboard);
     }
+    shouldPreserveOriginalGroupsOnPaste(targetIsoDate) {
+      return shouldPreserveOriginalGroupsOnPaste(this.foodClipboard, targetIsoDate);
+    }
+    isDayMarkedComplete(isoDate) {
+      return Boolean(this.host.isDayComplete?.(isoDate)) || this.deps.daySync.getCapturedComplete?.(isoDate) === true;
+    }
+    guardEditableDay(isoDate) {
+      if (this.isDayMarkedComplete(isoDate)) {
+        this.host.showToast(
+          "This day is marked complete. Mark it incomplete to make edits.",
+          "info",
+          3e3
+        );
+        return false;
+      }
+      return true;
+    }
     async resolveMatchedEditableEntries(isoDate, date, rowIndices) {
       const snapshot = this.host.getDaySnapshot(isoDate);
       if (!snapshot) return null;
@@ -21715,7 +22233,8 @@ ${clone.outerHTML}`;
       }
       return { servings, exercises, biometrics, notes, biometricCatalog, mealGroups, paired };
     }
-    async requestDeleteFoodRows(isoDate, rowIndices) {
+    async requestDeleteFoodRows(isoDate, rowIndices, options) {
+      if (!this.guardEditableDay(isoDate)) return;
       const date = parseIsoDateKey(isoDate);
       const snapshot = this.host.getDaySnapshot(isoDate);
       if (!date || !snapshot) return;
@@ -21782,7 +22301,9 @@ ${clone.outerHTML}`;
       this.deps.dayDeleteConfirmModal.open({
         date,
         theme: this.host.getTheme(),
-        heading,
+        heading: options?.heading || heading,
+        confirmLabel: options?.confirmLabel,
+        deletingLabel: options?.deletingLabel,
         items: confirmItems,
         onConfirm: async () => {
           const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
@@ -21834,9 +22355,208 @@ ${clone.outerHTML}`;
             }
           });
           const deletedSummary = totalCount === 1 ? confirmItems[0].foodName : onlyFoods ? `${totalCount} food servings` : onlyExercises ? `${totalCount} exercises` : onlyBiometrics ? `${totalCount} biometrics` : onlyNotes ? `${totalCount} notes` : `${totalCount} diary items`;
-          this.host.showToast(`Deleted ${deletedSummary}.`, "success", 2400);
+          const toastVerb = options?.toastVerb || "Deleted";
+          this.host.showToast(`${toastVerb} ${deletedSummary}.`, "success", 2400);
         }
       });
+    }
+    /** Copies every editable diary entry on `isoDate` into the diary clipboard. */
+    async copyEntireDayToClipboard(isoDate) {
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.host.getDaySnapshot(isoDate);
+      if (!date || !snapshot || snapshot.foods.length === 0) {
+        this.host.showToast(
+          date ? `No diary items to copy on ${formatShortDisplayDate(date)}.` : "No diary items to copy.",
+          "info",
+          2200
+        );
+        return;
+      }
+      const allIndices = snapshot.foods.map((_, idx) => idx);
+      await this.copyFoodRowsToClipboard(isoDate, allIndices);
+    }
+    /** Opens a confirmation dialog to remove every diary entry on `isoDate`. */
+    async requestClearEntireDay(isoDate) {
+      if (!this.guardEditableDay(isoDate)) return;
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.host.getDaySnapshot(isoDate);
+      if (!date || !snapshot || snapshot.foods.length === 0) {
+        this.host.showToast(
+          date ? `${formatShortDisplayDate(date)} is already empty.` : "Day is already empty.",
+          "info",
+          2200
+        );
+        return;
+      }
+      const allIndices = snapshot.foods.map((_, idx) => idx);
+      await this.requestDeleteFoodRows(isoDate, allIndices, {
+        heading: `Clear Entire Day (${formatShortDisplayDate(date)})?`,
+        confirmLabel: `Clear Day (${allIndices.length})`,
+        deletingLabel: "Clearing\u2026",
+        toastVerb: "Cleared"
+      });
+    }
+    /**
+     * Stamps all selected diary rows (foods, exercises, biometrics, and notes)
+     * with the current time rounded to the nearest 5 minutes (clamped at 23:55),
+     * updating the UI optimistically and syncing via `DaySyncQueue`.
+     */
+    async addRoundedTimestampToRows(isoDate, rowIndices, now = /* @__PURE__ */ new Date()) {
+      if (!this.guardEditableDay(isoDate)) return;
+      const date = parseIsoDateKey(isoDate);
+      const snapshot = this.host.getDaySnapshot(isoDate);
+      if (!date || !snapshot) return;
+      const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
+      if (!resolved || resolved.paired.length === 0) return;
+      const hms = roundDateToNearestFiveMinutes(now);
+      const timeStr = formatHmsHhMm(hms);
+      let workingSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+      let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
+      let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
+      let workingBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
+      let workingNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
+      for (const { rowIndex, entry } of resolved.paired) {
+        if (entry.kind === "food") {
+          const next = applyOptimisticEditFood(workingSnapshot, workingServings, {
+            rowIndex,
+            servingId: entry.serving.servingId,
+            updatedItem: { time: timeStr },
+            updatedServing: { time: timeStr, seconds: hms.second }
+          });
+          workingSnapshot = next.snapshot;
+          workingServings = next.servings;
+        } else if (entry.kind === "exercise") {
+          const next = applyOptimisticEditExercise(workingSnapshot, workingExercises, {
+            rowIndex,
+            entryId: entry.exercise.entryId,
+            updatedItem: { time: timeStr },
+            updatedExercise: { time: timeStr, seconds: hms.second }
+          });
+          workingSnapshot = next.snapshot;
+          workingExercises = next.exercises;
+        } else if (entry.kind === "biometric") {
+          const next = applyOptimisticEditBiometric(workingSnapshot, workingBiometrics, {
+            rowIndex,
+            entryId: entry.biometric.entryId,
+            updatedItem: { time: timeStr },
+            updatedBiometric: { time: timeStr, seconds: hms.second }
+          });
+          workingSnapshot = next.snapshot;
+          workingBiometrics = next.biometrics;
+        } else {
+          const next = applyOptimisticEditNote(workingSnapshot, workingNotes, {
+            rowIndex,
+            entryId: entry.note.entryId,
+            updatedItem: { time: timeStr },
+            updatedNote: { time: timeStr, seconds: hms.second }
+          });
+          workingSnapshot = next.snapshot;
+          workingNotes = next.notes;
+        }
+      }
+      this.deps.daySync.setCapturedExercises(isoDate, workingExercises);
+      this.deps.daySync.setCapturedBiometrics(isoDate, workingBiometrics);
+      this.deps.daySync.setCapturedNotes(isoDate, workingNotes);
+      this.host.commitOptimisticDayState(isoDate, workingSnapshot, workingServings);
+      const paired = resolved.paired;
+      const { itemNounSingular, itemNounPlural } = describeMatchedEntryKinds(
+        paired.map((p) => p.entry)
+      );
+      const noun = paired.length === 1 ? itemNounSingular : itemNounPlural;
+      this.deps.syncQueue.enqueue({
+        isoDate,
+        label: `Setting timestamp ${timeStr} on ${paired.length} ${noun}\u2026`,
+        run: async (ctx) => {
+          for (const { item, entry } of paired) {
+            if (entry.kind === "food") {
+              const s = entry.serving;
+              const realServingId = ctx.resolveServingId(s.servingId);
+              await this.deps.directClient.editFoodServing({
+                date,
+                servingId: realServingId,
+                foodId: s.foodId,
+                foodName: item.name || `Food #${s.foodId}`,
+                measure: null,
+                measureId: s.measureId,
+                quantity: s.quantity,
+                hour: hms.hour,
+                minute: hms.minute,
+                second: hms.second,
+                group: s.group,
+                order: s.order,
+                translationId: s.translationId ?? 0,
+                shortVal: s.shortVal,
+                flag1: s.flag1,
+                flag2: s.flag2
+              });
+            } else if (entry.kind === "exercise") {
+              const ex = entry.exercise;
+              const realEntryId = ctx.resolveServingId(ex.entryId);
+              await this.deps.directClient.editExercise({
+                date,
+                entryId: realEntryId,
+                activityId: ex.activityId,
+                activitySpecId: ex.categoryId,
+                calorieOverride: ex.extraInt !== 0,
+                calories: ex.calories,
+                minutes: ex.minutes,
+                name: ex.name,
+                group: ex.group,
+                order: ex.order,
+                hour: hms.hour,
+                minute: hms.minute,
+                second: hms.second,
+                weightLbs: ex.weight,
+                field7: ex.field7,
+                field8: ex.field8,
+                source: ex.source,
+                shortVal: ex.shortVal ?? 0
+              });
+            } else if (entry.kind === "biometric") {
+              const bio = entry.biometric;
+              const realEntryId = ctx.resolveServingId(bio.entryId);
+              await this.deps.directClient.editBiometric({
+                date,
+                entryId: realEntryId,
+                metricId: bio.metricId,
+                unitId: bio.unitId,
+                amount: bio.amount,
+                group: bio.group,
+                order: bio.order,
+                hour: hms.hour,
+                minute: hms.minute,
+                second: hms.second,
+                meta: bio.meta,
+                externalId: bio.externalId,
+                source: bio.source,
+                shortVal: bio.shortVal ?? 0,
+                extraIntObj: bio.extraIntObj,
+                field9: bio.field9,
+                field10: bio.field10
+              });
+            } else {
+              const n = entry.note;
+              const realNoteId = ctx.resolveServingId(n.entryId);
+              await this.deps.directClient.saveDiaryNote({
+                date,
+                noteId: realNoteId,
+                text: n.text,
+                group: n.group,
+                order: n.order,
+                hour: hms.hour,
+                minute: hms.minute,
+                second: hms.second,
+                deleteExistingPhoto: false
+              });
+            }
+          }
+        }
+      });
+      this.host.showToast(
+        `Set timestamp ${timeStr} on ${paired.length} ${noun}.`,
+        "success",
+        2400
+      );
     }
     async copyFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName) {
       const date = parseIsoDateKey(isoDate);
@@ -21931,6 +22651,7 @@ ${clone.outerHTML}`;
       this.host.showToast(`Copied ${summary}. Press Ctrl+V to paste.`, "success", 2600);
     }
     async pasteFoodClipboard(isoDate, targetGroupName) {
+      if (!this.guardEditableDay(isoDate)) return;
       const clipboard = this.foodClipboard;
       if (!clipboard || clipboard.entries.length === 0) {
         this.host.showToast("Diary clipboard is empty.", "info", 2200);
@@ -21950,6 +22671,13 @@ ${clone.outerHTML}`;
           this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
           this.deps.daySync.setCapturedBiometrics(isoDate, fetched.biometrics);
           this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
+          if (typeof fetched.isComplete === "boolean") {
+            this.deps.daySync.setCapturedComplete?.(isoDate, fetched.isComplete, true);
+            if (fetched.isComplete) {
+              this.guardEditableDay(isoDate);
+              return;
+            }
+          }
           workingServings = fetched.servings;
           workingExercises = fetched.exercises;
           workingBiometrics = fetched.biometrics;
@@ -21992,9 +22720,17 @@ ${clone.outerHTML}`;
       const now = /* @__PURE__ */ new Date();
       const extraProfiles = [];
       const plannedAdds = [];
+      const preserveOriginalGroups = shouldPreserveOriginalGroupsOnPaste(clipboard, isoDate);
       for (const entry of clipboard.entries) {
-        const targetGroupIndex = explicitGroup ? explicitGroup.index : mealGroups.some((g) => g.index === entry.group) ? entry.group : mealGroups[0]?.index ?? entry.group;
-        const targetGroupLabel = explicitGroup?.label || mealGroups.find((g) => g.index === targetGroupIndex)?.label || entry.groupLabel || "";
+        const resolvedGroup = resolvePasteEntryTargetGroup({
+          clipboard,
+          entry,
+          targetIsoDate: isoDate,
+          explicitGroup,
+          mealGroups
+        });
+        const targetGroupIndex = resolvedGroup.index;
+        const targetGroupLabel = resolvedGroup.label;
         const order = nextOrderForGroup(targetGroupIndex);
         const tempId = createPendingServingId();
         if (entry.kind === "note") {
@@ -22337,10 +23073,11 @@ ${clone.outerHTML}`;
           }
         }
       });
-      const destLabel = explicitGroup ? ` into ${explicitGroup.label}` : ` on ${formatShortDisplayDate(targetDate)}`;
+      const destLabel = preserveOriginalGroups ? ` into original groups on ${formatShortDisplayDate(targetDate)}` : explicitGroup ? ` into ${explicitGroup.label}` : ` on ${formatShortDisplayDate(targetDate)}`;
       this.host.showToast(`Pasted ${pasteSummary}${destLabel}.`, "success", 2400);
     }
     async openMoveFoodRowsModal(isoDate, rowIndices) {
+      if (!this.guardEditableDay(isoDate)) return;
       const date = parseIsoDateKey(isoDate);
       const snapshot = this.host.getDaySnapshot(isoDate) ?? null;
       if (!date || !snapshot) return;
@@ -22475,6 +23212,28 @@ ${clone.outerHTML}`;
           preserveOriginalTime
         }) => {
           const targetIso = toIsoDateKey(targetDate);
+          if (this.isDayMarkedComplete(targetIso)) {
+            this.host.showToast(
+              `${formatShortDisplayDate(targetDate)} is marked complete. Mark it incomplete before copying items to it.`,
+              "error",
+              3600
+            );
+            return;
+          }
+          if (this.deps.daySync.getCapturedComplete?.(targetIso) === null) {
+            const prefetchedTarget = await this.deps.directClient.fetchDayInfoEntries(targetDate);
+            if (prefetchedTarget && typeof prefetchedTarget.isComplete === "boolean") {
+              this.deps.daySync.setCapturedComplete?.(targetIso, prefetchedTarget.isComplete, true);
+              if (prefetchedTarget.isComplete) {
+                this.host.showToast(
+                  `${formatShortDisplayDate(targetDate)} is marked complete. Mark it incomplete before copying items to it.`,
+                  "error",
+                  3600
+                );
+                return;
+              }
+            }
+          }
           const now = /* @__PURE__ */ new Date();
           const cachedTargetSnapshot = this.host.getDaySnapshot(targetIso) ?? null;
           const cachedTargetServings = this.deps.daySync.getCapturedServings(targetIso) ?? [];
@@ -22748,6 +23507,14 @@ ${clone.outerHTML}`;
             label: plannedCopies.length === 1 ? `Copying ${plannedCopies[0].item.name} to ${formatShortDisplayDate(targetDate)}\u2026` : `Copying ${plannedCopies.length} ${itemNounPlural} to ${formatShortDisplayDate(targetDate)}\u2026`,
             run: async (ctx) => {
               const fetchedTarget = await this.deps.directClient.fetchDayInfoEntries(targetDate);
+              if (fetchedTarget && typeof fetchedTarget.isComplete === "boolean") {
+                this.deps.daySync.setCapturedComplete?.(targetIso, fetchedTarget.isComplete, true);
+                if (fetchedTarget.isComplete) {
+                  throw new Error(
+                    `${formatShortDisplayDate(targetDate)} is marked complete and cannot be edited.`
+                  );
+                }
+              }
               const targetServings = fetchedTarget?.servings ?? this.deps.daySync.getCapturedServings(targetIso) ?? [];
               const targetExercises = fetchedTarget?.exercises ?? this.deps.daySync.getCapturedExercises(targetIso) ?? [];
               const targetBiometrics = fetchedTarget?.biometrics ?? this.deps.daySync.getCapturedBiometrics(targetIso) ?? [];
@@ -22899,6 +23666,7 @@ ${clone.outerHTML}`;
       });
     }
     async reorderOrMoveFoodRows(isoDate, draggedRowIndices, targetGroupName, targetRowIndex, position) {
+      if (!this.guardEditableDay(isoDate)) return;
       const date = parseIsoDateKey(isoDate);
       const snapshot = this.host.getDaySnapshot(isoDate) ?? null;
       if (!date || !snapshot || draggedRowIndices.length === 0) return;
@@ -24232,11 +25000,17 @@ ${clone.outerHTML}`;
           computation: existing?.computation ?? null
         });
         this.host.renderDayView();
-        const fetched = await this.deps.directClient.fetchDayInfoServings(date);
+        const fetched = await this.deps.directClient.fetchDayInfoEntries(date);
         if (this.dayNutrientsSeq.get(iso) !== seq) return;
         if (fetched !== null) {
-          this.deps.daySync.setCapturedServings(iso, fetched);
-          servings = fetched;
+          this.deps.daySync.setCapturedServings(iso, fetched.servings);
+          this.deps.daySync.setCapturedExercises(iso, fetched.exercises);
+          this.deps.daySync.setCapturedBiometrics(iso, fetched.biometrics);
+          this.deps.daySync.setCapturedNotes(iso, fetched.notes);
+          if (typeof fetched.isComplete === "boolean") {
+            this.deps.daySync.setCapturedComplete?.(iso, fetched.isComplete, true);
+          }
+          servings = fetched.servings;
         } else {
           servings = this.deps.daySync.getCapturedServings(iso);
         }
@@ -24760,6 +25534,9 @@ ${clone.outerHTML}`;
           if (cached) {
             entriesByIso.set(iso, cached.entries);
             state.cachedDayHits += 1;
+            if (typeof cached.entries.isComplete === "boolean") {
+              this.host.onDayCompleteObserved?.(iso, cached.entries.isComplete);
+            }
           } else {
             datesToFetch.push(date);
           }
@@ -24794,6 +25571,9 @@ ${clone.outerHTML}`;
                 };
                 entriesByIso.set(iso, resolved);
                 state.liveDayFetches += 1;
+                if (parsed !== null && typeof parsed.isComplete === "boolean") {
+                  this.host.onDayCompleteObserved?.(iso, parsed.isComplete);
+                }
                 if (parsed !== null && isDayCacheEligible(iso, today)) {
                   newlyCacheableRecords.push({
                     isoDate: iso,
@@ -25732,6 +26512,7 @@ ${clone.outerHTML}`;
       this.activeMainTab = "cronometer";
       this.activePreferencesSubTab = "general";
       this.daySnapshots = /* @__PURE__ */ new Map();
+      this.completedIsoDates = /* @__PURE__ */ new Set();
       this.dayNutrientsMap = /* @__PURE__ */ new Map();
       this.dayNutrientProfiles = /* @__PURE__ */ new Map();
       this.sheetScopedSelections = /* @__PURE__ */ new Map();
@@ -25946,6 +26727,7 @@ ${clone.outerHTML}`;
           getKnownDiaryGroups: () => this.knownDiaryGroups,
           getExcludedFoodSources: () => this.excludedFoodSources,
           getDaySnapshot: (isoDate) => this.daySnapshots.get(isoDate),
+          isDayComplete: (isoDate) => this.isDayComplete(isoDate),
           getDayNutrientProfiles: () => this.dayNutrientProfiles,
           captureKnownDiaryGroups: (groups, persist) => this.captureKnownDiaryGroups(groups, persist),
           resolveEffectiveCalorieTarget: (snapshot) => this.resolveEffectiveCalorieTarget(snapshot),
@@ -25977,6 +26759,7 @@ ${clone.outerHTML}`;
           getTheme: () => this.theme,
           getKnownDiaryGroups: () => this.knownDiaryGroups,
           getDaySnapshot: (isoDate) => this.daySnapshots.get(isoDate),
+          isDayComplete: (isoDate) => this.isDayComplete(isoDate),
           getDayNutrientProfiles: () => this.dayNutrientProfiles,
           captureKnownDiaryGroups: (groups, persist) => this.captureKnownDiaryGroups(groups, persist),
           buildEmptyDaySnapshot: (isoDate) => this.buildEmptyDaySnapshot(isoDate),
@@ -26019,6 +26802,9 @@ ${clone.outerHTML}`;
           },
           onRefreshNutrientCacheCount: () => {
             void this.refreshNutrientCacheCount();
+          },
+          onDayCompleteObserved: (isoDate, isComplete) => {
+            this.recordDayCompleteStatus(isoDate, isComplete, false);
           },
           showToast: (message, tone, duration) => this.showToast(message, tone, duration)
         }
@@ -26117,6 +26903,18 @@ ${clone.outerHTML}`;
         },
         onPasteFoodClipboard: (isoDate, targetGroupName) => {
           void this.pasteFoodClipboard(isoDate, targetGroupName);
+        },
+        onAddRoundedTimestamp: (isoDate, rowIndices) => {
+          void this.dayTransferCoordinator.addRoundedTimestampToRows(isoDate, rowIndices);
+        },
+        onCopyEntireDay: (isoDate) => {
+          void this.dayTransferCoordinator.copyEntireDayToClipboard(isoDate);
+        },
+        onClearEntireDay: (isoDate) => {
+          void this.dayTransferCoordinator.requestClearEntireDay(isoDate);
+        },
+        onToggleDayComplete: (isoDate) => {
+          this.toggleDayComplete(isoDate);
         },
         onMoveFoodRowsToGroup: (isoDate, rowIndices) => {
           void this.openMoveFoodRowsModal(isoDate, rowIndices);
@@ -26242,6 +27040,15 @@ ${clone.outerHTML}`;
             void this.requestDeleteFoodRows(selected.isoDate, selected.rowIndices);
           }
         },
+        onAddRoundedTimestamp: () => {
+          const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
+          if (selected && selected.rowIndices.length > 0) {
+            void this.dayTransferCoordinator.addRoundedTimestampToRows(
+              selected.isoDate,
+              selected.rowIndices
+            );
+          }
+        },
         onCopySelectedFoods: () => {
           const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
           if (selected && selected.rowIndices.length > 0) {
@@ -26266,10 +27073,25 @@ ${clone.outerHTML}`;
             void this.openCopyFoodsToDateModal(selected.isoDate, "selection", selected.rowIndices);
           }
         },
+        onCopyEntireDay: () => {
+          const activeDay = parseDayMainTabId(this.activeMainTab);
+          if (!activeDay) return;
+          void this.dayTransferCoordinator.copyEntireDayToClipboard(toIsoDateKey(activeDay));
+        },
         onCopyEntireDayToDate: () => {
           const activeDay = parseDayMainTabId(this.activeMainTab);
           if (!activeDay) return;
           void this.openCopyFoodsToDateModal(toIsoDateKey(activeDay), "day");
+        },
+        onClearEntireDay: () => {
+          const activeDay = parseDayMainTabId(this.activeMainTab);
+          if (!activeDay) return;
+          void this.dayTransferCoordinator.requestClearEntireDay(toIsoDateKey(activeDay));
+        },
+        onToggleDayComplete: () => {
+          const activeDay = parseDayMainTabId(this.activeMainTab);
+          if (!activeDay) return;
+          this.toggleDayComplete(toIsoDateKey(activeDay));
         },
         onInspectSelectedFood: () => {
           const selected = this.deps.dayView.getSingleSelectedFoodRow?.();
@@ -26401,6 +27223,13 @@ ${clone.outerHTML}`;
           }
         })
       );
+      if (this.deps.daySync.onDayCompleteUpdated) {
+        this.cleanups.push(
+          this.deps.daySync.onDayCompleteUpdated((isoDate, isComplete) => {
+            this.recordDayCompleteStatus(isoDate, isComplete, true);
+          })
+        );
+      }
       this.cleanups.push(
         this.deps.iconCatalog.onChange(() => {
           this.renderDayView();
@@ -26408,6 +27237,22 @@ ${clone.outerHTML}`;
       );
       this.updatePinnedUI();
       await this.hydrateFromStorage();
+      if (this.deps.dayEntriesCache.getAllCompletedIsoDates) {
+        void this.deps.dayEntriesCache.getAllCompletedIsoDates().then((isoDates) => {
+          let changed = false;
+          for (const iso of isoDates) {
+            if (!this.completedIsoDates.has(iso)) {
+              this.completedIsoDates.add(iso);
+              changed = true;
+            }
+          }
+          if (changed) {
+            this.renderCalendarPanel();
+            this.renderDayView();
+            this.deps.workbenchShell.render(this.getLayoutState());
+          }
+        });
+      }
       this.cleanups.push(
         this.deps.storage.onChange((changes) => {
           if (changes.shortcodes) this.shortcodes = changes.shortcodes.newValue || {};
@@ -27479,6 +28324,9 @@ ${clone.outerHTML}`;
           this.deps.daySync.setCapturedExercises(iso, fetchedEntries.exercises);
           this.deps.daySync.setCapturedBiometrics(iso, fetchedEntries.biometrics);
           this.deps.daySync.setCapturedNotes(iso, fetchedEntries.notes);
+          if (typeof fetchedEntries.isComplete === "boolean") {
+            this.recordDayCompleteStatus(iso, fetchedEntries.isComplete, true);
+          }
           const weightSample = fetchedEntries.exercises.find(
             (ex) => Number.isFinite(ex.weight) && ex.weight > 0
           );
@@ -27542,6 +28390,9 @@ ${clone.outerHTML}`;
           this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
           this.deps.daySync.setCapturedBiometrics(isoDate, fetched.biometrics);
           this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
+          if (typeof fetched.isComplete === "boolean") {
+            this.recordDayCompleteStatus(isoDate, fetched.isComplete, true);
+          }
           servings = fetched.servings;
           exercises = fetched.exercises;
           biometrics = fetched.biometrics;
@@ -27720,8 +28571,67 @@ ${clone.outerHTML}`;
         calorieTargetIsOverride: effectiveTarget.isOverride,
         clipboardCount: this.dayTransferCoordinator.getClipboardCount(),
         clipboardSummary: this.dayTransferCoordinator.getClipboardSummary(),
+        clipboardPreservesGroups: iso ? this.dayTransferCoordinator.shouldPreserveOriginalGroupsOnPaste(iso) : false,
+        isComplete: iso ? this.isDayComplete(iso) : false,
         resolveLucideSvg: (name) => this.deps.iconCatalog.getLucideInnerSvg(name)
       });
+    }
+    isDayComplete(isoDate) {
+      const captured = this.deps.daySync.getCapturedComplete?.(isoDate);
+      if (typeof captured === "boolean") return captured;
+      return this.completedIsoDates.has(isoDate);
+    }
+    recordDayCompleteStatus(isoDate, isComplete, persistCache = true) {
+      const wasComplete = this.completedIsoDates.has(isoDate);
+      if (isComplete) {
+        this.completedIsoDates.add(isoDate);
+      } else {
+        this.completedIsoDates.delete(isoDate);
+      }
+      this.deps.daySync.setCapturedComplete?.(isoDate, isComplete, false);
+      const snap = this.daySnapshots.get(isoDate);
+      if (snap && snap.isComplete !== isComplete) {
+        this.daySnapshots.set(isoDate, { ...snap, isComplete });
+      }
+      if (persistCache) {
+        void this.deps.dayEntriesCache.updateDayComplete?.(isoDate, isComplete);
+      }
+      if (wasComplete !== isComplete) {
+        this.renderCalendarPanel();
+        const activeDay = parseDayMainTabId(this.activeMainTab);
+        if (activeDay && toIsoDateKey(activeDay) === isoDate) {
+          this.renderDayView();
+          this.deps.workbenchShell.render(this.getLayoutState());
+        }
+      }
+    }
+    toggleDayComplete(isoDate) {
+      const date = parseIsoDateKey(isoDate);
+      if (!date) return;
+      const prevComplete = this.isDayComplete(isoDate);
+      const nextComplete = !prevComplete;
+      this.recordDayCompleteStatus(isoDate, nextComplete, true);
+      this.renderDayView();
+      this.deps.workbenchShell.render(this.getLayoutState());
+      this.deps.syncQueue.enqueue({
+        isoDate,
+        label: nextComplete ? "Marking day complete\u2026" : "Marking day incomplete\u2026",
+        run: async () => {
+          try {
+            await this.deps.directClient.setDayComplete(date, nextComplete);
+          } catch (err) {
+            this.recordDayCompleteStatus(isoDate, prevComplete, true);
+            this.renderDayView();
+            this.deps.workbenchShell.render(this.getLayoutState());
+            throw err;
+          }
+        }
+      });
+      this.showToast(
+        nextComplete ? `Marked ${formatShortDisplayDate(date)} complete (editing locked).` : `Marked ${formatShortDisplayDate(date)} incomplete (editing unlocked).`,
+        "success",
+        2600
+      );
     }
     renderNutrientSpreadsheetView() {
       const activeSheet = this.viewMode === "workbench" ? parseNutrientSheetMainTabId(this.activeMainTab) : null;
@@ -28033,7 +28943,8 @@ ${clone.outerHTML}`;
     }
     getLayoutState() {
       const activeDay = parseDayMainTabId(this.activeMainTab);
-      const activeSnapshot = activeDay ? this.daySnapshots.get(toIsoDateKey(activeDay)) : null;
+      const activeDayIso = activeDay ? toIsoDateKey(activeDay) : null;
+      const activeSnapshot = activeDayIso ? this.daySnapshots.get(activeDayIso) : null;
       const eff = this.getEffectiveWorkbenchWidths();
       return {
         viewMode: this.viewMode,
@@ -28063,10 +28974,12 @@ ${clone.outerHTML}`;
         daySelectedEditableCount: this.daySelectedEditableCount,
         dayClipboardCount: this.dayTransferCoordinator.getClipboardCount(),
         dayClipboardSummary: this.dayTransferCoordinator.getClipboardSummary(),
+        dayClipboardPreservesGroups: activeDayIso ? this.dayTransferCoordinator.shouldPreserveOriginalGroupsOnPaste(activeDayIso) : false,
         dayHasFoods: Boolean(activeSnapshot && activeSnapshot.foodCount > 0),
         dayHasCopyableItems: Boolean(
           activeSnapshot && (activeSnapshot.foodCount > 0 || activeSnapshot.exerciseCount > 0 || (activeSnapshot.biometricCount ?? 0) > 0 || activeSnapshot.noteCount > 0)
         ),
+        dayIsComplete: activeDayIso ? this.isDayComplete(activeDayIso) : false,
         syncStatus: this.syncStatus,
         viewportWidth: typeof window !== "undefined" ? window.innerWidth : void 0
       };
@@ -28221,7 +29134,8 @@ ${clone.outerHTML}`;
           yearOffset: this.calendarPinnedYearOffset,
           fixedMonth: this.calendarPinnedFixedMonth,
           fixedYear: this.calendarPinnedFixedYear
-        }
+        },
+        completedIsoDates: this.completedIsoDates
       });
     }
     getPrimaryPaneElement(tabId) {
@@ -30774,7 +31688,7 @@ ${clone.outerHTML}`;
               Cancel
             </button>
             <button type="button" class="sc-ed-btn sc-ed-btn-danger" id="sc-del-confirm-btn" ${this.deleting ? "disabled" : ""}>
-              ${this.deleting ? "Deleting\u2026" : count === 1 ? "Delete" : `Delete ${count} Items`}
+              ${this.deleting ? escapeHtml(ctx.deletingLabel || "Deleting\u2026") : escapeHtml(ctx.confirmLabel || (count === 1 ? "Delete" : `Delete ${count} Items`))}
             </button>
           </div>
         </div>
@@ -32004,11 +32918,13 @@ ${clone.outerHTML}`;
       this.inFlightDayInfoDate = null;
       this.dayInfoWaiters = [];
       this.dayInfoListeners = /* @__PURE__ */ new Set();
+      this.dayCompleteListeners = /* @__PURE__ */ new Set();
       this.diaryChangeListeners = /* @__PURE__ */ new Set();
       this.servingsByIsoDate = /* @__PURE__ */ new Map();
       this.exercisesByIsoDate = /* @__PURE__ */ new Map();
       this.biometricsByIsoDate = /* @__PURE__ */ new Map();
       this.notesByIsoDate = /* @__PURE__ */ new Map();
+      this.completeByIsoDate = /* @__PURE__ */ new Map();
       this.diaryObserver = null;
       this.diaryDebounceTimer = null;
       this.lastObservedDiaryState = "";
@@ -32020,6 +32936,16 @@ ${clone.outerHTML}`;
         if (data.type === "day-info-started") {
           this.inFlightDayInfoStartedAt = Date.now();
           this.inFlightDayInfoDate = data.requestBody ? parseGetDayInfoDateFromRpcBody(data.requestBody) : null;
+          return;
+        }
+        if (data.type === "day-complete-updated") {
+          if (typeof data.responseText === "string" && data.responseText.length > 0) {
+            const parsed = parseGetDayInfoResponse(data.responseText);
+            if (parsed.date && typeof parsed.isComplete === "boolean") {
+              const iso = toIsoDateKey(parsed.date);
+              this.setCapturedComplete(iso, parsed.isComplete, true);
+            }
+          }
           return;
         }
         if (data.type === "day-info-loaded") {
@@ -32036,6 +32962,9 @@ ${clone.outerHTML}`;
               this.exercisesByIsoDate.set(iso, parsed.exercises);
               this.biometricsByIsoDate.set(iso, parsed.biometrics);
               this.notesByIsoDate.set(iso, parsed.notes);
+              if (typeof parsed.isComplete === "boolean") {
+                this.setCapturedComplete(iso, parsed.isComplete, true);
+              }
             }
           }
           if (data.replayed) {
@@ -32104,6 +33033,27 @@ ${clone.outerHTML}`;
     }
     setCapturedNotes(isoDate, notes) {
       this.notesByIsoDate.set(isoDate, [...notes]);
+    }
+    getCapturedComplete(isoDate) {
+      const val = this.completeByIsoDate.get(isoDate);
+      return typeof val === "boolean" ? val : null;
+    }
+    setCapturedComplete(isoDate, isComplete, notify = true) {
+      const prev = this.completeByIsoDate.get(isoDate);
+      this.completeByIsoDate.set(isoDate, isComplete);
+      if (!notify || prev === isComplete) return;
+      for (const listener of Array.from(this.dayCompleteListeners)) {
+        try {
+          listener(isoDate, isComplete);
+        } catch {
+        }
+      }
+    }
+    onDayCompleteUpdated(listener) {
+      this.dayCompleteListeners.add(listener);
+      return () => {
+        this.dayCompleteListeners.delete(listener);
+      };
     }
     onDayInfoLoaded(listener) {
       this.dayInfoListeners.add(listener);
@@ -32262,10 +33212,12 @@ ${clone.outerHTML}`;
       this.stopDiaryObserver();
       this.diaryChangeListeners.clear();
       this.dayInfoListeners.clear();
+      this.dayCompleteListeners.clear();
       this.servingsByIsoDate.clear();
       this.exercisesByIsoDate.clear();
       this.biometricsByIsoDate.clear();
       this.notesByIsoDate.clear();
+      this.completeByIsoDate.clear();
       for (const resolve of this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length)) {
         resolve(null);
       }

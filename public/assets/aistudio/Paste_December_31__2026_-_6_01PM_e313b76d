@@ -1,0 +1,226 @@
+[
+  {
+    "id": "trace-1798740080312-10",
+    "method": "POST",
+    "requestBody": "7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getDailyMacroTargetTemplate|java.lang.String/2004016611|I|com.cronometer.shared.entries.models.Day/782579793|<REDACTED_AUTH_TOKEN>|1|2|3|4|3|5|6|7|8|7862|7|22|12|2026|",
+    "requestHeaders": {
+      "content-type": "text/x-gwt-rpc; charset=utf-8",
+      "x-gwt-module-base": "https://cronometer.com/cronometer/",
+      "x-gwt-permutation": "43DD88AA12C365311F62F301E7EAFA38"
+    },
+    "responsePreview": "//OK[0,[],0,7]",
+    "rpcMethod": "getDailyMacroTargetTemplate",
+    "status": 200,
+    "timestamp": "2026-12-31T18:01:20.312Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/cronometer/app"
+  },
+  {
+    "id": "trace-1798740080311-9",
+    "method": "POST",
+    "requestBody": "{\"day\":\"2026-12-22\"}",
+    "requestHeaders": {
+      "content-type": "application/json"
+    },
+    "responsePreview": "",
+    "status": 204,
+    "timestamp": "2026-12-31T18:01:20.311Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/api/v3/user/7862/update-devices"
+  },
+  {
+    "id": "trace-1798740080301-8",
+    "matchedTarget": "dayData",
+    "method": "POST",
+    "requestBody": "7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getDayInfo|java.lang.String/2004016611|com.cronometer.shared.entries.models.Day/782579793|I|<REDACTED_AUTH_TOKEN>|1|2|3|4|3|5|6|7|8|6|22|12|2026|7862|",
+    "requestHeaders": {
+      "content-type": "text/x-gwt-rpc; charset=utf-8",
+      "x-gwt-module-base": "https://cronometer.com/cronometer/",
+      "x-gwt-permutation": "43DD88AA12C365311F62F301E7EAFA38"
+    },
+    "responsePreview": "//OK[0,0,0,3,0,3,2026,12,22,2,0,1,[\"com.cronometer.shared.entries.models.DayInfo/416556043\",\"com.cronometer.shared.entries.models.Day/782579793\",\"java.util.ArrayList/4159755760\"],0,7]",
+    "rpcMethod": "getDayInfo",
+    "status": 200,
+    "timestamp": "2026-12-31T18:01:20.301Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/cronometer/app"
+  },
+  {
+    "id": "trace-1798740069821-7",
+    "method": "POST",
+    "requestBody": "7|0|9|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|setDayComplete|java.lang.String/2004016611|com.cronometer.shared.entries.models.Day/782579793|Z|I|<REDACTED_AUTH_TOKEN>|1|2|3|4|4|5|6|7|8|9|6|23|12|2026|1|7862|",
+    "requestHeaders": {
+      "content-type": "text/x-gwt-rpc; charset=utf-8",
+      "x-gwt-module-base": "https://cronometer.com/cronometer/",
+      "x-gwt-permutation": "43DD88AA12C365311F62F301E7EAFA38"
+    },
+    "responsePreview": "//OK[0,0,0,0,2026,12,23,2,1,1,[\"com.cronometer.shared.entries.models.DayInfo/416556043\",\"com.cronometer.shared.entries.models.Day/782579793\"],0,7]",
+    "rpcMethod": "setDayComplete",
+    "status": 200,
+    "timestamp": "2026-12-31T18:01:09.821Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/cronometer/app"
+  },
+  {
+    "id": "trace-1798740057526-6",
+    "method": "POST",
+    "requestBody": "7|0|9|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|setDayComplete|java.lang.String/2004016611|com.cronometer.shared.entries.models.Day/782579793|Z|I|<REDACTED_AUTH_TOKEN>|1|2|3|4|4|5|6|7|8|9|6|23|12|2026|0|7862|",
+    "requestHeaders": {
+      "content-type": "text/x-gwt-rpc; charset=utf-8",
+      "x-gwt-module-base": "https://cronometer.com/cronometer/",
+      "x-gwt-permutation": "43DD88AA12C365311F62F301E7EAFA38"
+    },
+    "responsePreview": "//OK[0,0,0,0,2026,12,23,2,0,1,[\"com.cronometer.shared.entries.models.DayInfo/416556043\",\"com.cronometer.shared.entries.models.Day/782579793\"],0,7]",
+    "rpcMethod": "setDayComplete",
+    "status": 200,
+    "timestamp": "2026-12-31T18:00:57.526Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/cronometer/app"
+  },
+  {
+    "id": "trace-1798740054534-5",
+    "method": "GET",
+    "requestHeaders": {},
+    "responsePreview": "{\"foods\":[{\"id\":2254,\"owner\":0,\"name\":\"Oats, Raw, Dry\",\"category\":\"CEREAL_GRAINS_AND_PASTA\",\"source\":\"USDA\",\"sourceReference\":\"USDAsr:20038\",\"retired\":false,\"labelType\":\"AMERICAN\",\"defaultMeasureId\":0,\"comments\":\"Raw, Dry Oats -- Not rolled or cut.\",\"meal\":false,\"measures\":[{\"id\":6904,\"name\":\"cup\",\"value\":156.0,\"amount\":1.0,\"type\":\"Weight\",\"derived\":false,\"derivable\":false,\"hidden\":false,\"translations\":[{\"translationId\":22315,\"locale\":\"de\",\"name\":\"Tasse\"},{\"translationId\":22316,\"locale\":\"en_GB\",\"name\":\"cup\"},{\"translationId\":22317,\"locale\":\"en_US\",\"name\":\"cup\"},{\"translationId\":22318,\"locale\":\"pt_BR\",\"name\":\"xícara\"},{\"translationId\":22319,\"locale\":\"fr\",\"name\":\"tasse\"},{\"translationId\":22320,\"locale\":\"es\",\"name\":\"taza\"}]},{\"id\":806479,\"name\":\"oz\",\"value\":28.3495231,\"amount\":1.0,\"type\":\"Weight\",\"derived\":false,\"derivable\":false,\"hidden\":false,\"translations\":[]},{\"id\":6905,\"name\":\"g\",\"value\":1.0,\"amount\":1.0,\"type\":\"Weight\",\"derived\":false,\"derivable\":false,\"hidden\":false,\"translations\":[]}],\"nutrients\":[{\"id\":512,\"amount\":0.405,\"type\":\"PRIMARY\"},{\"id\":513,\"amount\":0.88099998,\"type\":\"PRIMARY\"},{\"id\":514,\"amount\":1.448,\"type\":\"PRIMARY\"},{\"id\":515,\"amount\":3.7119999,\"type\":\"PRIMARY\"},{\"id\":516,\"amount\":0.84100002,\"type\":\"PRIMARY\"},{\"id\":517,\"amount\":0.93400002,\"type\":\"PRIMARY\"},{\"id\":645,\"amount\":2.178,\"type\":\"PRIMARY\"},{\"id\":518,\"amount\":0.75,\"type\":\"PRIMARY\"},{\"id\":646,\"amount\":2.5350001,\"type\":\"PRIMARY\"},{\"id\":268,\"amount\":1628.0,\"type\":\"PRIMARY\"},{\"id\":10001,\"amount\":0.111,\"type\":\"PRIMARY\"},{\"id\":10002,\"amount\":2.424,\"type\":\"PRIMARY\"},{\"id\":404,\"amount\":0.76300001,\"type\":\"PRIMARY\"},{\"id\":405,\"amount\":0.139,\"type\":\"PRIMARY\"},{\"id\":406,\"amount\":0.96100003,\"type\":\"PRIMARY\"},{\"id\":410,\"amount\":1.349,\"type\":\"PRIMARY\"},{\"id\":415,\"amount\":0.119,\"type\":\"PRIMARY\"},{\"id\":417,\"amount\":56.0,\"type\":\"PRIMARY\"},{\"id\":291,\"amount\":10.6,\"type\":\"PRIMARY\"},{\"id\":301,\"amount\":54.0,\"type\":\"PRIMARY\"},{\"id\":303,\"amount\":4.7199998,\"type\":\"PRIMARY\"},{\"id\":304,\"amount\":177.0,\"type\":\"PRIMARY\"},{\"id\":432,\"amount\":56.0,\"type\":\"PRIMARY\"},{\"id\":305,\"amount\":523.0,\"type\":\"PRIMARY\"},{\"id\":306,\"amount\":429.0,\"type\":\"PRIMARY\"},{\"id\":307,\"amount\":2.0,\"type\":\"PRIMARY\"},{\"id\":435,\"amount\":56.0,\"type\":\"PRIMARY\"},{\"id\":-1205,\"amount\":55.669997,\"type\":\"PRIMARY\"},{\"id\":309,\"amount\":3.97,\"type\":\"PRIMARY\"},{\"id\":312,\"amount\":0.62599999,\"type\":\"PRIMARY\"},{\"id\":315,\"amount\":4.9159999,\"type\":\"PRIMARY\"},{\"id\":-203,\"amount\":58.40564663184823,\"type\":\"PRIMARY\"},{\"id\":-204,\"amount\":57.719647335952054,\"type\":\"PRIMARY\"},{\"id\":203,\"amount\":16.889999,\"type\":\"PRIMARY\"},{\"id\":-205,\"amount\":272.8747060321997,\"type\":\"PRIMARY\"},{\"id\":204,\"amount\":6.9000001,\"type\":\"PRIMARY\"},{\"id\":205,\"amount\":66.269997,\"type\":\"PRIMARY\"},{\"id\":207,\"amount\":1.72,\"type\":\"PRIMARY\"},{\"id\":208,\"amount\":389.0,\"type\":\"PRIMARY\"},{\"id\":-221,\"amount\":0.0,\"type\":\"PRIMARY\"},{\"id\":606,\"amount\":1.217,\"type\":\"PRIMARY\"},{\"id\":611,\"amount\":0.024,\"type\":\"PRIMARY\"},{\"id\":612,\"amount\":0.015,\"type\":\"PRIMARY\"},{\"id\":613,\"amount\":1.034,\"type\":\"PRIMARY\"},{\"id\":614,\"amount\":0.064999998,\"type\":\"PRIMARY\"},{\"id\":617,\"amount\":2.165,\"type\":\"PRIMARY\"},{\"id\":618,\"amount\":2.424,\"type\":\"PRIMARY\"},{\"id\":619,\"amount\":0.111,\"type\":\"PRIMARY\"},{\"id\":626,\"amount\":0.013,\"type\":\"PRIMARY\"},{\"id\":501,\"amount\":0.234,\"type\":\"PRIMARY\"},{\"id\":502,\"amount\":0.57499999,\"type\":\"PRIMARY\"},{\"id\":503,\"amount\":0.69400001,\"type\":\"PRIMARY\"},{\"id\":504,\"amount\":1.284,\"type\":\"PRIMARY\"},{\"id\":505,\"amount\":0.70099998,\"type\":\"PRIMARY\"},{\"id\":506,\"amount\":0.31200001,\"type\":\"PRIMARY\"},{\"id\":507,\"amount\":0.40799999,\"type\":\"PRIMARY\"},{\"id\":508,\"amount\":0.89499998,\"type\":\"PRIMARY\"},{\"id\":509,\"amount\":0.57300001,\"type\":\"PRIMARY\"},{\"id\":510,\"amount\":0.93699998,\"type\":\"PRIMARY\"},{\"id\":255,\"amount\":8.2200003,\"type\":\"PRIMARY\"},{\"id\":511,\"amount\":1.192,\"type\":\"PRIMARY\"}],\"properties\":{},\"barcodes\":[],\"foodTags\":[\"Vegan\",\"Whole\",\"Vegetarian\"],\"translations\":[{\"name\":\"Oats, Raw, Dry\",\"languageCode\":\"en\",\"translationId\":3522},{\"name\":\"Grains Céréaliers, Avoine\",\"languageCode\":\"fr\"",
+    "status": 200,
+    "timestamp": "2026-12-31T18:00:54.534Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/api/v3/food/batch?ids=2254%2C4587%2C1486%2C3423%2C434%2C1447%2C1462%2C1332%2C7291%2C453702%2C450184%2C4468"
+  },
+  {
+    "id": "trace-1798740054087-4",
+    "method": "GET",
+    "requestHeaders": {},
+    "responsePreview": "{\"foods\":[{\"id\":461263,\"owner\":0,\"name\":\"Blueberries, Fresh\",\"category\":\"FRUITS_AND_FRUIT_JUICES\",\"source\":\"NCCDB\",\"sourceReference\":\"NCCDB:5017\",\"retired\":false,\"labelType\":\"AMERICAN\",\"defaultMeasureId\":1053199,\"alternateId\":67299765,\"comments\":\"fruit, blueberries, fresh\",\"meal\":false,\"measures\":[{\"id\":1053198,\"name\":\"cup, whole pieces\",\"value\":147.99881249999999,\"amount\":1.0,\"type\":\"Weight\",\"derived\":false,\"derivable\":false,\"hidden\":false,\"translations\":[{\"translationId\":284370,\"locale\":\"de\",\"name\":\"Tasse, ganze Stücke\"},{\"translationId\":284371,\"locale\":\"en_GB\",\"name\":\"cup, whole pieces\"},{\"translationId\":284372,\"locale\":\"en_US\",\"name\":\"cup, whole pieces\"},{\"translationId\":284373,\"locale\":\"pt_BR\",\"name\":\"xícara, inteiros\"},{\"translationId\":284374,\"locale\":\"fr\",\"name\":\"tasse, entiers\"},{\"translationId\":284375,\"locale\":\"es\",\"name\":\"taza, en piezas enteras\"}]},{\"id\":1082714,\"name\":\"oz\",\"value\":28.3495231,\"amount\":1.0,\"type\":\"Weight\",\"derived\":false,\"derivable\":false,\"hidden\":false,\"translations\":[]},{\"id\":1053197,\"name\":\"tbsp, whole pieces\",\"value\":9.249928344,\"amount\":1.0,\"type\":\"Weight\",\"derived\":false,\"derivable\":false,\"hidden\":false,\"translations\":[{\"translationId\":284376,\"locale\":\"de\",\"name\":\"EL, ganze Stücke\"},{\"translationId\":284377,\"locale\":\"en_GB\",\"name\":\"tbsp, whole pieces\"},{\"translationId\":284378,\"locale\":\"en_US\",\"name\":\"tbsp, whole pieces\"},{\"translationId\":284379,\"locale\":\"pt_BR\",\"name\":\"colher de sopa, inteiros\"},{\"translationId\":284380,\"locale\":\"fr\",\"name\":\"c. à soupe, entiers\"},{\"translationId\":284381,\"locale\":\"es\",\"name\":\"cda., en piezas enteras\"}]},{\"id\":1053196,\"name\":\"tsp, whole pieces\",\"value\":3.0833060310000002,\"amount\":1.0,\"type\":\"Weight\",\"derived\":false,\"derivable\":false,\"hidden\":false,\"translations\":[{\"translationId\":284382,\"locale\":\"de\",\"name\":\"TL, ganze Stücke\"},{\"translationId\":284383,\"locale\":\"en_GB\",\"name\":\"tsp, whole pieces\"},{\"translationId\":284384,\"locale\":\"en_US\",\"name\":\"tsp, whole pieces\"},{\"translationId\":284385,\"locale\":\"pt_BR\",\"name\":\"colher de chá, inteiros\"},{\"translationId\":284386,\"locale\":\"fr\",\"name\":\"c. à café, entiers\"},{\"translationId\":284387,\"locale\":\"es\",\"name\":\"cdta., en piezas enteras\"}]},{\"id\":1053195,\"name\":\"each\",\"value\":1.36,\"amount\":1.0,\"type\":\"Weight\",\"derived\":false,\"derivable\":false,\"hidden\":false,\"translations\":[{\"translationId\":284388,\"locale\":\"de\",\"name\":\"Stück\"},{\"translationId\":284389,\"locale\":\"en_GB\",\"name\":\"each\"},{\"translationId\":284390,\"locale\":\"en_US\",\"name\":\"each\"},{\"translationId\":284391,\"locale\":\"pt_BR\",\"name\":\"unidade\"},{\"translationId\":284392,\"locale\":\"fr\",\"name\":\"unité\"},{\"translationId\":284393,\"locale\":\"es\",\"name\":\"unidad\"}]},{\"id\":1053199,\"name\":\"g\",\"value\":1.0,\"amount\":1.0,\"type\":\"Weight\",\"derived\":false,\"derivable\":false,\"hidden\":false,\"translations\":[]}],\"nutrients\":[{\"id\":512,\"amount\":0.011,\"type\":\"PRIMARY\"},{\"id\":513,\"amount\":0.031,\"type\":\"PRIMARY\"},{\"id\":514,\"amount\":0.057,\"type\":\"PRIMARY\"},{\"id\":515,\"amount\":0.091,\"type\":\"PRIMARY\"},{\"id\":516,\"amount\":0.031,\"type\":\"PRIMARY\"},{\"id\":517,\"amount\":0.028,\"type\":\"PRIMARY\"},{\"id\":645,\"amount\":0.047,\"type\":\"PRIMARY\"},{\"id\":262,\"amount\":0.0,\"type\":\"PRIMARY\"},{\"id\":518,\"amount\":0.022,\"type\":\"PRIMARY\"},{\"id\":646,\"amount\":0.146,\"type\":\"PRIMARY\"},{\"id\":269,\"amount\":9.96,\"type\":\"PRIMARY\"},{\"id\":401,\"amount\":8.1,\"type\":\"PRIMARY\"},{\"id\":10001,\"amount\":0.058,\"type\":\"PRIMARY\"},{\"id\":10002,\"amount\":0.088,\"type\":\"PRIMARY\"},{\"id\":404,\"amount\":0.037,\"type\":\"PRIMARY\"},{\"id\":405,\"amount\":0.041,\"type\":\"PRIMARY\"},{\"id\":10005,\"amount\":0.3,\"type\":\"PRIMARY\"},{\"id\":406,\"amount\":0.418,\"type\":\"PRIMARY\"},{\"id\":10007,\"amount\":0.0,\"type\":\"PRIMARY\"},{\"id\":10009,\"amount\":0.0,\"type\":\"PRIMARY\"},{\"id\":410,\"amount\":0.124,\"type\":\"PRIMARY\"},{\"id\":10012,\"amount\":2.9,\"type\":\"PRIMARY\"},{\"id\":287,\"amount\":0.0,\"type\":\"PRIMARY\"},{\"id\":415,\"amount\":0.052,\"type\":\"PRIMARY\"},{\"id\":417,\"amount\":6.0,\"type\":\"PRIMARY\"},{\"id\":418,\"amount\":0.0,\"type\":\"PRIMARY\"},{\"id\":291,\"amount\":2.4,\"type\":\"PRIMARY\"},{\"id\":675,\"amount\":0.088,\"type\":\"PRIMARY\"},{\"id\":421,\"",
+    "status": 200,
+    "timestamp": "2026-12-31T18:00:54.087Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/api/v3/food/batch?ids=461263%2C455645%2C70089%2C4054%2C17480694%2C454967%2C47366021%2C456201%2C82545271%2C5604%2C450538%2C452649%2C455581%2C1888129%2C451038%2C5284%2C623"
+  },
+  {
+    "id": "trace-1798740053862-3",
+    "method": "POST",
+    "requestBody": "7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getDailyMacroTargetTemplate|java.lang.String/2004016611|I|com.cronometer.shared.entries.models.Day/782579793|<REDACTED_AUTH_TOKEN>|1|2|3|4|3|5|6|7|8|7862|7|23|12|2026|",
+    "requestHeaders": {
+      "content-type": "text/x-gwt-rpc; charset=utf-8",
+      "x-gwt-module-base": "https://cronometer.com/cronometer/",
+      "x-gwt-permutation": "43DD88AA12C365311F62F301E7EAFA38"
+    },
+    "responsePreview": "//OK[0,[],0,7]",
+    "rpcMethod": "getDailyMacroTargetTemplate",
+    "status": 200,
+    "timestamp": "2026-12-31T18:00:53.862Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/cronometer/app"
+  },
+  {
+    "id": "trace-1798740053830-2",
+    "method": "POST",
+    "requestBody": "{\"day\":\"2026-12-23\"}",
+    "requestHeaders": {
+      "content-type": "application/json"
+    },
+    "responsePreview": "",
+    "status": 204,
+    "timestamp": "2026-12-31T18:00:53.830Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/api/v3/user/7862/update-devices"
+  },
+  {
+    "id": "trace-1798740053822-1",
+    "matchedTarget": "dayData",
+    "method": "POST",
+    "requestBody": "7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getDayInfo|java.lang.String/2004016611|com.cronometer.shared.entries.models.Day/782579793|I|<REDACTED_AUTH_TOKEN>|1|2|3|4|3|5|6|7|8|6|23|12|2026|7862|",
+    "requestHeaders": {
+      "content-type": "text/x-gwt-rpc; charset=utf-8",
+      "x-gwt-module-base": "https://cronometer.com/cronometer/",
+      "x-gwt-permutation": "43DD88AA12C365311F62F301E7EAFA38"
+    },
+    "responsePreview": "//OK[0,0,0,3,949,1976,\"FOTuvh\",623,27.0,7862,0,0,21,7,262156,-6,1,1,2026,12,23,2,8,53138928,149843802,\"FOTlj4\",47366021,6.0,7862,0,0,21,7,262155,-6,1,1,2026,12,23,2,8,401329,1014582,\"FOTj0I\",453693,274.0,7862,0,0,21,7,262154,-6,1,1,2026,12,23,2,8,410915,1064137,\"FOTinC\",463279,121.0,7862,0,0,21,7,262153,-6,1,1,2026,12,23,2,8,4915289,1023977,\"FN_VWS\",455522,81.0,7862,0,0,21,7,262152,-10,1,1,2026,12,23,2,8,402436,1020524,\"FOTsVY\",454800,1.0,7862,0,0,21,7,262151,-6,1,1,2026,12,23,2,8,8193,14589,\"FOTg0k\",5284,0.2,7862,0,0,21,7,262150,-6,1,1,2026,12,23,2,8,398674,999965,\"FOTg0R\",451038,0.5,7862,0,0,21,7,262149,-6,1,1,2026,12,23,2,8,398192,997215,\"FOTgz3\",450556,0.1,7862,0,0,21,7,262148,-6,1,1,2026,12,23,2,8,398140,996907,\"FN_VWR\",450504,0.1,7862,0,0,21,7,262147,-10,1,1,2026,12,23,2,8,398122,996808,\"FN_VWQ\",450486,2.0,7862,0,0,21,7,262146,-10,1,1,2026,12,23,2,8,412310,1072109,\"FN_VWP\",464674,55.0,7862,0,0,21,7,262145,-10,1,1,2026,12,23,2,8,1729474,5083830,\"FOR87D\",1888129,52.0,7862,0,40,17,7,196610,-6,1,1,2026,12,23,2,8,403217,1024335,\"FOR8T6\",455581,21.0,7862,0,40,17,7,196609,-6,1,1,2026,12,23,2,8,91764671,301611559,\"FORrv1\",82545271,159.0,7862,0,20,17,7,131094,-6,1,1,2026,12,23,2,8,37202300,1009201,\"FONA2E\",452649,13.4,7862,0,20,17,7,131093,-6,1,1,2026,12,23,2,8,405987,1038534,\"FONA2D\",458351,0.2,7862,0,20,17,7,131092,-6,1,1,2026,12,23,2,8,398174,997118,\"FONA2C\",450538,1.0,7862,0,20,17,7,131091,-10,1,1,2026,12,23,2,8,398140,996907,\"FONA2B\",450504,0.1,7862,0,20,17,7,131090,-10,1,1,2026,12,23,2,8,398122,996808,\"FONA2A\",450486,2.0,7862,0,20,17,7,131089,-10,1,1,2026,12,23,2,8,8768,15465,\"FONA1_\",5604,407.0,7862,0,20,17,7,131088,-10,1,1,2026,12,23,2,8,91764671,301611559,\"FORqnN\",82545271,45.0,7862,0,20,17,7,131087,-6,1,1,2026,12,23,2,8,403837,1027736,\"FORpOj\",456201,18.0,7862,0,20,17,7,131086,-6,1,1,2026,12,23,2,8,53138928,149843802,\"FORaCa\",47366021,4.0,7862,0,20,17,7,131085,-6,1,1,2026,12,23,2,8,397405,992751,\"FN_VWM\",449769,52.0,7862,0,20,17,7,131084,-10,1,1,2026,12,23,2,8,408593,1051809,\"FORB5b\",460957,56.0,7862,0,20,17,7,131083,-6,1,1,2026,12,23,2,8,404225,1029806,\"FN_VWL\",456589,52.0,7862,0,20,17,7,131082,-6,1,1,2026,12,23,2,8,402603,1021333,\"FOQ11z\",454967,232.0,7862,0,20,17,7,131081,-6,1,1,2026,12,23,2,8,408625,1051956,\"FN_VWK\",460989,58.0,7862,0,20,17,7,131080,-10,1,1,2026,12,23,2,8,17737596,44721267,\"FOQ0BY\",16258405,0.1,7862,0,20,17,7,131079,-6,1,1,2026,12,23,2,8,19123757,48394426,\"FOQ0A9\",17480694,0.5,7862,0,20,17,7,131078,-6,1,1,2026,12,23,2,8,402436,1020524,\"FN_VWJ\",454800,5.0,7862,0,20,17,7,131077,-10,1,1,2026,12,23,2,8,398140,996907,\"FN_VWI\",450504,0.1,7862,0,20,17,7,131076,-10,1,1,2026,12,23,2,8,398122,996808,\"FN_VWH\",450486,2.0,7862,0,20,17,7,131075,-10,1,1,2026,12,23,2,8,10683,18687,\"FN_VWG\",6781,119.0,7862,0,20,17,7,131074,-6,1,1,2026,12,23,2,8,6254,11417,\"FN_VWF\",4054,98.0,7862,0,20,17,7,131073,-10,1,1,2026,12,23,2,8,64413,175990,\"FOOVAS\",70089,51.0,7862,0,0,12,7,65543,-6,1,1,2026,12,23,2,8,403281,1024699,\"FOOUCs\",455645,39.0,7862,0,0,12,7,65542,-6,1,1,2026,12,23,2,8,408899,1053199,\"FOOSzq\",461263,105.0,7862,0,0,12,7,65541,-6,1,1,2026,12,23,2,8,398140,996907,\"FN_VWD\",450504,0.1,7862,0,0,12,7,65540,-10,1,1,2026,12,23,2,8,398122,996808,\"FN_VWB\",450486,1.0,7862,0,0,12,7,65539,-10,1,1,2026,12,23,2,8,8517,15064,\"FN_VWA\",5469,94.0,7862,0,0,12,7,65538,-10,1,1,2026,12,23,2,8,2374677,1014543,\"FN_VV_\",453687,54.0,7862,0,0,12,7,65537,-10,1,1,2026,12,23,2,8,3308490,1060656,\"FN_VV$\",462687,600.0,7862,0,0,20,7,5,-10,1,1,2026,12,23,2,8,53648088,151538342,\"FN_VV9\",47795899,600.0,7862,0,0,17,7,4,-10,1,1,2026,12,23,2,8,132.99989139909925,7862,0,0,15,7,0,3,-6,10,60.0,0,0,\"3Uuiv\",2026,12,23,2,-126.7,0,319,1319,9,57480966,997906,\"FN_VV8\",450678,600.0,7862,0,30,8,7,2,60,5,1,1,2026,12,23,2,8,7862,0,0,7,7,6,1,0,5,0,\"ClPzt\",2026,12,23,2,4,48,3,2026,12,23,2,1,1,[\"com.cronometer.shared.entries.models.DayInfo/416556043\",\"com.cronometer.shared.entries.models.Day/782579793\",\"java.util.ArrayList/4159755760\",\"com.cronometer.shared.notes.Note/2526",
+    "rpcMethod": "getDayInfo",
+    "status": 200,
+    "timestamp": "2026-12-31T18:00:53.822Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/cronometer/app"
+  },
+  {
+    "id": "trace-1798634366354-5",
+    "method": "POST",
+    "requestBody": "7|0|8|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|removeMeasurement|java.lang.String/2004016611|J|I|<REDACTED_AUTH_TOKEN>|1|2|3|4|3|5|6|7|8|B5uqa5|7862|",
+    "requestHeaders": {
+      "content-type": "text/x-gwt-rpc; charset=utf-8",
+      "x-gwt-module-base": "https://cronometer.com/cronometer/",
+      "x-gwt-permutation": "43DD88AA12C365311F62F301E7EAFA38"
+    },
+    "responsePreview": "//OK[[],0,7]",
+    "rpcMethod": "removeMeasurement",
+    "status": 200,
+    "timestamp": "2026-12-30T12:39:26.354Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/cronometer/app"
+  },
+  {
+    "id": "trace-1798634362235-4",
+    "method": "POST",
+    "requestBody": "7|0|10|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|editBiometric|java.lang.String/2004016611|com.cronometer.shared.biometrics.Biometric/2989635787|I|<REDACTED_AUTH_TOKEN>|com.cronometer.shared.entries.models.Day/782579793|com.cronometer.shared.entries.models.Time/1552252503|1|2|3|4|3|5|6|7|8|6|150|9|22|12|2026|0|B5uqa5|0|1|0|1|0|0|0|0|10|12|39|0|2|0|7862|",
+    "requestHeaders": {
+      "content-type": "text/x-gwt-rpc; charset=utf-8",
+      "x-gwt-module-base": "https://cronometer.com/cronometer/",
+      "x-gwt-permutation": "43DD88AA12C365311F62F301E7EAFA38"
+    },
+    "responsePreview": "//OK[[],0,7]",
+    "rpcMethod": "editBiometric",
+    "status": 200,
+    "timestamp": "2026-12-30T12:39:22.235Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/cronometer/app"
+  },
+  {
+    "id": "trace-1798634355734-3",
+    "method": "POST",
+    "requestBody": "7|0|10|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|addBiometric|java.lang.String/2004016611|com.cronometer.shared.biometrics.Biometric/2989635787|I|<REDACTED_AUTH_TOKEN>|com.cronometer.shared.entries.models.Day/782579793|com.cronometer.shared.entries.models.Time/1552252503|1|2|3|4|3|5|6|7|8|6|133|9|22|12|2026|0|A|0|1|0|1|0|0|0|0|10|12|39|0|2|0|7862|",
+    "requestHeaders": {
+      "content-type": "text/x-gwt-rpc; charset=utf-8",
+      "x-gwt-module-base": "https://cronometer.com/cronometer/",
+      "x-gwt-permutation": "43DD88AA12C365311F62F301E7EAFA38"
+    },
+    "responsePreview": "//OK[\"B5uqa5\",[],0,7]",
+    "rpcMethod": "addBiometric",
+    "status": 200,
+    "timestamp": "2026-12-30T12:39:15.734Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/cronometer/app"
+  },
+  {
+    "id": "trace-1798634349554-2",
+    "method": "POST",
+    "requestBody": "7|0|7|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getRecentBiometrics|java.lang.String/2004016611|I|<REDACTED_AUTH_TOKEN>|1|2|3|4|2|5|6|7|7862|",
+    "requestHeaders": {
+      "content-type": "text/x-gwt-rpc; charset=utf-8",
+      "x-gwt-module-base": "https://cronometer.com/cronometer/",
+      "x-gwt-permutation": "43DD88AA12C365311F62F301E7EAFA38"
+    },
+    "responsePreview": "//OK[7862,13,0,19,8,7,0,-5,0,0,3,60,5,8,4,\"NFmWV\",0,2022,4,26,3,22.0,2,7862,2,0,20,6,7,0,0,6,0,0,0,0,5,1,4,\"B5NPC2\",0,2026,12,26,3,133.4,2,2,1,[\"java.util.ArrayList/4159755760\",\"com.cronometer.shared.biometrics.Biometric/2989635787\",\"com.cronometer.shared.entries.models.Day/782579793\",\"{}\",\"java.lang.Short/551743396\",\"java.lang.Integer/3438268394\",\"com.cronometer.shared.entries.models.Time/1552252503\"],0,7]",
+    "rpcMethod": "getRecentBiometrics",
+    "status": 200,
+    "timestamp": "2026-12-30T12:39:09.554Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/cronometer/app"
+  },
+  {
+    "id": "trace-1798634349350-1",
+    "method": "POST",
+    "requestBody": "7|0|7|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getMetricForest|java.lang.String/2004016611|I|<REDACTED_AUTH_TOKEN>|1|2|3|4|2|5|6|7|7862|",
+    "requestHeaders": {
+      "content-type": "text/x-gwt-rpc; charset=utf-8",
+      "x-gwt-module-base": "https://cronometer.com/cronometer/",
+      "x-gwt-permutation": "43DD88AA12C365311F62F301E7EAFA38"
+    },
+    "responsePreview": "//OK[0,144,43523,1.0,18,1,17,143,0,142,43582,0,14,0,27,39944,1.0,18,1,17,141,0,140,40001,0,14,0,108,39943,1.61134,18,139,39942,1.0,18,2,17,138,0,137,40000,0,14,0,-132,97,0,96,39062,0,14,0,27,32463,1.0,18,1,17,136,0,135,32529,0,14,0,132,32462,0.445038,18,128,32461,1.0,18,2,17,134,0,133,32528,0,14,0,132,1924,0.445038,18,128,1923,1.0,18,2,17,131,0,130,1980,0,14,0,129,1899,0.400641,18,128,1898,1.0,18,2,17,127,0,126,1955,0,14,0,125,13886,0.0,18,124,3314,0.0,18,109,1707,0.098,18,108,1706,1.0,18,4,17,123,0,122,1751,0,14,0,109,1705,0.098,18,108,1704,1.0,18,2,17,121,0,120,1750,0,14,0,109,717,0.09605,18,108,716,1.0,18,2,17,119,0,118,715,0,14,0,109,23,0.0112905,18,108,22,1.0,18,2,17,117,0,116,13,0,14,0,109,21,0.02586,18,108,20,1.0,18,2,17,115,0,114,12,0,14,0,109,19,0.02586,18,108,18,1.0,18,2,17,113,0,112,11,0,14,0,109,17,0.02586,18,108,16,1.0,18,2,17,111,0,110,10,0,14,0,109,9,0.0555,18,108,8,1.0,18,2,17,107,0,106,6,0,14,16,13,-9,0,105,50032,1.0,18,1,17,104,0,103,50088,0,14,0,86,47128,1.0,18,1,17,102,0,101,47186,0,14,0,100,39945,1.0,18,1,17,99,0,98,40002,0,14,0,27,38996,1.0,18,1,17,97,0,96,39062,0,14,0,95,32460,1.0,18,1,17,94,0,93,32527,0,14,0,92,32455,1.0,18,1,17,91,0,90,32524,0,14,0,89,6064,1.0,18,1,17,88,0,87,6140,0,14,0,86,5,1.0,18,1,17,85,0,84,3,0,14,8,13,-7,0,41,52188,1.0,18,83,52187,0.0,18,82,52186,274.15,18,3,17,81,0,80,52242,0,14,0,41,47131,1.0,18,40,47130,0.0,18,39,47129,274.15,18,3,17,79,0,78,47187,0,14,0,27,47127,1.0,18,1,17,77,0,76,47185,0,14,0,36,39941,2.54,18,35,39940,1.0,18,2,17,75,0,74,39999,0,14,0,36,39939,2.54,18,35,39938,1.0,18,2,17,73,0,72,39998,0,14,0,36,39937,2.54,18,35,39936,1.0,18,2,17,71,0,70,39997,0,14,0,36,39935,2.54,18,35,39934,1.0,18,2,17,69,0,68,39996,0,14,0,36,39933,2.54,18,35,39932,1.0,18,2,17,67,0,66,39995,0,14,0,36,39931,2.54,18,35,39930,1.0,18,2,17,65,0,64,39994,0,14,0,36,39929,2.54,18,35,39928,1.0,18,2,17,63,0,62,39993,0,14,0,36,38998,2.54,18,35,38997,1.0,18,2,17,61,0,60,39063,0,14,0,59,32464,1.0,18,1,17,58,0,57,32530,0,14,0,36,32459,2.54,18,35,32458,1.0,18,2,17,56,0,55,32526,0,14,0,36,32457,2.54,18,35,32456,1.0,18,2,17,54,0,53,32525,0,14,0,27,29624,0.0,18,31,29623,0.453592,18,30,29622,1.0,18,3,17,52,0,51,29693,0,14,0,27,29621,0.0,18,31,29620,0.453592,18,30,29619,1.0,18,3,17,50,0,49,29692,0,14,0,48,29618,1.0,18,1,17,47,0,46,29691,0,14,0,36,15,2.54,18,35,14,1.0,18,2,17,45,0,44,9,0,14,0,31,29617,0.0,18,30,29616,0.0,18,27,13,1.0,18,3,17,43,0,42,8,0,14,0,41,12,1.0,18,40,11,0.0,18,39,10,274.15,18,3,17,38,0,37,7,0,14,0,36,4,2.54,18,35,3,1.0,18,2,17,34,0,33,2,0,14,0,32,68524,6.35029,18,31,2,0.453592,18,30,1,1.0,18,3,17,29,0,28,1,0,14,22,13,-5,0,27,57364,1.0,18,1,17,26,0,25,57418,0,14,0,19,56550,1.0,18,1,17,24,0,23,56604,0,14,0,22,763,60.0,18,1,17,21,0,20,764,1,14,0,19,24,1.0,18,1,17,16,0,15,14,0,14,4,13,-3,4,2,12,11,4,4,4,3,10,9,3,4,3,3,8,7,2,4,2,3,6,5,1,4,1,3,4,2,1,[\"com.cronometer.shared.metrics.MetricForest/4025526640\",\"java.util.HashMap/1797211028\",\"java.lang.Integer/3438268394\",\"com.cronometer.shared.metrics.MetricCategory/4121584827\",\"mental.png\",\"Mental\",\"body-measurements.png\",\"Body\",\"cardio.png\",\"Cardio\",\"symptoms.png\",\"Labs\",\"java.util.ArrayList/4159755760\",\"com.cronometer.shared.metrics.Metric/4111043909\",\"mood.png\",\"Mood\",\"[Lcom.cronometer.shared.entries.models.Unit;/391530421\",\"com.cronometer.shared.entries.models.Unit/128683555\",\"Valutazione\",\"sleep.png\",\"Sleep\",\"ore:min\",\"energy-level.png\",\"Energy Level\",\"sleep-score.png\",\"Sleep Score\",\"%\",\"weight.png\",\"Weight\",\"kg\",\"lbs\",\"st\",\"height.png\",\"Height\",\"cm\",\"in\",\"body-temperature.png\",\"Body Temperature\",\"℃\",\"℉\",\"Kelvin\",\"body-fat.png\",\"Body Fat\",\"waist-size.png\",\"Waist Size\",\"total-body-water.png\",\"Total Body Water\",\"L\",\"skeletal-muscle-mass.png\",\"Skeletal Muscle Mass\",\"fat-free-mass.png\",\"Fat-free Mass\",\"chest-size.png\",\"Chest Size\",\"bicep-size.png\",\"Bicep Size\",\"bristol-stool-scale.png\",\"Stool\",\"Scala di Bristol\",\"hip-size.png\",\"Hip Size\",\"neck-size.png\",\"Neck Size\",\"thigh.png\",\"Thigh Size\",\"bust.png\",\"Bust Size\",\"calf.png\",\"Calf Size\",\"upper-arm",
+    "rpcMethod": "getMetricForest",
+    "status": 200,
+    "timestamp": "2026-12-30T12:39:09.350Z",
+    "transport": "xhr",
+    "url": "https://cronometer.com/cronometer/app"
+  }
+]

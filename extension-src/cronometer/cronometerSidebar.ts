@@ -39,6 +39,7 @@ import {
 import {
   CalendarDate,
   CalendarPanelPort,
+  formatShortDisplayDate,
   fromLocalJsDate,
   isSameCalendarDate,
   parseIsoDateKey,
@@ -312,6 +313,7 @@ export class CronometerSidebarController {
   private activeMainTab: MainTabId | null = 'cronometer';
   private activePreferencesSubTab: PreferencesSubTabId = 'general';
   private readonly daySnapshots = new Map<string, DayDiarySnapshot>();
+  private readonly completedIsoDates = new Set<string>();
   private readonly dayNutrientsMap = new Map<string, DayViewNutrientsState>();
   private readonly dayNutrientProfiles = new Map<string, Map<number, CachedFoodNutrientProfile>>();
   private readonly sheetScopedSelections = new Map<string, DayViewNutrientSelectionContext>();
@@ -546,6 +548,7 @@ export class CronometerSidebarController {
         getKnownDiaryGroups: () => this.knownDiaryGroups,
         getExcludedFoodSources: () => this.excludedFoodSources,
         getDaySnapshot: (isoDate) => this.daySnapshots.get(isoDate),
+        isDayComplete: (isoDate) => this.isDayComplete(isoDate),
         getDayNutrientProfiles: () => this.dayNutrientProfiles,
         captureKnownDiaryGroups: (groups, persist) => this.captureKnownDiaryGroups(groups, persist),
         resolveEffectiveCalorieTarget: (snapshot) => this.resolveEffectiveCalorieTarget(snapshot),
@@ -583,6 +586,7 @@ export class CronometerSidebarController {
         getTheme: () => this.theme,
         getKnownDiaryGroups: () => this.knownDiaryGroups,
         getDaySnapshot: (isoDate) => this.daySnapshots.get(isoDate),
+        isDayComplete: (isoDate) => this.isDayComplete(isoDate),
         getDayNutrientProfiles: () => this.dayNutrientProfiles,
         captureKnownDiaryGroups: (groups, persist) => this.captureKnownDiaryGroups(groups, persist),
         buildEmptyDaySnapshot: (isoDate) => this.buildEmptyDaySnapshot(isoDate),
@@ -630,6 +634,9 @@ export class CronometerSidebarController {
         },
         onRefreshNutrientCacheCount: () => {
           void this.refreshNutrientCacheCount();
+        },
+        onDayCompleteObserved: (isoDate, isComplete) => {
+          this.recordDayCompleteStatus(isoDate, isComplete, false);
         },
         showToast: (message, tone, duration) => this.showToast(message, tone, duration),
       }
@@ -730,6 +737,18 @@ export class CronometerSidebarController {
       },
       onPasteFoodClipboard: (isoDate, targetGroupName) => {
         void this.pasteFoodClipboard(isoDate, targetGroupName);
+      },
+      onAddRoundedTimestamp: (isoDate, rowIndices) => {
+        void this.dayTransferCoordinator.addRoundedTimestampToRows(isoDate, rowIndices);
+      },
+      onCopyEntireDay: (isoDate) => {
+        void this.dayTransferCoordinator.copyEntireDayToClipboard(isoDate);
+      },
+      onClearEntireDay: (isoDate) => {
+        void this.dayTransferCoordinator.requestClearEntireDay(isoDate);
+      },
+      onToggleDayComplete: (isoDate) => {
+        this.toggleDayComplete(isoDate);
       },
       onMoveFoodRowsToGroup: (isoDate, rowIndices) => {
         void this.openMoveFoodRowsModal(isoDate, rowIndices);
@@ -871,6 +890,15 @@ export class CronometerSidebarController {
           void this.requestDeleteFoodRows(selected.isoDate, selected.rowIndices);
         }
       },
+      onAddRoundedTimestamp: () => {
+        const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
+        if (selected && selected.rowIndices.length > 0) {
+          void this.dayTransferCoordinator.addRoundedTimestampToRows(
+            selected.isoDate,
+            selected.rowIndices
+          );
+        }
+      },
       onCopySelectedFoods: () => {
         const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
         if (selected && selected.rowIndices.length > 0) {
@@ -895,10 +923,25 @@ export class CronometerSidebarController {
           void this.openCopyFoodsToDateModal(selected.isoDate, 'selection', selected.rowIndices);
         }
       },
+      onCopyEntireDay: () => {
+        const activeDay = parseDayMainTabId(this.activeMainTab);
+        if (!activeDay) return;
+        void this.dayTransferCoordinator.copyEntireDayToClipboard(toIsoDateKey(activeDay));
+      },
       onCopyEntireDayToDate: () => {
         const activeDay = parseDayMainTabId(this.activeMainTab);
         if (!activeDay) return;
         void this.openCopyFoodsToDateModal(toIsoDateKey(activeDay), 'day');
+      },
+      onClearEntireDay: () => {
+        const activeDay = parseDayMainTabId(this.activeMainTab);
+        if (!activeDay) return;
+        void this.dayTransferCoordinator.requestClearEntireDay(toIsoDateKey(activeDay));
+      },
+      onToggleDayComplete: () => {
+        const activeDay = parseDayMainTabId(this.activeMainTab);
+        if (!activeDay) return;
+        this.toggleDayComplete(toIsoDateKey(activeDay));
       },
       onInspectSelectedFood: () => {
         const selected = this.deps.dayView.getSingleSelectedFoodRow?.();
@@ -1055,6 +1098,14 @@ export class CronometerSidebarController {
       })
     );
 
+    if (this.deps.daySync.onDayCompleteUpdated) {
+      this.cleanups.push(
+        this.deps.daySync.onDayCompleteUpdated((isoDate, isComplete) => {
+          this.recordDayCompleteStatus(isoDate, isComplete, true);
+        })
+      );
+    }
+
     this.cleanups.push(
       this.deps.iconCatalog.onChange(() => {
         this.renderDayView();
@@ -1063,6 +1114,23 @@ export class CronometerSidebarController {
 
     this.updatePinnedUI();
     await this.hydrateFromStorage();
+
+    if (this.deps.dayEntriesCache.getAllCompletedIsoDates) {
+      void this.deps.dayEntriesCache.getAllCompletedIsoDates().then((isoDates) => {
+        let changed = false;
+        for (const iso of isoDates) {
+          if (!this.completedIsoDates.has(iso)) {
+            this.completedIsoDates.add(iso);
+            changed = true;
+          }
+        }
+        if (changed) {
+          this.renderCalendarPanel();
+          this.renderDayView();
+          this.deps.workbenchShell.render(this.getLayoutState());
+        }
+      });
+    }
 
     this.cleanups.push(
       this.deps.storage.onChange((changes) => {
@@ -2410,6 +2478,9 @@ export class CronometerSidebarController {
         this.deps.daySync.setCapturedExercises(iso, fetchedEntries.exercises);
         this.deps.daySync.setCapturedBiometrics(iso, fetchedEntries.biometrics);
         this.deps.daySync.setCapturedNotes(iso, fetchedEntries.notes);
+        if (typeof fetchedEntries.isComplete === 'boolean') {
+          this.recordDayCompleteStatus(iso, fetchedEntries.isComplete, true);
+        }
         const weightSample = fetchedEntries.exercises.find(
           (ex) => Number.isFinite(ex.weight) && ex.weight > 0
         );
@@ -2521,6 +2592,9 @@ export class CronometerSidebarController {
         this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
         this.deps.daySync.setCapturedBiometrics(isoDate, fetched.biometrics);
         this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
+        if (typeof fetched.isComplete === 'boolean') {
+          this.recordDayCompleteStatus(isoDate, fetched.isComplete, true);
+        }
         servings = fetched.servings;
         exercises = fetched.exercises;
         biometrics = fetched.biometrics;
@@ -2749,8 +2823,81 @@ export class CronometerSidebarController {
       calorieTargetIsOverride: effectiveTarget.isOverride,
       clipboardCount: this.dayTransferCoordinator.getClipboardCount(),
       clipboardSummary: this.dayTransferCoordinator.getClipboardSummary(),
+      clipboardPreservesGroups: iso
+        ? this.dayTransferCoordinator.shouldPreserveOriginalGroupsOnPaste(iso)
+        : false,
+      isComplete: iso ? this.isDayComplete(iso) : false,
       resolveLucideSvg: (name) => this.deps.iconCatalog.getLucideInnerSvg(name),
     });
+  }
+
+  private isDayComplete(isoDate: string): boolean {
+    const captured = this.deps.daySync.getCapturedComplete?.(isoDate);
+    if (typeof captured === 'boolean') return captured;
+    return this.completedIsoDates.has(isoDate);
+  }
+
+  private recordDayCompleteStatus(
+    isoDate: string,
+    isComplete: boolean,
+    persistCache = true
+  ): void {
+    const wasComplete = this.completedIsoDates.has(isoDate);
+    if (isComplete) {
+      this.completedIsoDates.add(isoDate);
+    } else {
+      this.completedIsoDates.delete(isoDate);
+    }
+    this.deps.daySync.setCapturedComplete?.(isoDate, isComplete, false);
+    const snap = this.daySnapshots.get(isoDate);
+    if (snap && snap.isComplete !== isComplete) {
+      this.daySnapshots.set(isoDate, { ...snap, isComplete });
+    }
+    if (persistCache) {
+      void this.deps.dayEntriesCache.updateDayComplete?.(isoDate, isComplete);
+    }
+    if (wasComplete !== isComplete) {
+      this.renderCalendarPanel();
+      const activeDay = parseDayMainTabId(this.activeMainTab);
+      if (activeDay && toIsoDateKey(activeDay) === isoDate) {
+        this.renderDayView();
+        this.deps.workbenchShell.render(this.getLayoutState());
+      }
+    }
+  }
+
+  private toggleDayComplete(isoDate: string): void {
+    const date = parseIsoDateKey(isoDate);
+    if (!date) return;
+    const prevComplete = this.isDayComplete(isoDate);
+    const nextComplete = !prevComplete;
+
+    this.recordDayCompleteStatus(isoDate, nextComplete, true);
+    this.renderDayView();
+    this.deps.workbenchShell.render(this.getLayoutState());
+
+    this.deps.syncQueue.enqueue({
+      isoDate,
+      label: nextComplete ? 'Marking day complete…' : 'Marking day incomplete…',
+      run: async () => {
+        try {
+          await this.deps.directClient.setDayComplete(date, nextComplete);
+        } catch (err) {
+          this.recordDayCompleteStatus(isoDate, prevComplete, true);
+          this.renderDayView();
+          this.deps.workbenchShell.render(this.getLayoutState());
+          throw err;
+        }
+      },
+    });
+
+    this.showToast(
+      nextComplete
+        ? `Marked ${formatShortDisplayDate(date)} complete (editing locked).`
+        : `Marked ${formatShortDisplayDate(date)} incomplete (editing unlocked).`,
+      'success',
+      2600
+    );
   }
 
   private renderNutrientSpreadsheetView(): void {
@@ -3120,7 +3267,8 @@ export class CronometerSidebarController {
 
   private getLayoutState(): WorkbenchLayoutState {
     const activeDay = parseDayMainTabId(this.activeMainTab);
-    const activeSnapshot = activeDay ? this.daySnapshots.get(toIsoDateKey(activeDay)) : null;
+    const activeDayIso = activeDay ? toIsoDateKey(activeDay) : null;
+    const activeSnapshot = activeDayIso ? this.daySnapshots.get(activeDayIso) : null;
     const eff = this.getEffectiveWorkbenchWidths();
     return {
       viewMode: this.viewMode,
@@ -3150,6 +3298,9 @@ export class CronometerSidebarController {
       daySelectedEditableCount: this.daySelectedEditableCount,
       dayClipboardCount: this.dayTransferCoordinator.getClipboardCount(),
       dayClipboardSummary: this.dayTransferCoordinator.getClipboardSummary(),
+      dayClipboardPreservesGroups: activeDayIso
+        ? this.dayTransferCoordinator.shouldPreserveOriginalGroupsOnPaste(activeDayIso)
+        : false,
       dayHasFoods: Boolean(activeSnapshot && activeSnapshot.foodCount > 0),
       dayHasCopyableItems: Boolean(
         activeSnapshot &&
@@ -3158,6 +3309,7 @@ export class CronometerSidebarController {
             (activeSnapshot.biometricCount ?? 0) > 0 ||
             activeSnapshot.noteCount > 0)
       ),
+      dayIsComplete: activeDayIso ? this.isDayComplete(activeDayIso) : false,
       syncStatus: this.syncStatus,
       viewportWidth: typeof window !== 'undefined' ? window.innerWidth : undefined,
     };
@@ -3343,6 +3495,7 @@ export class CronometerSidebarController {
         fixedMonth: this.calendarPinnedFixedMonth,
         fixedYear: this.calendarPinnedFixedYear,
       },
+      completedIsoDates: this.completedIsoDates,
     });
   }
 

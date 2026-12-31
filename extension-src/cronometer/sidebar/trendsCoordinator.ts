@@ -92,6 +92,7 @@ export interface TrendsCoordinatorHost {
   ensureBiometricCatalogLoaded(): Promise<BiometricCatalogData | null>;
   openTrendsMainTab(tabId: TrendsMainTabId): void;
   onRefreshNutrientCacheCount(): void;
+  onDayCompleteObserved?(isoDate: string, isComplete: boolean): void;
   showToast(message: string, tone?: ToastTone, duration?: number): void;
 }
 
@@ -203,6 +204,9 @@ export class TrendsCoordinator {
         if (cached) {
           entriesByIso.set(iso, cached.entries);
           state.cachedDayHits += 1;
+          if (typeof cached.entries.isComplete === 'boolean') {
+            this.host.onDayCompleteObserved?.(iso, cached.entries.isComplete);
+          }
         } else {
           datesToFetch.push(date);
         }
@@ -241,6 +245,9 @@ export class TrendsCoordinator {
               };
               entriesByIso.set(iso, resolved);
               state!.liveDayFetches += 1;
+              if (parsed !== null && typeof parsed.isComplete === 'boolean') {
+                this.host.onDayCompleteObserved?.(iso, parsed.isComplete);
+              }
               if (parsed !== null && isDayCacheEligible(iso, today)) {
                 newlyCacheableRecords.push({
                   isoDate: iso,

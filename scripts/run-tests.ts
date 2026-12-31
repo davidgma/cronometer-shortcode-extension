@@ -94,6 +94,7 @@ import {
   buildRemoveNotePayload,
   buildRemoveServingPayload,
   buildSaveNoteFormFields,
+  buildSetDayCompletePayload,
   buildUpdateDiaryPayload,
   buildUpdateOrdersPayload,
   computeExerciseBurnedKcal,
@@ -190,11 +191,15 @@ import {
   computeReorderedGroupUpdates,
   computeSequentialGroupOrders,
   computeUnifiedReorderedGroupUpdates,
+  formatHmsHhMm,
   matchDayRowsToOrderedEntries,
   normalizeExerciseMatchName,
   parseServingTimeParts,
   resolvePastedTimestamp,
+  resolvePasteEntryTargetGroup,
+  roundDateToNearestFiveMinutes,
   shouldCaptureDayViewScroll,
+  shouldPreserveOriginalGroupsOnPaste,
 } from '../extension-src/cronometer/dayServingTransfer.ts';
 import {
   applyOptimisticAddBiometric,
@@ -2354,6 +2359,7 @@ async function runAll(): Promise<void> {
     // Empty / invalid response safety
     assert.deepEqual(parseGetDayInfoResponse(''), {
       date: null,
+      isComplete: null,
       servings: [],
       exercises: [],
       biometrics: [],
@@ -2361,6 +2367,7 @@ async function runAll(): Promise<void> {
     });
     assert.deepEqual(parseGetDayInfoResponse('//EX[1,2,3]'), {
       date: null,
+      isComplete: null,
       servings: [],
       exercises: [],
       biometrics: [],
@@ -6475,6 +6482,257 @@ async function runAll(): Promise<void> {
     assert.ok(decodedXml.includes('name="Daily Totals"'));
     assert.ok(decodedXml.includes('name="Biometrics"'));
     assert.ok(decodedXml.includes('Weight (kg)'));
+  });
+
+  await test('Stage A: 5-minute rounded timestamps (23:55 clamp) and group-preserving cross-day paste rules', () => {
+    // 1. Nearest 5-minute rounding & late-night 23:55 clamping
+    assert.equal(formatHmsHhMm(roundDateToNearestFiveMinutes(new Date(2026, 11, 31, 17, 2, 0))), '17:00');
+    assert.equal(formatHmsHhMm(roundDateToNearestFiveMinutes(new Date(2026, 11, 31, 17, 2, 30))), '17:05');
+    assert.equal(formatHmsHhMm(roundDateToNearestFiveMinutes(new Date(2026, 11, 31, 17, 3, 0))), '17:05');
+    assert.equal(formatHmsHhMm(roundDateToNearestFiveMinutes(new Date(2026, 11, 31, 17, 58, 0))), '18:00');
+    assert.equal(formatHmsHhMm(roundDateToNearestFiveMinutes(new Date(2026, 11, 31, 0, 1, 0))), '00:00');
+    const lateClamp = roundDateToNearestFiveMinutes(new Date(2026, 11, 31, 23, 58, 10));
+    assert.deepEqual(lateClamp, { hour: 23, minute: 55, second: 0 });
+    assert.equal(formatHmsHhMm(lateClamp), '23:55');
+    assert.equal(
+      formatHmsHhMm(roundDateToNearestFiveMinutes(new Date(2026, 11, 31, 23, 59, 59))),
+      '23:55'
+    );
+
+    // 2. Group-preserving cross-day paste vs same-day / single-group selected-group paste
+    const mealGroups = [
+      { index: 1, label: 'Breakfast' },
+      { index: 2, label: 'Lunch' },
+      { index: 3, label: 'Dinner' },
+      { index: 4, label: 'Snacks' },
+    ];
+    const breakfastEntry = {
+      kind: 'food' as const,
+      foodId: 10,
+      foodName: 'Oats',
+      measureId: 1,
+      quantity: 50,
+      amountLabel: '50 g',
+      group: 1,
+      groupLabel: 'Breakfast',
+      time: '08:00',
+      seconds: 0,
+      translationId: 0,
+    };
+    const lunchEntry = {
+      kind: 'food' as const,
+      foodId: 20,
+      foodName: 'Soup',
+      measureId: 1,
+      quantity: 250,
+      amountLabel: '250 g',
+      group: 2,
+      groupLabel: 'Lunch',
+      time: '12:30',
+      seconds: 0,
+      translationId: 0,
+    };
+    const multiGroupClipboard = {
+      sourceIsoDate: '2026-12-30',
+      sourceGroupIndex: null,
+      sourceGroupLabel: '',
+      entries: [breakfastEntry, lunchEntry],
+      copiedAtMs: 1,
+    };
+    const singleGroupClipboard = {
+      sourceIsoDate: '2026-12-30',
+      sourceGroupIndex: 1,
+      sourceGroupLabel: 'Breakfast',
+      entries: [breakfastEntry],
+      copiedAtMs: 1,
+    };
+    const selectedDinner = { index: 3, label: 'Dinner' };
+
+    // Multi-group -> different day: preserves each item's original group despite Dinner being selected
+    assert.equal(shouldPreserveOriginalGroupsOnPaste(multiGroupClipboard, '2026-12-31'), true);
+    assert.deepEqual(
+      resolvePasteEntryTargetGroup({
+        clipboard: multiGroupClipboard,
+        entry: breakfastEntry,
+        targetIsoDate: '2026-12-31',
+        explicitGroup: selectedDinner,
+        mealGroups,
+      }),
+      { index: 1, label: 'Breakfast', preservedOriginalGroup: true }
+    );
+    assert.deepEqual(
+      resolvePasteEntryTargetGroup({
+        clipboard: multiGroupClipboard,
+        entry: lunchEntry,
+        targetIsoDate: '2026-12-31',
+        explicitGroup: selectedDinner,
+        mealGroups,
+      }),
+      { index: 2, label: 'Lunch', preservedOriginalGroup: true }
+    );
+
+    // Multi-group -> SAME day: uses the selected target group (Dinner)
+    assert.equal(shouldPreserveOriginalGroupsOnPaste(multiGroupClipboard, '2026-12-30'), false);
+    assert.deepEqual(
+      resolvePasteEntryTargetGroup({
+        clipboard: multiGroupClipboard,
+        entry: breakfastEntry,
+        targetIsoDate: '2026-12-30',
+        explicitGroup: selectedDinner,
+        mealGroups,
+      }),
+      { index: 3, label: 'Dinner', preservedOriginalGroup: false }
+    );
+
+    // Single-group -> different day: uses the selected target group (Dinner)
+    assert.equal(shouldPreserveOriginalGroupsOnPaste(singleGroupClipboard, '2026-12-31'), false);
+    assert.deepEqual(
+      resolvePasteEntryTargetGroup({
+        clipboard: singleGroupClipboard,
+        entry: breakfastEntry,
+        targetIsoDate: '2026-12-31',
+        explicitGroup: selectedDinner,
+        mealGroups,
+      }),
+      { index: 3, label: 'Dinner', preservedOriginalGroup: false }
+    );
+
+    // Cross-day multi-group label fallback when target group index differs
+    const renamedIndexGroups = [
+      { index: 9, label: 'Breakfast' },
+      { index: 10, label: 'Lunch' },
+    ];
+    assert.deepEqual(
+      resolvePasteEntryTargetGroup({
+        clipboard: multiGroupClipboard,
+        entry: lunchEntry,
+        targetIsoDate: '2026-12-31',
+        explicitGroup: selectedDinner,
+        mealGroups: renamedIndexGroups,
+      }),
+      { index: 10, label: 'Lunch', preservedOriginalGroup: true }
+    );
+  });
+
+  await test('Stage B: setDayComplete RPC builder, DayInfo isComplete parsing, completion cache, and lock CSS', async () => {
+    // 1. Verified setDayComplete GWT-RPC wire payload (true -> 1, false -> 0)
+    const completePayload = buildSetDayCompletePayload({
+      authToken: '55a42e07fa53608a742265c14b435639',
+      userId: 7862,
+      day: 23,
+      month: 12,
+      year: 2026,
+      complete: true,
+    });
+    assert.equal(
+      completePayload,
+      '7|0|9|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|setDayComplete|java.lang.String/2004016611|com.cronometer.shared.entries.models.Day/782579793|Z|I|55a42e07fa53608a742265c14b435639|1|2|3|4|4|5|6|7|8|9|6|23|12|2026|1|7862|'
+    );
+
+    const incompletePayload = buildSetDayCompletePayload({
+      authToken: '55a42e07fa53608a742265c14b435639',
+      userId: 7862,
+      day: 23,
+      month: 12,
+      year: 2026,
+      complete: false,
+    });
+    assert.equal(
+      incompletePayload,
+      '7|0|9|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|setDayComplete|java.lang.String/2004016611|com.cronometer.shared.entries.models.Day/782579793|Z|I|55a42e07fa53608a742265c14b435639|1|2|3|4|4|5|6|7|8|9|6|23|12|2026|0|7862|'
+    );
+
+    assert.throws(
+      () =>
+        buildSetDayCompletePayload({
+          authToken: 'bad',
+          userId: 7862,
+          day: 23,
+          month: 12,
+          year: 2026,
+          complete: true,
+        }),
+      ValidationError
+    );
+
+    // 2. Parse real captured setDayComplete & empty getDayInfo responses
+    const parsedCompleteTrue = parseGetDayInfoResponse(
+      '//OK[0,0,0,0,2026,12,23,2,1,1,["com.cronometer.shared.entries.models.DayInfo/416556043","com.cronometer.shared.entries.models.Day/782579793"],0,7]'
+    );
+    assert.deepEqual(parsedCompleteTrue.date, { year: 2026, month: 12, day: 23 });
+    assert.equal(parsedCompleteTrue.isComplete, true);
+    assert.equal(parsedCompleteTrue.servings.length, 0);
+
+    const parsedCompleteFalse = parseGetDayInfoResponse(
+      '//OK[0,0,0,0,2026,12,23,2,0,1,["com.cronometer.shared.entries.models.DayInfo/416556043","com.cronometer.shared.entries.models.Day/782579793"],0,7]'
+    );
+    assert.deepEqual(parsedCompleteFalse.date, { year: 2026, month: 12, day: 23 });
+    assert.equal(parsedCompleteFalse.isComplete, false);
+
+    const parsedEmptyIncomplete = parseGetDayInfoResponse(
+      '//OK[0,0,0,3,0,3,2026,12,22,2,0,1,["com.cronometer.shared.entries.models.DayInfo/416556043","com.cronometer.shared.entries.models.Day/782579793","java.util.ArrayList/4159755760"],0,7]'
+    );
+    assert.deepEqual(parsedEmptyIncomplete.date, { year: 2026, month: 12, day: 22 });
+    assert.equal(parsedEmptyIncomplete.isComplete, false);
+
+    // Real full-day capture (2026-12-08) also resolves boolean isComplete cleanly
+    const dayInfoPath = path.resolve(
+      process.cwd(),
+      'public/assets/aistudio/getDayInfo-20261208_116bfc95.json'
+    );
+    if (fs.existsSync(dayInfoPath)) {
+      const rawFile = fs.readFileSync(dayInfoPath, 'utf8');
+      const startMarker = rawFile.indexOf('Response:\n[');
+      const endMarker = rawFile.indexOf('\n\nSummary for that day:');
+      const rawArray = rawFile.slice(startMarker + 'Response:\n'.length, endMarker).trim();
+      const parsedFull = parseGetDayInfoResponse(`//OK${rawArray}`);
+      assert.equal(typeof parsedFull.isComplete, 'boolean');
+      assert.equal(parsedFull.servings.length, 56);
+    }
+
+    // 3. IndexedDbDayEntriesCache completion persistence (in-memory Node fallback)
+    const dayCache = new IndexedDbDayEntriesCache();
+    await dayCache.putMany([
+      {
+        isoDate: '2026-12-23',
+        entries: {
+          date: { year: 2026, month: 12, day: 23 },
+          isComplete: true,
+          servings: [
+            { servingId: 's1', foodId: 10, measureId: 1, quantity: 100, group: 1, order: 1, time: '08:00' },
+          ],
+          exercises: [],
+          biometrics: [],
+          notes: [],
+        },
+        cachedAt: 1000,
+      },
+    ]);
+    assert.deepEqual(await dayCache.getAllCompletedIsoDates(), ['2026-12-23']);
+
+    // Flipping completion on cached day preserves servings and updates list
+    await dayCache.updateDayComplete('2026-12-23', false);
+    assert.deepEqual(await dayCache.getAllCompletedIsoDates(), []);
+    const cachedAfterFlip = (await dayCache.getMany(['2026-12-23'])).get('2026-12-23');
+    assert.equal(cachedAfterFlip?.entries.servings.length, 1);
+    assert.equal(cachedAfterFlip?.entries.isComplete, false);
+
+    // Updating completion for an uncached date creates a lightweight record
+    await dayCache.updateDayComplete('2026-12-24', true);
+    assert.deepEqual(await dayCache.getAllCompletedIsoDates(), ['2026-12-24']);
+    dayCache.dispose();
+
+    // 4. Day View lock badge/button & Calendar completed dot CSS checks
+    const dvCss = buildDayViewCss();
+    assert.ok(dvCss.includes('.sc-dv-complete-badge'));
+    assert.ok(dvCss.includes('.sc-dv-btn-complete'));
+    assert.ok(!/user-select\s*:\s*none/i.test(dvCss));
+    assert.ok(!/text-transform\s*:\s*uppercase/i.test(dvCss));
+
+    const calCss = buildCalendarPanelCss();
+    assert.ok(calCss.includes('.sc-cal-day-complete::after'));
+    assert.ok(!/user-select\s*:\s*none/i.test(calCss));
+    assert.ok(!/text-transform\s*:\s*uppercase/i.test(calCss));
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

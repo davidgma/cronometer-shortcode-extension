@@ -84,6 +84,8 @@ export interface DayDeleteConfirmModalContext {
   date: CalendarDate;
   theme: ThemeMode;
   heading?: string;
+  confirmLabel?: string;
+  deletingLabel?: string;
   items: readonly DayDeleteConfirmItem[];
   onConfirm(): Promise<void>;
 }
@@ -1099,7 +1101,11 @@ export class DayDeleteConfirmModal implements DayDeleteConfirmModalPort {
               Cancel
             </button>
             <button type="button" class="sc-ed-btn sc-ed-btn-danger" id="sc-del-confirm-btn" ${this.deleting ? 'disabled' : ''}>
-              ${this.deleting ? 'Deleting…' : count === 1 ? 'Delete' : `Delete ${count} Items`}
+              ${
+                this.deleting
+                  ? escapeHtml(ctx.deletingLabel || 'Deleting…')
+                  : escapeHtml(ctx.confirmLabel || (count === 1 ? 'Delete' : `Delete ${count} Items`))
+              }
             </button>
           </div>
         </div>

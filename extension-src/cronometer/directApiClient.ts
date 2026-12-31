@@ -38,6 +38,7 @@ import {
   buildRemoveNotePayload,
   buildRemoveServingPayload,
   buildSaveNoteFormFields,
+  buildSetDayCompletePayload,
   buildUpdateDiaryPayload,
   buildUpdateOrdersPayload,
   CRONOMETER_MODULE_BASE,
@@ -300,6 +301,7 @@ export interface CronometerDirectClientPort {
   fetchFoodNutrientProfile(foodId: number): Promise<CachedFoodNutrientProfile | null>;
   fetchDayInfoEntries(date: CalendarDate): Promise<ParsedDayInfoResponse | null>;
   fetchDayInfoServings(date: CalendarDate): Promise<DayServingRef[] | null>;
+  setDayComplete(date: CalendarDate, complete: boolean): Promise<boolean>;
   triggerDateBounceRefresh(delayMs?: number): Promise<boolean>;
   dispose(): void;
 }
@@ -2256,6 +2258,68 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
   public async fetchDayInfoServings(date: CalendarDate): Promise<DayServingRef[] | null> {
     const parsed = await this.fetchDayInfoEntries(date);
     return parsed ? parsed.servings : null;
+  }
+
+  /**
+   * Marks a Cronometer diary day complete or incomplete via GWT-RPC `setDayComplete`,
+   * returning the server-confirmed completion flag from the `DayInfo` response.
+   */
+  public async setDayComplete(date: CalendarDate, complete: boolean): Promise<boolean> {
+    if (this.disposed) {
+      throw new ValidationError('Direct API client has been disposed.');
+    }
+
+    if (!this.hasSessionContext()) {
+      this.requestContextFromSniffer();
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
+    }
+
+    const { userId, authToken } = this.context;
+    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+    if (!userId || !authToken || !gwtPermutation) {
+      throw new ValidationError(
+        'Direct API session context not captured yet. Reload the Cronometer page once or open a day normally.'
+      );
+    }
+
+    const addProfile = this.profiles.addServing;
+    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
+    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+
+    const rpcBody = buildSetDayCompletePayload({
+      authToken,
+      userId,
+      day: date.day,
+      month: date.month,
+      year: date.year,
+      complete,
+      moduleBase,
+      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      dayType: this.context.dayType || addProfile.dayType,
+    });
+
+    const response = await fetch(rpcUrl, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'include',
+      headers: {
+        accept: '*/*',
+        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
+        'x-gwt-module-base': moduleBase,
+        'x-gwt-permutation': gwtPermutation,
+      },
+      body: rpcBody,
+    });
+
+    const responseText = await response.text();
+    if (!response.ok || !responseText.startsWith('//OK')) {
+      throw new ValidationError(
+        `Cronometer rejected setDayComplete (${response.status}): ${responseText.slice(0, 180)}`
+      );
+    }
+
+    const parsed = parseGetDayInfoResponse(responseText);
+    return typeof parsed.isComplete === 'boolean' ? parsed.isComplete : complete;
   }
 
   private async fetchFoodSearchHits(

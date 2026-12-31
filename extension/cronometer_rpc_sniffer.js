@@ -329,6 +329,21 @@
       } catch {
       }
     }
+    broadcastDayCompleteEvent(rpcBody, responseText) {
+      try {
+        window.postMessage(
+          {
+            source: SNIFFER_SOURCE,
+            type: "day-complete-updated",
+            timestamp: Date.now(),
+            requestBody: rpcBody ? rpcBody.slice(0, 600) : void 0,
+            responseText: typeof responseText === "string" && responseText.length > 0 ? responseText : void 0
+          },
+          window.location.origin
+        );
+      } catch {
+      }
+    }
     inspectRequest(url, body, gwtPermutation) {
       try {
         const patch = {};
@@ -485,6 +500,11 @@
             (res) => res.clone().text().then((text) => self.broadcastDayInfoEvent("day-info-loaded", requestBody, text)).catch(() => self.broadcastDayInfoEvent("day-info-loaded", requestBody))
           ).catch(() => {
           });
+        } else if (rpcMethodForDay === "setDayComplete") {
+          promise.then(
+            (res) => res.clone().text().then((text) => self.broadcastDayCompleteEvent(requestBody, text)).catch(() => self.broadcastDayCompleteEvent(requestBody))
+          ).catch(() => {
+          });
         }
         if (shouldTrace && url && isCronometerApiUrl(url)) {
           const absoluteUrl = new URL(url, window.location.origin).toString();
@@ -573,6 +593,21 @@
                 } catch {
                 }
                 self.broadcastDayInfoEvent("day-info-loaded", rawBody, responseText);
+              },
+              { once: true }
+            );
+          } else if (xhrRpcMethod === "setDayComplete") {
+            this.addEventListener(
+              "loadend",
+              () => {
+                let responseText;
+                try {
+                  if (typeof this.responseText === "string") {
+                    responseText = this.responseText;
+                  }
+                } catch {
+                }
+                self.broadcastDayCompleteEvent(rawBody, responseText);
               },
               { once: true }
             );
