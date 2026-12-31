@@ -214,6 +214,59 @@ export function buildMonthGrid(year: number, month: number): CalendarGridCell[] 
   return cells;
 }
 
+export type CompactMonthGridMode = 'full' | 'last2Weeks' | 'first2Weeks' | 'pinnedExpanded';
+
+/**
+ * Builds a compact Monday-first month grid tailored to each calendar slot:
+ * - `full`: tight natural week rows (4–6 rows) for the center month
+ * - `last2Weeks`: last 2 Monday–Sunday weeks of the previous month (14 cells)
+ * - `first2Weeks`: first 2 Monday–Sunday weeks of the next month (14 cells)
+ * - `pinnedExpanded`: natural month rows plus 1 full extra week before and 1 full
+ *   extra week after (typically 7 rows), with out-of-month days flagged `inCurrentMonth: false`.
+ */
+export function buildCompactMonthGrid(
+  year: number,
+  month: number,
+  mode: CompactMonthGridMode
+): CalendarGridCell[] {
+  const firstOfMonth = new Date(Date.UTC(year, month - 1, 1));
+  const startOffset = (firstOfMonth.getUTCDay() + 6) % 7;
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const naturalRows = Math.max(4, Math.ceil((startOffset + daysInMonth) / 7));
+  const naturalStartUtc = Date.UTC(year, month - 1, 1 - startOffset);
+
+  let startUtc = naturalStartUtc;
+  let totalRows = naturalRows;
+
+  if (mode === 'last2Weeks') {
+    totalRows = 2;
+    startUtc = naturalStartUtc + (naturalRows - 2) * 7 * MS_PER_UTC_DAY;
+  } else if (mode === 'first2Weeks') {
+    totalRows = 2;
+    startUtc = naturalStartUtc;
+  } else if (mode === 'pinnedExpanded') {
+    totalRows = naturalRows + 2;
+    startUtc = naturalStartUtc - 7 * MS_PER_UTC_DAY;
+  }
+
+  const totalCells = totalRows * 7;
+  const cells: CalendarGridCell[] = [];
+  for (let i = 0; i < totalCells; i += 1) {
+    const dt = new Date(startUtc + i * MS_PER_UTC_DAY);
+    const cellDate: CalendarDate = {
+      year: dt.getUTCFullYear(),
+      month: dt.getUTCMonth() + 1,
+      day: dt.getUTCDate(),
+    };
+    cells.push({
+      date: cellDate,
+      isoKey: toIsoDateKey(cellDate),
+      inCurrentMonth: cellDate.year === year && cellDate.month === month,
+    });
+  }
+  return cells;
+}
+
 /** Formats a CalendarDate as "Mon 21/12/2026". */
 export function formatShortDisplayDate(d: CalendarDate): string {
   const dowIdx = new Date(Date.UTC(d.year, d.month - 1, d.day)).getUTCDay();
@@ -283,10 +336,10 @@ export function buildCalendarPanelCss(): string {
       --cal-diff-text: #1d4ed8;
       background-color: var(--cal-bg);
       color: var(--cal-text);
-      padding: 8px;
+      padding: 6px 8px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
     }
 
     .sc-cal-root[data-theme="dark"] {
@@ -497,7 +550,7 @@ export function buildCalendarPanelCss(): string {
     .sc-cal-day {
       min-width: 0;
       width: 100%;
-      height: clamp(24px, 9cqi, 30px);
+      height: clamp(22px, 8.2cqi, 26px);
       padding: 0;
       border: 1px solid transparent;
       border-radius: 4px;
@@ -806,9 +859,10 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
   private buildMonthCardHtml(
     year: number,
     month: number,
-    variant: 'normal' | 'center' | 'pinned'
+    variant: 'normal' | 'center' | 'pinned',
+    gridMode: CompactMonthGridMode
   ): string {
-    const cells = buildMonthGrid(year, month);
+    const cells = buildCompactMonthGrid(year, month, gridMode);
     const cardClass =
       variant === 'center'
         ? 'sc-cal-card sc-cal-card-center'
@@ -821,12 +875,15 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
         `<div class="sc-cal-weekday" aria-hidden="true"><span class="sc-cal-wd-long">${wd}</span><span class="sc-cal-wd-short">${WEEKDAY_HEADERS_1[idx]}</span></div>`
     ).join('');
 
+    const highlightOverflowDates = gridMode === 'pinnedExpanded';
+
     const daysHtml = cells
       .map((cell) => {
         const classes = ['sc-cal-day'];
         if (!cell.inCurrentMonth) {
           classes.push('sc-cal-day-overflow');
-        } else {
+        }
+        if (cell.inCurrentMonth || highlightOverflowDates) {
           if (isSameCalendarDate(cell.date, this.today)) {
             classes.push('sc-cal-day-today');
           }
@@ -912,23 +969,23 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
           </div>
         </div>
 
+        ${this.buildInfoPanelHtml()}
+
+        <div class="sc-cal-months">
+          ${this.buildMonthCardHtml(prevMonth.year, prevMonth.month, 'normal', 'last2Weeks')}
+          ${this.buildMonthCardHtml(this.centerYear, this.centerMonth, 'center', 'full')}
+          ${this.buildMonthCardHtml(nextMonth.year, nextMonth.month, 'normal', 'first2Weeks')}
+
+          <div class="sc-cal-pinned-divider"><span>${escapeHtml(pinnedMonth.badgeLabel)}</span></div>
+          ${this.buildMonthCardHtml(pinnedMonth.year, pinnedMonth.month, 'pinned', 'pinnedExpanded')}
+        </div>
+
         <div class="sc-cal-trends-bar" role="group" aria-label="Quick Trends presets">
           <span class="sc-cal-trends-label">📈 Trends:</span>
           <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="7d" title="Open 7-day Trends">7d</button>
           <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="14d" title="Open 14-day Trends">14d</button>
           <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="30d" title="Open 30-day Trends">30d</button>
           <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="thisMonth" title="Open This Month Trends">Month</button>
-        </div>
-
-        ${this.buildInfoPanelHtml()}
-
-        <div class="sc-cal-months">
-          ${this.buildMonthCardHtml(prevMonth.year, prevMonth.month, 'normal')}
-          ${this.buildMonthCardHtml(this.centerYear, this.centerMonth, 'center')}
-          ${this.buildMonthCardHtml(nextMonth.year, nextMonth.month, 'normal')}
-
-          <div class="sc-cal-pinned-divider"><span>${escapeHtml(pinnedMonth.badgeLabel)}</span></div>
-          ${this.buildMonthCardHtml(pinnedMonth.year, pinnedMonth.month, 'pinned')}
         </div>
       </div>
     `;

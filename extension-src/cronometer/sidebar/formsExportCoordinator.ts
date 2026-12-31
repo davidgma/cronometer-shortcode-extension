@@ -53,6 +53,7 @@ export interface FormsExportCoordinatorDeps {
 
 export interface FormsExportHost {
   getSidebarEl(): HTMLDivElement | null;
+  getRightSidebarEl?(): HTMLDivElement | null;
   getToggleBtn(): HTMLButtonElement | null;
   getLayoutStyleEl(): HTMLStyleElement | null;
   getShortcodes(): ShortcodesMap;
@@ -101,6 +102,18 @@ export class FormsExportCoordinator {
     this.host = host;
   }
 
+  private getSidebarQueryRoot(): {
+    querySelector<T extends Element = Element>(selectors: string): T | null;
+  } | null {
+    const left = this.host.getSidebarEl();
+    const right = this.host.getRightSidebarEl?.() ?? null;
+    if (!left && !right) return null;
+    return {
+      querySelector: <T extends Element = Element>(selectors: string): T | null =>
+        left?.querySelector<T>(selectors) ?? right?.querySelector<T>(selectors) ?? null,
+    };
+  }
+
   public async hydrateFolderAndFormat(data: {
     detail_format?: unknown;
     summary_folder_name?: string;
@@ -137,7 +150,7 @@ export class FormsExportCoordinator {
   // --- Side Panel List Renderers ---
 
   public renderGlossary(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const container = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-list');
     const headingEl = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-list-heading') ?? null;
     const input = sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-input');
@@ -155,7 +168,7 @@ export class FormsExportCoordinator {
   }
 
   public renderManageList(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const container = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-manage-list');
     if (!container) return;
     const codeFilter =
@@ -190,7 +203,7 @@ export class FormsExportCoordinator {
   }
 
   public renderMappings(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const container = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-mapping-list');
     if (!container) return;
     const sourceFilter =
@@ -222,7 +235,7 @@ export class FormsExportCoordinator {
   }
 
   public renderDrinks(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const container = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-drink-list');
     if (!container) return;
     const filterVal =
@@ -255,7 +268,7 @@ export class FormsExportCoordinator {
   }
 
   public renderEndings(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const container = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-ending-list');
     if (!container) return;
     // Preserve spaces in endings filter (e.g. ", raw")
@@ -292,7 +305,7 @@ export class FormsExportCoordinator {
   // --- Shortcodes Form & Lookahead ---
 
   private setShortcodeEditChrome(isEditing: boolean): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const header = sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-header');
     const badge = sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-badge');
@@ -305,7 +318,7 @@ export class FormsExportCoordinator {
   }
 
   public startEditShortcode(key: string): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const data = this.host.getShortcodes()[key];
     if (!data || !sidebarEl) return;
     this.editingShortcodeKey = key;
@@ -329,7 +342,7 @@ export class FormsExportCoordinator {
 
   public resetShortcodeForm(): void {
     this.editingShortcodeKey = null;
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
 
     const codeIn = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-code');
@@ -349,7 +362,7 @@ export class FormsExportCoordinator {
   }
 
   public updateShortcodeLookahead(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const codeInput = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-form-code');
     const errorEl = sidebarEl.querySelector<HTMLElement>('#cronometer-sc-form-code-error');
@@ -390,7 +403,7 @@ export class FormsExportCoordinator {
   }
 
   public async submitShortcodeForm(): Promise<void> {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const rawKey =
       sidebarEl
@@ -438,7 +451,7 @@ export class FormsExportCoordinator {
   // --- Mappings Form & Lookahead ---
 
   private setMappingEditChrome(isEditing: boolean): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const header = sidebarEl.querySelector<HTMLElement>('#cronometer-sc-mapping-header');
     const badge = sidebarEl.querySelector<HTMLElement>('#cronometer-sc-mapping-badge');
@@ -451,7 +464,7 @@ export class FormsExportCoordinator {
   }
 
   public startEditMapping(key: string): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     this.editingMappingKey = key;
     const srcIn = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source');
@@ -465,7 +478,7 @@ export class FormsExportCoordinator {
 
   public resetMappingForm(): void {
     this.editingMappingKey = null;
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const srcIn = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source');
     const dstIn = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-target');
@@ -476,7 +489,7 @@ export class FormsExportCoordinator {
   }
 
   public updateMappingLookahead(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const sourceInput = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source');
     if (!sourceInput) return;
@@ -509,7 +522,7 @@ export class FormsExportCoordinator {
   }
 
   public async submitMappingForm(): Promise<void> {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const rawSource =
       sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-mapping-source')?.value.trim() ?? '';
@@ -536,7 +549,7 @@ export class FormsExportCoordinator {
   // --- Drinks Form & Lookahead ---
 
   private setDrinkEditChrome(isEditing: boolean): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const header = sidebarEl.querySelector<HTMLElement>('#cronometer-sc-drink-header');
     const badge = sidebarEl.querySelector<HTMLElement>('#cronometer-sc-drink-badge');
@@ -549,7 +562,7 @@ export class FormsExportCoordinator {
   }
 
   public startEditDrink(val: string): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     this.editingDrinkVal = val;
     const inp = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-drink-name');
@@ -560,7 +573,7 @@ export class FormsExportCoordinator {
 
   public resetDrinkForm(): void {
     this.editingDrinkVal = null;
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const inp = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-drink-name');
     if (inp) inp.value = '';
@@ -569,7 +582,7 @@ export class FormsExportCoordinator {
   }
 
   public updateDrinkLookahead(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const inp = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-drink-name');
     if (!inp) return;
@@ -599,7 +612,7 @@ export class FormsExportCoordinator {
   }
 
   public async submitDrinkForm(): Promise<void> {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const drinkName =
       sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-drink-name')?.value.trim() ?? '';
     if (!drinkName) {
@@ -626,7 +639,7 @@ export class FormsExportCoordinator {
   // --- Trim Endings Form & Lookahead (deliberately preserves leading/trailing spaces) ---
 
   private setEndingEditChrome(isEditing: boolean): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const header = sidebarEl.querySelector<HTMLElement>('#cronometer-sc-ending-header');
     const badge = sidebarEl.querySelector<HTMLElement>('#cronometer-sc-ending-badge');
@@ -639,7 +652,7 @@ export class FormsExportCoordinator {
   }
 
   public startEditEnding(val: string): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     this.editingEndingVal = val;
     const inp = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-ending-name');
@@ -650,7 +663,7 @@ export class FormsExportCoordinator {
 
   public resetEndingForm(): void {
     this.editingEndingVal = null;
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const inp = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-ending-name');
     if (inp) inp.value = '';
@@ -659,7 +672,7 @@ export class FormsExportCoordinator {
   }
 
   public updateEndingLookahead(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     if (!sidebarEl) return;
     const inp = sidebarEl.querySelector<HTMLInputElement>('#cronometer-sc-ending-name');
     if (!inp) return;
@@ -690,7 +703,7 @@ export class FormsExportCoordinator {
 
   public async submitEndingForm(): Promise<void> {
     // Do NOT trim: endings like ", raw" or " (raw)" intentionally include leading spaces
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const endingName =
       sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-ending-name')?.value ?? '';
     if (!endingName) {
@@ -762,7 +775,7 @@ export class FormsExportCoordinator {
   }
 
   public toggleFolderLabelEditor(show: boolean): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const editor = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-summary-path-editor');
     const input = sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-summary-path-input');
     if (!editor || !input) return;
@@ -775,7 +788,7 @@ export class FormsExportCoordinator {
   }
 
   public async saveCustomFolderLabel(): Promise<void> {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const input = sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-summary-path-input');
     const trimmed = input?.value.trim() ?? '';
     if (trimmed) {
@@ -786,7 +799,7 @@ export class FormsExportCoordinator {
   }
 
   public updateSummaryFolderUI(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const nameEl = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-summary-folder-name');
     if (!nameEl) return;
     const displayStr =
@@ -807,7 +820,7 @@ export class FormsExportCoordinator {
   }
 
   public updateDetailFormatUI(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const htmlBtn = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-fmt-html');
     const pdfBtn = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-fmt-pdf');
     if (!htmlBtn || !pdfBtn) return;
@@ -840,7 +853,7 @@ export class FormsExportCoordinator {
     }
 
     const summary = buildDiarySummary(rows, this.host.getDrinks(), scrapeMacroTargets());
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const container = sidebarEl?.querySelector<HTMLElement>(
       '#cronometer-sc-summary-result-container'
     );
@@ -873,9 +886,11 @@ export class FormsExportCoordinator {
         hooks: {
           hideOverlayForCapture: () => {
             const sb = this.host.getSidebarEl();
+            const rightSb = this.host.getRightSidebarEl?.() ?? null;
             const btn = this.host.getToggleBtn();
             const styleEl = this.host.getLayoutStyleEl();
             if (sb) sb.style.display = 'none';
+            if (rightSb) rightSb.style.display = 'none';
             if (btn) btn.style.display = 'none';
             if (styleEl) {
               styleEl.textContent =
@@ -926,7 +941,7 @@ export class FormsExportCoordinator {
     this.lastCalculatedWaterWeight = summary.weightEaten;
     this.updateWaterDifferenceUI();
 
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const container = sidebarEl?.querySelector<HTMLElement>(
       '#cronometer-sc-water-result-container'
     );
@@ -942,8 +957,7 @@ export class FormsExportCoordinator {
 
       // Jump cursor directly into the actual finished weight input just like v1.3.0
       this.host.schedule(() => {
-        this.host
-          .getSidebarEl()
+        this.getSidebarQueryRoot()
           ?.querySelector<HTMLInputElement>('#cronometer-sc-water-input')
           ?.focus();
       }, 50);
@@ -951,7 +965,7 @@ export class FormsExportCoordinator {
   }
 
   public updateWaterDifferenceUI(): void {
-    const sidebarEl = this.host.getSidebarEl();
+    const sidebarEl = this.getSidebarQueryRoot();
     const input = sidebarEl?.querySelector<HTMLInputElement>('#cronometer-sc-water-input');
     const diffEl = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-water-diff');
     const logBtn = sidebarEl?.querySelector<HTMLButtonElement>('#cronometer-sc-btn-log-water');
@@ -981,8 +995,7 @@ export class FormsExportCoordinator {
       return;
     }
 
-    const logBtn = this.host
-      .getSidebarEl()
+    const logBtn = this.getSidebarQueryRoot()
       ?.querySelector<HTMLButtonElement>('#cronometer-sc-btn-log-water');
     const originalText = logBtn?.textContent || 'Log';
     if (logBtn) logBtn.textContent = 'Logging...';

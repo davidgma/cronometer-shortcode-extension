@@ -67,6 +67,7 @@ const PREFS_CONTENT_MAX_WIDTH = '820px';
 export interface PreferencesViewState {
   visible: boolean;
   leftOffset: number;
+  rightOffset?: number;
   theme: ThemeMode;
   activeSubTab: PreferencesSubTabId;
   savedPreferences: UserPreferences;
@@ -311,6 +312,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
 
     this.containerEl.style.display = 'flex';
     this.containerEl.style.left = `${state.leftOffset}px`;
+    this.containerEl.style.right = `${state.rightOffset ?? 0}px`;
     this.renderContent(false);
   }
 

@@ -43,6 +43,7 @@ export interface TrendsViewRenderState {
   visible: boolean;
   tabId: string | null;
   leftOffset: number;
+  rightOffset?: number;
   theme: ThemeMode;
   start: CalendarDate | null;
   end: CalendarDate | null;
@@ -818,6 +819,7 @@ export class CronometerTrendsView implements TrendsViewPort {
 
     this.rootEl.dataset.theme = state.theme;
     this.rootEl.style.left = `${state.leftOffset}px`;
+    this.rootEl.style.right = `${state.rightOffset ?? 0}px`;
     this.rootEl.style.display = state.visible ? 'block' : 'none';
 
     if (!state.visible || !state.tabId || !state.start || !state.end) {

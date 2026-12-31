@@ -111,6 +111,7 @@ export interface DayViewNutrientSelectionContext {
 export interface DayViewState {
   visible: boolean;
   leftOffset: number;
+  rightOffset?: number;
   theme: ThemeMode;
   date: CalendarDate | null;
   snapshot: DayDiarySnapshot | null;
@@ -315,6 +316,7 @@ export class CronometerDayView implements DayViewPort {
     this.containerEl.style.setProperty('--dv-exercise-bg', themeColors.exerciseRowBg);
 
     this.containerEl.style.left = `${state.leftOffset}px`;
+    this.containerEl.style.right = `${state.rightOffset ?? 0}px`;
     this.containerEl.style.display = state.visible && state.date ? 'flex' : 'none';
 
     if (!state.visible || !state.date) {
@@ -2901,7 +2903,9 @@ export class CronometerDayView implements DayViewPort {
   private getAvailableNutrientsWidth(state: DayViewState): number {
     const measured = this.containerEl?.clientWidth ?? 0;
     const viewportFallback =
-      typeof window !== 'undefined' ? Math.max(0, window.innerWidth - state.leftOffset) : 0;
+      typeof window !== 'undefined'
+        ? Math.max(0, window.innerWidth - state.leftOffset - (state.rightOffset ?? 0))
+        : 0;
     const containerWidth = measured > 0 ? measured : viewportFallback;
     // Subtract .sc-dv-body horizontal padding (32px) + section border & inner padding (26px)
     return Math.max(0, containerWidth - 58);

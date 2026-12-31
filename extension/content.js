@@ -167,13 +167,28 @@
       badgeLabel: `+${offset} ${offset === 1 ? "year" : "years"} ahead`
     };
   }
-  function buildMonthGrid(year, month) {
+  function buildCompactMonthGrid(year, month, mode) {
     const firstOfMonth = new Date(Date.UTC(year, month - 1, 1));
     const startOffset = (firstOfMonth.getUTCDay() + 6) % 7;
-    const gridStartUtc = Date.UTC(year, month - 1, 1 - startOffset);
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const naturalRows = Math.max(4, Math.ceil((startOffset + daysInMonth) / 7));
+    const naturalStartUtc = Date.UTC(year, month - 1, 1 - startOffset);
+    let startUtc = naturalStartUtc;
+    let totalRows = naturalRows;
+    if (mode === "last2Weeks") {
+      totalRows = 2;
+      startUtc = naturalStartUtc + (naturalRows - 2) * 7 * MS_PER_UTC_DAY;
+    } else if (mode === "first2Weeks") {
+      totalRows = 2;
+      startUtc = naturalStartUtc;
+    } else if (mode === "pinnedExpanded") {
+      totalRows = naturalRows + 2;
+      startUtc = naturalStartUtc - 7 * MS_PER_UTC_DAY;
+    }
+    const totalCells = totalRows * 7;
     const cells = [];
-    for (let i = 0; i < 42; i++) {
-      const dt = new Date(gridStartUtc + i * MS_PER_UTC_DAY);
+    for (let i = 0; i < totalCells; i += 1) {
+      const dt = new Date(startUtc + i * MS_PER_UTC_DAY);
       const cellDate = {
         year: dt.getUTCFullYear(),
         month: dt.getUTCMonth() + 1,
@@ -247,10 +262,10 @@
       --cal-diff-text: #1d4ed8;
       background-color: var(--cal-bg);
       color: var(--cal-text);
-      padding: 8px;
+      padding: 6px 8px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
     }
 
     .sc-cal-root[data-theme="dark"] {
@@ -461,7 +476,7 @@
     .sc-cal-day {
       min-width: 0;
       width: 100%;
-      height: clamp(24px, 9cqi, 30px);
+      height: clamp(22px, 8.2cqi, 26px);
       padding: 0;
       border: 1px solid transparent;
       border-radius: 4px;
@@ -746,17 +761,19 @@
         }
       }, 1e3);
     }
-    buildMonthCardHtml(year, month, variant) {
-      const cells = buildMonthGrid(year, month);
+    buildMonthCardHtml(year, month, variant, gridMode) {
+      const cells = buildCompactMonthGrid(year, month, gridMode);
       const cardClass = variant === "center" ? "sc-cal-card sc-cal-card-center" : variant === "pinned" ? "sc-cal-card sc-cal-card-pinned" : "sc-cal-card";
       const weekdaysHtml = WEEKDAY_HEADERS_2.map(
         (wd, idx) => `<div class="sc-cal-weekday" aria-hidden="true"><span class="sc-cal-wd-long">${wd}</span><span class="sc-cal-wd-short">${WEEKDAY_HEADERS_1[idx]}</span></div>`
       ).join("");
+      const highlightOverflowDates = gridMode === "pinnedExpanded";
       const daysHtml = cells.map((cell) => {
         const classes = ["sc-cal-day"];
         if (!cell.inCurrentMonth) {
           classes.push("sc-cal-day-overflow");
-        } else {
+        }
+        if (cell.inCurrentMonth || highlightOverflowDates) {
           if (isSameCalendarDate(cell.date, this.today)) {
             classes.push("sc-cal-day-today");
           }
@@ -835,23 +852,23 @@
           </div>
         </div>
 
+        ${this.buildInfoPanelHtml()}
+
+        <div class="sc-cal-months">
+          ${this.buildMonthCardHtml(prevMonth.year, prevMonth.month, "normal", "last2Weeks")}
+          ${this.buildMonthCardHtml(this.centerYear, this.centerMonth, "center", "full")}
+          ${this.buildMonthCardHtml(nextMonth.year, nextMonth.month, "normal", "first2Weeks")}
+
+          <div class="sc-cal-pinned-divider"><span>${escapeHtml(pinnedMonth.badgeLabel)}</span></div>
+          ${this.buildMonthCardHtml(pinnedMonth.year, pinnedMonth.month, "pinned", "pinnedExpanded")}
+        </div>
+
         <div class="sc-cal-trends-bar" role="group" aria-label="Quick Trends presets">
           <span class="sc-cal-trends-label">\u{1F4C8} Trends:</span>
           <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="7d" title="Open 7-day Trends">7d</button>
           <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="14d" title="Open 14-day Trends">14d</button>
           <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="30d" title="Open 30-day Trends">30d</button>
           <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="thisMonth" title="Open This Month Trends">Month</button>
-        </div>
-
-        ${this.buildInfoPanelHtml()}
-
-        <div class="sc-cal-months">
-          ${this.buildMonthCardHtml(prevMonth.year, prevMonth.month, "normal")}
-          ${this.buildMonthCardHtml(this.centerYear, this.centerMonth, "center")}
-          ${this.buildMonthCardHtml(nextMonth.year, nextMonth.month, "normal")}
-
-          <div class="sc-cal-pinned-divider"><span>${escapeHtml(pinnedMonth.badgeLabel)}</span></div>
-          ${this.buildMonthCardHtml(pinnedMonth.year, pinnedMonth.month, "pinned")}
         </div>
       </div>
     `;
@@ -1475,7 +1492,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.357";
+  var APP_VERSION = "1.358";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -15663,6 +15680,7 @@ ${clone.outerHTML}`;
   var TAB_BAR_HEIGHT = 36;
   var STATUS_BAR_HEIGHT = 24;
   var DEFAULT_WORKBENCH_SIDE_WIDTH = 340;
+  var MIN_WORKBENCH_MAIN_WIDTH = 420;
   var PRIMARY_TAB_LABELS = {
     log: "Log Food",
     manage: "Manage",
@@ -15808,129 +15826,209 @@ ${clone.outerHTML}`;
   function getWorkbenchLeftOffset(sideOpen, sideWidth) {
     return ACTIVITY_BAR_WIDTH + (sideOpen ? clampWorkbenchSideWidth(sideWidth) : 0);
   }
+  function getWorkbenchRightOffset(rightOpen, rightWidth) {
+    return ACTIVITY_BAR_WIDTH + (rightOpen ? clampWorkbenchSideWidth(rightWidth ?? DEFAULT_WORKBENCH_SIDE_WIDTH) : 0);
+  }
+  function resolveDualSidePanelWidths(leftOpen, leftWidth, rightOpen, rightWidth, viewportWidth) {
+    let left = clampWorkbenchSideWidth(leftWidth);
+    let right = clampWorkbenchSideWidth(rightWidth);
+    if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) {
+      return { leftWidth: left, rightWidth: right };
+    }
+    const maxCombined = Math.max(0, Math.floor(viewportWidth - ACTIVITY_BAR_WIDTH * 2 - MIN_WORKBENCH_MAIN_WIDTH));
+    if (leftOpen && rightOpen) {
+      const total = left + right;
+      if (total > maxCombined) {
+        if (maxCombined <= 360) {
+          left = 180;
+          right = 180;
+        } else {
+          const ratio = left / total;
+          left = Math.max(180, Math.min(maxCombined - 180, Math.round(maxCombined * ratio)));
+          right = Math.max(180, maxCombined - left);
+        }
+      }
+    } else if (leftOpen && left > maxCombined && maxCombined >= 180) {
+      left = maxCombined;
+    } else if (rightOpen && right > maxCombined && maxCombined >= 180) {
+      right = maxCombined;
+    }
+    return { leftWidth: left, rightWidth: right };
+  }
+  var PRIMARY_TAB_ORDER = ["log", "manage", "spreadsheet", "calendar"];
+  function pickDistinctPrimaryTab(exclude) {
+    return PRIMARY_TAB_ORDER.find((t) => t !== exclude) ?? "calendar";
+  }
+  function resolveDualPanelTabAction(state, side, clickedTab) {
+    if (side === "left") {
+      if (state.leftOpen && state.leftTab === clickedTab) {
+        return { ...state, leftOpen: false };
+      }
+      if (state.rightTab === clickedTab) {
+        if (state.rightOpen) {
+          return {
+            leftOpen: true,
+            leftTab: clickedTab,
+            rightOpen: true,
+            rightTab: state.leftTab !== clickedTab ? state.leftTab : pickDistinctPrimaryTab(clickedTab)
+          };
+        }
+        return {
+          leftOpen: true,
+          leftTab: clickedTab,
+          rightOpen: false,
+          rightTab: state.leftTab !== clickedTab ? state.leftTab : pickDistinctPrimaryTab(clickedTab)
+        };
+      }
+      return { ...state, leftOpen: true, leftTab: clickedTab };
+    }
+    if (state.rightOpen && state.rightTab === clickedTab) {
+      return { ...state, rightOpen: false };
+    }
+    if (state.leftTab === clickedTab) {
+      if (state.leftOpen) {
+        return {
+          leftOpen: true,
+          leftTab: state.rightTab !== clickedTab ? state.rightTab : pickDistinctPrimaryTab(clickedTab),
+          rightOpen: true,
+          rightTab: clickedTab
+        };
+      }
+      return {
+        leftOpen: false,
+        leftTab: state.rightTab !== clickedTab ? state.rightTab : pickDistinctPrimaryTab(clickedTab),
+        rightOpen: true,
+        rightTab: clickedTab
+      };
+    }
+    return { ...state, rightOpen: true, rightTab: clickedTab };
+  }
   function isToggleViewShortcut(ev) {
     return (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "k";
   }
   function buildSidebarThemeCss(theme) {
     if (theme !== "light") return "";
+    const host = ':is(#cronometer-sc-sidebar[data-theme="light"], #cronometer-sc-right-sidebar[data-theme="light"])';
     return `
-    #cronometer-sc-sidebar[data-theme="light"] {
+    ${host} {
       background-color: #ffffff !important;
       color: #0f172a !important;
       border-color: #cbd5e1 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-classic-header,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-workbench-panel-header,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-classic-footer,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-secondary-nav {
+    ${host} #cronometer-sc-classic-header,
+    ${host} #cronometer-sc-workbench-panel-header,
+    ${host} #cronometer-sc-right-workbench-panel-header,
+    ${host} #cronometer-sc-classic-footer,
+    ${host} #cronometer-sc-secondary-nav {
       background-color: #f8fafc !important;
       border-color: #cbd5e1 !important;
       color: #334155 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-workbench-panel-title {
+    ${host} #cronometer-sc-workbench-panel-title,
+    ${host} #cronometer-sc-right-workbench-panel-title {
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-primary-nav-row {
+    ${host} #cronometer-sc-primary-nav-row {
       background-color: #f8fafc !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] > div[style*="background-color: #0f172a"],
-    #cronometer-sc-sidebar[data-theme="light"] > div[style*="background-color: rgb(15, 23, 42)"] {
+    ${host} > div[style*="background-color: #0f172a"],
+    ${host} > div[style*="background-color: rgb(15, 23, 42)"] {
       background-color: #f8fafc !important;
       border-color: #cbd5e1 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] [id^="cronometer-sc-tab-"] {
+    ${host} [id^="cronometer-sc-tab-"] {
       background-color: #ffffff !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: #0f172a"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: rgb(15, 23, 42)"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: rgba(15,23,42"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background: rgba(15,23,42"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background: #0f172a"] {
+    ${host} div[style*="background-color: #0f172a"],
+    ${host} div[style*="background-color: rgb(15, 23, 42)"],
+    ${host} div[style*="background-color: rgba(15,23,42"],
+    ${host} div[style*="background: rgba(15,23,42"],
+    ${host} div[style*="background: #0f172a"] {
       background-color: #f8fafc !important;
       border-color: #cbd5e1 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] input[type="text"],
-    #cronometer-sc-sidebar[data-theme="light"] input[type="number"],
-    #cronometer-sc-sidebar[data-theme="light"] textarea {
+    ${host} input[type="text"],
+    ${host} input[type="number"],
+    ${host} textarea {
       background-color: #ffffff !important;
       color: #0f172a !important;
       border-color: #cbd5e1 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-water-textarea,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-textarea {
+    ${host} #cronometer-sc-water-textarea,
+    ${host} #cronometer-sc-summary-textarea {
       background-color: transparent !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] label,
-    #cronometer-sc-sidebar[data-theme="light"] h4,
-    #cronometer-sc-sidebar[data-theme="light"] p,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-list-heading,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-folder-info {
+    ${host} label,
+    ${host} h4,
+    ${host} p,
+    ${host} #cronometer-sc-list-heading,
+    ${host} #cronometer-sc-summary-folder-info {
       color: #334155 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-folder-name {
+    ${host} #cronometer-sc-summary-folder-name {
       color: #2563eb !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] code {
+    ${host} code {
       background-color: #e2e8f0 !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-active-automation {
+    ${host} #cronometer-sc-active-automation {
       background-color: #eff6ff !important;
       border-color: #93c5fd !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-active-title {
+    ${host} #cronometer-sc-active-title {
       color: #1d4ed8 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-step {
+    ${host} #cronometer-sc-step {
       color: #1e40af !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-card {
+    ${host} .sc-glossary-card {
       background-color: #f8fafc !important;
       border: 1px solid #cbd5e1 !important;
       border-left: 3px solid #16a34a !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-code {
+    ${host} .sc-glossary-code {
       color: #15803d !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-qty {
+    ${host} .sc-glossary-qty {
       color: #334155 !important;
       font-weight: 500 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-name {
+    ${host} .sc-glossary-name {
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-footer {
+    ${host} .sc-glossary-footer {
       border-top-color: #cbd5e1 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .cronometer-sc-inject-btn {
+    ${host} .cronometer-sc-inject-btn {
       color: #15803d !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-card {
+    ${host} .sc-list-card {
       background-color: #f8fafc !important;
       border-color: #cbd5e1 !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-title {
+    ${host} .sc-list-title {
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-sub {
+    ${host} .sc-list-sub {
       color: #334155 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-pill {
+    ${host} .sc-list-pill {
       background-color: #e2e8f0 !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-empty,
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-empty {
+    ${host} .sc-glossary-empty,
+    ${host} .sc-list-empty {
       color: #475569 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-folder-summary,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-copy-water,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-copy-summary,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-path-cancel {
+    ${host} #cronometer-sc-btn-folder-summary,
+    ${host} #cronometer-sc-btn-copy-water,
+    ${host} #cronometer-sc-btn-copy-summary,
+    ${host} #cronometer-sc-summary-path-cancel {
       background-color: #f1f5f9 !important;
       color: #0f172a !important;
       border-color: #cbd5e1 !important;
@@ -16179,18 +16277,19 @@ ${clone.outerHTML}`;
     );
     if (state.viewMode === "workbench") {
       const leftOffset = getWorkbenchLeftOffset(state.workbenchSideOpen, state.workbenchSideWidth);
+      const rightOffset = getWorkbenchRightOffset(state.workbenchRightOpen, state.workbenchRightWidth);
       const topOffset = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT;
       const bottomOffset = STATUS_BAR_HEIGHT;
       const hidePageScroll = state.activeMainTab !== "cronometer";
       const insets2 = {
         left: leftOffset,
-        right: 0,
+        right: rightOffset,
         top: topOffset,
         bottom: bottomOffset
       };
       const modalCss2 = buildCronometerModalViewportCss(insets2);
       const fixedChromeCss2 = buildCronometerFixedChromeCss(insets2);
-      return `html { width: calc(100% - ${leftOffset}px) !important; margin-left: ${leftOffset}px !important; margin-right: 0px !important; margin-top: ${topOffset}px !important; padding-bottom: ${bottomOffset}px !important; min-height: calc(100vh - ${topOffset + bottomOffset}px) !important; box-sizing: border-box !important; ` + (hidePageScroll ? `overflow: hidden !important; ` : "") + `}body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + modalCss2 + themeCss + overlayCss;
+      return `html { width: calc(100% - ${leftOffset + rightOffset}px) !important; margin-left: ${leftOffset}px !important; margin-right: ${rightOffset}px !important; margin-top: ${topOffset}px !important; padding-bottom: ${bottomOffset}px !important; min-height: calc(100vh - ${topOffset + bottomOffset}px) !important; box-sizing: border-box !important; ` + (hidePageScroll ? `overflow: hidden !important; ` : "") + `}body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + modalCss2 + themeCss + overlayCss;
     }
     const classicBottom = state.watchTarget ? STATUS_BAR_HEIGHT : 0;
     if (state.classicOpen && state.classicPinned) {
@@ -16255,6 +16354,7 @@ ${clone.outerHTML}`;
       this.themeHintEl = null;
       this.stopWatchItemEl = null;
       this.activityBarEl = null;
+      this.rightActivityBarEl = null;
       this.tabBarEl = null;
       this.emptyCanvasEl = null;
       this.statusBarEl = null;
@@ -16271,6 +16371,7 @@ ${clone.outerHTML}`;
       this.callbacks = callbacks;
       this.createMenuBar();
       this.createActivityBar();
+      this.createRightActivityBar();
       this.createMainTabBar();
       this.createEmptyCanvas();
       this.createStatusBar();
@@ -16312,26 +16413,58 @@ ${clone.outerHTML}`;
       const palette = state.theme === "light" ? LIGHT_CHROME : DARK_CHROME;
       this.currentPalette = palette;
       this.applyChromeTheme(palette, state);
+      const rightOpen = Boolean(state.workbenchRightOpen);
+      const rightActiveTab = state.rightActiveTab ?? "calendar";
+      const tabs = ["log", "manage", "spreadsheet", "calendar"];
       if (this.activityBarEl) {
         this.activityBarEl.style.display = isWorkbench ? "flex" : "none";
-        const tabs = ["log", "manage", "spreadsheet", "calendar"];
         for (const tab of tabs) {
           const btn = this.activityBarEl.querySelector(
             `[data-wb-activity="${tab}"]`
           );
           if (!btn) continue;
           const active = isWorkbench && state.workbenchSideOpen && state.activeTab === tab;
+          const openOnOpposite = isWorkbench && rightOpen && rightActiveTab === tab;
           btn.style.color = active ? palette.accentGreen : palette.barTextMuted;
           btn.style.borderLeft = active ? `2px solid ${palette.accentGreen}` : "2px solid transparent";
           btn.style.backgroundColor = active ? palette.accentGreenTint : "transparent";
           btn.setAttribute("aria-pressed", active ? "true" : "false");
+          btn.title = openOnOpposite ? `${PRIMARY_TAB_LABELS[tab]} (open on right \u2014 click to swap)` : PRIMARY_TAB_LABELS[tab];
+          const dot = btn.querySelector("[data-wb-opposite-dot]");
+          if (dot) {
+            dot.style.display = openOnOpposite ? "block" : "none";
+            dot.style.backgroundColor = palette.accentBlue;
+          }
+        }
+      }
+      if (this.rightActivityBarEl) {
+        this.rightActivityBarEl.style.display = isWorkbench ? "flex" : "none";
+        for (const tab of tabs) {
+          const btn = this.rightActivityBarEl.querySelector(
+            `[data-wb-right-activity="${tab}"]`
+          );
+          if (!btn) continue;
+          const active = isWorkbench && rightOpen && rightActiveTab === tab;
+          const openOnOpposite = isWorkbench && state.workbenchSideOpen && state.activeTab === tab;
+          btn.style.color = active ? palette.accentGreen : palette.barTextMuted;
+          btn.style.borderRight = active ? `2px solid ${palette.accentGreen}` : "2px solid transparent";
+          btn.style.backgroundColor = active ? palette.accentGreenTint : "transparent";
+          btn.setAttribute("aria-pressed", active ? "true" : "false");
+          btn.title = openOnOpposite ? `${PRIMARY_TAB_LABELS[tab]} (open on left \u2014 click to swap)` : PRIMARY_TAB_LABELS[tab];
+          const dot = btn.querySelector("[data-wb-opposite-dot]");
+          if (dot) {
+            dot.style.display = openOnOpposite ? "block" : "none";
+            dot.style.backgroundColor = palette.accentBlue;
+          }
         }
       }
       const leftOffset = getWorkbenchLeftOffset(state.workbenchSideOpen, state.workbenchSideWidth);
+      const rightOffset = getWorkbenchRightOffset(state.workbenchRightOpen, state.workbenchRightWidth);
       if (this.tabBarEl) {
         this.tabBarEl.style.display = isWorkbench ? "flex" : "none";
         if (isWorkbench) {
           this.tabBarEl.style.left = `${leftOffset}px`;
+          this.tabBarEl.style.right = `${rightOffset}px`;
           this.renderMainTabs(state, palette);
         }
       }
@@ -16340,6 +16473,7 @@ ${clone.outerHTML}`;
         this.emptyCanvasEl.style.display = showEmpty ? "flex" : "none";
         if (showEmpty) {
           this.emptyCanvasEl.style.left = `${leftOffset}px`;
+          this.emptyCanvasEl.style.right = `${rightOffset}px`;
           this.emptyCanvasEl.style.backgroundColor = palette.canvasBg;
           this.emptyCanvasEl.style.color = palette.barTextMuted;
           const titleEl = this.emptyCanvasEl.querySelector("[data-wb-empty-title]");
@@ -16452,13 +16586,13 @@ ${clone.outerHTML}`;
         this.cronometerPageCheckEl.style.color = palette.accentGreen;
       }
       if (this.viewDropdownEl) {
-        const tabs = ["log", "manage", "spreadsheet", "calendar"];
-        for (const tab of tabs) {
+        const tabs2 = ["log", "manage", "spreadsheet", "calendar"];
+        for (const tab of tabs2) {
           const check = this.viewDropdownEl.querySelector(
             `[data-wb-menu-check="${tab}"]`
           );
           if (check) {
-            const isCurrent = isWorkbench && state.workbenchSideOpen && state.activeTab === tab || !isWorkbench && state.classicOpen && state.activeTab === tab;
+            const isCurrent = isWorkbench && (state.workbenchSideOpen && state.activeTab === tab || rightOpen && rightActiveTab === tab) || !isWorkbench && state.classicOpen && state.activeTab === tab;
             check.style.visibility = isCurrent ? "visible" : "hidden";
             check.style.color = palette.accentGreen;
           }
@@ -16500,6 +16634,7 @@ ${clone.outerHTML}`;
       this.closeAboutModal();
       this.menuBarEl?.remove();
       this.activityBarEl?.remove();
+      this.rightActivityBarEl?.remove();
       this.tabBarEl?.remove();
       this.emptyCanvasEl?.remove();
       this.statusBarEl?.remove();
@@ -16538,6 +16673,7 @@ ${clone.outerHTML}`;
       this.themeHintEl = null;
       this.stopWatchItemEl = null;
       this.activityBarEl = null;
+      this.rightActivityBarEl = null;
       this.tabBarEl = null;
       this.emptyCanvasEl = null;
       this.statusBarEl = null;
@@ -16670,6 +16806,10 @@ ${clone.outerHTML}`;
       if (this.activityBarEl) {
         this.activityBarEl.style.backgroundColor = palette.barBg;
         this.activityBarEl.style.borderRight = `1px solid ${palette.barBorder}`;
+      }
+      if (this.rightActivityBarEl) {
+        this.rightActivityBarEl.style.backgroundColor = palette.barBg;
+        this.rightActivityBarEl.style.borderLeft = `1px solid ${palette.barBorder}`;
       }
       if (this.tabBarEl) {
         this.tabBarEl.style.backgroundColor = palette.tabBarBg;
@@ -17681,9 +17821,10 @@ ${clone.outerHTML}`;
         btn.type = "button";
         btn.dataset.wbActivity = tab;
         btn.title = PRIMARY_TAB_LABELS[tab];
-        btn.setAttribute("aria-label", PRIMARY_TAB_LABELS[tab]);
-        btn.innerHTML = ACTIVITY_ICONS[tab];
+        btn.setAttribute("aria-label", `${PRIMARY_TAB_LABELS[tab]} (left panel)`);
+        btn.innerHTML = `${ACTIVITY_ICONS[tab]}<span data-wb-opposite-dot="true" style="display: none; position: absolute; right: 6px; bottom: 7px; width: 5px; height: 5px; border-radius: 999px; background-color: ${this.currentPalette.accentBlue};"></span>`;
         Object.assign(btn.style, {
+          position: "relative",
           width: "100%",
           height: "44px",
           background: "transparent",
@@ -17714,6 +17855,66 @@ ${clone.outerHTML}`;
       }
       document.body.appendChild(bar);
       this.activityBarEl = bar;
+    }
+    createRightActivityBar() {
+      const bar = document.createElement("div");
+      bar.id = "cronometer-wb-right-activitybar";
+      Object.assign(bar.style, {
+        position: "fixed",
+        top: `${MENU_BAR_HEIGHT}px`,
+        bottom: `${STATUS_BAR_HEIGHT}px`,
+        right: "0",
+        width: `${ACTIVITY_BAR_WIDTH}px`,
+        backgroundColor: this.currentPalette.barBg,
+        borderLeft: `1px solid ${this.currentPalette.barBorder}`,
+        display: "none",
+        flexDirection: "column",
+        alignItems: "center",
+        paddingTop: "6px",
+        gap: "4px",
+        boxSizing: "border-box",
+        zIndex: "1000000"
+      });
+      const tabs = ["log", "manage", "spreadsheet", "calendar"];
+      for (const tab of tabs) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.wbRightActivity = tab;
+        btn.title = PRIMARY_TAB_LABELS[tab];
+        btn.setAttribute("aria-label", `${PRIMARY_TAB_LABELS[tab]} (right panel)`);
+        btn.innerHTML = `${ACTIVITY_ICONS[tab]}<span data-wb-opposite-dot="true" style="display: none; position: absolute; left: 6px; bottom: 7px; width: 5px; height: 5px; border-radius: 999px; background-color: ${this.currentPalette.accentBlue};"></span>`;
+        Object.assign(btn.style, {
+          position: "relative",
+          width: "100%",
+          height: "44px",
+          background: "transparent",
+          border: "none",
+          borderRight: "2px solid transparent",
+          color: this.currentPalette.barTextMuted,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          cursor: "pointer",
+          padding: "0",
+          transition: "color 0.15s, background-color 0.15s"
+        });
+        btn.addEventListener("mouseenter", () => {
+          if (btn.getAttribute("aria-pressed") !== "true") {
+            btn.style.color = this.currentPalette.barText;
+          }
+        });
+        btn.addEventListener("mouseleave", () => {
+          if (btn.getAttribute("aria-pressed") !== "true") {
+            btn.style.color = this.currentPalette.barTextMuted;
+          }
+        });
+        btn.addEventListener("click", () => {
+          this.callbacks?.onClickRightActivityTab?.(tab);
+        });
+        bar.appendChild(btn);
+      }
+      document.body.appendChild(bar);
+      this.rightActivityBarEl = bar;
     }
     createMainTabBar() {
       const bar = document.createElement("div");
@@ -17879,6 +18080,7 @@ ${clone.outerHTML}`;
       this.containerEl.style.setProperty("--dv-note-bg", themeColors.noteRowBg);
       this.containerEl.style.setProperty("--dv-exercise-bg", themeColors.exerciseRowBg);
       this.containerEl.style.left = `${state.leftOffset}px`;
+      this.containerEl.style.right = `${state.rightOffset ?? 0}px`;
       this.containerEl.style.display = state.visible && state.date ? "flex" : "none";
       if (!state.visible || !state.date) {
         this.clearActiveResize();
@@ -19996,7 +20198,7 @@ ${clone.outerHTML}`;
     }
     getAvailableNutrientsWidth(state) {
       const measured = this.containerEl?.clientWidth ?? 0;
-      const viewportFallback = typeof window !== "undefined" ? Math.max(0, window.innerWidth - state.leftOffset) : 0;
+      const viewportFallback = typeof window !== "undefined" ? Math.max(0, window.innerWidth - state.leftOffset - (state.rightOffset ?? 0)) : 0;
       const containerWidth = measured > 0 ? measured : viewportFallback;
       return Math.max(0, containerWidth - 58);
     }
@@ -22960,6 +23162,14 @@ ${clone.outerHTML}`;
       this.deps = deps;
       this.host = host;
     }
+    getSidebarQueryRoot() {
+      const left = this.host.getSidebarEl();
+      const right = this.host.getRightSidebarEl?.() ?? null;
+      if (!left && !right) return null;
+      return {
+        querySelector: (selectors) => left?.querySelector(selectors) ?? right?.querySelector(selectors) ?? null
+      };
+    }
     async hydrateFolderAndFormat(data) {
       this.detailFormat = data.detail_format === "pdf" ? "pdf" : "html";
       if (data.summary_folder_name) this.summaryFolderName = data.summary_folder_name;
@@ -22987,7 +23197,7 @@ ${clone.outerHTML}`;
     }
     // --- Side Panel List Renderers ---
     renderGlossary() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const container = sidebarEl?.querySelector("#cronometer-sc-list");
       const headingEl = sidebarEl?.querySelector("#cronometer-sc-list-heading") ?? null;
       const input = sidebarEl?.querySelector("#cronometer-sc-input");
@@ -23003,7 +23213,7 @@ ${clone.outerHTML}`;
       });
     }
     renderManageList() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const container = sidebarEl?.querySelector("#cronometer-sc-manage-list");
       if (!container) return;
       const codeFilter = sidebarEl?.querySelector("#cronometer-sc-form-code")?.value ?? "";
@@ -23034,7 +23244,7 @@ ${clone.outerHTML}`;
       });
     }
     renderMappings() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const container = sidebarEl?.querySelector("#cronometer-sc-mapping-list");
       if (!container) return;
       const sourceFilter = sidebarEl?.querySelector("#cronometer-sc-mapping-source")?.value ?? "";
@@ -23063,7 +23273,7 @@ ${clone.outerHTML}`;
       });
     }
     renderDrinks() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const container = sidebarEl?.querySelector("#cronometer-sc-drink-list");
       if (!container) return;
       const filterVal = sidebarEl?.querySelector("#cronometer-sc-drink-name")?.value.trim() ?? "";
@@ -23093,7 +23303,7 @@ ${clone.outerHTML}`;
       });
     }
     renderEndings() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const container = sidebarEl?.querySelector("#cronometer-sc-ending-list");
       if (!container) return;
       const filterVal = sidebarEl?.querySelector("#cronometer-sc-ending-name")?.value ?? "";
@@ -23125,7 +23335,7 @@ ${clone.outerHTML}`;
     }
     // --- Shortcodes Form & Lookahead ---
     setShortcodeEditChrome(isEditing) {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const header = sidebarEl.querySelector("#cronometer-sc-form-header");
       const badge = sidebarEl.querySelector("#cronometer-sc-form-badge");
@@ -23137,7 +23347,7 @@ ${clone.outerHTML}`;
       if (cancelBtn) cancelBtn.style.display = isEditing ? "block" : "none";
     }
     startEditShortcode(key) {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const data = this.host.getShortcodes()[key];
       if (!data || !sidebarEl) return;
       this.editingShortcodeKey = key;
@@ -23157,7 +23367,7 @@ ${clone.outerHTML}`;
     }
     resetShortcodeForm() {
       this.editingShortcodeKey = null;
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const codeIn = sidebarEl.querySelector("#cronometer-sc-form-code");
       const nameIn = sidebarEl.querySelector("#cronometer-sc-form-name");
@@ -23173,7 +23383,7 @@ ${clone.outerHTML}`;
       this.renderManageList();
     }
     updateShortcodeLookahead() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const codeInput = sidebarEl.querySelector("#cronometer-sc-form-code");
       const errorEl = sidebarEl.querySelector("#cronometer-sc-form-code-error");
@@ -23209,7 +23419,7 @@ ${clone.outerHTML}`;
       this.renderManageList();
     }
     async submitShortcodeForm() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const rawKey = sidebarEl.querySelector("#cronometer-sc-form-code")?.value.trim().toLowerCase() ?? "";
       const foodName = sidebarEl.querySelector("#cronometer-sc-form-name")?.value.trim() ?? "";
@@ -23243,7 +23453,7 @@ ${clone.outerHTML}`;
     }
     // --- Mappings Form & Lookahead ---
     setMappingEditChrome(isEditing) {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const header = sidebarEl.querySelector("#cronometer-sc-mapping-header");
       const badge = sidebarEl.querySelector("#cronometer-sc-mapping-badge");
@@ -23255,7 +23465,7 @@ ${clone.outerHTML}`;
       if (cancelBtn) cancelBtn.style.display = isEditing ? "block" : "none";
     }
     startEditMapping(key) {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       this.editingMappingKey = key;
       const srcIn = sidebarEl.querySelector("#cronometer-sc-mapping-source");
@@ -23268,7 +23478,7 @@ ${clone.outerHTML}`;
     }
     resetMappingForm() {
       this.editingMappingKey = null;
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const srcIn = sidebarEl.querySelector("#cronometer-sc-mapping-source");
       const dstIn = sidebarEl.querySelector("#cronometer-sc-mapping-target");
@@ -23278,7 +23488,7 @@ ${clone.outerHTML}`;
       this.renderMappings();
     }
     updateMappingLookahead() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const sourceInput = sidebarEl.querySelector("#cronometer-sc-mapping-source");
       if (!sourceInput) return;
@@ -23307,7 +23517,7 @@ ${clone.outerHTML}`;
       this.renderMappings();
     }
     async submitMappingForm() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const rawSource = sidebarEl.querySelector("#cronometer-sc-mapping-source")?.value.trim() ?? "";
       const targetName = sidebarEl.querySelector("#cronometer-sc-mapping-target")?.value.trim() ?? "";
@@ -23327,7 +23537,7 @@ ${clone.outerHTML}`;
     }
     // --- Drinks Form & Lookahead ---
     setDrinkEditChrome(isEditing) {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const header = sidebarEl.querySelector("#cronometer-sc-drink-header");
       const badge = sidebarEl.querySelector("#cronometer-sc-drink-badge");
@@ -23339,7 +23549,7 @@ ${clone.outerHTML}`;
       if (cancelBtn) cancelBtn.style.display = isEditing ? "block" : "none";
     }
     startEditDrink(val) {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       this.editingDrinkVal = val;
       const inp = sidebarEl.querySelector("#cronometer-sc-drink-name");
@@ -23349,7 +23559,7 @@ ${clone.outerHTML}`;
     }
     resetDrinkForm() {
       this.editingDrinkVal = null;
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const inp = sidebarEl.querySelector("#cronometer-sc-drink-name");
       if (inp) inp.value = "";
@@ -23357,7 +23567,7 @@ ${clone.outerHTML}`;
       this.renderDrinks();
     }
     updateDrinkLookahead() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const inp = sidebarEl.querySelector("#cronometer-sc-drink-name");
       if (!inp) return;
@@ -23383,7 +23593,7 @@ ${clone.outerHTML}`;
       this.renderDrinks();
     }
     async submitDrinkForm() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const drinkName = sidebarEl?.querySelector("#cronometer-sc-drink-name")?.value.trim() ?? "";
       if (!drinkName) {
         this.host.showToast("Please provide a drink name to exclude.", "error");
@@ -23405,7 +23615,7 @@ ${clone.outerHTML}`;
     }
     // --- Trim Endings Form & Lookahead (deliberately preserves leading/trailing spaces) ---
     setEndingEditChrome(isEditing) {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const header = sidebarEl.querySelector("#cronometer-sc-ending-header");
       const badge = sidebarEl.querySelector("#cronometer-sc-ending-badge");
@@ -23417,7 +23627,7 @@ ${clone.outerHTML}`;
       if (cancelBtn) cancelBtn.style.display = isEditing ? "block" : "none";
     }
     startEditEnding(val) {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       this.editingEndingVal = val;
       const inp = sidebarEl.querySelector("#cronometer-sc-ending-name");
@@ -23427,7 +23637,7 @@ ${clone.outerHTML}`;
     }
     resetEndingForm() {
       this.editingEndingVal = null;
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const inp = sidebarEl.querySelector("#cronometer-sc-ending-name");
       if (inp) inp.value = "";
@@ -23435,7 +23645,7 @@ ${clone.outerHTML}`;
       this.renderEndings();
     }
     updateEndingLookahead() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       if (!sidebarEl) return;
       const inp = sidebarEl.querySelector("#cronometer-sc-ending-name");
       if (!inp) return;
@@ -23461,7 +23671,7 @@ ${clone.outerHTML}`;
       this.renderEndings();
     }
     async submitEndingForm() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const endingName = sidebarEl?.querySelector("#cronometer-sc-ending-name")?.value ?? "";
       if (!endingName) {
         this.host.showToast("Please provide an ending string to trim.", "error");
@@ -23521,7 +23731,7 @@ ${clone.outerHTML}`;
       }
     }
     toggleFolderLabelEditor(show) {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const editor = sidebarEl?.querySelector("#cronometer-sc-summary-path-editor");
       const input = sidebarEl?.querySelector("#cronometer-sc-summary-path-input");
       if (!editor || !input) return;
@@ -23533,7 +23743,7 @@ ${clone.outerHTML}`;
       }
     }
     async saveCustomFolderLabel() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const input = sidebarEl?.querySelector("#cronometer-sc-summary-path-input");
       const trimmed = input?.value.trim() ?? "";
       if (trimmed) {
@@ -23543,7 +23753,7 @@ ${clone.outerHTML}`;
       this.toggleFolderLabelEditor(false);
     }
     updateSummaryFolderUI() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const nameEl = sidebarEl?.querySelector("#cronometer-sc-summary-folder-name");
       if (!nameEl) return;
       const displayStr = sanitizeSummaryPath(this.summaryFolderPath) || sanitizeSummaryPath(this.summaryFolderName);
@@ -23561,7 +23771,7 @@ ${clone.outerHTML}`;
       this.updateDetailFormatUI();
     }
     updateDetailFormatUI() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const htmlBtn = sidebarEl?.querySelector("#cronometer-sc-fmt-html");
       const pdfBtn = sidebarEl?.querySelector("#cronometer-sc-fmt-pdf");
       if (!htmlBtn || !pdfBtn) return;
@@ -23591,7 +23801,7 @@ ${clone.outerHTML}`;
         return;
       }
       const summary = buildDiarySummary(rows, this.host.getDrinks(), scrapeMacroTargets());
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const container = sidebarEl?.querySelector(
         "#cronometer-sc-summary-result-container"
       );
@@ -23620,9 +23830,11 @@ ${clone.outerHTML}`;
           hooks: {
             hideOverlayForCapture: () => {
               const sb = this.host.getSidebarEl();
+              const rightSb = this.host.getRightSidebarEl?.() ?? null;
               const btn = this.host.getToggleBtn();
               const styleEl = this.host.getLayoutStyleEl();
               if (sb) sb.style.display = "none";
+              if (rightSb) rightSb.style.display = "none";
               if (btn) btn.style.display = "none";
               if (styleEl) {
                 styleEl.textContent = "html { width: 100% !important; margin-left: 0px !important; margin-right: 0px !important; }";
@@ -23665,7 +23877,7 @@ ${clone.outerHTML}`;
       const summary = buildDiarySummary(rows, this.host.getDrinks(), scrapeMacroTargets());
       this.lastCalculatedWaterWeight = summary.weightEaten;
       this.updateWaterDifferenceUI();
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const container = sidebarEl?.querySelector(
         "#cronometer-sc-water-result-container"
       );
@@ -23678,12 +23890,12 @@ ${clone.outerHTML}`;
         await this.host.writeClipboardText(summary.text, textarea);
         this.host.showToast("Summary generated and copied to clipboard!", "success", 1e3, "160px");
         this.host.schedule(() => {
-          this.host.getSidebarEl()?.querySelector("#cronometer-sc-water-input")?.focus();
+          this.getSidebarQueryRoot()?.querySelector("#cronometer-sc-water-input")?.focus();
         }, 50);
       }
     }
     updateWaterDifferenceUI() {
-      const sidebarEl = this.host.getSidebarEl();
+      const sidebarEl = this.getSidebarQueryRoot();
       const input = sidebarEl?.querySelector("#cronometer-sc-water-input");
       const diffEl = sidebarEl?.querySelector("#cronometer-sc-water-diff");
       const logBtn = sidebarEl?.querySelector("#cronometer-sc-btn-log-water");
@@ -23709,7 +23921,7 @@ ${clone.outerHTML}`;
         this.host.showToast("Difference rounds to 0g; nothing to log.", "warning");
         return;
       }
-      const logBtn = this.host.getSidebarEl()?.querySelector("#cronometer-sc-btn-log-water");
+      const logBtn = this.getSidebarQueryRoot()?.querySelector("#cronometer-sc-btn-log-water");
       const originalText = logBtn?.textContent || "Log";
       if (logBtn) logBtn.textContent = "Logging...";
       try {
@@ -24620,11 +24832,16 @@ ${clone.outerHTML}`;
       const layout = this.host.getLayoutSnapshot();
       const parsedActive = layout.viewMode === "workbench" ? parseTrendsMainTabId(layout.activeMainTab) : null;
       const leftOffset = getWorkbenchLeftOffset(layout.workbenchSideOpen, layout.workbenchSideWidth);
+      const rightOffset = getWorkbenchRightOffset(
+        layout.workbenchRightOpen,
+        layout.workbenchRightWidth
+      );
       if (!parsedActive || !layout.activeMainTab) {
         this.deps.trendsView.render({
           visible: false,
           tabId: null,
           leftOffset,
+          rightOffset,
           theme: layout.theme,
           start: null,
           end: null,
@@ -24650,6 +24867,7 @@ ${clone.outerHTML}`;
         visible: true,
         tabId,
         leftOffset,
+        rightOffset,
         theme: layout.theme,
         start,
         end,
@@ -25048,8 +25266,8 @@ ${clone.outerHTML}`;
         <button id="cronometer-sc-workbench-collapse" type="button" title="Collapse side panel" style="background: none; border: none; color: #94a3b8; font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 4px; line-height: 1; flex-shrink: 0;">&laquo;</button>
       </div>
 
-      <!-- Primary & Secondary Icon Navigation -->
-      <div style="display: flex; flex-direction: column; background-color: #0f172a; border-bottom: 1px solid #334155; flex-shrink: 0;">
+      <!-- Primary Icon Navigation (Classic View) -->
+      <div id="cronometer-sc-primary-nav-wrap" style="display: flex; flex-direction: column; background-color: #0f172a; border-bottom: 1px solid #334155; flex-shrink: 0;">
         <div id="cronometer-sc-primary-nav-row" style="display: flex; flex-wrap: wrap; width: 100%;">
           <button id="cronometer-sc-tabbtn-log" type="button" title="Log Food" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid #4caf50; color: #4caf50; display: flex; align-items: center; justify-content: center;">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
@@ -25064,24 +25282,10 @@ ${clone.outerHTML}`;
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
           </button>
         </div>
-        <div id="cronometer-sc-secondary-nav" style="display: none; flex-wrap: wrap; width: 100%; background-color: rgba(15,23,42,0.5); border-top: 1px solid #1e293b;">
-          <button id="cronometer-sc-tabbtn-mappings" type="button" title="Mappings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>
-          </button>
-          <button id="cronometer-sc-tabbtn-drinks" type="button" title="Drinks Excluded" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M17 8h1a4 4 0 1 1 0 8h-1"></path><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path><line x1="6" x2="6" y1="2" y2="4"></line><line x1="10" x2="10" y1="2" y2="4"></line><line x1="14" x2="14" y1="2" y2="4"></line></svg>
-          </button>
-          <button id="cronometer-sc-tabbtn-endings" type="button" title="Trim Endings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><circle cx="6" cy="6" r="3"></circle><path d="M8.12 8.12 12 12"></path><path d="M20 4 8.12 15.88"></path><circle cx="6" cy="18" r="3"></circle><path d="M14.8 14.8 20 20"></path></svg>
-          </button>
-          <button id="cronometer-sc-tabbtn-water" type="button" title="Water Adjustment Calculation" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path></svg>
-          </button>
-          <button id="cronometer-sc-tabbtn-summary" type="button" title="Generate summary" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-          </button>
-        </div>
       </div>
+
+      <!-- Dockable Pane Host (Left / Classic Sidebar) -->
+      <div id="cronometer-sc-left-pane-host" style="display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden;">
 
       <!-- TAB 1: Log Food Pane -->
       <div id="cronometer-sc-tab-log" style="display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-y: auto; background-color: #1e293b;">
@@ -25147,6 +25351,26 @@ ${clone.outerHTML}`;
         <div style="margin-bottom: 6px; font-size: 10px; color: #94a3b8; font-weight: 600;">Edit or Delete entries</div>
         <div id="cronometer-sc-manage-list" style="display: flex; flex-direction: column; gap: 5px; min-width: 0;"></div>
       </div>
+
+      <!-- PRIMARY TAB: Spreadsheet Output Group (Secondary Nav + 5 Sub-Panes) -->
+      <div id="cronometer-sc-pane-spreadsheet" style="display: none; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden;">
+        <div id="cronometer-sc-secondary-nav" style="display: flex; flex-wrap: wrap; width: 100%; background-color: rgba(15,23,42,0.5); border-bottom: 1px solid #334155; flex-shrink: 0;">
+          <button id="cronometer-sc-tabbtn-mappings" type="button" title="Mappings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>
+          </button>
+          <button id="cronometer-sc-tabbtn-drinks" type="button" title="Drinks Excluded" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M17 8h1a4 4 0 1 1 0 8h-1"></path><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path><line x1="6" x2="6" y1="2" y2="4"></line><line x1="10" x2="10" y1="2" y2="4"></line><line x1="14" x2="14" y1="2" y2="4"></line></svg>
+          </button>
+          <button id="cronometer-sc-tabbtn-endings" type="button" title="Trim Endings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><circle cx="6" cy="6" r="3"></circle><path d="M8.12 8.12 12 12"></path><path d="M20 4 8.12 15.88"></path><circle cx="6" cy="18" r="3"></circle><path d="M14.8 14.8 20 20"></path></svg>
+          </button>
+          <button id="cronometer-sc-tabbtn-water" type="button" title="Water Adjustment Calculation" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path></svg>
+          </button>
+          <button id="cronometer-sc-tabbtn-summary" type="button" title="Generate summary" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+          </button>
+        </div>
 
       <!-- SECONDARY TAB: Mappings Pane -->
       <div id="cronometer-sc-tab-mappings" style="display: none; flex-direction: column; flex: 1; min-width: 0; overflow-y: auto; padding: 12px; background-color: #1e293b;">
@@ -25273,8 +25497,12 @@ ${clone.outerHTML}`;
         </div>
       </div>
 
+      </div>
+
       <!-- PRIMARY TAB: Calendar Pane -->
       <div id="cronometer-sc-tab-calendar" style="display: none; flex-direction: column; flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden;"></div>
+
+      </div>
 
       <!-- Footer (Classic View) -->
       <div id="cronometer-sc-classic-footer" style="padding: 10px 12px; border-top: 1px solid #334155; background-color: #0f172a; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px; font-size: 10px; color: #94a3b8; flex-shrink: 0;">
@@ -25282,6 +25510,18 @@ ${clone.outerHTML}`;
         <span style="color: #4caf50; font-weight: bold;">Live sidebar</span>
       </div>
       <div id="cronometer-sc-resizer" style="position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 999999; background: transparent;"></div>
+  `;
+  }
+  function buildCronometerRightSidebarHtml() {
+    return `
+      <!-- Compact Right Side Panel Title Header (Workbench View) -->
+      <div id="cronometer-sc-right-workbench-panel-header" style="display: flex; min-height: 36px; box-sizing: border-box; padding: 4px 12px; border-bottom: 1px solid #334155; justify-content: space-between; align-items: center; gap: 6px; background-color: #0f172a; flex-shrink: 0;">
+        <span id="cronometer-sc-right-workbench-panel-title" style="font-size: 12px; font-weight: 600; color: #cbd5e1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;">Calendar</span>
+        <button id="cronometer-sc-right-workbench-collapse" type="button" title="Collapse right side panel" style="background: none; border: none; color: #94a3b8; font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 4px; line-height: 1; flex-shrink: 0;">&raquo;</button>
+      </div>
+      <!-- Dockable Pane Host (Right Sidebar) -->
+      <div id="cronometer-sc-right-pane-host" style="display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden;"></div>
+      <div id="cronometer-sc-right-resizer" style="position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 999999; background: transparent;"></div>
   `;
   }
 
@@ -25314,6 +25554,8 @@ ${clone.outerHTML}`;
       this.theme = "light";
       this.workbenchSideOpen = true;
       this.workbenchSideWidth = DEFAULT_WORKBENCH_SIDE_WIDTH;
+      this.workbenchRightOpen = false;
+      this.workbenchRightWidth = DEFAULT_WORKBENCH_SIDE_WIDTH;
       this.directMode = false;
       this.directAutoRefresh = true;
       this.onlyShowErrorMessages = false;
@@ -25360,6 +25602,7 @@ ${clone.outerHTML}`;
       this.watchTarget = null;
       this.watchCaptureCount = 0;
       this.activePrimaryTab = "log";
+      this.rightActivePrimaryTab = "calendar";
       this.activeSecondaryTab = "summary";
       this.openMainTabs = ["cronometer"];
       this.activeMainTab = "cronometer";
@@ -25380,6 +25623,7 @@ ${clone.outerHTML}`;
       };
       this.toggleBtn = null;
       this.sidebarEl = null;
+      this.rightSidebarEl = null;
       this.layoutStyleEl = null;
       this.fontLinkEl = null;
       this.cleanups = [];
@@ -25499,6 +25743,7 @@ ${clone.outerHTML}`;
         },
         {
           getSidebarEl: () => this.sidebarEl,
+          getRightSidebarEl: () => this.rightSidebarEl,
           getToggleBtn: () => this.toggleBtn,
           getLayoutStyleEl: () => this.layoutStyleEl,
           getShortcodes: () => this.shortcodes,
@@ -25628,13 +25873,18 @@ ${clone.outerHTML}`;
           trendsView: deps.trendsView
         },
         {
-          getLayoutSnapshot: () => ({
-            viewMode: this.viewMode,
-            theme: this.theme,
-            activeMainTab: this.activeMainTab,
-            workbenchSideOpen: this.workbenchSideOpen,
-            workbenchSideWidth: this.workbenchSideWidth
-          }),
+          getLayoutSnapshot: () => {
+            const eff = this.getEffectiveWorkbenchWidths();
+            return {
+              viewMode: this.viewMode,
+              theme: this.theme,
+              activeMainTab: this.activeMainTab,
+              workbenchSideOpen: this.workbenchSideOpen,
+              workbenchSideWidth: eff.leftWidth,
+              workbenchRightOpen: this.workbenchRightOpen,
+              workbenchRightWidth: eff.rightWidth
+            };
+          },
           getNutrientPrefs: () => this.dayViewNutrients,
           getNutrientGroupOrder: () => this.dayViewNutrientGroupOrder,
           getEffectiveCalorieTargetKcal: () => this.dailyCalorieTargetOverride ?? this.detectedCalorieTargetKcal,
@@ -25802,6 +26052,7 @@ ${clone.outerHTML}`;
         onToggleTheme: () => this.toggleTheme(),
         onSelectMenuTab: (tabId) => this.handleMenuSelectTab(tabId),
         onClickActivityTab: (tabId) => this.handleActivityBarClick(tabId),
+        onClickRightActivityTab: (tabId) => this.handleRightActivityBarClick(tabId),
         onOpenPreferences: () => this.openPreferencesTab("general"),
         onOpenCronometerPage: () => this.openCronometerPageTab(),
         onSelectMainTab: (tabId) => this.selectMainTab(tabId),
@@ -25939,6 +26190,13 @@ ${clone.outerHTML}`;
       };
       window.addEventListener("message", onSnifferTrace);
       this.cleanups.push(() => window.removeEventListener("message", onSnifferTrace));
+      const onWindowResize = () => {
+        if (this.viewMode === "workbench") {
+          this.updatePinnedUI();
+        }
+      };
+      window.addEventListener("resize", onWindowResize);
+      this.cleanups.push(() => window.removeEventListener("resize", onWindowResize));
       this.deps.syncQueue.setCallbacks({
         onStatusChange: (status) => {
           this.syncStatus = status;
@@ -26050,10 +26308,27 @@ ${clone.outerHTML}`;
               Number(changes.sc_workbench_side_width.newValue)
             );
           }
+          if (changes.sc_workbench_right_open !== void 0) {
+            this.workbenchRightOpen = Boolean(changes.sc_workbench_right_open.newValue);
+          }
+          if (changes.sc_workbench_right_width !== void 0) {
+            this.workbenchRightWidth = clampWorkbenchSideWidth(
+              Number(changes.sc_workbench_right_width.newValue)
+            );
+          }
+          if (changes.sc_workbench_right_tab !== void 0) {
+            const nextRightTab = changes.sc_workbench_right_tab.newValue;
+            if (nextRightTab === "log" || nextRightTab === "manage" || nextRightTab === "spreadsheet" || nextRightTab === "calendar") {
+              this.rightActivePrimaryTab = nextRightTab !== this.activePrimaryTab ? nextRightTab : pickDistinctPrimaryTab(this.activePrimaryTab);
+            }
+          }
           if (changes.sc_active_tab !== void 0) {
             const nextTab = changes.sc_active_tab.newValue;
             if (nextTab === "log" || nextTab === "manage" || nextTab === "spreadsheet" || nextTab === "calendar") {
               this.activePrimaryTab = nextTab;
+              if (this.rightActivePrimaryTab === nextTab) {
+                this.rightActivePrimaryTab = pickDistinctPrimaryTab(nextTab);
+              }
               if (this.sidebarEl) this.switchPrimaryTab(nextTab, false);
             }
           }
@@ -26234,6 +26509,8 @@ ${clone.outerHTML}`;
       this.deps.messageBus.dispose();
       this.toggleBtn?.remove();
       this.sidebarEl?.remove();
+      this.rightSidebarEl?.remove();
+      this.rightSidebarEl = null;
       this.layoutStyleEl?.remove();
       this.fontLinkEl?.remove();
     }
@@ -26265,6 +26542,9 @@ ${clone.outerHTML}`;
         "sc_theme",
         "sc_workbench_side_open",
         "sc_workbench_side_width",
+        "sc_workbench_right_open",
+        "sc_workbench_right_width",
+        "sc_workbench_right_tab",
         "sc_active_tab",
         "sc_direct_mode",
         "sc_direct_autorefresh",
@@ -26313,10 +26593,20 @@ ${clone.outerHTML}`;
       this.workbenchSideWidth = clampWorkbenchSideWidth(
         data.sc_workbench_side_width !== void 0 ? Number(data.sc_workbench_side_width) : DEFAULT_WORKBENCH_SIDE_WIDTH
       );
+      this.workbenchRightOpen = data.sc_workbench_right_open !== void 0 ? Boolean(data.sc_workbench_right_open) : false;
+      this.workbenchRightWidth = clampWorkbenchSideWidth(
+        data.sc_workbench_right_width !== void 0 ? Number(data.sc_workbench_right_width) : DEFAULT_WORKBENCH_SIDE_WIDTH
+      );
       if (data.sc_active_tab === "log" || data.sc_active_tab === "manage" || data.sc_active_tab === "spreadsheet" || data.sc_active_tab === "calendar") {
         this.activePrimaryTab = data.sc_active_tab;
       } else {
         this.activePrimaryTab = "log";
+      }
+      const storedRightTab = data.sc_workbench_right_tab;
+      if (storedRightTab === "log" || storedRightTab === "manage" || storedRightTab === "spreadsheet" || storedRightTab === "calendar") {
+        this.rightActivePrimaryTab = storedRightTab !== this.activePrimaryTab ? storedRightTab : pickDistinctPrimaryTab(this.activePrimaryTab);
+      } else {
+        this.rightActivePrimaryTab = this.activePrimaryTab !== "calendar" ? "calendar" : pickDistinctPrimaryTab(this.activePrimaryTab);
       }
       this.directMode = Boolean(data.sc_direct_mode);
       this.directAutoRefresh = data.sc_direct_autorefresh !== void 0 ? Boolean(data.sc_direct_autorefresh) : true;
@@ -26433,6 +26723,27 @@ ${clone.outerHTML}`;
       sidebar.innerHTML = buildCronometerSidebarHtml();
       document.body.appendChild(sidebar);
       this.sidebarEl = sidebar;
+      const rightSidebar = document.createElement("div");
+      rightSidebar.id = "cronometer-sc-right-sidebar";
+      Object.assign(rightSidebar.style, {
+        position: "fixed",
+        top: `${MENU_BAR_HEIGHT}px`,
+        right: `${ACTIVITY_BAR_WIDTH}px`,
+        width: `${this.workbenchRightWidth}px`,
+        height: `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`,
+        backgroundColor: "#1e293b",
+        color: "#f8fafc",
+        zIndex: "999998",
+        display: "none",
+        flexDirection: "column",
+        fontFamily: "'Inter', sans-serif",
+        boxSizing: "border-box"
+      });
+      rightSidebar.innerHTML = buildCronometerRightSidebarHtml();
+      document.body.appendChild(rightSidebar);
+      this.rightSidebarEl = rightSidebar;
+      rightSidebar.querySelector("#cronometer-sc-right-workbench-collapse")?.addEventListener("click", () => this.setWorkbenchRightOpen(false));
+      this.bindRightResizeHandle(rightSidebar);
       const calendarHost = sidebar.querySelector("#cronometer-sc-tab-calendar");
       if (calendarHost) {
         this.deps.calendarPanel.mount(calendarHost, {
@@ -26448,10 +26759,24 @@ ${clone.outerHTML}`;
         });
       }
       this.bindSidebarEvents(sidebar);
+      this.syncDockedPanes();
       this.updatePinnedUI();
       this.updateDetailFormatUI();
       this.updateSummaryFolderUI();
       this.renderAllViews();
+    }
+    querySidebar(selector) {
+      return this.sidebarEl?.querySelector(selector) ?? this.rightSidebarEl?.querySelector(selector) ?? null;
+    }
+    getEffectiveWorkbenchWidths() {
+      const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 0;
+      return resolveDualSidePanelWidths(
+        this.workbenchSideOpen,
+        this.workbenchSideWidth,
+        this.workbenchRightOpen,
+        this.workbenchRightWidth,
+        viewportWidth
+      );
     }
     bindSidebarEvents(el) {
       const on = (selector, event, handler) => {
@@ -26500,9 +26825,7 @@ ${clone.outerHTML}`;
       on("#cronometer-sc-ending-name", "input", () => this.updateEndingLookahead());
       on("#cronometer-sc-btn-generate-water", "click", () => void this.runWaterSummary());
       on("#cronometer-sc-btn-copy-water", "click", () => {
-        const textarea = this.sidebarEl?.querySelector(
-          "#cronometer-sc-water-textarea"
-        );
+        const textarea = this.querySidebar("#cronometer-sc-water-textarea");
         if (textarea) {
           void this.writeClipboardText(textarea.value, textarea);
           this.showToast("Water summary copied to clipboard!", "success", 1e3, "160px");
@@ -26512,9 +26835,7 @@ ${clone.outerHTML}`;
       on("#cronometer-sc-water-input", "keydown", (ev) => {
         if (ev.key === "Enter") {
           ev.preventDefault();
-          const logBtn = this.sidebarEl?.querySelector(
-            "#cronometer-sc-btn-log-water"
-          );
+          const logBtn = this.querySidebar("#cronometer-sc-btn-log-water");
           if (logBtn && logBtn.style.display !== "none") {
             logBtn.click();
           }
@@ -26527,9 +26848,7 @@ ${clone.outerHTML}`;
       on("#cronometer-sc-fmt-html", "click", () => this.setDetailFormat("html"));
       on("#cronometer-sc-fmt-pdf", "click", () => this.setDetailFormat("pdf"));
       on("#cronometer-sc-btn-copy-summary", "click", () => {
-        const textarea = this.sidebarEl?.querySelector(
-          "#cronometer-sc-summary-textarea"
-        );
+        const textarea = this.querySidebar("#cronometer-sc-summary-textarea");
         if (textarea) {
           void this.writeClipboardText(textarea.value, textarea);
           this.showToast("Summary copied to clipboard!", "success");
@@ -26595,6 +26914,42 @@ ${clone.outerHTML}`;
         if (this.isPinned && this.viewMode === "classic") {
           document.body.style.transition = "none";
         }
+      });
+      document.addEventListener("mousemove", onMove);
+      document.addEventListener("mouseup", onUp);
+      this.cleanups.push(() => {
+        document.removeEventListener("mousemove", onMove);
+        document.removeEventListener("mouseup", onUp);
+      });
+    }
+    bindRightResizeHandle(rightSidebar) {
+      const resizer = rightSidebar.querySelector("#cronometer-sc-right-resizer");
+      if (!resizer) return;
+      let isResizing = false;
+      let resizeStartX = 0;
+      let resizeStartWidth = DEFAULT_WORKBENCH_SIDE_WIDTH;
+      const onMove = (ev) => {
+        if (!isResizing || this.viewMode !== "workbench") return;
+        const delta = resizeStartX - ev.clientX;
+        this.workbenchRightWidth = clampWorkbenchSideWidth(resizeStartWidth + delta);
+        this.updatePinnedUI();
+      };
+      const onUp = () => {
+        if (!isResizing) return;
+        isResizing = false;
+        document.body.style.cursor = "";
+        const finalWidth = clampWorkbenchSideWidth(
+          parseInt(getComputedStyle(rightSidebar).width, 10) || DEFAULT_WORKBENCH_SIDE_WIDTH
+        );
+        this.workbenchRightWidth = finalWidth;
+        void this.deps.storage.set({ sc_workbench_right_width: finalWidth }).finally(() => this.updatePinnedUI());
+      };
+      resizer.addEventListener("mousedown", (ev) => {
+        if (this.viewMode !== "workbench") return;
+        isResizing = true;
+        resizeStartX = ev.clientX;
+        resizeStartWidth = parseInt(getComputedStyle(rightSidebar).width, 10) || this.workbenchRightWidth;
+        document.body.style.cursor = "col-resize";
       });
       document.addEventListener("mousemove", onMove);
       document.addEventListener("mouseup", onUp);
@@ -27205,12 +27560,15 @@ ${clone.outerHTML}`;
       const activeDayDate = this.viewMode === "workbench" ? parseDayMainTabId(this.activeMainTab) : null;
       const visible = Boolean(activeDayDate);
       const iso = activeDayDate ? toIsoDateKey(activeDayDate) : null;
-      const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, this.workbenchSideWidth);
+      const eff = this.getEffectiveWorkbenchWidths();
+      const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, eff.leftWidth);
+      const rightOffset = getWorkbenchRightOffset(this.workbenchRightOpen, eff.rightWidth);
       const snapshot = iso ? this.daySnapshots.get(iso) ?? null : null;
       const effectiveTarget = this.resolveEffectiveCalorieTarget(snapshot);
       this.deps.dayView.render({
         visible,
         leftOffset,
+        rightOffset,
         theme: this.theme,
         date: activeDayDate,
         snapshot,
@@ -27238,7 +27596,9 @@ ${clone.outerHTML}`;
       const activeSheet = this.viewMode === "workbench" ? parseNutrientSheetMainTabId(this.activeMainTab) : null;
       const visible = Boolean(activeSheet);
       const iso = activeSheet?.isoDate ?? null;
-      const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, this.workbenchSideWidth);
+      const eff = this.getEffectiveWorkbenchWidths();
+      const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, eff.leftWidth);
+      const rightOffset = getWorkbenchRightOffset(this.workbenchRightOpen, eff.rightWidth);
       const nutrientsState = iso ? this.dayNutrientsMap.get(iso) : void 0;
       const tabId = visible ? this.activeMainTab : null;
       const scopedSelection = tabId ? this.sheetScopedSelections.get(tabId) : void 0;
@@ -27246,6 +27606,7 @@ ${clone.outerHTML}`;
         visible,
         tabId,
         leftOffset,
+        rightOffset,
         theme: this.theme,
         date: activeSheet?.date ?? null,
         initialScope: activeSheet?.scope ?? "all",
@@ -27259,10 +27620,13 @@ ${clone.outerHTML}`;
     }
     renderPreferencesView() {
       const visible = this.viewMode === "workbench" && this.openMainTabs.includes("preferences") && this.activeMainTab === "preferences";
-      const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, this.workbenchSideWidth);
+      const eff = this.getEffectiveWorkbenchWidths();
+      const leftOffset = getWorkbenchLeftOffset(this.workbenchSideOpen, eff.leftWidth);
+      const rightOffset = getWorkbenchRightOffset(this.workbenchRightOpen, eff.rightWidth);
       this.deps.preferencesView.render({
         visible,
         leftOffset,
+        rightOffset,
         theme: this.theme,
         activeSubTab: this.activePreferencesSubTab,
         savedPreferences: this.getCurrentUserPreferences(),
@@ -27430,12 +27794,43 @@ ${clone.outerHTML}`;
       void this.deps.storage.set({ sc_workbench_side_open: open });
       this.updatePinnedUI();
     }
+    setWorkbenchRightOpen(open) {
+      this.workbenchRightOpen = open;
+      void this.deps.storage.set({ sc_workbench_right_open: open });
+      this.updatePinnedUI();
+    }
+    focusPrimaryTabInput(tabId) {
+      if (tabId === "log") {
+        this.schedule(
+          () => this.querySidebar("#cronometer-sc-input")?.focus(),
+          10
+        );
+      } else if (tabId === "manage") {
+        this.schedule(
+          () => this.querySidebar("#cronometer-sc-form-code")?.focus(),
+          10
+        );
+      }
+    }
     handleMenuSelectTab(tabId) {
       this.ensureSidebarBuilt();
       if (this.viewMode === "workbench") {
+        if (this.workbenchRightOpen && this.rightActivePrimaryTab === tabId) {
+          this.focusPrimaryTabInput(tabId);
+          return;
+        }
+        if (this.rightActivePrimaryTab === tabId) {
+          this.rightActivePrimaryTab = this.activePrimaryTab !== tabId ? this.activePrimaryTab : pickDistinctPrimaryTab(tabId);
+        }
         this.workbenchSideOpen = true;
-        void this.deps.storage.set({ sc_workbench_side_open: true });
-        this.switchPrimaryTab(tabId);
+        this.activePrimaryTab = tabId;
+        void this.deps.storage.set({
+          sc_workbench_side_open: true,
+          sc_active_tab: this.activePrimaryTab,
+          sc_workbench_right_tab: this.rightActivePrimaryTab
+        });
+        this.syncDockedPanes();
+        this.focusPrimaryTabInput(tabId);
         this.updatePinnedUI();
         return;
       }
@@ -27449,18 +27844,66 @@ ${clone.outerHTML}`;
     }
     handleActivityBarClick(tabId) {
       this.ensureSidebarBuilt();
-      if (this.workbenchSideOpen && this.activePrimaryTab === tabId) {
-        this.setWorkbenchSideOpen(false);
-        return;
+      const next = resolveDualPanelTabAction(
+        {
+          leftOpen: this.workbenchSideOpen,
+          leftTab: this.activePrimaryTab,
+          rightOpen: this.workbenchRightOpen,
+          rightTab: this.rightActivePrimaryTab
+        },
+        "left",
+        tabId
+      );
+      const openedLeft = next.leftOpen && (!this.workbenchSideOpen || next.leftTab !== this.activePrimaryTab);
+      this.workbenchSideOpen = next.leftOpen;
+      this.activePrimaryTab = next.leftTab;
+      this.workbenchRightOpen = next.rightOpen;
+      this.rightActivePrimaryTab = next.rightTab;
+      void this.deps.storage.set({
+        sc_workbench_side_open: this.workbenchSideOpen,
+        sc_active_tab: this.activePrimaryTab,
+        sc_workbench_right_open: this.workbenchRightOpen,
+        sc_workbench_right_tab: this.rightActivePrimaryTab
+      });
+      this.syncDockedPanes();
+      if (openedLeft) {
+        this.focusPrimaryTabInput(this.activePrimaryTab);
       }
-      this.workbenchSideOpen = true;
-      void this.deps.storage.set({ sc_workbench_side_open: true });
-      this.switchPrimaryTab(tabId);
+      this.updatePinnedUI();
+    }
+    handleRightActivityBarClick(tabId) {
+      this.ensureSidebarBuilt();
+      const next = resolveDualPanelTabAction(
+        {
+          leftOpen: this.workbenchSideOpen,
+          leftTab: this.activePrimaryTab,
+          rightOpen: this.workbenchRightOpen,
+          rightTab: this.rightActivePrimaryTab
+        },
+        "right",
+        tabId
+      );
+      const openedRight = next.rightOpen && (!this.workbenchRightOpen || next.rightTab !== this.rightActivePrimaryTab);
+      this.workbenchSideOpen = next.leftOpen;
+      this.activePrimaryTab = next.leftTab;
+      this.workbenchRightOpen = next.rightOpen;
+      this.rightActivePrimaryTab = next.rightTab;
+      void this.deps.storage.set({
+        sc_workbench_side_open: this.workbenchSideOpen,
+        sc_active_tab: this.activePrimaryTab,
+        sc_workbench_right_open: this.workbenchRightOpen,
+        sc_workbench_right_tab: this.rightActivePrimaryTab
+      });
+      this.syncDockedPanes();
+      if (openedRight) {
+        this.focusPrimaryTabInput(this.rightActivePrimaryTab);
+      }
       this.updatePinnedUI();
     }
     getLayoutState() {
       const activeDay = parseDayMainTabId(this.activeMainTab);
       const activeSnapshot = activeDay ? this.daySnapshots.get(toIsoDateKey(activeDay)) : null;
+      const eff = this.getEffectiveWorkbenchWidths();
       return {
         viewMode: this.viewMode,
         theme: this.theme,
@@ -27469,8 +27912,11 @@ ${clone.outerHTML}`;
         classicPosition: this.position,
         classicWidth: this.width,
         workbenchSideOpen: this.workbenchSideOpen,
-        workbenchSideWidth: this.workbenchSideWidth,
+        workbenchSideWidth: eff.leftWidth,
         activeTab: this.activePrimaryTab,
+        workbenchRightOpen: this.workbenchRightOpen,
+        workbenchRightWidth: eff.rightWidth,
+        rightActiveTab: this.rightActivePrimaryTab,
         openMainTabs: [...this.openMainTabs],
         activeMainTab: this.activeMainTab,
         watchTarget: this.watchTarget,
@@ -27505,7 +27951,7 @@ ${clone.outerHTML}`;
       this.updatePinnedUI();
       if (this.isOpen) {
         this.schedule(() => {
-          this.sidebarEl?.querySelector("#cronometer-sc-input")?.focus();
+          this.querySidebar("#cronometer-sc-input")?.focus();
         }, 150);
         void this.hydrateFromStorage();
       }
@@ -27529,10 +27975,14 @@ ${clone.outerHTML}`;
       this.trendsCoordinator.renderActiveTrendsView();
       this.renderCalendarPanel();
       if (!this.sidebarEl) return;
+      this.syncDockedPanes();
       this.sidebarEl.dataset.theme = this.theme;
       const borderColor = this.theme === "light" ? "#cbd5e1" : "#334155";
       const resizer = this.sidebarEl.querySelector("#cronometer-sc-resizer");
       const classicHeader = this.sidebarEl.querySelector("#cronometer-sc-classic-header");
+      const primaryNavWrap = this.sidebarEl.querySelector(
+        "#cronometer-sc-primary-nav-wrap"
+      );
       const primaryNavRow = this.sidebarEl.querySelector("#cronometer-sc-primary-nav-row");
       const classicFooter = this.sidebarEl.querySelector("#cronometer-sc-classic-footer");
       const wbPanelHeader = this.sidebarEl.querySelector(
@@ -27543,6 +27993,7 @@ ${clone.outerHTML}`;
       );
       if (isWorkbench) {
         if (classicHeader) classicHeader.style.display = "none";
+        if (primaryNavWrap) primaryNavWrap.style.display = "none";
         if (primaryNavRow) primaryNavRow.style.display = "none";
         if (classicFooter) classicFooter.style.display = "none";
         if (wbPanelHeader) wbPanelHeader.style.display = "flex";
@@ -27552,7 +28003,7 @@ ${clone.outerHTML}`;
         this.sidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`;
         this.sidebarEl.style.left = `${ACTIVITY_BAR_WIDTH}px`;
         this.sidebarEl.style.right = "auto";
-        this.sidebarEl.style.width = `${this.workbenchSideWidth}px`;
+        this.sidebarEl.style.width = `${layoutState.workbenchSideWidth}px`;
         this.sidebarEl.style.transform = "translateX(0)";
         this.sidebarEl.style.boxShadow = "none";
         this.sidebarEl.style.borderLeft = "none";
@@ -27561,9 +28012,30 @@ ${clone.outerHTML}`;
           resizer.style.left = "auto";
           resizer.style.right = "-4px";
         }
+        if (this.rightSidebarEl) {
+          this.rightSidebarEl.dataset.theme = this.theme;
+          this.rightSidebarEl.style.display = this.workbenchRightOpen ? "flex" : "none";
+          this.rightSidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
+          this.rightSidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`;
+          this.rightSidebarEl.style.right = `${ACTIVITY_BAR_WIDTH}px`;
+          this.rightSidebarEl.style.left = "auto";
+          this.rightSidebarEl.style.width = `${layoutState.workbenchRightWidth ?? DEFAULT_WORKBENCH_SIDE_WIDTH}px`;
+          this.rightSidebarEl.style.borderLeft = `1px solid ${borderColor}`;
+          this.rightSidebarEl.style.borderRight = "none";
+          const rightTitle = this.rightSidebarEl.querySelector(
+            "#cronometer-sc-right-workbench-panel-title"
+          );
+          if (rightTitle) {
+            rightTitle.textContent = PRIMARY_TAB_LABELS[this.rightActivePrimaryTab];
+          }
+        }
         return;
       }
+      if (this.rightSidebarEl) {
+        this.rightSidebarEl.style.display = "none";
+      }
       if (classicHeader) classicHeader.style.display = "flex";
+      if (primaryNavWrap) primaryNavWrap.style.display = "flex";
       if (primaryNavRow) primaryNavRow.style.display = "flex";
       if (classicFooter) classicFooter.style.display = "flex";
       if (wbPanelHeader) wbPanelHeader.style.display = "none";
@@ -27620,105 +28092,109 @@ ${clone.outerHTML}`;
         }
       });
     }
-    switchPrimaryTab(tabId, persist = true) {
-      this.activePrimaryTab = tabId;
-      if (persist) {
-        void this.deps.storage.set({ sc_active_tab: tabId });
-      }
-      if (tabId === "spreadsheet") {
-        const secNav2 = this.sidebarEl?.querySelector("#cronometer-sc-secondary-nav");
-        if (secNav2) secNav2.style.display = "flex";
-        this.switchSecondaryTab(this.activeSecondaryTab);
-        this.updatePinnedUI();
-        return;
-      }
-      if (!this.sidebarEl) return;
-      const secNav = this.sidebarEl.querySelector("#cronometer-sc-secondary-nav");
-      if (secNav) secNav.style.display = "none";
-      const paneIds = ["log", "manage", "calendar", "mappings", "drinks", "endings", "summary", "water"];
-      for (const id of paneIds) {
-        const pane = this.sidebarEl.querySelector(`#cronometer-sc-tab-${id}`);
-        if (pane) pane.style.display = id === tabId ? "flex" : "none";
-      }
-      if (tabId === "log") {
-        this.schedule(
-          () => this.sidebarEl?.querySelector("#cronometer-sc-input")?.focus(),
-          10
-        );
-      } else if (tabId === "manage") {
-        this.schedule(
-          () => this.sidebarEl?.querySelector("#cronometer-sc-form-code")?.focus(),
-          10
-        );
-      }
-      const mainTabs = ["log", "manage", "spreadsheet", "calendar"];
-      for (const t of mainTabs) {
-        const btn = this.sidebarEl.querySelector(`#cronometer-sc-tabbtn-${t}`);
-        if (!btn) continue;
-        if (t === tabId) {
-          btn.style.color = "#4caf50";
-          btn.style.borderBottom = "2px solid #4caf50";
-          btn.style.fontWeight = "600";
-        } else {
-          btn.style.color = "#94a3b8";
-          btn.style.borderBottom = "2px solid transparent";
-          btn.style.fontWeight = "500";
-        }
-      }
-      this.updatePinnedUI();
+    getPrimaryPaneElement(tabId) {
+      const selector = tabId === "spreadsheet" ? "#cronometer-sc-pane-spreadsheet" : `#cronometer-sc-tab-${tabId}`;
+      return this.querySidebar(selector);
     }
-    switchSecondaryTab(tabId) {
-      this.activeSecondaryTab = tabId;
-      this.activePrimaryTab = "spreadsheet";
+    /**
+     * Keeps each of the 4 live tool panes docked in the correct host (`left` vs `right` in
+     * Workbench mode, or all inside the left/classic host in Classic mode) and syncs
+     * active visibility and navigation button highlights.
+     */
+    syncDockedPanes() {
       if (!this.sidebarEl) return;
-      const secNav = this.sidebarEl.querySelector("#cronometer-sc-secondary-nav");
-      if (secNav) secNav.style.display = "flex";
-      const paneIds = ["log", "manage", "calendar", "mappings", "drinks", "endings", "summary", "water"];
-      for (const id of paneIds) {
-        const pane = this.sidebarEl.querySelector(`#cronometer-sc-tab-${id}`);
-        if (pane) pane.style.display = id === tabId ? "flex" : "none";
+      const leftHost = this.sidebarEl.querySelector("#cronometer-sc-left-pane-host");
+      const rightHost = this.rightSidebarEl?.querySelector("#cronometer-sc-right-pane-host") ?? null;
+      if (!leftHost) return;
+      if (this.rightActivePrimaryTab === this.activePrimaryTab) {
+        this.rightActivePrimaryTab = pickDistinctPrimaryTab(this.activePrimaryTab);
       }
-      if (tabId === "mappings") {
-        this.schedule(
-          () => this.sidebarEl?.querySelector("#cronometer-sc-mapping-source")?.focus(),
-          10
-        );
-      } else if (tabId === "drinks") {
-        this.schedule(
-          () => this.sidebarEl?.querySelector("#cronometer-sc-drink-name")?.focus(),
-          10
-        );
-      } else if (tabId === "endings") {
-        this.schedule(
-          () => this.sidebarEl?.querySelector("#cronometer-sc-ending-name")?.focus(),
-          10
-        );
-      }
-      const mainTabs = ["log", "manage", "spreadsheet", "calendar"];
-      for (const t of mainTabs) {
-        const btn = this.sidebarEl.querySelector(`#cronometer-sc-tabbtn-${t}`);
-        if (!btn) continue;
-        if (t === "spreadsheet") {
-          btn.style.color = "#4caf50";
-          btn.style.borderBottom = "2px solid #4caf50";
-          btn.style.fontWeight = "600";
+      const isWorkbench = this.viewMode === "workbench";
+      const allTabs = ["log", "manage", "spreadsheet", "calendar"];
+      for (const tab of allTabs) {
+        const pane = this.getPrimaryPaneElement(tab);
+        if (!pane) continue;
+        if (isWorkbench && rightHost && tab === this.rightActivePrimaryTab) {
+          if (pane.parentElement !== rightHost) {
+            rightHost.appendChild(pane);
+          }
+          pane.style.display = this.workbenchRightOpen ? "flex" : "none";
         } else {
-          btn.style.color = "#94a3b8";
-          btn.style.borderBottom = "2px solid transparent";
-          btn.style.fontWeight = "500";
+          if (pane.parentElement !== leftHost) {
+            leftHost.appendChild(pane);
+          }
+          const visibleOnLeft = isWorkbench ? this.workbenchSideOpen && tab === this.activePrimaryTab : tab === this.activePrimaryTab;
+          pane.style.display = visibleOnLeft ? "flex" : "none";
         }
       }
       const secTabs = ["mappings", "drinks", "endings", "water", "summary"];
-      for (const t of secTabs) {
-        const btn = this.sidebarEl.querySelector(`#cronometer-sc-tabbtn-${t}`);
+      for (const sec of secTabs) {
+        const secPane = this.querySidebar(`#cronometer-sc-tab-${sec}`);
+        if (secPane) {
+          secPane.style.display = sec === this.activeSecondaryTab ? "flex" : "none";
+        }
+        const btn = this.querySidebar(`#cronometer-sc-tabbtn-${sec}`);
         if (!btn) continue;
-        if (t === tabId) {
+        if (sec === this.activeSecondaryTab) {
           btn.style.color = "#22d3ee";
           btn.style.borderBottom = "2px solid #22d3ee";
         } else {
           btn.style.color = "#64748b";
           btn.style.borderBottom = "2px solid transparent";
         }
+      }
+      for (const t of allTabs) {
+        const btn = this.sidebarEl.querySelector(`#cronometer-sc-tabbtn-${t}`);
+        if (!btn) continue;
+        if (t === this.activePrimaryTab) {
+          btn.style.color = "#4caf50";
+          btn.style.borderBottom = "2px solid #4caf50";
+          btn.style.fontWeight = "600";
+        } else {
+          btn.style.color = "#94a3b8";
+          btn.style.borderBottom = "2px solid transparent";
+          btn.style.fontWeight = "500";
+        }
+      }
+    }
+    switchPrimaryTab(tabId, persist = true) {
+      this.activePrimaryTab = tabId;
+      if (this.rightActivePrimaryTab === tabId) {
+        this.rightActivePrimaryTab = pickDistinctPrimaryTab(tabId);
+      }
+      if (persist) {
+        void this.deps.storage.set({
+          sc_active_tab: tabId,
+          sc_workbench_right_tab: this.rightActivePrimaryTab
+        });
+      }
+      this.syncDockedPanes();
+      if (tabId === "log" || tabId === "manage") {
+        this.focusPrimaryTabInput(tabId);
+      }
+      this.updatePinnedUI();
+    }
+    switchSecondaryTab(tabId) {
+      this.activeSecondaryTab = tabId;
+      if (this.viewMode !== "workbench") {
+        this.activePrimaryTab = "spreadsheet";
+      }
+      this.syncDockedPanes();
+      if (tabId === "mappings") {
+        this.schedule(
+          () => this.querySidebar("#cronometer-sc-mapping-source")?.focus(),
+          10
+        );
+      } else if (tabId === "drinks") {
+        this.schedule(
+          () => this.querySidebar("#cronometer-sc-drink-name")?.focus(),
+          10
+        );
+      } else if (tabId === "endings") {
+        this.schedule(
+          () => this.querySidebar("#cronometer-sc-ending-name")?.focus(),
+          10
+        );
       }
     }
     renderAllViews() {
@@ -27750,7 +28226,7 @@ ${clone.outerHTML}`;
       await this.deps.directClient.triggerDateBounceRefresh();
     }
     async executeCommandInput() {
-      const input = this.sidebarEl?.querySelector("#cronometer-sc-input");
+      const input = this.querySidebar("#cronometer-sc-input");
       if (!input || !input.value.trim()) return;
       const { commands, errors } = parseShortcodeCommands(input.value, this.shortcodes);
       for (const err of errors) {
@@ -27781,9 +28257,9 @@ ${clone.outerHTML}`;
       }
     }
     async runAutomation(foodData, quantity, orderOffset = 0) {
-      const banner = this.sidebarEl?.querySelector("#cronometer-sc-active-automation");
-      const titleEl = this.sidebarEl?.querySelector("#cronometer-sc-active-title");
-      const stepEl = this.sidebarEl?.querySelector("#cronometer-sc-step");
+      const banner = this.querySidebar("#cronometer-sc-active-automation");
+      const titleEl = this.querySidebar("#cronometer-sc-active-title");
+      const stepEl = this.querySidebar("#cronometer-sc-step");
       if (this.directMode) {
         if (titleEl) titleEl.textContent = "\u26A1 Direct API Active";
         if (banner) banner.style.display = "block";
@@ -27911,7 +28387,7 @@ ${clone.outerHTML}`;
               "success"
             );
             if (banner) banner.style.display = "none";
-            this.sidebarEl?.querySelector("#cronometer-sc-input")?.focus();
+            this.querySidebar("#cronometer-sc-input")?.focus();
             return false;
           }
           const result = await this.deps.directClient.logFoodItem(
@@ -27926,7 +28402,7 @@ ${clone.outerHTML}`;
           );
           this.showToast(`Logged (Direct): ${result.quantity} ${foodData.unit} ${result.foodName}`, "success");
           if (banner) banner.style.display = "none";
-          this.sidebarEl?.querySelector("#cronometer-sc-input")?.focus();
+          this.querySidebar("#cronometer-sc-input")?.focus();
           return true;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -27944,7 +28420,7 @@ ${clone.outerHTML}`;
         },
         onNotify: (msg, tone) => this.showToast(msg, tone),
         onCompleteFocus: () => {
-          this.sidebarEl?.querySelector("#cronometer-sc-input")?.focus();
+          this.querySidebar("#cronometer-sc-input")?.focus();
         }
       });
       return false;
@@ -34057,6 +34533,7 @@ ${clone.outerHTML}`;
       this.ensureStyles();
       this.containerEl.dataset.theme = state.theme;
       this.containerEl.style.left = `${state.leftOffset}px`;
+      this.containerEl.style.right = `${state.rightOffset ?? 0}px`;
       this.containerEl.style.display = state.visible && state.tabId && state.date ? "flex" : "none";
       if (!state.visible || !state.tabId || !state.date) {
         return;
@@ -36431,6 +36908,7 @@ ${clone.outerHTML}`;
       if (!this.containerEl) return;
       this.containerEl.style.display = "flex";
       this.containerEl.style.left = `${state.leftOffset}px`;
+      this.containerEl.style.right = `${state.rightOffset ?? 0}px`;
       this.renderContent(false);
     }
     dispose() {
@@ -38510,6 +38988,7 @@ ${clone.outerHTML}`;
       if (!this.rootEl) return;
       this.rootEl.dataset.theme = state.theme;
       this.rootEl.style.left = `${state.leftOffset}px`;
+      this.rootEl.style.right = `${state.rightOffset ?? 0}px`;
       this.rootEl.style.display = state.visible ? "block" : "none";
       if (!state.visible || !state.tabId || !state.start || !state.end) {
         return;

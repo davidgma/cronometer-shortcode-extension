@@ -42,6 +42,7 @@ import {
 } from '../types.ts';
 import {
   getWorkbenchLeftOffset,
+  getWorkbenchRightOffset,
   parseTrendsMainTabId,
   toTrendsMainTabId,
 } from '../workbenchShell.ts';
@@ -80,6 +81,8 @@ export interface TrendsCoordinatorHost {
     activeMainTab: MainTabId | null;
     workbenchSideOpen: boolean;
     workbenchSideWidth: number;
+    workbenchRightOpen?: boolean;
+    workbenchRightWidth?: number;
   };
   getNutrientPrefs(): DayViewNutrientPreferences;
   getNutrientGroupOrder(): NutrientGroupId[];
@@ -411,12 +414,17 @@ export class TrendsCoordinator {
     const parsedActive =
       layout.viewMode === 'workbench' ? parseTrendsMainTabId(layout.activeMainTab) : null;
     const leftOffset = getWorkbenchLeftOffset(layout.workbenchSideOpen, layout.workbenchSideWidth);
+    const rightOffset = getWorkbenchRightOffset(
+      layout.workbenchRightOpen,
+      layout.workbenchRightWidth
+    );
 
     if (!parsedActive || !layout.activeMainTab) {
       this.deps.trendsView.render({
         visible: false,
         tabId: null,
         leftOffset,
+        rightOffset,
         theme: layout.theme,
         start: null,
         end: null,
@@ -444,6 +452,7 @@ export class TrendsCoordinator {
       visible: true,
       tabId,
       leftOffset,
+      rightOffset,
       theme: layout.theme,
       start,
       end,

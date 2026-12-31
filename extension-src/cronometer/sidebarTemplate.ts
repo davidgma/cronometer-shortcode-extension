@@ -39,8 +39,8 @@ export function buildCronometerSidebarHtml(): string {
         <button id="cronometer-sc-workbench-collapse" type="button" title="Collapse side panel" style="background: none; border: none; color: #94a3b8; font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 4px; line-height: 1; flex-shrink: 0;">&laquo;</button>
       </div>
 
-      <!-- Primary & Secondary Icon Navigation -->
-      <div style="display: flex; flex-direction: column; background-color: #0f172a; border-bottom: 1px solid #334155; flex-shrink: 0;">
+      <!-- Primary Icon Navigation (Classic View) -->
+      <div id="cronometer-sc-primary-nav-wrap" style="display: flex; flex-direction: column; background-color: #0f172a; border-bottom: 1px solid #334155; flex-shrink: 0;">
         <div id="cronometer-sc-primary-nav-row" style="display: flex; flex-wrap: wrap; width: 100%;">
           <button id="cronometer-sc-tabbtn-log" type="button" title="Log Food" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid #4caf50; color: #4caf50; display: flex; align-items: center; justify-content: center;">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
@@ -55,24 +55,10 @@ export function buildCronometerSidebarHtml(): string {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
           </button>
         </div>
-        <div id="cronometer-sc-secondary-nav" style="display: none; flex-wrap: wrap; width: 100%; background-color: rgba(15,23,42,0.5); border-top: 1px solid #1e293b;">
-          <button id="cronometer-sc-tabbtn-mappings" type="button" title="Mappings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>
-          </button>
-          <button id="cronometer-sc-tabbtn-drinks" type="button" title="Drinks Excluded" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M17 8h1a4 4 0 1 1 0 8h-1"></path><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path><line x1="6" x2="6" y1="2" y2="4"></line><line x1="10" x2="10" y1="2" y2="4"></line><line x1="14" x2="14" y1="2" y2="4"></line></svg>
-          </button>
-          <button id="cronometer-sc-tabbtn-endings" type="button" title="Trim Endings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><circle cx="6" cy="6" r="3"></circle><path d="M8.12 8.12 12 12"></path><path d="M20 4 8.12 15.88"></path><circle cx="6" cy="18" r="3"></circle><path d="M14.8 14.8 20 20"></path></svg>
-          </button>
-          <button id="cronometer-sc-tabbtn-water" type="button" title="Water Adjustment Calculation" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path></svg>
-          </button>
-          <button id="cronometer-sc-tabbtn-summary" type="button" title="Generate summary" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-          </button>
-        </div>
       </div>
+
+      <!-- Dockable Pane Host (Left / Classic Sidebar) -->
+      <div id="cronometer-sc-left-pane-host" style="display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden;">
 
       <!-- TAB 1: Log Food Pane -->
       <div id="cronometer-sc-tab-log" style="display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-y: auto; background-color: #1e293b;">
@@ -138,6 +124,26 @@ export function buildCronometerSidebarHtml(): string {
         <div style="margin-bottom: 6px; font-size: 10px; color: #94a3b8; font-weight: 600;">Edit or Delete entries</div>
         <div id="cronometer-sc-manage-list" style="display: flex; flex-direction: column; gap: 5px; min-width: 0;"></div>
       </div>
+
+      <!-- PRIMARY TAB: Spreadsheet Output Group (Secondary Nav + 5 Sub-Panes) -->
+      <div id="cronometer-sc-pane-spreadsheet" style="display: none; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden;">
+        <div id="cronometer-sc-secondary-nav" style="display: flex; flex-wrap: wrap; width: 100%; background-color: rgba(15,23,42,0.5); border-bottom: 1px solid #334155; flex-shrink: 0;">
+          <button id="cronometer-sc-tabbtn-mappings" type="button" title="Mappings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>
+          </button>
+          <button id="cronometer-sc-tabbtn-drinks" type="button" title="Drinks Excluded" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M17 8h1a4 4 0 1 1 0 8h-1"></path><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path><line x1="6" x2="6" y1="2" y2="4"></line><line x1="10" x2="10" y1="2" y2="4"></line><line x1="14" x2="14" y1="2" y2="4"></line></svg>
+          </button>
+          <button id="cronometer-sc-tabbtn-endings" type="button" title="Trim Endings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><circle cx="6" cy="6" r="3"></circle><path d="M8.12 8.12 12 12"></path><path d="M20 4 8.12 15.88"></path><circle cx="6" cy="18" r="3"></circle><path d="M14.8 14.8 20 20"></path></svg>
+          </button>
+          <button id="cronometer-sc-tabbtn-water" type="button" title="Water Adjustment Calculation" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path></svg>
+          </button>
+          <button id="cronometer-sc-tabbtn-summary" type="button" title="Generate summary" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+          </button>
+        </div>
 
       <!-- SECONDARY TAB: Mappings Pane -->
       <div id="cronometer-sc-tab-mappings" style="display: none; flex-direction: column; flex: 1; min-width: 0; overflow-y: auto; padding: 12px; background-color: #1e293b;">
@@ -264,8 +270,12 @@ export function buildCronometerSidebarHtml(): string {
         </div>
       </div>
 
+      </div>
+
       <!-- PRIMARY TAB: Calendar Pane -->
       <div id="cronometer-sc-tab-calendar" style="display: none; flex-direction: column; flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden;"></div>
+
+      </div>
 
       <!-- Footer (Classic View) -->
       <div id="cronometer-sc-classic-footer" style="padding: 10px 12px; border-top: 1px solid #334155; background-color: #0f172a; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px; font-size: 10px; color: #94a3b8; flex-shrink: 0;">
@@ -273,5 +283,19 @@ export function buildCronometerSidebarHtml(): string {
         <span style="color: #4caf50; font-weight: bold;">Live sidebar</span>
       </div>
       <div id="cronometer-sc-resizer" style="position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 999999; background: transparent;"></div>
+  `;
+}
+
+/** Builds the inner HTML markup for the Workbench right-hand dockable side panel. */
+export function buildCronometerRightSidebarHtml(): string {
+  return `
+      <!-- Compact Right Side Panel Title Header (Workbench View) -->
+      <div id="cronometer-sc-right-workbench-panel-header" style="display: flex; min-height: 36px; box-sizing: border-box; padding: 4px 12px; border-bottom: 1px solid #334155; justify-content: space-between; align-items: center; gap: 6px; background-color: #0f172a; flex-shrink: 0;">
+        <span id="cronometer-sc-right-workbench-panel-title" style="font-size: 12px; font-weight: 600; color: #cbd5e1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;">Calendar</span>
+        <button id="cronometer-sc-right-workbench-collapse" type="button" title="Collapse right side panel" style="background: none; border: none; color: #94a3b8; font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 4px; line-height: 1; flex-shrink: 0;">&raquo;</button>
+      </div>
+      <!-- Dockable Pane Host (Right Sidebar) -->
+      <div id="cronometer-sc-right-pane-host" style="display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden;"></div>
+      <div id="cronometer-sc-right-resizer" style="position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 999999; background: transparent;"></div>
   `;
 }

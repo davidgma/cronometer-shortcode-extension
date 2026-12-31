@@ -55,6 +55,7 @@ export interface NutrientSpreadsheetState {
   visible: boolean;
   tabId: NutrientSheetMainTabId | null;
   leftOffset: number;
+  rightOffset?: number;
   theme: ThemeMode;
   date: CalendarDate | null;
   initialScope: NutrientGroupId | 'all';
@@ -643,6 +644,7 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
     this.ensureStyles();
     this.containerEl.dataset.theme = state.theme;
     this.containerEl.style.left = `${state.leftOffset}px`;
+    this.containerEl.style.right = `${state.rightOffset ?? 0}px`;
     this.containerEl.style.display = state.visible && state.tabId && state.date ? 'flex' : 'none';
 
     if (!state.visible || !state.tabId || !state.date) {

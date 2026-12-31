@@ -45,6 +45,7 @@ export const ACTIVITY_BAR_WIDTH = 48;
 export const TAB_BAR_HEIGHT = 36;
 export const STATUS_BAR_HEIGHT = 24;
 export const DEFAULT_WORKBENCH_SIDE_WIDTH = 340;
+export const MIN_WORKBENCH_MAIN_WIDTH = 420;
 
 export const PRIMARY_TAB_LABELS: Record<PrimaryTabId, string> = {
   log: 'Log Food',
@@ -228,6 +229,9 @@ export interface WorkbenchLayoutState {
   workbenchSideOpen: boolean;
   workbenchSideWidth: number;
   activeTab: PrimaryTabId;
+  workbenchRightOpen?: boolean;
+  workbenchRightWidth?: number;
+  rightActiveTab?: PrimaryTabId;
   openMainTabs: MainTabId[];
   activeMainTab: MainTabId | null;
   watchTarget: ApiWatchTarget | null;
@@ -253,6 +257,7 @@ export interface WorkbenchShellCallbacks {
   onToggleTheme(): void;
   onSelectMenuTab(tabId: PrimaryTabId): void;
   onClickActivityTab(tabId: PrimaryTabId): void;
+  onClickRightActivityTab?(tabId: PrimaryTabId): void;
   onOpenPreferences(): void;
   onOpenCronometerPage(): void;
   onSelectMainTab(tabId: MainTabId): void;
@@ -321,9 +326,128 @@ export function clampWorkbenchSideWidth(width: number): number {
   return Math.max(180, Math.min(720, numeric));
 }
 
-/** Computes the left pixel offset reserved by the Activity Bar and optional Side Panel in Workbench mode. */
+/** Computes the left pixel offset reserved by the Left Activity Bar and optional Left Side Panel in Workbench mode. */
 export function getWorkbenchLeftOffset(sideOpen: boolean, sideWidth: number): number {
   return ACTIVITY_BAR_WIDTH + (sideOpen ? clampWorkbenchSideWidth(sideWidth) : 0);
+}
+
+/** Computes the right pixel offset reserved by the Right Activity Bar and optional Right Side Panel in Workbench mode. */
+export function getWorkbenchRightOffset(rightOpen?: boolean, rightWidth?: number): number {
+  return (
+    ACTIVITY_BAR_WIDTH +
+    (rightOpen ? clampWorkbenchSideWidth(rightWidth ?? DEFAULT_WORKBENCH_SIDE_WIDTH) : 0)
+  );
+}
+
+/**
+ * Clamps left and right Workbench side panel widths against the current viewport so the
+ * center main panel retains at least `MIN_WORKBENCH_MAIN_WIDTH` whenever viewport width permits.
+ */
+export function resolveDualSidePanelWidths(
+  leftOpen: boolean,
+  leftWidth: number,
+  rightOpen: boolean,
+  rightWidth: number,
+  viewportWidth: number
+): { leftWidth: number; rightWidth: number } {
+  let left = clampWorkbenchSideWidth(leftWidth);
+  let right = clampWorkbenchSideWidth(rightWidth);
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) {
+    return { leftWidth: left, rightWidth: right };
+  }
+
+  const maxCombined = Math.max(0, Math.floor(viewportWidth - ACTIVITY_BAR_WIDTH * 2 - MIN_WORKBENCH_MAIN_WIDTH));
+
+  if (leftOpen && rightOpen) {
+    const total = left + right;
+    if (total > maxCombined) {
+      if (maxCombined <= 360) {
+        left = 180;
+        right = 180;
+      } else {
+        const ratio = left / total;
+        left = Math.max(180, Math.min(maxCombined - 180, Math.round(maxCombined * ratio)));
+        right = Math.max(180, maxCombined - left);
+      }
+    }
+  } else if (leftOpen && left > maxCombined && maxCombined >= 180) {
+    left = maxCombined;
+  } else if (rightOpen && right > maxCombined && maxCombined >= 180) {
+    right = maxCombined;
+  }
+
+  return { leftWidth: left, rightWidth: right };
+}
+
+export interface DualPanelTabState {
+  leftOpen: boolean;
+  leftTab: PrimaryTabId;
+  rightOpen: boolean;
+  rightTab: PrimaryTabId;
+}
+
+const PRIMARY_TAB_ORDER: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
+
+/** Picks the first PrimaryTabId distinct from `exclude`. */
+export function pickDistinctPrimaryTab(exclude: PrimaryTabId): PrimaryTabId {
+  return PRIMARY_TAB_ORDER.find((t) => t !== exclude) ?? 'calendar';
+}
+
+/**
+ * Pure state transition when clicking an Activity Bar icon on either the Left or Right side.
+ * - Clicking the already-open active tab on the same side collapses that side.
+ * - Clicking a tab currently open on the opposite side swaps the two sides cleanly.
+ * - Clicking a tab currently assigned to a collapsed opposite side opens it on the clicked side
+ *   and reassigns the collapsed side to a distinct fallback tab so `leftTab !== rightTab` holds.
+ */
+export function resolveDualPanelTabAction(
+  state: DualPanelTabState,
+  side: 'left' | 'right',
+  clickedTab: PrimaryTabId
+): DualPanelTabState {
+  if (side === 'left') {
+    if (state.leftOpen && state.leftTab === clickedTab) {
+      return { ...state, leftOpen: false };
+    }
+    if (state.rightTab === clickedTab) {
+      if (state.rightOpen) {
+        return {
+          leftOpen: true,
+          leftTab: clickedTab,
+          rightOpen: true,
+          rightTab: state.leftTab !== clickedTab ? state.leftTab : pickDistinctPrimaryTab(clickedTab),
+        };
+      }
+      return {
+        leftOpen: true,
+        leftTab: clickedTab,
+        rightOpen: false,
+        rightTab: state.leftTab !== clickedTab ? state.leftTab : pickDistinctPrimaryTab(clickedTab),
+      };
+    }
+    return { ...state, leftOpen: true, leftTab: clickedTab };
+  }
+
+  if (state.rightOpen && state.rightTab === clickedTab) {
+    return { ...state, rightOpen: false };
+  }
+  if (state.leftTab === clickedTab) {
+    if (state.leftOpen) {
+      return {
+        leftOpen: true,
+        leftTab: state.rightTab !== clickedTab ? state.rightTab : pickDistinctPrimaryTab(clickedTab),
+        rightOpen: true,
+        rightTab: clickedTab,
+      };
+    }
+    return {
+      leftOpen: false,
+      leftTab: state.rightTab !== clickedTab ? state.rightTab : pickDistinctPrimaryTab(clickedTab),
+      rightOpen: true,
+      rightTab: clickedTab,
+    };
+  }
+  return { ...state, rightOpen: true, rightTab: clickedTab };
 }
 
 /** Matches Ctrl+Shift+K (or Cmd+Shift+K on macOS) for toggling between Classic and Workbench views. */
@@ -334,129 +458,134 @@ export function isToggleViewShortcut(
 }
 
 /**
- * Generates the theme-specific CSS rules applied to `#cronometer-sc-sidebar` so
- * Light mode styles every pane, card, form input, and dynamic list item cleanly.
+ * Generates the theme-specific CSS rules applied to both left (`#cronometer-sc-sidebar`)
+ * and right (`#cronometer-sc-right-sidebar`) panels so Light mode styles every pane,
+ * card, form input, and dynamic list item cleanly regardless of which side it is docked on.
  */
 export function buildSidebarThemeCss(theme: ThemeMode): string {
   if (theme !== 'light') return '';
+  const host =
+    ':is(#cronometer-sc-sidebar[data-theme="light"], #cronometer-sc-right-sidebar[data-theme="light"])';
   return `
-    #cronometer-sc-sidebar[data-theme="light"] {
+    ${host} {
       background-color: #ffffff !important;
       color: #0f172a !important;
       border-color: #cbd5e1 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-classic-header,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-workbench-panel-header,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-classic-footer,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-secondary-nav {
+    ${host} #cronometer-sc-classic-header,
+    ${host} #cronometer-sc-workbench-panel-header,
+    ${host} #cronometer-sc-right-workbench-panel-header,
+    ${host} #cronometer-sc-classic-footer,
+    ${host} #cronometer-sc-secondary-nav {
       background-color: #f8fafc !important;
       border-color: #cbd5e1 !important;
       color: #334155 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-workbench-panel-title {
+    ${host} #cronometer-sc-workbench-panel-title,
+    ${host} #cronometer-sc-right-workbench-panel-title {
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-primary-nav-row {
+    ${host} #cronometer-sc-primary-nav-row {
       background-color: #f8fafc !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] > div[style*="background-color: #0f172a"],
-    #cronometer-sc-sidebar[data-theme="light"] > div[style*="background-color: rgb(15, 23, 42)"] {
+    ${host} > div[style*="background-color: #0f172a"],
+    ${host} > div[style*="background-color: rgb(15, 23, 42)"] {
       background-color: #f8fafc !important;
       border-color: #cbd5e1 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] [id^="cronometer-sc-tab-"] {
+    ${host} [id^="cronometer-sc-tab-"] {
       background-color: #ffffff !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: #0f172a"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: rgb(15, 23, 42)"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background-color: rgba(15,23,42"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background: rgba(15,23,42"],
-    #cronometer-sc-sidebar[data-theme="light"] div[style*="background: #0f172a"] {
+    ${host} div[style*="background-color: #0f172a"],
+    ${host} div[style*="background-color: rgb(15, 23, 42)"],
+    ${host} div[style*="background-color: rgba(15,23,42"],
+    ${host} div[style*="background: rgba(15,23,42"],
+    ${host} div[style*="background: #0f172a"] {
       background-color: #f8fafc !important;
       border-color: #cbd5e1 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] input[type="text"],
-    #cronometer-sc-sidebar[data-theme="light"] input[type="number"],
-    #cronometer-sc-sidebar[data-theme="light"] textarea {
+    ${host} input[type="text"],
+    ${host} input[type="number"],
+    ${host} textarea {
       background-color: #ffffff !important;
       color: #0f172a !important;
       border-color: #cbd5e1 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-water-textarea,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-textarea {
+    ${host} #cronometer-sc-water-textarea,
+    ${host} #cronometer-sc-summary-textarea {
       background-color: transparent !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] label,
-    #cronometer-sc-sidebar[data-theme="light"] h4,
-    #cronometer-sc-sidebar[data-theme="light"] p,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-list-heading,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-folder-info {
+    ${host} label,
+    ${host} h4,
+    ${host} p,
+    ${host} #cronometer-sc-list-heading,
+    ${host} #cronometer-sc-summary-folder-info {
       color: #334155 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-folder-name {
+    ${host} #cronometer-sc-summary-folder-name {
       color: #2563eb !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] code {
+    ${host} code {
       background-color: #e2e8f0 !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-active-automation {
+    ${host} #cronometer-sc-active-automation {
       background-color: #eff6ff !important;
       border-color: #93c5fd !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-active-title {
+    ${host} #cronometer-sc-active-title {
       color: #1d4ed8 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-step {
+    ${host} #cronometer-sc-step {
       color: #1e40af !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-card {
+    ${host} .sc-glossary-card {
       background-color: #f8fafc !important;
       border: 1px solid #cbd5e1 !important;
       border-left: 3px solid #16a34a !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-code {
+    ${host} .sc-glossary-code {
       color: #15803d !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-qty {
+    ${host} .sc-glossary-qty {
       color: #334155 !important;
       font-weight: 500 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-name {
+    ${host} .sc-glossary-name {
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-footer {
+    ${host} .sc-glossary-footer {
       border-top-color: #cbd5e1 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .cronometer-sc-inject-btn {
+    ${host} .cronometer-sc-inject-btn {
       color: #15803d !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-card {
+    ${host} .sc-list-card {
       background-color: #f8fafc !important;
       border-color: #cbd5e1 !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-title {
+    ${host} .sc-list-title {
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-sub {
+    ${host} .sc-list-sub {
       color: #334155 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-pill {
+    ${host} .sc-list-pill {
       background-color: #e2e8f0 !important;
       color: #0f172a !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] .sc-glossary-empty,
-    #cronometer-sc-sidebar[data-theme="light"] .sc-list-empty {
+    ${host} .sc-glossary-empty,
+    ${host} .sc-list-empty {
       color: #475569 !important;
     }
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-folder-summary,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-copy-water,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-btn-copy-summary,
-    #cronometer-sc-sidebar[data-theme="light"] #cronometer-sc-summary-path-cancel {
+    ${host} #cronometer-sc-btn-folder-summary,
+    ${host} #cronometer-sc-btn-copy-water,
+    ${host} #cronometer-sc-btn-copy-summary,
+    ${host} #cronometer-sc-summary-path-cancel {
       background-color: #f1f5f9 !important;
       color: #0f172a !important;
       border-color: #cbd5e1 !important;
@@ -748,12 +877,13 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
 
   if (state.viewMode === 'workbench') {
     const leftOffset = getWorkbenchLeftOffset(state.workbenchSideOpen, state.workbenchSideWidth);
+    const rightOffset = getWorkbenchRightOffset(state.workbenchRightOpen, state.workbenchRightWidth);
     const topOffset = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT;
     const bottomOffset = STATUS_BAR_HEIGHT;
     const hidePageScroll = state.activeMainTab !== 'cronometer';
     const insets: ModalViewportInsets = {
       left: leftOffset,
-      right: 0,
+      right: rightOffset,
       top: topOffset,
       bottom: bottomOffset,
     };
@@ -761,9 +891,9 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
     const fixedChromeCss = buildCronometerFixedChromeCss(insets);
     return (
       `html { ` +
-      `width: calc(100% - ${leftOffset}px) !important; ` +
+      `width: calc(100% - ${leftOffset + rightOffset}px) !important; ` +
       `margin-left: ${leftOffset}px !important; ` +
-      `margin-right: 0px !important; ` +
+      `margin-right: ${rightOffset}px !important; ` +
       `margin-top: ${topOffset}px !important; ` +
       `padding-bottom: ${bottomOffset}px !important; ` +
       `min-height: calc(100vh - ${topOffset + bottomOffset}px) !important; ` +
@@ -880,6 +1010,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private themeHintEl: HTMLSpanElement | null = null;
   private stopWatchItemEl: HTMLButtonElement | null = null;
   private activityBarEl: HTMLDivElement | null = null;
+  private rightActivityBarEl: HTMLDivElement | null = null;
   private tabBarEl: HTMLDivElement | null = null;
   private emptyCanvasEl: HTMLDivElement | null = null;
   private statusBarEl: HTMLDivElement | null = null;
@@ -897,6 +1028,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
     this.createMenuBar();
     this.createActivityBar();
+    this.createRightActivityBar();
     this.createMainTabBar();
     this.createEmptyCanvas();
     this.createStatusBar();
@@ -944,30 +1076,70 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
     this.applyChromeTheme(palette, state);
 
+    const rightOpen = Boolean(state.workbenchRightOpen);
+    const rightActiveTab = state.rightActiveTab ?? 'calendar';
+    const tabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
+
     if (this.activityBarEl) {
       this.activityBarEl.style.display = isWorkbench ? 'flex' : 'none';
-      const tabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
       for (const tab of tabs) {
         const btn = this.activityBarEl.querySelector<HTMLButtonElement>(
           `[data-wb-activity="${tab}"]`
         );
         if (!btn) continue;
         const active = isWorkbench && state.workbenchSideOpen && state.activeTab === tab;
+        const openOnOpposite = isWorkbench && rightOpen && rightActiveTab === tab;
         btn.style.color = active ? palette.accentGreen : palette.barTextMuted;
         btn.style.borderLeft = active
           ? `2px solid ${palette.accentGreen}`
           : '2px solid transparent';
         btn.style.backgroundColor = active ? palette.accentGreenTint : 'transparent';
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.title = openOnOpposite
+          ? `${PRIMARY_TAB_LABELS[tab]} (open on right — click to swap)`
+          : PRIMARY_TAB_LABELS[tab];
+        const dot = btn.querySelector<HTMLElement>('[data-wb-opposite-dot]');
+        if (dot) {
+          dot.style.display = openOnOpposite ? 'block' : 'none';
+          dot.style.backgroundColor = palette.accentBlue;
+        }
+      }
+    }
+
+    if (this.rightActivityBarEl) {
+      this.rightActivityBarEl.style.display = isWorkbench ? 'flex' : 'none';
+      for (const tab of tabs) {
+        const btn = this.rightActivityBarEl.querySelector<HTMLButtonElement>(
+          `[data-wb-right-activity="${tab}"]`
+        );
+        if (!btn) continue;
+        const active = isWorkbench && rightOpen && rightActiveTab === tab;
+        const openOnOpposite = isWorkbench && state.workbenchSideOpen && state.activeTab === tab;
+        btn.style.color = active ? palette.accentGreen : palette.barTextMuted;
+        btn.style.borderRight = active
+          ? `2px solid ${palette.accentGreen}`
+          : '2px solid transparent';
+        btn.style.backgroundColor = active ? palette.accentGreenTint : 'transparent';
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.title = openOnOpposite
+          ? `${PRIMARY_TAB_LABELS[tab]} (open on left — click to swap)`
+          : PRIMARY_TAB_LABELS[tab];
+        const dot = btn.querySelector<HTMLElement>('[data-wb-opposite-dot]');
+        if (dot) {
+          dot.style.display = openOnOpposite ? 'block' : 'none';
+          dot.style.backgroundColor = palette.accentBlue;
+        }
       }
     }
 
     const leftOffset = getWorkbenchLeftOffset(state.workbenchSideOpen, state.workbenchSideWidth);
+    const rightOffset = getWorkbenchRightOffset(state.workbenchRightOpen, state.workbenchRightWidth);
 
     if (this.tabBarEl) {
       this.tabBarEl.style.display = isWorkbench ? 'flex' : 'none';
       if (isWorkbench) {
         this.tabBarEl.style.left = `${leftOffset}px`;
+        this.tabBarEl.style.right = `${rightOffset}px`;
         this.renderMainTabs(state, palette);
       }
     }
@@ -977,6 +1149,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       this.emptyCanvasEl.style.display = showEmpty ? 'flex' : 'none';
       if (showEmpty) {
         this.emptyCanvasEl.style.left = `${leftOffset}px`;
+        this.emptyCanvasEl.style.right = `${rightOffset}px`;
         this.emptyCanvasEl.style.backgroundColor = palette.canvasBg;
         this.emptyCanvasEl.style.color = palette.barTextMuted;
         const titleEl = this.emptyCanvasEl.querySelector<HTMLElement>('[data-wb-empty-title]');
@@ -1123,7 +1296,9 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
         );
         if (check) {
           const isCurrent =
-            (isWorkbench && state.workbenchSideOpen && state.activeTab === tab) ||
+            (isWorkbench &&
+              ((state.workbenchSideOpen && state.activeTab === tab) ||
+                (rightOpen && rightActiveTab === tab))) ||
             (!isWorkbench && state.classicOpen && state.activeTab === tab);
           check.style.visibility = isCurrent ? 'visible' : 'hidden';
           check.style.color = palette.accentGreen;
@@ -1171,6 +1346,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.closeAboutModal();
     this.menuBarEl?.remove();
     this.activityBarEl?.remove();
+    this.rightActivityBarEl?.remove();
     this.tabBarEl?.remove();
     this.emptyCanvasEl?.remove();
     this.statusBarEl?.remove();
@@ -1209,6 +1385,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.themeHintEl = null;
     this.stopWatchItemEl = null;
     this.activityBarEl = null;
+    this.rightActivityBarEl = null;
     this.tabBarEl = null;
     this.emptyCanvasEl = null;
     this.statusBarEl = null;
@@ -1355,6 +1532,11 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     if (this.activityBarEl) {
       this.activityBarEl.style.backgroundColor = palette.barBg;
       this.activityBarEl.style.borderRight = `1px solid ${palette.barBorder}`;
+    }
+
+    if (this.rightActivityBarEl) {
+      this.rightActivityBarEl.style.backgroundColor = palette.barBg;
+      this.rightActivityBarEl.style.borderLeft = `1px solid ${palette.barBorder}`;
     }
 
     if (this.tabBarEl) {
@@ -2497,9 +2679,10 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       btn.type = 'button';
       btn.dataset.wbActivity = tab;
       btn.title = PRIMARY_TAB_LABELS[tab];
-      btn.setAttribute('aria-label', PRIMARY_TAB_LABELS[tab]);
-      btn.innerHTML = ACTIVITY_ICONS[tab];
+      btn.setAttribute('aria-label', `${PRIMARY_TAB_LABELS[tab]} (left panel)`);
+      btn.innerHTML = `${ACTIVITY_ICONS[tab]}<span data-wb-opposite-dot="true" style="display: none; position: absolute; right: 6px; bottom: 7px; width: 5px; height: 5px; border-radius: 999px; background-color: ${this.currentPalette.accentBlue};"></span>`;
       Object.assign(btn.style, {
+        position: 'relative',
         width: '100%',
         height: '44px',
         background: 'transparent',
@@ -2533,6 +2716,71 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
     document.body.appendChild(bar);
     this.activityBarEl = bar;
+  }
+
+  private createRightActivityBar(): void {
+    const bar = document.createElement('div');
+    bar.id = 'cronometer-wb-right-activitybar';
+    Object.assign(bar.style, {
+      position: 'fixed',
+      top: `${MENU_BAR_HEIGHT}px`,
+      bottom: `${STATUS_BAR_HEIGHT}px`,
+      right: '0',
+      width: `${ACTIVITY_BAR_WIDTH}px`,
+      backgroundColor: this.currentPalette.barBg,
+      borderLeft: `1px solid ${this.currentPalette.barBorder}`,
+      display: 'none',
+      flexDirection: 'column',
+      alignItems: 'center',
+      paddingTop: '6px',
+      gap: '4px',
+      boxSizing: 'border-box',
+      zIndex: '1000000',
+    });
+
+    const tabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
+    for (const tab of tabs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.wbRightActivity = tab;
+      btn.title = PRIMARY_TAB_LABELS[tab];
+      btn.setAttribute('aria-label', `${PRIMARY_TAB_LABELS[tab]} (right panel)`);
+      btn.innerHTML = `${ACTIVITY_ICONS[tab]}<span data-wb-opposite-dot="true" style="display: none; position: absolute; left: 6px; bottom: 7px; width: 5px; height: 5px; border-radius: 999px; background-color: ${this.currentPalette.accentBlue};"></span>`;
+      Object.assign(btn.style, {
+        position: 'relative',
+        width: '100%',
+        height: '44px',
+        background: 'transparent',
+        border: 'none',
+        borderRight: '2px solid transparent',
+        color: this.currentPalette.barTextMuted,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        cursor: 'pointer',
+        padding: '0',
+        transition: 'color 0.15s, background-color 0.15s',
+      });
+
+      btn.addEventListener('mouseenter', () => {
+        if (btn.getAttribute('aria-pressed') !== 'true') {
+          btn.style.color = this.currentPalette.barText;
+        }
+      });
+      btn.addEventListener('mouseleave', () => {
+        if (btn.getAttribute('aria-pressed') !== 'true') {
+          btn.style.color = this.currentPalette.barTextMuted;
+        }
+      });
+      btn.addEventListener('click', () => {
+        this.callbacks?.onClickRightActivityTab?.(tab);
+      });
+
+      bar.appendChild(btn);
+    }
+
+    document.body.appendChild(bar);
+    this.rightActivityBarEl = bar;
   }
 
   private createMainTabBar(): void {

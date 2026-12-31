@@ -286,12 +286,16 @@ import {
   DEFAULT_WORKBENCH_SIDE_WIDTH,
   getMainTabMeta,
   getWorkbenchLeftOffset,
+  getWorkbenchRightOffset,
   isToggleViewShortcut,
   MENU_BAR_HEIGHT,
+  MIN_WORKBENCH_MAIN_WIDTH,
   openMainTabState,
   parseDayMainTabId,
   parseNutrientSheetMainTabId,
   parseTrendsMainTabId,
+  resolveDualPanelTabAction,
+  resolveDualSidePanelWidths,
   STATUS_BAR_HEIGHT,
   TAB_BAR_HEIGHT,
   toDayMainTabId,
@@ -312,6 +316,7 @@ import {
 import {
   addMonths,
   buildCalendarPanelCss,
+  buildCompactMonthGrid,
   buildMonthGrid,
   diffDaysUtc,
   formatLiveClockLabel,
@@ -842,15 +847,23 @@ async function runAll(): Promise<void> {
       hideSupportButton: true,
     });
     const expectedOpenLeft = ACTIVITY_BAR_WIDTH + 350;
+    const expectedOpenRight = ACTIVITY_BAR_WIDTH;
     const expectedTop = MENU_BAR_HEIGHT + TAB_BAR_HEIGHT;
-    assert.ok(workbenchOpen.includes(`width: calc(100% - ${expectedOpenLeft}px) !important;`));
+    assert.ok(
+      workbenchOpen.includes(`width: calc(100% - ${expectedOpenLeft + expectedOpenRight}px) !important;`)
+    );
     assert.ok(workbenchOpen.includes(`margin-left: ${expectedOpenLeft}px !important;`));
+    assert.ok(workbenchOpen.includes(`margin-right: ${expectedOpenRight}px !important;`));
     assert.ok(workbenchOpen.includes(`margin-top: ${expectedTop}px !important;`));
     assert.ok(workbenchOpen.includes(`padding-bottom: ${STATUS_BAR_HEIGHT}px !important;`));
     assert.ok(workbenchOpen.includes('button.CookiebotWidget-logo'));
     assert.ok(workbenchOpen.includes('iframe#launcher'));
     assert.ok(workbenchOpen.includes('.gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"])'));
-    assert.ok(workbenchOpen.includes(`left: calc(${expectedOpenLeft}px + (100vw - ${expectedOpenLeft}px) / 2) !important;`));
+    assert.ok(
+      workbenchOpen.includes(
+        `left: calc(${expectedOpenLeft}px + (100vw - ${expectedOpenLeft + expectedOpenRight}px) / 2) !important;`
+      )
+    );
 
     const modalPinnedRight = buildCronometerModalViewportCss({
       left: 0,
@@ -905,7 +918,10 @@ async function runAll(): Promise<void> {
       hideSupportButton: true,
     });
     assert.ok(workbenchCollapsed.includes(`margin-left: ${ACTIVITY_BAR_WIDTH}px !important;`));
-    assert.ok(workbenchCollapsed.includes(`width: calc(100% - ${ACTIVITY_BAR_WIDTH}px) !important;`));
+    assert.ok(workbenchCollapsed.includes(`margin-right: ${ACTIVITY_BAR_WIDTH}px !important;`));
+    assert.ok(
+      workbenchCollapsed.includes(`width: calc(100% - ${ACTIVITY_BAR_WIDTH * 2}px) !important;`)
+    );
     assert.ok(workbenchCollapsed.includes('overflow: hidden !important;'));
   });
 
@@ -5975,6 +5991,135 @@ async function runAll(): Promise<void> {
     assert.equal(Math.round(drilldown.contributors[0].percentOfRangeTotal ?? 0), 100);
     assert.equal(drilldown.dailyPoints.length, 3);
     assert.equal(drilldown.dailyPoints[1].isLogged, false);
+  });
+
+  await test('Compact calendar grids (2-week prev/next & expanded +1yr) and dual Workbench side panels work cleanly', () => {
+    // Previous month (Nov 2026) last 2 weeks => 14 Monday-Sunday cells ending on the final week of Nov 2026
+    const prevLast2 = buildCompactMonthGrid(2026, 11, 'last2Weeks');
+    assert.equal(prevLast2.length, 14);
+    assert.deepEqual(prevLast2[0].date, { year: 2026, month: 11, day: 23 });
+    assert.equal(prevLast2[0].inCurrentMonth, true);
+    assert.deepEqual(prevLast2[7].date, { year: 2026, month: 11, day: 30 });
+    assert.equal(prevLast2[7].inCurrentMonth, true);
+    assert.deepEqual(prevLast2[13].date, { year: 2026, month: 12, day: 6 });
+    assert.equal(prevLast2[13].inCurrentMonth, false);
+
+    // Next month (Jan 2027) first 2 weeks => 14 Monday-Sunday cells starting on the first week of Jan 2027
+    const nextFirst2 = buildCompactMonthGrid(2027, 1, 'first2Weeks');
+    assert.equal(nextFirst2.length, 14);
+    assert.deepEqual(nextFirst2[0].date, { year: 2026, month: 12, day: 28 });
+    assert.equal(nextFirst2[0].inCurrentMonth, false);
+    assert.deepEqual(nextFirst2[4].date, { year: 2027, month: 1, day: 1 });
+    assert.equal(nextFirst2[4].inCurrentMonth, true);
+    assert.deepEqual(nextFirst2[13].date, { year: 2027, month: 1, day: 10 });
+    assert.equal(nextFirst2[13].inCurrentMonth, true);
+
+    // Pinned +1 year (Dec 2027): 5 natural weeks + 1 week before + 1 week after = 7 rows = 49 cells
+    const dec2027Full = buildCompactMonthGrid(2027, 12, 'full');
+    assert.equal(dec2027Full.length, 35);
+    const dec2027Expanded = buildCompactMonthGrid(2027, 12, 'pinnedExpanded');
+    assert.equal(dec2027Expanded.length, 49);
+    // First row is extra week before Dec 2027 (Mon 22 Nov – Sun 28 Nov 2027), all out-of-month
+    assert.deepEqual(dec2027Expanded[0].date, { year: 2027, month: 11, day: 22 });
+    assert.equal(dec2027Expanded[0].inCurrentMonth, false);
+    assert.deepEqual(dec2027Expanded[6].date, { year: 2027, month: 11, day: 28 });
+    assert.equal(dec2027Expanded[6].inCurrentMonth, false);
+    // Dec 1 2027 is in-month
+    const dec1Cell = dec2027Expanded.find(
+      (c) => c.date.year === 2027 && c.date.month === 12 && c.date.day === 1
+    );
+    assert.ok(dec1Cell && dec1Cell.inCurrentMonth);
+    // Last row is extra week after Dec 2027 (Mon 3 Jan – Sun 9 Jan 2028), all out-of-month
+    assert.deepEqual(dec2027Expanded[42].date, { year: 2028, month: 1, day: 3 });
+    assert.equal(dec2027Expanded[42].inCurrentMonth, false);
+    assert.deepEqual(dec2027Expanded[48].date, { year: 2028, month: 1, day: 9 });
+    assert.equal(dec2027Expanded[48].inCurrentMonth, false);
+
+    // Right offset helper
+    assert.equal(getWorkbenchRightOffset(false, 360), ACTIVITY_BAR_WIDTH);
+    assert.equal(getWorkbenchRightOffset(undefined, 360), ACTIVITY_BAR_WIDTH);
+    assert.equal(getWorkbenchRightOffset(true, 360), ACTIVITY_BAR_WIDTH + 360);
+
+    // Dual-side viewport width clamping protects MIN_WORKBENCH_MAIN_WIDTH
+    const clampedWide = resolveDualSidePanelWidths(true, 340, true, 340, 1600);
+    assert.equal(clampedWide.leftWidth, 340);
+    assert.equal(clampedWide.rightWidth, 340);
+
+    const clampedTight = resolveDualSidePanelWidths(true, 500, true, 500, 1200);
+    const remainingMain = 1200 - ACTIVITY_BAR_WIDTH * 2 - clampedTight.leftWidth - clampedTight.rightWidth;
+    assert.ok(remainingMain >= MIN_WORKBENCH_MAIN_WIDTH);
+    assert.ok(clampedTight.leftWidth >= 180 && clampedTight.rightWidth >= 180);
+
+    // Dual-panel Activity Bar tab transitions & swapping
+    const s0 = {
+      leftOpen: true,
+      leftTab: 'log' as const,
+      rightOpen: false,
+      rightTab: 'calendar' as const,
+    };
+    // Open right panel on calendar
+    const s1 = resolveDualPanelTabAction(s0, 'right', 'calendar');
+    assert.deepEqual(s1, {
+      leftOpen: true,
+      leftTab: 'log',
+      rightOpen: true,
+      rightTab: 'calendar',
+    });
+    // Clicking 'log' on the right activity bar while 'log' is open on the left swaps them cleanly
+    const s2 = resolveDualPanelTabAction(s1, 'right', 'log');
+    assert.deepEqual(s2, {
+      leftOpen: true,
+      leftTab: 'calendar',
+      rightOpen: true,
+      rightTab: 'log',
+    });
+    // Clicking the already-active tab on the right collapses the right panel
+    const s3 = resolveDualPanelTabAction(s2, 'right', 'log');
+    assert.deepEqual(s3, {
+      leftOpen: true,
+      leftTab: 'calendar',
+      rightOpen: false,
+      rightTab: 'log',
+    });
+    // Clicking 'log' on the left while 'log' is assigned to the collapsed right panel moves it left and reassigns right
+    const s4 = resolveDualPanelTabAction(s3, 'left', 'log');
+    assert.deepEqual(s4, {
+      leftOpen: true,
+      leftTab: 'log',
+      rightOpen: false,
+      rightTab: 'calendar',
+    });
+
+    // Dual-inset Workbench layout CSS & Light theme CSS covering right sidebar
+    const dualCss = buildWorkbenchLayoutCss({
+      viewMode: 'workbench',
+      theme: 'light',
+      classicOpen: false,
+      classicPinned: false,
+      classicPosition: 'right',
+      classicWidth: 350,
+      workbenchSideOpen: true,
+      workbenchSideWidth: 320,
+      activeTab: 'calendar',
+      workbenchRightOpen: true,
+      workbenchRightWidth: 300,
+      rightActiveTab: 'log',
+      openMainTabs: ['cronometer'],
+      activeMainTab: 'cronometer',
+      watchTarget: null,
+      watchCaptureCount: 0,
+      hideCookiePreferencesButton: false,
+      hideSupportButton: false,
+    });
+    const expLeft = ACTIVITY_BAR_WIDTH + 320;
+    const expRight = ACTIVITY_BAR_WIDTH + 300;
+    assert.ok(dualCss.includes(`margin-left: ${expLeft}px !important;`));
+    assert.ok(dualCss.includes(`margin-right: ${expRight}px !important;`));
+    assert.ok(dualCss.includes(`width: calc(100% - ${expLeft + expRight}px) !important;`));
+
+    const lightSidebarCss = buildSidebarThemeCss('light');
+    assert.ok(lightSidebarCss.includes('#cronometer-sc-right-sidebar'));
+    assert.ok(lightSidebarCss.includes('#cronometer-sc-right-workbench-panel-header'));
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);
