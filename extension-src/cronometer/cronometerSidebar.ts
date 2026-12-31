@@ -623,6 +623,8 @@ export class CronometerSidebarController {
         getNutrientGroupOrder: () => this.dayViewNutrientGroupOrder,
         getEffectiveCalorieTargetKcal: () =>
           this.dailyCalorieTargetOverride ?? this.detectedCalorieTargetKcal,
+        getBiometricCatalog: () => this.biometricCatalogCache,
+        ensureBiometricCatalogLoaded: () => this.ensureBiometricCatalogLoaded(),
         openTrendsMainTab: (tabId) => {
           this.openTrendsTab(tabId);
         },
@@ -796,9 +798,14 @@ export class CronometerSidebarController {
       onOpenPreset: (preset) => {
         void this.trendsCoordinator.openTrendsPreset(preset);
       },
+      onOpenCustomRange: (start, end) => {
+        void this.trendsCoordinator.openTrendsRange(start, end);
+      },
       onOpenDayView: (date) => {
         void this.openDayTab(date);
       },
+      onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req),
+      onShowToast: (message, tone, duration) => this.showToast(message, tone, duration),
     });
     this.deps.workbenchShell.mount({
       onToggleView: () => this.toggleViewMode(),

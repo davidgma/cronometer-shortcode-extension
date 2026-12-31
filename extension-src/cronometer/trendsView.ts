@@ -13,13 +13,27 @@
 
 import { CachedFoodNutrientProfile } from '../infrastructure/foodNutrientCache.ts';
 import { escapeHtml } from '../shared/validation.ts';
-import { CalendarDate, parseIsoDateKey } from './calendarPanel.ts';
+import { CalendarDate, parseIsoDateKey, toIsoDateKey } from './calendarPanel.ts';
 import { computeNutrientMasonryColumnCount } from './dayViewNutrients.ts';
 import {
   formatNutrientPercent,
   formatNutrientQuantity,
   ParsedDayInfoResponse,
 } from './nutrientEngine.ts';
+import {
+  CreateGoogleSheetHandler,
+  downloadXlsxBytes,
+} from './nutrientSpreadsheetExporter.ts';
+import { BiometricCatalogData } from './rpc/biometricRpc.ts';
+import {
+  BiometricTrendSeries,
+  buildBiometricTrendChartSvg,
+  buildCaloriesMacrosChartSvg,
+  buildNutrientDrilldownChartSvg,
+  buildTrendsChartsCss,
+  CaloriesChartMode,
+  extractBiometricTrendSeries,
+} from './trendsCharts.ts';
 import {
   ComputedRangeNutrientGroupCard,
   ComputedRangeNutrientRow,
@@ -29,7 +43,13 @@ import {
   TRENDS_SOFT_WARN_DAYS,
   TrendsPresetId,
 } from './trendsEngine.ts';
-import { DayViewNutrientPreferences, ThemeMode } from './types.ts';
+import {
+  buildTrendsSummaryTsv,
+  buildTrendsWorkbookXlsx,
+  formatTrendsExportFileName,
+  formatTrendsGoogleSheetTitle,
+} from './trendsExporter.ts';
+import { DayViewNutrientPreferences, ThemeMode, ToastTone } from './types.ts';
 import { MENU_BAR_HEIGHT, STATUS_BAR_HEIGHT, TAB_BAR_HEIGHT } from './workbenchShell.ts';
 
 export interface TrendsLoadingProgress {
@@ -57,6 +77,7 @@ export interface TrendsViewRenderState {
   computation: RangeTrendsComputation | null;
   entriesByIso: ReadonlyMap<string, ParsedDayInfoResponse>;
   profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>;
+  biometricCatalog?: BiometricCatalogData | null;
   nutrientPrefs: DayViewNutrientPreferences;
 }
 
@@ -65,7 +86,10 @@ export interface TrendsViewCallbacks {
   onRefreshRange(tabId: string): void;
   onCancelLoad(tabId: string): void;
   onOpenPreset(preset: TrendsPresetId): void;
+  onOpenCustomRange?(start: CalendarDate, end: CalendarDate): void;
   onOpenDayView(date: CalendarDate): void;
+  onCreateGoogleSheet?: CreateGoogleSheetHandler;
+  onShowToast?(message: string, tone?: ToastTone, duration?: number): void;
 }
 
 export interface TrendsViewPort {
@@ -723,7 +747,7 @@ function buildTrendsViewCss(): string {
       color: var(--tr-muted);
       font-size: 13px;
     }
-  `;
+  ` + buildTrendsChartsCss();
 }
 
 export class CronometerTrendsView implements TrendsViewPort {
@@ -737,6 +761,9 @@ export class CronometerTrendsView implements TrendsViewPort {
   private readonly scrollTopByTab = new Map<string, number>();
   private readonly selectedNutrientByTab = new Map<string, string>();
   private readonly daysTableExpandedByTab = new Map<string, boolean>();
+  private readonly caloriesModeByTab = new Map<string, CaloriesChartMode>();
+  private readonly showRollingAvgByTab = new Map<string, boolean>();
+  private readonly selectedBiometricByTab = new Map<string, string>();
 
   public mount(callbacks: TrendsViewCallbacks): void {
     this.callbacks = callbacks;
@@ -793,12 +820,18 @@ export class CronometerTrendsView implements TrendsViewPort {
     this.scrollTopByTab.delete(tabId);
     this.selectedNutrientByTab.delete(tabId);
     this.daysTableExpandedByTab.delete(tabId);
+    this.caloriesModeByTab.delete(tabId);
+    this.showRollingAvgByTab.delete(tabId);
+    this.selectedBiometricByTab.delete(tabId);
   }
 
   public clearAllTabStates(): void {
     this.scrollTopByTab.clear();
     this.selectedNutrientByTab.clear();
     this.daysTableExpandedByTab.clear();
+    this.caloriesModeByTab.clear();
+    this.showRollingAvgByTab.clear();
+    this.selectedBiometricByTab.clear();
   }
 
   public dispose(): void {
@@ -841,20 +874,31 @@ export class CronometerTrendsView implements TrendsViewPort {
   private handleChange(ev: Event): void {
     const target = ev.target as HTMLElement | null;
     if (!target || !this.lastState?.tabId) return;
+    const tabId = this.lastState.tabId;
     if (target instanceof HTMLInputElement && target.dataset.trAction === 'toggle-exclude-empty') {
       // Checkbox is "Exclude empty days", so includeEmptyDays is the inverse of checked
-      this.callbacks?.onToggleIncludeEmptyDays(this.lastState.tabId, !target.checked);
+      this.callbacks?.onToggleIncludeEmptyDays(tabId, !target.checked);
+      return;
+    }
+    if (target instanceof HTMLInputElement && target.dataset.trAction === 'toggle-rolling-avg') {
+      this.showRollingAvgByTab.set(tabId, target.checked);
+      this.render(this.lastState);
+      return;
+    }
+    if (target instanceof HTMLSelectElement && target.dataset.trAction === 'select-biometric') {
+      this.selectedBiometricByTab.set(tabId, target.value);
+      this.render(this.lastState);
     }
   }
 
   private handleClick(ev: MouseEvent): void {
-    const target = ev.target as HTMLElement | null;
+    const target = ev.target as Element | null;
     if (!target || !this.lastState?.tabId) return;
     const tabId = this.lastState.tabId;
 
-    const actionEl = target.closest<HTMLElement>('[data-tr-action]');
+    const actionEl = target.closest('[data-tr-action]');
     if (actionEl) {
-      const action = actionEl.dataset.trAction;
+      const action = actionEl.getAttribute('data-tr-action');
       if (action === 'refresh') {
         this.callbacks?.onRefreshRange(tabId);
         return;
@@ -864,10 +908,42 @@ export class CronometerTrendsView implements TrendsViewPort {
         return;
       }
       if (action === 'preset') {
-        const preset = actionEl.dataset.trPreset as TrendsPresetId | undefined;
+        const preset = actionEl.getAttribute('data-tr-preset') as TrendsPresetId | null;
         if (preset) {
           this.callbacks?.onOpenPreset(preset);
         }
+        return;
+      }
+      if (action === 'apply-custom-range') {
+        const startInput = this.rootEl?.querySelector<HTMLInputElement>('[data-tr-range="start"]');
+        const endInput = this.rootEl?.querySelector<HTMLInputElement>('[data-tr-range="end"]');
+        const parsedStart = parseIsoDateKey(startInput?.value ?? '');
+        const parsedEnd = parseIsoDateKey(endInput?.value ?? '');
+        if (!parsedStart || !parsedEnd) {
+          this.callbacks?.onShowToast?.('Please choose valid start and end dates.', 'error', 3200);
+          return;
+        }
+        this.callbacks?.onOpenCustomRange?.(parsedStart, parsedEnd);
+        return;
+      }
+      if (action === 'set-calories-mode') {
+        const mode = actionEl.getAttribute('data-tr-mode') as CaloriesChartMode | null;
+        if (mode === 'macros' || mode === 'net') {
+          this.caloriesModeByTab.set(tabId, mode);
+          this.render(this.lastState);
+        }
+        return;
+      }
+      if (action === 'export-xlsx') {
+        this.handleExportXlsx();
+        return;
+      }
+      if (action === 'copy-tsv') {
+        void this.handleCopyTsv();
+        return;
+      }
+      if (action === 'create-google-sheet') {
+        void this.handleCreateGoogleSheet();
         return;
       }
       if (action === 'close-drilldown') {
@@ -883,9 +959,9 @@ export class CronometerTrendsView implements TrendsViewPort {
       }
     }
 
-    const nutrientRowEl = target.closest<HTMLElement>('[data-tr-nutrient-key]');
+    const nutrientRowEl = target.closest('[data-tr-nutrient-key]');
     if (nutrientRowEl) {
-      const key = nutrientRowEl.dataset.trNutrientKey;
+      const key = nutrientRowEl.getAttribute('data-tr-nutrient-key');
       if (key) {
         const current = this.selectedNutrientByTab.get(tabId);
         if (current === key) {
@@ -898,13 +974,79 @@ export class CronometerTrendsView implements TrendsViewPort {
       return;
     }
 
-    const dayRowEl = target.closest<HTMLElement>('[data-tr-open-day]');
+    const dayRowEl = target.closest('[data-tr-open-day]');
     if (dayRowEl) {
-      const iso = dayRowEl.dataset.trOpenDay;
+      const iso = dayRowEl.getAttribute('data-tr-open-day');
       const parsed = iso ? parseIsoDateKey(iso) : null;
       if (parsed) {
         this.callbacks?.onOpenDayView(parsed);
       }
+    }
+  }
+
+  private getCurrentBiometricSeries(state: TrendsViewRenderState): BiometricTrendSeries[] {
+    if (!state.computation || state.computation.totalBiometrics <= 0) return [];
+    return extractBiometricTrendSeries({
+      dates: state.computation.days.map((d) => d.date),
+      entriesByIso: state.entriesByIso,
+      biometricCatalog: state.biometricCatalog,
+    });
+  }
+
+  private handleExportXlsx(): void {
+    const state = this.lastState;
+    if (!state?.computation) return;
+    const biometricSeries = this.getCurrentBiometricSeries(state);
+    const bytes = buildTrendsWorkbookXlsx({
+      computation: state.computation,
+      biometricSeries,
+    });
+    const fileName = formatTrendsExportFileName(
+      state.computation.start,
+      state.computation.end,
+      'xlsx'
+    );
+    downloadXlsxBytes(bytes, fileName);
+    this.callbacks?.onShowToast?.(`Exported ${fileName}`, 'success', 3200);
+  }
+
+  private async handleCopyTsv(): Promise<void> {
+    const state = this.lastState;
+    if (!state?.computation) return;
+    const biometricSeries = this.getCurrentBiometricSeries(state);
+    const tsv = buildTrendsSummaryTsv(state.computation, biometricSeries);
+    try {
+      await navigator.clipboard.writeText(tsv);
+      this.callbacks?.onShowToast?.(
+        'Copied Trends summary & nutrient averages as TSV (ready to paste into Sheets/Excel).',
+        'success',
+        3400
+      );
+    } catch {
+      this.callbacks?.onShowToast?.(
+        'Could not access clipboard. Use Export XLSX instead.',
+        'error',
+        3600
+      );
+    }
+  }
+
+  private async handleCreateGoogleSheet(): Promise<void> {
+    const state = this.lastState;
+    if (!state?.computation || !this.callbacks?.onCreateGoogleSheet) return;
+    const biometricSeries = this.getCurrentBiometricSeries(state);
+    const xlsxBytes = buildTrendsWorkbookXlsx({
+      computation: state.computation,
+      biometricSeries,
+    });
+    const tsv = buildTrendsSummaryTsv(state.computation, biometricSeries);
+    const title = formatTrendsGoogleSheetTitle(state.computation.start, state.computation.end);
+    try {
+      const result = await this.callbacks.onCreateGoogleSheet({ title, xlsxBytes, tsv });
+      this.callbacks.onShowToast?.(result.message, 'success', 4200);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sheet export failed.';
+      this.callbacks.onShowToast?.(msg, 'error', 4200);
     }
   }
 
@@ -953,6 +1095,7 @@ export class CronometerTrendsView implements TrendsViewPort {
       { id: '7d', label: '7d' },
       { id: '14d', label: '14d' },
       { id: '30d', label: '30d' },
+      { id: '90d', label: '90d' },
       { id: 'thisMonth', label: 'This Month' },
     ];
     for (const p of presets) {
@@ -962,14 +1105,39 @@ export class CronometerTrendsView implements TrendsViewPort {
     }
     parts.push('</div>');
 
+    const startIso = toIsoDateKey(state.start!);
+    const endIso = toIsoDateKey(state.end!);
+    parts.push(
+      '<div class="sc-tr-custom-range" role="group" aria-label="Custom date range">' +
+        `<input type="date" class="sc-tr-date-input" data-tr-range="start" value="${escapeHtml(startIso)}" aria-label="Start date" />` +
+        '<span class="sc-tr-date-sep">–</span>' +
+        `<input type="date" class="sc-tr-date-input" data-tr-range="end" value="${escapeHtml(endIso)}" aria-label="End date" />` +
+        '<button type="button" class="sc-tr-btn" data-tr-action="apply-custom-range">Go</button>' +
+        '</div>'
+    );
+
     parts.push(
       `<label class="sc-tr-toggle-label" title="When checked, days with 0 logged foods are excluded from daily averages">` +
         `<input type="checkbox" data-tr-action="toggle-exclude-empty"${excludeEmptyChecked ? ' checked' : ''} />` +
         `<span>Exclude empty days</span></label>`
     );
 
+    if (state.computation) {
+      parts.push(
+        `<button type="button" class="sc-tr-btn" data-tr-action="export-xlsx" title="Download multi-sheet Excel workbook (.xlsx)">⬇ XLSX</button>`
+      );
+      parts.push(
+        `<button type="button" class="sc-tr-btn" data-tr-action="copy-tsv" title="Copy summary and nutrient averages as tab-separated text">📋 TSV</button>`
+      );
+      if (this.callbacks?.onCreateGoogleSheet) {
+        parts.push(
+          `<button type="button" class="sc-tr-btn" data-tr-action="create-google-sheet" title="Create Google Sheet via Clockie H2 Bridge or clipboard fallback">📊 Sheets</button>`
+        );
+      }
+    }
+
     parts.push(
-      `<button type="button" class="sc-tr-btn" data-tr-action="refresh"${state.loading ? ' disabled' : ''} title="Bypass local cache and re-fetch every day in this range from Cronometer">↻ Refresh Range</button>`
+      `<button type="button" class="sc-tr-btn" data-tr-action="refresh"${state.loading ? ' disabled' : ''} title="Bypass local cache and re-fetch every day in this range from Cronometer">↻ Refresh</button>`
     );
     parts.push('</div></div>');
 
@@ -1022,7 +1190,21 @@ export class CronometerTrendsView implements TrendsViewPort {
     // KPI Summary Row
     parts.push(this.buildKpiGridHtml(comp));
 
-    // Active Nutrient Drill-down Drawer (placed prominently above or below nutrients)
+    // Calories & Macros Interactive SVG Chart
+    const caloriesMode = this.caloriesModeByTab.get(tabId) ?? 'macros';
+    const showRollingAvg = this.showRollingAvgByTab.get(tabId) ?? true;
+    parts.push(this.buildCaloriesChartCardHtml(comp, caloriesMode, showRollingAvg));
+
+    // Biometrics Trend Card (shown only when at least one biometric is logged in range)
+    const biometricSeries = this.getCurrentBiometricSeries(state);
+    if (biometricSeries.length > 0) {
+      const selectedBioKey = this.selectedBiometricByTab.get(tabId) ?? biometricSeries[0].key;
+      const activeBio =
+        biometricSeries.find((s) => s.key === selectedBioKey) ?? biometricSeries[0];
+      parts.push(this.buildBiometricsChartCardHtml(biometricSeries, activeBio, showRollingAvg));
+    }
+
+    // Active Nutrient Drill-down Drawer (with inline SVG daily trend chart)
     const selectedKey = this.selectedNutrientByTab.get(tabId);
     if (selectedKey) {
       const drilldown = computeRangeNutrientContributors({
@@ -1033,7 +1215,7 @@ export class CronometerTrendsView implements TrendsViewPort {
         nutrientPrefs: state.nutrientPrefs,
       });
       if (drilldown) {
-        parts.push(this.buildDrilldownHtml(drilldown));
+        parts.push(this.buildDrilldownHtml(drilldown, showRollingAvg));
       }
     }
 
@@ -1046,6 +1228,88 @@ export class CronometerTrendsView implements TrendsViewPort {
 
     parts.push('</div>');
     return parts.join('');
+  }
+
+  private buildCaloriesChartCardHtml(
+    comp: RangeTrendsComputation,
+    mode: CaloriesChartMode,
+    showRollingAvg: boolean
+  ): string {
+    const legendItems =
+      mode === 'macros'
+        ? '<span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#dc2626"></span>Fat</span>' +
+          '<span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#2563eb"></span>Net Carbs</span>' +
+          '<span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#16a34a"></span>Protein</span>'
+        : '<span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#2563eb"></span>Intake</span>' +
+          '<span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#16a34a"></span>Burned</span>' +
+          '<span class="sc-tr-legend-item"><span class="sc-tr-legend-line is-net"></span>Net kcal</span>';
+
+    const targetLegend =
+      comp.calorieTargetKcal !== null && comp.calorieTargetKcal > 0
+        ? '<span class="sc-tr-legend-item"><span class="sc-tr-legend-line is-target"></span>Target</span>'
+        : '';
+    const rollingLegend = showRollingAvg
+      ? '<span class="sc-tr-legend-item"><span class="sc-tr-legend-line"></span>7d avg</span>'
+      : '';
+
+    return (
+      '<div class="sc-tr-chart-card">' +
+      '<div class="sc-tr-chart-header">' +
+      '<h3 class="sc-tr-section-title">Calories &amp; Macros Trend</h3>' +
+      '<div class="sc-tr-chart-controls">' +
+      '<div class="sc-tr-seg-group" role="group" aria-label="Calories chart mode">' +
+      `<button type="button" class="sc-tr-seg-btn${mode === 'macros' ? ' is-active' : ''}" data-tr-action="set-calories-mode" data-tr-mode="macros">Stacked Macros</button>` +
+      `<button type="button" class="sc-tr-seg-btn${mode === 'net' ? ' is-active' : ''}" data-tr-action="set-calories-mode" data-tr-mode="net">Intake vs. Net</button>` +
+      '</div>' +
+      `<label class="sc-tr-toggle-label"><input type="checkbox" data-tr-action="toggle-rolling-avg"${showRollingAvg ? ' checked' : ''} /><span>7d avg</span></label>` +
+      '</div>' +
+      '</div>' +
+      `<div class="sc-tr-legend">${legendItems}${targetLegend}${rollingLegend}<span class="sc-tr-section-hint">Click any day bar to open Day View</span></div>` +
+      `<div class="sc-tr-svg-wrap">${buildCaloriesMacrosChartSvg(comp, { mode, showRollingAvg })}</div>` +
+      '</div>'
+    );
+  }
+
+  private buildBiometricsChartCardHtml(
+    seriesList: readonly BiometricTrendSeries[],
+    active: BiometricTrendSeries,
+    showRollingAvg: boolean
+  ): string {
+    const unitSuffix = active.unit ? ` ${active.unit}` : '';
+    const deltaSign = active.delta > 0 ? '+' : '';
+    const deltaBadge =
+      active.loggedDays >= 2
+        ? `<span class="sc-tr-badge">${deltaSign}${formatOneDecimal(active.delta)}${escapeHtml(unitSuffix)} change</span>`
+        : '';
+
+    const optionsHtml = seriesList
+      .map(
+        (s) =>
+          `<option value="${escapeHtml(s.key)}"${s.key === active.key ? ' selected' : ''}>${escapeHtml(s.label)} (${s.loggedDays}d)</option>`
+      )
+      .join('');
+
+    const selectorHtml =
+      seriesList.length > 1
+        ? `<select class="sc-tr-select" data-tr-action="select-biometric" aria-label="Select biometric metric">${optionsHtml}</select>`
+        : `<span class="sc-tr-badge">${escapeHtml(active.label)}</span>`;
+
+    return (
+      '<div class="sc-tr-chart-card">' +
+      '<div class="sc-tr-chart-header">' +
+      '<h3 class="sc-tr-section-title">Biometrics Trend</h3>' +
+      `<div class="sc-tr-chart-controls">${selectorHtml}</div>` +
+      '</div>' +
+      '<div class="sc-tr-bio-stats">' +
+      `<span class="sc-tr-badge">Latest: ${formatOneDecimal(active.latestValue)}${escapeHtml(unitSuffix)}</span>` +
+      `<span class="sc-tr-badge">Avg: ${formatOneDecimal(active.avg)}${escapeHtml(unitSuffix)}</span>` +
+      `<span class="sc-tr-badge">Min ${formatOneDecimal(active.min)} – Max ${formatOneDecimal(active.max)}${escapeHtml(unitSuffix)}</span>` +
+      deltaBadge +
+      '<span class="sc-tr-section-hint">Click any point to open Day View</span>' +
+      '</div>' +
+      `<div class="sc-tr-svg-wrap">${buildBiometricTrendChartSvg(active, showRollingAvg)}</div>` +
+      '</div>'
+    );
   }
 
   private buildKpiGridHtml(comp: RangeTrendsComputation): string {
@@ -1178,7 +1442,10 @@ export class CronometerTrendsView implements TrendsViewPort {
     );
   }
 
-  private buildDrilldownHtml(drilldown: RangeNutrientDrilldownResult): string {
+  private buildDrilldownHtml(
+    drilldown: RangeNutrientDrilldownResult,
+    showRollingAvg: boolean
+  ): string {
     const n = drilldown.nutrient;
     const parts: string[] = [];
     parts.push('<div class="sc-tr-drilldown">');
@@ -1192,6 +1459,11 @@ export class CronometerTrendsView implements TrendsViewPort {
         `<button type="button" class="sc-tr-btn" data-tr-action="close-drilldown">✕ Close</button>` +
         `</div>`
     );
+
+    const chartSvg = buildNutrientDrilldownChartSvg(drilldown, showRollingAvg);
+    if (chartSvg) {
+      parts.push(`<div class="sc-tr-drilldown-chart"><div class="sc-tr-svg-wrap">${chartSvg}</div></div>`);
+    }
 
     parts.push('<div class="sc-tr-drilldown-grid">');
 

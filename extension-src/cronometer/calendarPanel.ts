@@ -74,7 +74,7 @@ export interface CalendarPanelCallbacks {
   onSelectDate(date: CalendarDate): void;
   onSelectRange?(start: CalendarDate, end: CalendarDate, dayDiff: number): void;
   onOpenTrendsRange?(start: CalendarDate, end: CalendarDate): void;
-  onOpenTrendsPreset?(preset: '7d' | '14d' | '30d' | 'thisMonth'): void;
+  onOpenTrendsPreset?(preset: '7d' | '14d' | '30d' | '90d' | 'thisMonth'): void;
 }
 
 export interface CalendarPanelPort {
@@ -1036,6 +1036,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
             <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="7d" title="Open 7-day Trends">7d</button>
             <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="14d" title="Open 14-day Trends">14d</button>
             <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="30d" title="Open 30-day Trends">30d</button>
+            <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="90d" title="Open 90-day Trends">90d</button>
             <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="thisMonth" title="Open This Month Trends">Month</button>
           </div>
           <div class="sc-cal-range-slot" data-cal-range-slot>${this.buildRangeActionHtml()}</div>
@@ -1124,6 +1125,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
           | '7d'
           | '14d'
           | '30d'
+          | '90d'
           | 'thisMonth'
           | undefined;
         if (preset) {

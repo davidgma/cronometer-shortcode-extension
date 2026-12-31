@@ -883,6 +883,7 @@
             <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="7d" title="Open 7-day Trends">7d</button>
             <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="14d" title="Open 14-day Trends">14d</button>
             <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="30d" title="Open 30-day Trends">30d</button>
+            <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="90d" title="Open 90-day Trends">90d</button>
             <button type="button" class="sc-cal-trends-btn" data-cal-trends-preset="thisMonth" title="Open This Month Trends">Month</button>
           </div>
           <div class="sc-cal-range-slot" data-cal-range-slot>${this.buildRangeActionHtml()}</div>
@@ -1509,7 +1510,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.359";
+  var APP_VERSION = "1.361";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -16228,18 +16229,28 @@ ${clone.outerHTML}`;
       padding-bottom: 16px !important;
     }
     .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-dialog {
+      min-width: 0 !important;
       max-width: calc(100vw - ${horiz + 24}px) !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
       box-sizing: border-box !important;
     }
     .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-content {
+      min-width: 0 !important;
+      max-width: 100% !important;
       max-height: calc(100vh - ${vert + 24}px) !important;
       display: flex !important;
       flex-direction: column !important;
       overflow: hidden !important;
+      box-sizing: border-box !important;
     }
     .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-body {
       overflow-y: auto !important;
+      overflow-x: auto !important;
       min-height: 0 !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
     }
     .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
@@ -16252,6 +16263,7 @@ ${clone.outerHTML}`;
       bottom: auto !important;
       transform: translate(-50%, -50%) !important;
       margin: 0 !important;
+      min-width: 0 !important;
       max-width: calc(100vw - ${horiz + 20}px) !important;
       max-height: calc(100vh - ${vert + 16}px) !important;
       overflow-y: auto !important;
@@ -16266,45 +16278,95 @@ ${clone.outerHTML}`;
       display: flex !important;
       flex-direction: column !important;
       flex: 1 1 auto !important;
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
       min-height: 0 !important;
       max-height: calc(100vh - ${vert + 16}px) !important;
       overflow-y: auto !important;
+      overflow-x: auto !important;
       box-sizing: border-box !important;
     }
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) > .popupContent > .container {
       display: flex !important;
       flex-direction: column !important;
       flex: 1 1 auto !important;
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
       min-height: 0 !important;
       max-height: 100% !important;
       overflow-y: auto !important;
+      overflow-x: auto !important;
       box-sizing: border-box !important;
     }
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .titlebar-container,
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .static-panel {
       flex: 0 0 auto !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
     }
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dynamic-add-exercise-container {
       display: flex !important;
       flex-direction: column !important;
       flex: 1 1 auto !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
       min-height: 0 !important;
       max-height: calc(100vh - ${vert + 84}px) !important;
       overflow-y: auto !important;
+      overflow-x: auto !important;
       padding-bottom: 8px !important;
       box-sizing: border-box !important;
     }
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container {
       flex: 1 1 auto !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
       min-height: 120px !important;
       max-height: clamp(160px, calc(100vh - ${vert + 260}px), 520px) !important;
       overflow: auto !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container > table,
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .gwt-TabPanel,
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .gwt-TabPanelBottom,
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .gwt-TabPanelBottom > div {
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
     }
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container .gwt-TabPanelBottom [style*="overflow: auto"] {
       max-height: clamp(120px, calc(100vh - ${vert + 340}px), 420px) !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) [style*="min-width"],
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-content [style*="min-width"] {
+      min-width: 0 !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) [style*="width:"],
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-content [style*="width:"] {
+      max-width: 100% !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .row > *,
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .row > * {
+      min-width: 0 !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) input[type="text"],
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) input[type="search"],
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) select {
+      min-width: 0 !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
     }
     .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dialogContent,
     .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dialogMiddleCenterInner {
+      min-width: 0 !important;
       max-width: calc(100vw - ${horiz + 36}px) !important;
       box-sizing: border-box !important;
     }
@@ -17341,6 +17403,7 @@ ${clone.outerHTML}`;
         { preset: "7d", label: "Trends: Last 7 Days" },
         { preset: "14d", label: "Trends: Last 14 Days" },
         { preset: "30d", label: "Trends: Last 30 Days" },
+        { preset: "90d", label: "Trends: Last 90 Days" },
         { preset: "thisMonth", label: "Trends: This Month" }
       ];
       for (const item of trendPresets) {
@@ -24303,6 +24366,9 @@ ${clone.outerHTML}`;
     if (preset === "30d") {
       return { start: addDaysUtc(today, -29), end: today };
     }
+    if (preset === "90d") {
+      return { start: addDaysUtc(today, -89), end: today };
+    }
     return {
       start: { year: today.year, month: today.month, day: 1 },
       end: today
@@ -24824,6 +24890,10 @@ ${clone.outerHTML}`;
         state.entriesByIso = entriesByIso;
         state.profilesById = profilesById;
         state.computation = this.computeForState(state);
+        if (state.computation.totalBiometrics > 0 && !this.host.getBiometricCatalog()) {
+          await this.host.ensureBiometricCatalogLoaded();
+          if (seq !== state.loadSeq) return;
+        }
         state.loading = false;
         state.progress = null;
         if (failedDayCount > 0) {
@@ -24907,6 +24977,7 @@ ${clone.outerHTML}`;
           computation: null,
           entriesByIso: /* @__PURE__ */ new Map(),
           profilesById: /* @__PURE__ */ new Map(),
+          biometricCatalog: this.host.getBiometricCatalog(),
           nutrientPrefs: this.host.getNutrientPrefs()
         });
         return;
@@ -24933,6 +25004,7 @@ ${clone.outerHTML}`;
         computation: state?.computation ?? null,
         entriesByIso: state?.entriesByIso ?? /* @__PURE__ */ new Map(),
         profilesById: state?.profilesById ?? /* @__PURE__ */ new Map(),
+        biometricCatalog: this.host.getBiometricCatalog(),
         nutrientPrefs: this.host.getNutrientPrefs()
       });
     }
@@ -25940,6 +26012,8 @@ ${clone.outerHTML}`;
           getNutrientPrefs: () => this.dayViewNutrients,
           getNutrientGroupOrder: () => this.dayViewNutrientGroupOrder,
           getEffectiveCalorieTargetKcal: () => this.dailyCalorieTargetOverride ?? this.detectedCalorieTargetKcal,
+          getBiometricCatalog: () => this.biometricCatalogCache,
+          ensureBiometricCatalogLoaded: () => this.ensureBiometricCatalogLoaded(),
           openTrendsMainTab: (tabId) => {
             this.openTrendsTab(tabId);
           },
@@ -26095,9 +26169,14 @@ ${clone.outerHTML}`;
         onOpenPreset: (preset) => {
           void this.trendsCoordinator.openTrendsPreset(preset);
         },
+        onOpenCustomRange: (start, end) => {
+          void this.trendsCoordinator.openTrendsRange(start, end);
+        },
         onOpenDayView: (date) => {
           void this.openDayTab(date);
-        }
+        },
+        onCreateGoogleSheet: (req) => this.createGoogleSheetFromWorkbook(req),
+        onShowToast: (message, tone, duration) => this.showToast(message, tone, duration)
       });
       this.deps.workbenchShell.mount({
         onToggleView: () => this.toggleViewMode(),
@@ -38328,6 +38407,1296 @@ ${clone.outerHTML}`;
     }
   };
 
+  // extension-src/cronometer/trendsCharts.ts
+  var MONTH_SHORT = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec"
+  ];
+  function formatShortAxisDate(date) {
+    const m = MONTH_SHORT[date.month - 1] ?? String(date.month);
+    return `${date.day} ${m}`;
+  }
+  function formatAxisNumber(value) {
+    if (!Number.isFinite(value)) return "0";
+    const abs = Math.abs(value);
+    if (abs >= 1e3) {
+      return new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 }).format(Math.round(value));
+    }
+    if (abs >= 100) {
+      return String(Math.round(value));
+    }
+    const rounded = Math.round(value * 10) / 10;
+    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  }
+  function formatMetricValue(value) {
+    if (!Number.isFinite(value)) return "0";
+    const rounded = Math.round(value * 100) / 100;
+    return new Intl.NumberFormat("en-GB", {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2
+    }).format(rounded);
+  }
+  function computeNiceAxisMax(rawMax) {
+    if (!Number.isFinite(rawMax) || rawMax <= 0) return 10;
+    const padded = rawMax * 1.08;
+    const exp = Math.floor(Math.log10(padded));
+    const base = Math.pow(10, exp);
+    const fraction = padded / base;
+    let nice = 10;
+    if (fraction <= 1) nice = 1;
+    else if (fraction <= 1.5) nice = 1.5;
+    else if (fraction <= 2) nice = 2;
+    else if (fraction <= 2.5) nice = 2.5;
+    else if (fraction <= 3) nice = 3;
+    else if (fraction <= 4) nice = 4;
+    else if (fraction <= 5) nice = 5;
+    else if (fraction <= 6) nice = 6;
+    else if (fraction <= 8) nice = 8;
+    return nice * base;
+  }
+  function computeRollingAverage(values, windowSize = 7) {
+    const safeWindow = Math.max(1, Math.floor(windowSize));
+    const out = [];
+    for (let i = 0; i < values.length; i += 1) {
+      const startIdx = Math.max(0, i - safeWindow + 1);
+      let sum = 0;
+      let count = 0;
+      for (let j = startIdx; j <= i; j += 1) {
+        const v = values[j];
+        if (typeof v === "number" && Number.isFinite(v)) {
+          sum += v;
+          count += 1;
+        }
+      }
+      out.push(count > 0 ? sum / count : null);
+    }
+    return out;
+  }
+  function extractBiometricTrendSeries(params) {
+    const { dates, entriesByIso, biometricCatalog } = params;
+    if (dates.length === 0) return [];
+    const buckets = /* @__PURE__ */ new Map();
+    for (const date of dates) {
+      const iso = toIsoDateKey(date);
+      const parsed = entriesByIso.get(iso);
+      if (!parsed || parsed.biometrics.length === 0) continue;
+      for (const bio of parsed.biometrics) {
+        if (!Number.isFinite(bio.amount)) continue;
+        const key = `${bio.metricId}:${bio.unitId}`;
+        let bucket = buckets.get(key);
+        if (!bucket) {
+          bucket = {
+            key,
+            metricId: bio.metricId,
+            unitId: bio.unitId,
+            byIso: /* @__PURE__ */ new Map(),
+            totalReadings: 0
+          };
+          buckets.set(key, bucket);
+        }
+        const existingDay = bucket.byIso.get(iso) ?? { sum: 0, count: 0 };
+        existingDay.sum += bio.amount;
+        existingDay.count += 1;
+        bucket.byIso.set(iso, existingDay);
+        bucket.totalReadings += 1;
+      }
+    }
+    const catalogById = biometricCatalog?.metricsById ?? null;
+    const seriesList = [];
+    for (const bucket of buckets.values()) {
+      const catalogMetric = catalogById ? catalogById[bucket.metricId] : void 0;
+      const name = catalogMetric?.name?.trim() || `Biometric #${bucket.metricId}`;
+      const unitObj = catalogMetric?.units.find((u) => u.unitId === bucket.unitId);
+      const unit = normalizeBiometricUnitLabel(unitObj?.name ?? "");
+      const label = unit ? `${name} (${unit})` : name;
+      const points = [];
+      let min = Number.POSITIVE_INFINITY;
+      let max = Number.NEGATIVE_INFINITY;
+      let sum = 0;
+      let loggedDays = 0;
+      let firstValue = 0;
+      let latestValue = 0;
+      for (const date of dates) {
+        const iso = toIsoDateKey(date);
+        const dayRec = bucket.byIso.get(iso);
+        if (dayRec && dayRec.count > 0) {
+          const value = dayRec.sum / dayRec.count;
+          if (loggedDays === 0) firstValue = value;
+          latestValue = value;
+          if (value < min) min = value;
+          if (value > max) max = value;
+          sum += value;
+          loggedDays += 1;
+          points.push({ isoDate: iso, date, value, readingCount: dayRec.count });
+        } else {
+          points.push({ isoDate: iso, date, value: null, readingCount: 0 });
+        }
+      }
+      if (loggedDays === 0) continue;
+      seriesList.push({
+        key: bucket.key,
+        metricId: bucket.metricId,
+        unitId: bucket.unitId,
+        name,
+        unit,
+        label,
+        loggedDays,
+        totalReadings: bucket.totalReadings,
+        min,
+        max,
+        avg: sum / loggedDays,
+        firstValue,
+        latestValue,
+        delta: latestValue - firstValue,
+        points
+      });
+    }
+    seriesList.sort((a, b) => {
+      if (b.loggedDays !== a.loggedDays) return b.loggedDays - a.loggedDays;
+      if (b.totalReadings !== a.totalReadings) return b.totalReadings - a.totalReadings;
+      return a.name.localeCompare(b.name);
+    });
+    return seriesList;
+  }
+  function chooseXLabelIndices(count, maxLabels = 8) {
+    const indices = /* @__PURE__ */ new Set();
+    if (count <= 0) return indices;
+    if (count <= maxLabels) {
+      for (let i = 0; i < count; i += 1) indices.add(i);
+      return indices;
+    }
+    const step = Math.ceil((count - 1) / (maxLabels - 1));
+    for (let i = 0; i < count; i += step) {
+      indices.add(i);
+    }
+    indices.add(count - 1);
+    return indices;
+  }
+  function buildPolylineSegments(coords) {
+    const segments = [];
+    let current = [];
+    for (const pt of coords) {
+      if (pt) {
+        current.push(`${pt.x.toFixed(1)},${pt.y.toFixed(1)}`);
+      } else if (current.length > 0) {
+        segments.push(current.join(" "));
+        current = [];
+      }
+    }
+    if (current.length > 0) {
+      segments.push(current.join(" "));
+    }
+    return segments;
+  }
+  function buildCaloriesMacrosChartSvg(comp, options) {
+    const days = comp.days;
+    if (days.length === 0) {
+      return '<div class="sc-tr-empty-state">No days in range to chart.</div>';
+    }
+    const width = 820;
+    const height = 228;
+    const padLeft = 52;
+    const padRight = 18;
+    const padTop = 16;
+    const padBottom = 30;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+    let rawMax = comp.calorieTargetKcal ?? 0;
+    for (const d of days) {
+      rawMax = Math.max(rawMax, d.intakeCalories, d.exerciseCalories, d.netCalories);
+    }
+    const yMax = computeNiceAxisMax(Math.max(rawMax, 100));
+    const yScale = (val) => {
+      const clamped = Math.max(0, Math.min(yMax, val));
+      return padTop + plotH - clamped / yMax * plotH;
+    };
+    const slotW = plotW / days.length;
+    const barGap = days.length > 45 ? 1 : days.length > 20 ? 2 : 4;
+    const barW = Math.max(2.5, Math.min(34, slotW - barGap));
+    const labelIndices = chooseXLabelIndices(days.length, 8);
+    const parts = [];
+    parts.push(
+      `<svg class="sc-tr-svg-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Daily calories and macros chart">`
+    );
+    const gridSteps = 4;
+    for (let i = 0; i <= gridSteps; i += 1) {
+      const val = yMax / gridSteps * i;
+      const y = yScale(val);
+      parts.push(
+        `<line class="sc-tr-chart-grid" x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(1)}" />`
+      );
+      parts.push(
+        `<text class="sc-tr-chart-axis-text" x="${padLeft - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${escapeHtml(formatAxisNumber(val))}</text>`
+      );
+    }
+    for (let i = 0; i < days.length; i += 1) {
+      const day = days[i];
+      const centerX = padLeft + (i + 0.5) * slotW;
+      const x = centerX - barW / 2;
+      const dateLabel = formatShortAxisDate(day.date);
+      if (options.mode === "macros") {
+        const tooltip = day.isLogged ? `${dateLabel}: ${Math.round(day.intakeCalories)} kcal \xB7 Fat ${day.fatPct}% (${formatMetricValue(day.fatGrams)}g) \xB7 Net Carbs ${day.carbsPct}% (${formatMetricValue(day.netCarbsGrams)}g) \xB7 Protein ${day.proteinPct}% (${formatMetricValue(day.proteinGrams)}g) \xB7 Click to open Day View` : `${dateLabel}: No foods logged \xB7 Click to open Day View`;
+        parts.push(
+          `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(day.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
+        );
+        if (day.intakeCalories > 0) {
+          const fatKcal = Math.max(0, day.fatGrams) * 9;
+          const carbsKcal = Math.max(0, day.netCarbsGrams) * 4;
+          const proteinKcal = Math.max(0, day.proteinGrams) * 4;
+          const macroSum = fatKcal + carbsKcal + proteinKcal;
+          const totalH = Math.max(1.5, Math.min(day.intakeCalories, yMax) / yMax * plotH);
+          if (macroSum > 0.01) {
+            const fatH = fatKcal / macroSum * totalH;
+            const carbsH = carbsKcal / macroSum * totalH;
+            const proteinH = Math.max(0, totalH - fatH - carbsH);
+            const baseY = padTop + plotH;
+            const fatY = baseY - fatH;
+            const carbsY = fatY - carbsH;
+            const proteinY = carbsY - proteinH;
+            if (fatH > 0.2) {
+              parts.push(
+                `<rect class="sc-tr-bar-fat" x="${x.toFixed(1)}" y="${fatY.toFixed(1)}" width="${barW.toFixed(1)}" height="${fatH.toFixed(1)}" rx="1" />`
+              );
+            }
+            if (carbsH > 0.2) {
+              parts.push(
+                `<rect class="sc-tr-bar-carbs" x="${x.toFixed(1)}" y="${carbsY.toFixed(1)}" width="${barW.toFixed(1)}" height="${carbsH.toFixed(1)}" rx="1" />`
+              );
+            }
+            if (proteinH > 0.2) {
+              parts.push(
+                `<rect class="sc-tr-bar-protein" x="${x.toFixed(1)}" y="${proteinY.toFixed(1)}" width="${barW.toFixed(1)}" height="${proteinH.toFixed(1)}" rx="1" />`
+              );
+            }
+          } else {
+            const y = yScale(day.intakeCalories);
+            parts.push(
+              `<rect class="sc-tr-bar-intake" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${totalH.toFixed(1)}" rx="1.5" />`
+            );
+          }
+        } else {
+          parts.push(
+            `<rect class="sc-tr-bar-empty" x="${x.toFixed(1)}" y="${(padTop + plotH - 3).toFixed(1)}" width="${barW.toFixed(1)}" height="3" rx="1" />`
+          );
+        }
+        parts.push(
+          `<rect class="sc-tr-chart-hit" x="${(padLeft + i * slotW).toFixed(1)}" y="${padTop}" width="${slotW.toFixed(1)}" height="${plotH}" />`
+        );
+        parts.push("</g>");
+      } else {
+        const tooltip = day.isLogged || day.exerciseCalories > 0 ? `${dateLabel}: Intake ${Math.round(day.intakeCalories)} kcal \xB7 Burned ${Math.round(day.exerciseCalories)} kcal \xB7 Net ${Math.round(day.netCalories)} kcal \xB7 Click to open Day View` : `${dateLabel}: No entries logged \xB7 Click to open Day View`;
+        parts.push(
+          `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(day.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
+        );
+        if (day.intakeCalories > 0) {
+          const yIntake = yScale(day.intakeCalories);
+          const hIntake = Math.max(1.5, padTop + plotH - yIntake);
+          const intakeW = day.exerciseCalories > 0 ? Math.max(2, barW * 0.68) : barW;
+          parts.push(
+            `<rect class="sc-tr-bar-intake" x="${x.toFixed(1)}" y="${yIntake.toFixed(1)}" width="${intakeW.toFixed(1)}" height="${hIntake.toFixed(1)}" rx="1.5" />`
+          );
+        } else {
+          parts.push(
+            `<rect class="sc-tr-bar-empty" x="${x.toFixed(1)}" y="${(padTop + plotH - 3).toFixed(1)}" width="${barW.toFixed(1)}" height="3" rx="1" />`
+          );
+        }
+        if (day.exerciseCalories > 0) {
+          const yBurn = yScale(day.exerciseCalories);
+          const hBurn = Math.max(1.5, padTop + plotH - yBurn);
+          const burnW = Math.max(2, barW * 0.34);
+          const burnX = x + barW - burnW;
+          parts.push(
+            `<rect class="sc-tr-bar-burned" x="${burnX.toFixed(1)}" y="${yBurn.toFixed(1)}" width="${burnW.toFixed(1)}" height="${hBurn.toFixed(1)}" rx="1.5" />`
+          );
+        }
+        parts.push(
+          `<rect class="sc-tr-chart-hit" x="${(padLeft + i * slotW).toFixed(1)}" y="${padTop}" width="${slotW.toFixed(1)}" height="${plotH}" />`
+        );
+        parts.push("</g>");
+      }
+      if (labelIndices.has(i)) {
+        parts.push(
+          `<text class="sc-tr-chart-axis-text" x="${centerX.toFixed(1)}" y="${height - 10}" text-anchor="middle">${escapeHtml(dateLabel)}</text>`
+        );
+      }
+    }
+    if (options.mode === "net") {
+      const netCoords = days.map(
+        (day, idx) => day.isLogged || day.exerciseCalories > 0 ? { x: padLeft + (idx + 0.5) * slotW, y: yScale(day.netCalories) } : null
+      );
+      for (const seg of buildPolylineSegments(netCoords)) {
+        parts.push(`<polyline class="sc-tr-line-net" points="${seg}" />`);
+      }
+      if (days.length <= 45) {
+        for (const pt of netCoords) {
+          if (pt) {
+            parts.push(
+              `<circle class="sc-tr-dot-net" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" />`
+            );
+          }
+        }
+      }
+    }
+    if (comp.calorieTargetKcal !== null && comp.calorieTargetKcal > 0) {
+      const ty = yScale(comp.calorieTargetKcal);
+      parts.push(
+        `<line class="sc-tr-line-target" x1="${padLeft}" y1="${ty.toFixed(1)}" x2="${width - padRight}" y2="${ty.toFixed(1)}" />`
+      );
+      parts.push(
+        `<text class="sc-tr-chart-ref-label is-target" x="${width - padRight - 4}" y="${Math.max(padTop + 10, ty - 4).toFixed(1)}" text-anchor="end">Target ${escapeHtml(formatAxisNumber(comp.calorieTargetKcal))} kcal</text>`
+      );
+    }
+    if (options.showRollingAvg) {
+      const seriesValues = days.map((d) => {
+        const value = options.mode === "net" ? d.netCalories : d.intakeCalories;
+        if (!comp.includeEmptyDays && !d.isLogged) return null;
+        return value;
+      });
+      const rolling = computeRollingAverage(seriesValues, 7);
+      const rollingCoords = rolling.map(
+        (v, idx) => v !== null ? { x: padLeft + (idx + 0.5) * slotW, y: yScale(v) } : null
+      );
+      for (const seg of buildPolylineSegments(rollingCoords)) {
+        parts.push(`<polyline class="sc-tr-line-rolling" points="${seg}" />`);
+      }
+    }
+    parts.push("</svg>");
+    return parts.join("");
+  }
+  function buildNutrientDrilldownChartSvg(drilldown, showRollingAvg = true) {
+    const pts = drilldown.dailyPoints;
+    if (pts.length === 0) return "";
+    const n = drilldown.nutrient;
+    const width = 820;
+    const height = 180;
+    const padLeft = 52;
+    const padRight = 18;
+    const padTop = 16;
+    const padBottom = 28;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+    let rawMax = Math.max(n.rda ?? 0, n.max ?? 0);
+    for (const pt of pts) {
+      if (pt.amount > rawMax) rawMax = pt.amount;
+    }
+    const yMax = computeNiceAxisMax(Math.max(rawMax, 1));
+    const yScale = (val) => {
+      const clamped = Math.max(0, Math.min(yMax, val));
+      return padTop + plotH - clamped / yMax * plotH;
+    };
+    const slotW = plotW / pts.length;
+    const barGap = pts.length > 45 ? 1 : pts.length > 20 ? 2 : 4;
+    const barW = Math.max(2.5, Math.min(30, slotW - barGap));
+    const labelIndices = chooseXLabelIndices(pts.length, 8);
+    const parts = [];
+    parts.push(
+      `<svg class="sc-tr-svg-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(n.name)} daily trend chart">`
+    );
+    for (let i = 0; i <= 3; i += 1) {
+      const val = yMax / 3 * i;
+      const y = yScale(val);
+      parts.push(
+        `<line class="sc-tr-chart-grid" x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(1)}" />`
+      );
+      parts.push(
+        `<text class="sc-tr-chart-axis-text" x="${padLeft - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${escapeHtml(formatAxisNumber(val))}</text>`
+      );
+    }
+    for (let i = 0; i < pts.length; i += 1) {
+      const pt = pts[i];
+      const centerX = padLeft + (i + 0.5) * slotW;
+      const x = centerX - barW / 2;
+      const dateLabel = formatShortAxisDate(pt.date);
+      const pctStr = pt.percentRda !== null ? ` (${formatNutrientPercent(pt.percentRda)} target)` : "";
+      const tooltip = pt.isLogged ? `${dateLabel}: ${formatNutrientQuantity(pt.amount)} ${n.unit}${pctStr} \xB7 Click to open Day View` : `${dateLabel}: No foods logged \xB7 Click to open Day View`;
+      const barClass = !pt.isLogged ? "sc-tr-bar-empty" : pt.status === "overMax" ? "sc-tr-bar-fat" : pt.status === "met" ? "sc-tr-bar-protein" : "sc-tr-bar-carbs";
+      parts.push(
+        `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(pt.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
+      );
+      if (pt.amount > 0) {
+        const y = yScale(pt.amount);
+        const h = Math.max(1.5, padTop + plotH - y);
+        parts.push(
+          `<rect class="${barClass}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" />`
+        );
+      } else {
+        parts.push(
+          `<rect class="sc-tr-bar-empty" x="${x.toFixed(1)}" y="${(padTop + plotH - 3).toFixed(1)}" width="${barW.toFixed(1)}" height="3" rx="1" />`
+        );
+      }
+      parts.push(
+        `<rect class="sc-tr-chart-hit" x="${(padLeft + i * slotW).toFixed(1)}" y="${padTop}" width="${slotW.toFixed(1)}" height="${plotH}" />`
+      );
+      parts.push("</g>");
+      if (labelIndices.has(i)) {
+        parts.push(
+          `<text class="sc-tr-chart-axis-text" x="${centerX.toFixed(1)}" y="${height - 8}" text-anchor="middle">${escapeHtml(dateLabel)}</text>`
+        );
+      }
+    }
+    if (n.rda !== null && n.rda > 0) {
+      const ry = yScale(n.rda);
+      parts.push(
+        `<line class="sc-tr-line-target" x1="${padLeft}" y1="${ry.toFixed(1)}" x2="${width - padRight}" y2="${ry.toFixed(1)}" />`
+      );
+      parts.push(
+        `<text class="sc-tr-chart-ref-label is-target" x="${width - padRight - 4}" y="${Math.max(padTop + 10, ry - 4).toFixed(1)}" text-anchor="end">Target ${escapeHtml(formatNutrientQuantity(n.rda))} ${escapeHtml(n.unit)}</text>`
+      );
+    }
+    if (n.max !== null && n.max > 0) {
+      const my = yScale(n.max);
+      parts.push(
+        `<line class="sc-tr-line-max" x1="${padLeft}" y1="${my.toFixed(1)}" x2="${width - padRight}" y2="${my.toFixed(1)}" />`
+      );
+      parts.push(
+        `<text class="sc-tr-chart-ref-label is-max" x="${padLeft + 4}" y="${Math.max(padTop + 10, my - 4).toFixed(1)}" text-anchor="start">Max ${escapeHtml(formatNutrientQuantity(n.max))} ${escapeHtml(n.unit)}</text>`
+      );
+    }
+    if (showRollingAvg) {
+      const rolling = computeRollingAverage(
+        pts.map((pt) => pt.isLogged ? pt.amount : null),
+        7
+      );
+      const coords = rolling.map(
+        (v, idx) => v !== null ? { x: padLeft + (idx + 0.5) * slotW, y: yScale(v) } : null
+      );
+      for (const seg of buildPolylineSegments(coords)) {
+        parts.push(`<polyline class="sc-tr-line-rolling" points="${seg}" />`);
+      }
+    }
+    parts.push("</svg>");
+    return parts.join("");
+  }
+  function buildBiometricTrendChartSvg(series, showRollingAvg = true) {
+    const pts = series.points;
+    if (pts.length === 0 || series.loggedDays === 0) return "";
+    const width = 820;
+    const height = 192;
+    const padLeft = 56;
+    const padRight = 18;
+    const padTop = 16;
+    const padBottom = 28;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+    const span = series.max - series.min;
+    const margin = span > 1e-6 ? span * 0.14 : Math.max(1, Math.abs(series.max) * 0.05);
+    const yMin = series.min >= 0 ? Math.max(0, series.min - margin) : series.min - margin;
+    const yMax = series.max + margin;
+    const yRange = Math.max(1e-6, yMax - yMin);
+    const yScale = (val) => padTop + plotH - (val - yMin) / yRange * plotH;
+    const slotW = plotW / pts.length;
+    const labelIndices = chooseXLabelIndices(pts.length, 8);
+    const parts = [];
+    parts.push(
+      `<svg class="sc-tr-svg-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(series.label)} trend chart">`
+    );
+    for (let i = 0; i <= 3; i += 1) {
+      const val = yMin + yRange / 3 * i;
+      const y = yScale(val);
+      parts.push(
+        `<line class="sc-tr-chart-grid" x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(1)}" />`
+      );
+      parts.push(
+        `<text class="sc-tr-chart-axis-text" x="${padLeft - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${escapeHtml(formatMetricValue(val))}</text>`
+      );
+    }
+    const loggedCoords = [];
+    for (let i = 0; i < pts.length; i += 1) {
+      const pt = pts[i];
+      const cx = padLeft + (i + 0.5) * slotW;
+      if (pt.value !== null) {
+        loggedCoords.push({ x: cx, y: yScale(pt.value), pt });
+      }
+      if (labelIndices.has(i)) {
+        parts.push(
+          `<text class="sc-tr-chart-axis-text" x="${cx.toFixed(1)}" y="${height - 8}" text-anchor="middle">${escapeHtml(formatShortAxisDate(pt.date))}</text>`
+        );
+      }
+    }
+    if (loggedCoords.length >= 2) {
+      const linePoints = loggedCoords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+      const baseY = (padTop + plotH).toFixed(1);
+      const areaPoints = `${loggedCoords[0].x.toFixed(1)},${baseY} ${linePoints} ${loggedCoords[loggedCoords.length - 1].x.toFixed(1)},${baseY}`;
+      parts.push(`<polygon class="sc-tr-bio-area" points="${areaPoints}" />`);
+      parts.push(`<polyline class="sc-tr-bio-line" points="${linePoints}" />`);
+    }
+    if (showRollingAvg && loggedCoords.length >= 2) {
+      const rolling = computeRollingAverage(
+        pts.map((pt) => pt.value),
+        7
+      );
+      const rollingLogged = rolling.map(
+        (v, idx) => v !== null && pts[idx].value !== null ? `${(padLeft + (idx + 0.5) * slotW).toFixed(1)},${yScale(v).toFixed(1)}` : null
+      ).filter((s) => s !== null);
+      if (rollingLogged.length >= 2) {
+        parts.push(`<polyline class="sc-tr-line-target" points="${rollingLogged.join(" ")}" />`);
+      }
+    }
+    for (const c of loggedCoords) {
+      const dateLabel = formatShortAxisDate(c.pt.date);
+      const readingNote = c.pt.readingCount > 1 ? ` (avg of ${c.pt.readingCount} readings)` : "";
+      const unitSuffix = series.unit ? ` ${series.unit}` : "";
+      const tooltip = `${dateLabel}: ${formatMetricValue(c.pt.value)}${unitSuffix}${readingNote} \xB7 Click to open Day View`;
+      parts.push(
+        `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(c.pt.isoDate)}"><title>${escapeHtml(tooltip)}</title><circle class="sc-tr-bio-dot" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.8" /><circle class="sc-tr-chart-hit" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="10" /></g>`
+      );
+    }
+    parts.push("</svg>");
+    return parts.join("");
+  }
+  function buildTrendsChartsCss() {
+    return `
+    .sc-tr-custom-range {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px;
+      border: 1px solid var(--tr-border-strong);
+      border-radius: 6px;
+      background-color: var(--tr-panel);
+    }
+
+    .sc-tr-date-input {
+      border: 1px solid var(--tr-border);
+      border-radius: 4px;
+      background-color: var(--tr-surface);
+      color: var(--tr-text);
+      font-family: inherit;
+      font-size: 11.5px;
+      padding: 2px 5px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-tr-date-sep {
+      font-size: 11.5px;
+      color: var(--tr-muted);
+    }
+
+    .sc-tr-chart-card {
+      background-color: var(--tr-surface);
+      border: 1px solid var(--tr-border);
+      border-radius: 10px;
+      padding: 12px 14px 10px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .sc-tr-chart-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .sc-tr-chart-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sc-tr-select {
+      border: 1px solid var(--tr-border-strong);
+      border-radius: 6px;
+      background-color: var(--tr-panel);
+      color: var(--tr-text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 8px;
+      cursor: pointer;
+    }
+
+    .sc-tr-seg-group {
+      display: inline-flex;
+      border: 1px solid var(--tr-border-strong);
+      border-radius: 6px;
+      overflow: hidden;
+      background-color: var(--tr-panel);
+    }
+
+    .sc-tr-seg-btn {
+      border: none;
+      border-right: 1px solid var(--tr-border);
+      background: transparent;
+      color: var(--tr-muted);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 9px;
+      cursor: pointer;
+    }
+
+    .sc-tr-seg-btn:last-child {
+      border-right: none;
+    }
+
+    .sc-tr-seg-btn.is-active {
+      background-color: var(--tr-blue);
+      color: #ffffff;
+    }
+
+    .sc-tr-legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      font-size: 11.5px;
+      color: var(--tr-muted);
+    }
+
+    .sc-tr-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .sc-tr-legend-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .sc-tr-legend-line {
+      width: 14px;
+      height: 0;
+      border-top: 2px dashed var(--tr-text);
+      display: inline-block;
+    }
+
+    .sc-tr-legend-line.is-target {
+      border-top-color: var(--tr-green);
+    }
+
+    .sc-tr-legend-line.is-max {
+      border-top-color: var(--tr-red);
+    }
+
+    .sc-tr-legend-line.is-net {
+      border-top-style: solid;
+      border-top-color: var(--tr-red);
+    }
+
+    .sc-tr-svg-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    .sc-tr-svg-chart {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    .sc-tr-chart-grid {
+      stroke: var(--tr-border);
+      stroke-width: 1;
+    }
+
+    .sc-tr-chart-axis-text {
+      fill: var(--tr-muted);
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-tr-chart-ref-label {
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sc-tr-chart-ref-label.is-target {
+      fill: var(--tr-green);
+    }
+
+    .sc-tr-chart-ref-label.is-max {
+      fill: var(--tr-red);
+    }
+
+    .sc-tr-chart-day {
+      cursor: pointer;
+    }
+
+    .sc-tr-chart-day:hover rect:not(.sc-tr-chart-hit),
+    .sc-tr-chart-day:hover circle.sc-tr-bio-dot {
+      opacity: 0.82;
+    }
+
+    .sc-tr-chart-hit {
+      fill: transparent;
+    }
+
+    .sc-tr-bar-fat {
+      fill: #dc2626;
+    }
+
+    .sc-tr-bar-carbs {
+      fill: #2563eb;
+    }
+
+    .sc-tr-bar-protein {
+      fill: #16a34a;
+    }
+
+    .sc-tr-bar-intake {
+      fill: #2563eb;
+    }
+
+    .sc-tr-bar-burned {
+      fill: #16a34a;
+    }
+
+    .sc-tr-bar-empty {
+      fill: var(--tr-border-strong);
+      opacity: 0.7;
+    }
+
+    #cronometer-wb-trends-view[data-theme="dark"] .sc-tr-bar-fat {
+      fill: #f87171;
+    }
+
+    #cronometer-wb-trends-view[data-theme="dark"] .sc-tr-bar-carbs,
+    #cronometer-wb-trends-view[data-theme="dark"] .sc-tr-bar-intake {
+      fill: #60a5fa;
+    }
+
+    #cronometer-wb-trends-view[data-theme="dark"] .sc-tr-bar-protein,
+    #cronometer-wb-trends-view[data-theme="dark"] .sc-tr-bar-burned {
+      fill: #4ade80;
+    }
+
+    .sc-tr-line-target {
+      fill: none;
+      stroke: var(--tr-green);
+      stroke-width: 1.75;
+      stroke-dasharray: 5 4;
+      pointer-events: none;
+    }
+
+    .sc-tr-line-max {
+      fill: none;
+      stroke: var(--tr-red);
+      stroke-width: 1.75;
+      stroke-dasharray: 4 3;
+      pointer-events: none;
+    }
+
+    .sc-tr-line-rolling {
+      fill: none;
+      stroke: var(--tr-text);
+      stroke-width: 1.85;
+      stroke-dasharray: 4 3;
+      opacity: 0.88;
+      pointer-events: none;
+    }
+
+    .sc-tr-line-net {
+      fill: none;
+      stroke: var(--tr-red);
+      stroke-width: 2;
+      pointer-events: none;
+    }
+
+    .sc-tr-dot-net {
+      fill: var(--tr-red);
+      stroke: var(--tr-surface);
+      stroke-width: 1.2;
+      pointer-events: none;
+    }
+
+    .sc-tr-bio-area {
+      fill: var(--tr-blue);
+      opacity: 0.12;
+      pointer-events: none;
+    }
+
+    .sc-tr-bio-line {
+      fill: none;
+      stroke: var(--tr-blue);
+      stroke-width: 2.2;
+      pointer-events: none;
+    }
+
+    .sc-tr-bio-dot {
+      fill: var(--tr-blue);
+      stroke: var(--tr-surface);
+      stroke-width: 1.5;
+    }
+
+    .sc-tr-drilldown-chart {
+      margin-bottom: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--tr-border);
+      border-radius: 8px;
+      background-color: var(--tr-panel);
+    }
+
+    .sc-tr-bio-stats {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+  `;
+  }
+
+  // extension-src/cronometer/trendsExporter.ts
+  function escapeXml2(str) {
+    return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+  }
+  function toExcelColName2(indexZeroBased) {
+    let n = indexZeroBased + 1;
+    let out = "";
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      out = String.fromCharCode(65 + rem) + out;
+      n = Math.floor((n - 1) / 26);
+    }
+    return out;
+  }
+  function sanitizeSheetTabName2(raw) {
+    const cleaned = raw.replace(/[\\/?*[\]:]/g, " ").replace(/\s+/g, " ").trim();
+    return (cleaned || "Trends").slice(0, 31);
+  }
+  function sanitizeTsvCell2(raw) {
+    return raw.replace(/[\t\r\n]+/g, " ").trim();
+  }
+  function roundNum2(value, decimals = 2) {
+    if (!Number.isFinite(value)) return 0;
+    const factor = Math.pow(10, decimals);
+    return Math.round(value * factor) / factor;
+  }
+  function formatTrendsExportFileName(start, end, ext = "xlsx") {
+    const startIso = toIsoDateKey(start);
+    const endIso = toIsoDateKey(end);
+    return sanitizeFileName(`cronometer-trends_${startIso}_to_${endIso}.${ext}`);
+  }
+  function formatTrendsGoogleSheetTitle(start, end, now = /* @__PURE__ */ new Date()) {
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    return `Cronometer Trends ${toIsoDateKey(start)} to ${toIsoDateKey(end)} ${hh}${mm}`.slice(0, 120);
+  }
+  function buildTrendsSummaryTsv(comp, biometricSeries = []) {
+    const startIso = toIsoDateKey(comp.start);
+    const endIso = toIsoDateKey(comp.end);
+    const lines = [
+      `Cronometer Trends	${startIso} to ${endIso}`,
+      `Logged Days	${comp.loggedDays} / ${comp.totalDays}	Empty Days	${comp.emptyDays}`,
+      `Avg Daily Intake (kcal)	${roundNum2(comp.avgIntakeCalories, 1)}	Avg Exercise (kcal)	${roundNum2(comp.avgExerciseCalories, 1)}	Avg Net (kcal)	${roundNum2(comp.avgNetCalories, 1)}`,
+      `Avg Macros	Fat ${roundNum2(comp.avgFatGrams, 1)}g (${comp.avgFatPct}%)	Net Carbs ${roundNum2(comp.avgNetCarbsGrams, 1)}g (${comp.avgCarbsPct}%)	Protein ${roundNum2(comp.avgProteinGrams, 1)}g (${comp.avgProteinPct}%)`,
+      "",
+      [
+        "Group",
+        "Nutrient",
+        "Unit",
+        "Daily Avg",
+        "Range Min",
+        "Range Max",
+        "Range Total",
+        "Target (RDA)",
+        "% of Target",
+        "Max Limit",
+        "Days Met",
+        "Days Over Max",
+        "Active Days"
+      ].join("	")
+    ];
+    for (const group of comp.groups) {
+      for (const row of group.rows) {
+        lines.push(
+          [
+            sanitizeTsvCell2(group.label),
+            sanitizeTsvCell2(row.name),
+            sanitizeTsvCell2(row.unit),
+            String(roundNum2(row.avgAmount, 3)),
+            String(roundNum2(row.minAmount, 3)),
+            String(roundNum2(row.maxAmount, 3)),
+            String(roundNum2(row.totalAmount, 2)),
+            row.rda !== null ? String(roundNum2(row.rda, 3)) : "",
+            row.percentRda !== null ? `${roundNum2(row.percentRda, 1)}%` : "",
+            row.max !== null ? String(roundNum2(row.max, 3)) : "",
+            row.rda !== null ? String(row.daysMet) : "",
+            row.max !== null ? String(row.daysOverMax) : "",
+            String(row.activeDayCount)
+          ].join("	")
+        );
+      }
+    }
+    if (biometricSeries.length > 0) {
+      lines.push("");
+      lines.push(["Biometric", "Unit", "Logged Days", "Average", "Min", "Max", "Latest", "Change"].join("	"));
+      for (const s of biometricSeries) {
+        lines.push(
+          [
+            sanitizeTsvCell2(s.name),
+            sanitizeTsvCell2(s.unit),
+            String(s.loggedDays),
+            String(roundNum2(s.avg, 2)),
+            String(roundNum2(s.min, 2)),
+            String(roundNum2(s.max, 2)),
+            String(roundNum2(s.latestValue, 2)),
+            String(roundNum2(s.delta, 2))
+          ].join("	")
+        );
+      }
+    }
+    return lines.join("\n");
+  }
+  function buildStylesXml2() {
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="0.0%"/><numFmt numFmtId="166" formatCode="#,##0"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="13"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDBEAFE"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="9"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyNumberFormat="1"/><xf numFmtId="165" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyNumberFormat="1"/><xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>';
+  }
+  function buildWorksheetXml2(spec) {
+    const colsXml = spec.colWidths.map(
+      (width, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${width}" customWidth="1"/>`
+    ).join("");
+    const rowsXml = spec.rows.map((cells, rIdx) => {
+      const rowNum = rIdx + 1;
+      const cellsXml = cells.map((cell, cIdx) => {
+        const ref = `${toExcelColName2(cIdx)}${rowNum}`;
+        if (cell.kind === "number") {
+          return `<c r="${ref}" s="${cell.styleIndex}"><v>${cell.value}</v></c>`;
+        }
+        if (cell.kind === "formula") {
+          return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml2(String(cell.value))}</f></c>`;
+        }
+        return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml2(String(cell.value))}</t></is></c>`;
+      }).join("");
+      return `<row r="${rowNum}">${cellsXml}</row>`;
+    }).join("");
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${rowsXml}</sheetData></worksheet>`;
+  }
+  function buildSummarySheet(comp) {
+    const startIso = toIsoDateKey(comp.start);
+    const endIso = toIsoDateKey(comp.end);
+    const rows = [
+      [{ kind: "text", value: `Cronometer Trends Summary (${startIso} to ${endIso})`, styleIndex: 1 }],
+      [
+        { kind: "text", value: "Metric", styleIndex: 2 },
+        { kind: "text", value: "Value", styleIndex: 2 },
+        { kind: "text", value: "Notes", styleIndex: 2 }
+      ],
+      [
+        { kind: "text", value: "Date Range", styleIndex: 0 },
+        { kind: "text", value: `${startIso} to ${endIso}`, styleIndex: 0 },
+        { kind: "text", value: `${comp.totalDays} calendar days`, styleIndex: 0 }
+      ],
+      [
+        { kind: "text", value: "Logged Days", styleIndex: 0 },
+        { kind: "number", value: comp.loggedDays, styleIndex: 8 },
+        { kind: "text", value: `${comp.emptyDays} empty days (${comp.includeEmptyDays ? "included" : "excluded"} from averages)`, styleIndex: 0 }
+      ],
+      [
+        { kind: "text", value: "Avg Daily Intake (kcal)", styleIndex: 0 },
+        { kind: "number", value: roundNum2(comp.avgIntakeCalories, 1), styleIndex: 3 },
+        {
+          kind: "text",
+          value: comp.calorieTargetKcal !== null ? `Target: ${Math.round(comp.calorieTargetKcal)} kcal (${Math.round(comp.avgCalorieTargetPct ?? 0)}%)` : "No calorie target configured",
+          styleIndex: 0
+        }
+      ],
+      [
+        { kind: "text", value: "Avg Daily Exercise Burned (kcal)", styleIndex: 0 },
+        { kind: "number", value: roundNum2(comp.avgExerciseCalories, 1), styleIndex: 3 },
+        { kind: "text", value: `${comp.totalExercises} exercise entries`, styleIndex: 0 }
+      ],
+      [
+        { kind: "text", value: "Avg Daily Net Calories (kcal)", styleIndex: 0 },
+        { kind: "number", value: roundNum2(comp.avgNetCalories, 1), styleIndex: 3 },
+        { kind: "text", value: "Intake minus exercise burned", styleIndex: 0 }
+      ],
+      [
+        { kind: "text", value: "Avg Fat (g)", styleIndex: 0 },
+        { kind: "number", value: roundNum2(comp.avgFatGrams, 1), styleIndex: 3 },
+        { kind: "text", value: `${comp.avgFatPct}% of macro calories`, styleIndex: 0 }
+      ],
+      [
+        { kind: "text", value: "Avg Net Carbs (g)", styleIndex: 0 },
+        { kind: "number", value: roundNum2(comp.avgNetCarbsGrams, 1), styleIndex: 3 },
+        { kind: "text", value: `${comp.avgCarbsPct}% of macro calories`, styleIndex: 0 }
+      ],
+      [
+        { kind: "text", value: "Avg Protein (g)", styleIndex: 0 },
+        { kind: "number", value: roundNum2(comp.avgProteinGrams, 1), styleIndex: 3 },
+        { kind: "text", value: `${comp.avgProteinPct}% of macro calories`, styleIndex: 0 }
+      ],
+      [
+        { kind: "text", value: "Total Logged Entries", styleIndex: 0 },
+        { kind: "number", value: comp.totalServings, styleIndex: 8 },
+        {
+          kind: "text",
+          value: `${comp.totalServings} foods \xB7 ${comp.totalExercises} exercises \xB7 ${comp.totalBiometrics} biometrics \xB7 ${comp.totalNotes} notes`,
+          styleIndex: 0
+        }
+      ]
+    ];
+    return {
+      name: sanitizeSheetTabName2("Summary"),
+      colWidths: [32, 22, 48],
+      rows
+    };
+  }
+  function buildNutrientAveragesSheet(comp) {
+    const rows = [
+      [
+        { kind: "text", value: "Group", styleIndex: 2 },
+        { kind: "text", value: "Nutrient", styleIndex: 2 },
+        { kind: "text", value: "Unit", styleIndex: 2 },
+        { kind: "text", value: "Daily Avg", styleIndex: 2 },
+        { kind: "text", value: "Range Min", styleIndex: 2 },
+        { kind: "text", value: "Range Max", styleIndex: 2 },
+        { kind: "text", value: "Range Total", styleIndex: 2 },
+        { kind: "text", value: "Target (RDA)", styleIndex: 2 },
+        { kind: "text", value: "% of Target", styleIndex: 2 },
+        { kind: "text", value: "Max Limit", styleIndex: 2 },
+        { kind: "text", value: "Days Met", styleIndex: 2 },
+        { kind: "text", value: "Days Over Max", styleIndex: 2 },
+        { kind: "text", value: "Active Days", styleIndex: 2 }
+      ]
+    ];
+    for (const group of comp.groups) {
+      for (const row of group.rows) {
+        rows.push([
+          { kind: "text", value: group.label, styleIndex: 0 },
+          { kind: "text", value: `${"  ".repeat(row.indent)}${row.name}`, styleIndex: 0 },
+          { kind: "text", value: row.unit, styleIndex: 0 },
+          { kind: "number", value: roundNum2(row.avgAmount, 4), styleIndex: 3 },
+          { kind: "number", value: roundNum2(row.minAmount, 4), styleIndex: 3 },
+          { kind: "number", value: roundNum2(row.maxAmount, 4), styleIndex: 3 },
+          { kind: "number", value: roundNum2(row.totalAmount, 2), styleIndex: 3 },
+          row.rda !== null ? { kind: "number", value: roundNum2(row.rda, 4), styleIndex: 3 } : { kind: "text", value: "", styleIndex: 0 },
+          row.percentRda !== null ? { kind: "number", value: roundNum2(row.percentRda / 100, 4), styleIndex: 4 } : { kind: "text", value: "", styleIndex: 0 },
+          row.max !== null ? { kind: "number", value: roundNum2(row.max, 4), styleIndex: 3 } : { kind: "text", value: "", styleIndex: 0 },
+          row.rda !== null ? { kind: "number", value: row.daysMet, styleIndex: 8 } : { kind: "text", value: "", styleIndex: 0 },
+          row.max !== null ? { kind: "number", value: row.daysOverMax, styleIndex: 8 } : { kind: "text", value: "", styleIndex: 0 },
+          { kind: "number", value: row.activeDayCount, styleIndex: 8 }
+        ]);
+      }
+    }
+    return {
+      name: sanitizeSheetTabName2("Nutrient Averages"),
+      colWidths: [18, 28, 10, 13, 13, 13, 14, 13, 13, 13, 11, 14, 12],
+      rows
+    };
+  }
+  function buildDailyTotalsSheet(comp) {
+    const rows = [
+      [
+        { kind: "text", value: "Date", styleIndex: 2 },
+        { kind: "text", value: "Logged", styleIndex: 2 },
+        { kind: "text", value: "Foods", styleIndex: 2 },
+        { kind: "text", value: "Exercises", styleIndex: 2 },
+        { kind: "text", value: "Biometrics", styleIndex: 2 },
+        { kind: "text", value: "Notes", styleIndex: 2 },
+        { kind: "text", value: "Intake (kcal)", styleIndex: 2 },
+        { kind: "text", value: "Burned (kcal)", styleIndex: 2 },
+        { kind: "text", value: "Net (kcal)", styleIndex: 2 },
+        { kind: "text", value: "Fat (g)", styleIndex: 2 },
+        { kind: "text", value: "Net Carbs (g)", styleIndex: 2 },
+        { kind: "text", value: "Protein (g)", styleIndex: 2 },
+        { kind: "text", value: "Fat %", styleIndex: 2 },
+        { kind: "text", value: "Net Carbs %", styleIndex: 2 },
+        { kind: "text", value: "Protein %", styleIndex: 2 }
+      ]
+    ];
+    const firstDataRow = 2;
+    for (const day of comp.days) {
+      rows.push([
+        { kind: "text", value: day.isoDate, styleIndex: 0 },
+        { kind: "text", value: day.isLogged ? "Yes" : "No", styleIndex: 0 },
+        { kind: "number", value: day.foodCount, styleIndex: 8 },
+        { kind: "number", value: day.exerciseCount, styleIndex: 8 },
+        { kind: "number", value: day.biometricCount, styleIndex: 8 },
+        { kind: "number", value: day.noteCount, styleIndex: 8 },
+        { kind: "number", value: roundNum2(day.intakeCalories, 1), styleIndex: 3 },
+        { kind: "number", value: roundNum2(day.exerciseCalories, 1), styleIndex: 3 },
+        { kind: "number", value: roundNum2(day.netCalories, 1), styleIndex: 3 },
+        { kind: "number", value: roundNum2(day.fatGrams, 1), styleIndex: 3 },
+        { kind: "number", value: roundNum2(day.netCarbsGrams, 1), styleIndex: 3 },
+        { kind: "number", value: roundNum2(day.proteinGrams, 1), styleIndex: 3 },
+        { kind: "number", value: roundNum2(day.fatPct / 100, 4), styleIndex: 4 },
+        { kind: "number", value: roundNum2(day.carbsPct / 100, 4), styleIndex: 4 },
+        { kind: "number", value: roundNum2(day.proteinPct / 100, 4), styleIndex: 4 }
+      ]);
+    }
+    const lastDataRow = rows.length;
+    if (lastDataRow >= firstDataRow) {
+      rows.push([
+        { kind: "text", value: "Range Total", styleIndex: 5 },
+        { kind: "text", value: "", styleIndex: 5 },
+        ...["C", "D", "E", "F"].map(
+          (col) => ({
+            kind: "formula",
+            value: `SUM(${col}${firstDataRow}:${col}${lastDataRow})`,
+            styleIndex: 6
+          })
+        ),
+        ...["G", "H", "I", "J", "K", "L"].map(
+          (col) => ({
+            kind: "formula",
+            value: `SUM(${col}${firstDataRow}:${col}${lastDataRow})`,
+            styleIndex: 6
+          })
+        ),
+        { kind: "text", value: "", styleIndex: 5 },
+        { kind: "text", value: "", styleIndex: 5 },
+        { kind: "text", value: "", styleIndex: 5 }
+      ]);
+      rows.push([
+        { kind: "text", value: "Daily Average (All Days)", styleIndex: 5 },
+        { kind: "text", value: "", styleIndex: 5 },
+        ...["C", "D", "E", "F"].map(
+          (col) => ({
+            kind: "formula",
+            value: `AVERAGE(${col}${firstDataRow}:${col}${lastDataRow})`,
+            styleIndex: 6
+          })
+        ),
+        ...["G", "H", "I", "J", "K", "L"].map(
+          (col) => ({
+            kind: "formula",
+            value: `AVERAGE(${col}${firstDataRow}:${col}${lastDataRow})`,
+            styleIndex: 6
+          })
+        ),
+        ...["M", "N", "O"].map(
+          (col) => ({
+            kind: "formula",
+            value: `AVERAGE(${col}${firstDataRow}:${col}${lastDataRow})`,
+            styleIndex: 7
+          })
+        )
+      ]);
+    }
+    return {
+      name: sanitizeSheetTabName2("Daily Totals"),
+      colWidths: [13, 9, 9, 11, 11, 9, 14, 14, 13, 11, 14, 12, 10, 12, 11],
+      rows
+    };
+  }
+  function buildBiometricsSheet(comp, biometricSeries) {
+    const rows = [
+      [
+        { kind: "text", value: "Date", styleIndex: 2 },
+        ...biometricSeries.map(
+          (s) => ({ kind: "text", value: s.label, styleIndex: 2 })
+        )
+      ]
+    ];
+    const firstDataRow = 2;
+    for (let dayIdx = 0; dayIdx < comp.days.length; dayIdx += 1) {
+      const day = comp.days[dayIdx];
+      rows.push([
+        { kind: "text", value: day.isoDate, styleIndex: 0 },
+        ...biometricSeries.map((s) => {
+          const pt = s.points[dayIdx];
+          if (pt && pt.value !== null) {
+            return { kind: "number", value: roundNum2(pt.value, 3), styleIndex: 3 };
+          }
+          return { kind: "text", value: "", styleIndex: 0 };
+        })
+      ]);
+    }
+    const lastDataRow = rows.length;
+    if (lastDataRow >= firstDataRow) {
+      rows.push([
+        { kind: "text", value: "Average", styleIndex: 5 },
+        ...biometricSeries.map(
+          (_s, idx) => {
+            const col = toExcelColName2(idx + 1);
+            return {
+              kind: "formula",
+              value: `AVERAGE(${col}${firstDataRow}:${col}${lastDataRow})`,
+              styleIndex: 6
+            };
+          }
+        )
+      ]);
+      rows.push([
+        { kind: "text", value: "Min", styleIndex: 5 },
+        ...biometricSeries.map(
+          (_s, idx) => {
+            const col = toExcelColName2(idx + 1);
+            return {
+              kind: "formula",
+              value: `MIN(${col}${firstDataRow}:${col}${lastDataRow})`,
+              styleIndex: 6
+            };
+          }
+        )
+      ]);
+      rows.push([
+        { kind: "text", value: "Max", styleIndex: 5 },
+        ...biometricSeries.map(
+          (_s, idx) => {
+            const col = toExcelColName2(idx + 1);
+            return {
+              kind: "formula",
+              value: `MAX(${col}${firstDataRow}:${col}${lastDataRow})`,
+              styleIndex: 6
+            };
+          }
+        )
+      ]);
+    }
+    return {
+      name: sanitizeSheetTabName2("Biometrics"),
+      colWidths: [14, ...biometricSeries.map(() => 20)],
+      rows
+    };
+  }
+  function buildTrendsWorkbookXlsx(params) {
+    const biometricSeries = params.biometricSeries ?? [];
+    const sheets = [
+      buildSummarySheet(params.computation),
+      buildNutrientAveragesSheet(params.computation),
+      buildDailyTotalsSheet(params.computation)
+    ];
+    if (biometricSeries.length > 0) {
+      sheets.push(buildBiometricsSheet(params.computation, biometricSeries));
+    }
+    const encoder = new TextEncoder();
+    const contentTypeOverrides = sheets.map(
+      (_s, idx) => `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    ).join("");
+    const contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + contentTypeOverrides + "</Types>";
+    const rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
+    const workbookSheetsXml = sheets.map(
+      (s, idx) => `<sheet name="${escapeXml2(s.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
+    ).join("");
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheetsXml}</sheets></workbook>`;
+    const sheetRelsXml = sheets.map(
+      (_s, idx) => `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
+    ).join("");
+    const stylesRelId = `rId${sheets.length + 1}`;
+    const workbookRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheetRelsXml + `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+    const entries = [
+      { name: "[Content_Types].xml", data: encoder.encode(contentTypesXml) },
+      { name: "_rels/.rels", data: encoder.encode(rootRelsXml) },
+      { name: "xl/workbook.xml", data: encoder.encode(workbookXml) },
+      { name: "xl/_rels/workbook.xml.rels", data: encoder.encode(workbookRelsXml) },
+      { name: "xl/styles.xml", data: encoder.encode(buildStylesXml2()) },
+      ...sheets.map((s, idx) => ({
+        name: `xl/worksheets/sheet${idx + 1}.xml`,
+        data: encoder.encode(buildWorksheetXml2(s))
+      }))
+    ];
+    return createStoreZip(entries);
+  }
+
   // extension-src/cronometer/trendsView.ts
   var WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   var MONTH_SHORT_NAMES = [
@@ -38965,7 +40334,7 @@ ${clone.outerHTML}`;
       color: var(--tr-muted);
       font-size: 13px;
     }
-  `;
+  ` + buildTrendsChartsCss();
   }
   var CronometerTrendsView = class {
     constructor() {
@@ -38978,6 +40347,9 @@ ${clone.outerHTML}`;
       this.scrollTopByTab = /* @__PURE__ */ new Map();
       this.selectedNutrientByTab = /* @__PURE__ */ new Map();
       this.daysTableExpandedByTab = /* @__PURE__ */ new Map();
+      this.caloriesModeByTab = /* @__PURE__ */ new Map();
+      this.showRollingAvgByTab = /* @__PURE__ */ new Map();
+      this.selectedBiometricByTab = /* @__PURE__ */ new Map();
     }
     mount(callbacks) {
       this.callbacks = callbacks;
@@ -39027,11 +40399,17 @@ ${clone.outerHTML}`;
       this.scrollTopByTab.delete(tabId);
       this.selectedNutrientByTab.delete(tabId);
       this.daysTableExpandedByTab.delete(tabId);
+      this.caloriesModeByTab.delete(tabId);
+      this.showRollingAvgByTab.delete(tabId);
+      this.selectedBiometricByTab.delete(tabId);
     }
     clearAllTabStates() {
       this.scrollTopByTab.clear();
       this.selectedNutrientByTab.clear();
       this.daysTableExpandedByTab.clear();
+      this.caloriesModeByTab.clear();
+      this.showRollingAvgByTab.clear();
+      this.selectedBiometricByTab.clear();
     }
     dispose() {
       this.resizeObserver?.disconnect();
@@ -39066,8 +40444,19 @@ ${clone.outerHTML}`;
     handleChange(ev) {
       const target = ev.target;
       if (!target || !this.lastState?.tabId) return;
+      const tabId = this.lastState.tabId;
       if (target instanceof HTMLInputElement && target.dataset.trAction === "toggle-exclude-empty") {
-        this.callbacks?.onToggleIncludeEmptyDays(this.lastState.tabId, !target.checked);
+        this.callbacks?.onToggleIncludeEmptyDays(tabId, !target.checked);
+        return;
+      }
+      if (target instanceof HTMLInputElement && target.dataset.trAction === "toggle-rolling-avg") {
+        this.showRollingAvgByTab.set(tabId, target.checked);
+        this.render(this.lastState);
+        return;
+      }
+      if (target instanceof HTMLSelectElement && target.dataset.trAction === "select-biometric") {
+        this.selectedBiometricByTab.set(tabId, target.value);
+        this.render(this.lastState);
       }
     }
     handleClick(ev) {
@@ -39076,7 +40465,7 @@ ${clone.outerHTML}`;
       const tabId = this.lastState.tabId;
       const actionEl = target.closest("[data-tr-action]");
       if (actionEl) {
-        const action = actionEl.dataset.trAction;
+        const action = actionEl.getAttribute("data-tr-action");
         if (action === "refresh") {
           this.callbacks?.onRefreshRange(tabId);
           return;
@@ -39086,10 +40475,42 @@ ${clone.outerHTML}`;
           return;
         }
         if (action === "preset") {
-          const preset = actionEl.dataset.trPreset;
+          const preset = actionEl.getAttribute("data-tr-preset");
           if (preset) {
             this.callbacks?.onOpenPreset(preset);
           }
+          return;
+        }
+        if (action === "apply-custom-range") {
+          const startInput = this.rootEl?.querySelector('[data-tr-range="start"]');
+          const endInput = this.rootEl?.querySelector('[data-tr-range="end"]');
+          const parsedStart = parseIsoDateKey(startInput?.value ?? "");
+          const parsedEnd = parseIsoDateKey(endInput?.value ?? "");
+          if (!parsedStart || !parsedEnd) {
+            this.callbacks?.onShowToast?.("Please choose valid start and end dates.", "error", 3200);
+            return;
+          }
+          this.callbacks?.onOpenCustomRange?.(parsedStart, parsedEnd);
+          return;
+        }
+        if (action === "set-calories-mode") {
+          const mode = actionEl.getAttribute("data-tr-mode");
+          if (mode === "macros" || mode === "net") {
+            this.caloriesModeByTab.set(tabId, mode);
+            this.render(this.lastState);
+          }
+          return;
+        }
+        if (action === "export-xlsx") {
+          this.handleExportXlsx();
+          return;
+        }
+        if (action === "copy-tsv") {
+          void this.handleCopyTsv();
+          return;
+        }
+        if (action === "create-google-sheet") {
+          void this.handleCreateGoogleSheet();
           return;
         }
         if (action === "close-drilldown") {
@@ -39106,7 +40527,7 @@ ${clone.outerHTML}`;
       }
       const nutrientRowEl = target.closest("[data-tr-nutrient-key]");
       if (nutrientRowEl) {
-        const key = nutrientRowEl.dataset.trNutrientKey;
+        const key = nutrientRowEl.getAttribute("data-tr-nutrient-key");
         if (key) {
           const current = this.selectedNutrientByTab.get(tabId);
           if (current === key) {
@@ -39120,11 +40541,73 @@ ${clone.outerHTML}`;
       }
       const dayRowEl = target.closest("[data-tr-open-day]");
       if (dayRowEl) {
-        const iso = dayRowEl.dataset.trOpenDay;
+        const iso = dayRowEl.getAttribute("data-tr-open-day");
         const parsed = iso ? parseIsoDateKey(iso) : null;
         if (parsed) {
           this.callbacks?.onOpenDayView(parsed);
         }
+      }
+    }
+    getCurrentBiometricSeries(state) {
+      if (!state.computation || state.computation.totalBiometrics <= 0) return [];
+      return extractBiometricTrendSeries({
+        dates: state.computation.days.map((d) => d.date),
+        entriesByIso: state.entriesByIso,
+        biometricCatalog: state.biometricCatalog
+      });
+    }
+    handleExportXlsx() {
+      const state = this.lastState;
+      if (!state?.computation) return;
+      const biometricSeries = this.getCurrentBiometricSeries(state);
+      const bytes = buildTrendsWorkbookXlsx({
+        computation: state.computation,
+        biometricSeries
+      });
+      const fileName = formatTrendsExportFileName(
+        state.computation.start,
+        state.computation.end,
+        "xlsx"
+      );
+      downloadXlsxBytes(bytes, fileName);
+      this.callbacks?.onShowToast?.(`Exported ${fileName}`, "success", 3200);
+    }
+    async handleCopyTsv() {
+      const state = this.lastState;
+      if (!state?.computation) return;
+      const biometricSeries = this.getCurrentBiometricSeries(state);
+      const tsv = buildTrendsSummaryTsv(state.computation, biometricSeries);
+      try {
+        await navigator.clipboard.writeText(tsv);
+        this.callbacks?.onShowToast?.(
+          "Copied Trends summary & nutrient averages as TSV (ready to paste into Sheets/Excel).",
+          "success",
+          3400
+        );
+      } catch {
+        this.callbacks?.onShowToast?.(
+          "Could not access clipboard. Use Export XLSX instead.",
+          "error",
+          3600
+        );
+      }
+    }
+    async handleCreateGoogleSheet() {
+      const state = this.lastState;
+      if (!state?.computation || !this.callbacks?.onCreateGoogleSheet) return;
+      const biometricSeries = this.getCurrentBiometricSeries(state);
+      const xlsxBytes = buildTrendsWorkbookXlsx({
+        computation: state.computation,
+        biometricSeries
+      });
+      const tsv = buildTrendsSummaryTsv(state.computation, biometricSeries);
+      const title = formatTrendsGoogleSheetTitle(state.computation.start, state.computation.end);
+      try {
+        const result = await this.callbacks.onCreateGoogleSheet({ title, xlsxBytes, tsv });
+        this.callbacks.onShowToast?.(result.message, "success", 4200);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Google Sheet export failed.";
+        this.callbacks.onShowToast?.(msg, "error", 4200);
       }
     }
     isDaysTableExpanded(tabId, totalDays) {
@@ -39163,6 +40646,7 @@ ${clone.outerHTML}`;
         { id: "7d", label: "7d" },
         { id: "14d", label: "14d" },
         { id: "30d", label: "30d" },
+        { id: "90d", label: "90d" },
         { id: "thisMonth", label: "This Month" }
       ];
       for (const p of presets) {
@@ -39171,11 +40655,29 @@ ${clone.outerHTML}`;
         );
       }
       parts.push("</div>");
+      const startIso = toIsoDateKey(state.start);
+      const endIso = toIsoDateKey(state.end);
+      parts.push(
+        `<div class="sc-tr-custom-range" role="group" aria-label="Custom date range"><input type="date" class="sc-tr-date-input" data-tr-range="start" value="${escapeHtml(startIso)}" aria-label="Start date" /><span class="sc-tr-date-sep">\u2013</span><input type="date" class="sc-tr-date-input" data-tr-range="end" value="${escapeHtml(endIso)}" aria-label="End date" /><button type="button" class="sc-tr-btn" data-tr-action="apply-custom-range">Go</button></div>`
+      );
       parts.push(
         `<label class="sc-tr-toggle-label" title="When checked, days with 0 logged foods are excluded from daily averages"><input type="checkbox" data-tr-action="toggle-exclude-empty"${excludeEmptyChecked ? " checked" : ""} /><span>Exclude empty days</span></label>`
       );
+      if (state.computation) {
+        parts.push(
+          `<button type="button" class="sc-tr-btn" data-tr-action="export-xlsx" title="Download multi-sheet Excel workbook (.xlsx)">\u2B07 XLSX</button>`
+        );
+        parts.push(
+          `<button type="button" class="sc-tr-btn" data-tr-action="copy-tsv" title="Copy summary and nutrient averages as tab-separated text">\u{1F4CB} TSV</button>`
+        );
+        if (this.callbacks?.onCreateGoogleSheet) {
+          parts.push(
+            `<button type="button" class="sc-tr-btn" data-tr-action="create-google-sheet" title="Create Google Sheet via Clockie H2 Bridge or clipboard fallback">\u{1F4CA} Sheets</button>`
+          );
+        }
+      }
       parts.push(
-        `<button type="button" class="sc-tr-btn" data-tr-action="refresh"${state.loading ? " disabled" : ""} title="Bypass local cache and re-fetch every day in this range from Cronometer">\u21BB Refresh Range</button>`
+        `<button type="button" class="sc-tr-btn" data-tr-action="refresh"${state.loading ? " disabled" : ""} title="Bypass local cache and re-fetch every day in this range from Cronometer">\u21BB Refresh</button>`
       );
       parts.push("</div></div>");
       if (state.totalDays > TRENDS_SOFT_WARN_DAYS) {
@@ -39209,6 +40711,15 @@ ${clone.outerHTML}`;
         return parts.join("");
       }
       parts.push(this.buildKpiGridHtml(comp));
+      const caloriesMode = this.caloriesModeByTab.get(tabId) ?? "macros";
+      const showRollingAvg = this.showRollingAvgByTab.get(tabId) ?? true;
+      parts.push(this.buildCaloriesChartCardHtml(comp, caloriesMode, showRollingAvg));
+      const biometricSeries = this.getCurrentBiometricSeries(state);
+      if (biometricSeries.length > 0) {
+        const selectedBioKey = this.selectedBiometricByTab.get(tabId) ?? biometricSeries[0].key;
+        const activeBio = biometricSeries.find((s) => s.key === selectedBioKey) ?? biometricSeries[0];
+        parts.push(this.buildBiometricsChartCardHtml(biometricSeries, activeBio, showRollingAvg));
+      }
       const selectedKey = this.selectedNutrientByTab.get(tabId);
       if (selectedKey) {
         const drilldown = computeRangeNutrientContributors({
@@ -39219,7 +40730,7 @@ ${clone.outerHTML}`;
           nutrientPrefs: state.nutrientPrefs
         });
         if (drilldown) {
-          parts.push(this.buildDrilldownHtml(drilldown));
+          parts.push(this.buildDrilldownHtml(drilldown, showRollingAvg));
         }
       }
       parts.push(this.buildNutrientsSectionHtml(comp, selectedKey ?? null));
@@ -39227,6 +40738,22 @@ ${clone.outerHTML}`;
       parts.push(this.buildDailyTableSectionHtml(comp, expanded));
       parts.push("</div>");
       return parts.join("");
+    }
+    buildCaloriesChartCardHtml(comp, mode, showRollingAvg) {
+      const legendItems = mode === "macros" ? '<span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#dc2626"></span>Fat</span><span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#2563eb"></span>Net Carbs</span><span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#16a34a"></span>Protein</span>' : '<span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#2563eb"></span>Intake</span><span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#16a34a"></span>Burned</span><span class="sc-tr-legend-item"><span class="sc-tr-legend-line is-net"></span>Net kcal</span>';
+      const targetLegend = comp.calorieTargetKcal !== null && comp.calorieTargetKcal > 0 ? '<span class="sc-tr-legend-item"><span class="sc-tr-legend-line is-target"></span>Target</span>' : "";
+      const rollingLegend = showRollingAvg ? '<span class="sc-tr-legend-item"><span class="sc-tr-legend-line"></span>7d avg</span>' : "";
+      return `<div class="sc-tr-chart-card"><div class="sc-tr-chart-header"><h3 class="sc-tr-section-title">Calories &amp; Macros Trend</h3><div class="sc-tr-chart-controls"><div class="sc-tr-seg-group" role="group" aria-label="Calories chart mode"><button type="button" class="sc-tr-seg-btn${mode === "macros" ? " is-active" : ""}" data-tr-action="set-calories-mode" data-tr-mode="macros">Stacked Macros</button><button type="button" class="sc-tr-seg-btn${mode === "net" ? " is-active" : ""}" data-tr-action="set-calories-mode" data-tr-mode="net">Intake vs. Net</button></div><label class="sc-tr-toggle-label"><input type="checkbox" data-tr-action="toggle-rolling-avg"${showRollingAvg ? " checked" : ""} /><span>7d avg</span></label></div></div><div class="sc-tr-legend">${legendItems}${targetLegend}${rollingLegend}<span class="sc-tr-section-hint">Click any day bar to open Day View</span></div><div class="sc-tr-svg-wrap">${buildCaloriesMacrosChartSvg(comp, { mode, showRollingAvg })}</div></div>`;
+    }
+    buildBiometricsChartCardHtml(seriesList, active, showRollingAvg) {
+      const unitSuffix = active.unit ? ` ${active.unit}` : "";
+      const deltaSign = active.delta > 0 ? "+" : "";
+      const deltaBadge = active.loggedDays >= 2 ? `<span class="sc-tr-badge">${deltaSign}${formatOneDecimal(active.delta)}${escapeHtml(unitSuffix)} change</span>` : "";
+      const optionsHtml = seriesList.map(
+        (s) => `<option value="${escapeHtml(s.key)}"${s.key === active.key ? " selected" : ""}>${escapeHtml(s.label)} (${s.loggedDays}d)</option>`
+      ).join("");
+      const selectorHtml = seriesList.length > 1 ? `<select class="sc-tr-select" data-tr-action="select-biometric" aria-label="Select biometric metric">${optionsHtml}</select>` : `<span class="sc-tr-badge">${escapeHtml(active.label)}</span>`;
+      return `<div class="sc-tr-chart-card"><div class="sc-tr-chart-header"><h3 class="sc-tr-section-title">Biometrics Trend</h3><div class="sc-tr-chart-controls">${selectorHtml}</div></div><div class="sc-tr-bio-stats"><span class="sc-tr-badge">Latest: ${formatOneDecimal(active.latestValue)}${escapeHtml(unitSuffix)}</span><span class="sc-tr-badge">Avg: ${formatOneDecimal(active.avg)}${escapeHtml(unitSuffix)}</span><span class="sc-tr-badge">Min ${formatOneDecimal(active.min)} \u2013 Max ${formatOneDecimal(active.max)}${escapeHtml(unitSuffix)}</span>` + deltaBadge + `<span class="sc-tr-section-hint">Click any point to open Day View</span></div><div class="sc-tr-svg-wrap">${buildBiometricTrendChartSvg(active, showRollingAvg)}</div></div>`;
     }
     buildKpiGridHtml(comp) {
       const targetBadge = comp.avgCalorieTargetPct !== null && comp.calorieTargetKcal !== null ? `<span class="sc-tr-badge ${comp.avgCalorieTargetPct > 105 ? "is-red" : "is-green"}">${Math.round(comp.avgCalorieTargetPct)}% of ${formatWholeNumber(comp.calorieTargetKcal)} kcal</span>` : "";
@@ -39285,13 +40812,17 @@ ${clone.outerHTML}`;
       if (row.max !== null) tooltipParts.push(`Max: ${formatNutrientQuantity(row.max)} ${row.unit}`);
       return `<tr class="${isSelected ? "is-selected" : ""}" data-tr-nutrient-key="${escapeHtml(row.key)}" title="${escapeHtml(tooltipParts.join(" \xB7 "))}"><td class="sc-tr-nut-name${row.indent === 0 ? " is-root" : ""}" style="padding-left:${padLeft}px">${escapeHtml(row.name)}</td><td class="sc-tr-nut-qty">${escapeHtml(formatNutrientQuantity(row.avgAmount))} ${escapeHtml(row.unit)}</td><td class="sc-tr-nut-bar-cell"><div class="sc-tr-nut-bar-track"><div class="sc-tr-nut-bar-fill ${fillClass}" style="width:${Math.round(row.barPercent)}%"></div></div></td><td class="sc-tr-nut-pct ${pctClass}">${escapeHtml(formatNutrientPercent(row.percentRda))}</td><td class="sc-tr-nut-adherence ${adherenceClass}">${escapeHtml(adherenceText)}</td></tr>`;
     }
-    buildDrilldownHtml(drilldown) {
+    buildDrilldownHtml(drilldown, showRollingAvg) {
       const n = drilldown.nutrient;
       const parts = [];
       parts.push('<div class="sc-tr-drilldown">');
       parts.push(
         `<div class="sc-tr-drilldown-head"><div><strong>${escapeHtml(n.name)} \u2014 Range Breakdown</strong> <span class="sc-tr-badge">Avg ${escapeHtml(formatNutrientQuantity(n.avgAmount))} ${escapeHtml(n.unit)}/day</span> <span class="sc-tr-badge">Min ${escapeHtml(formatNutrientQuantity(n.minAmount))} \u2013 Max ${escapeHtml(formatNutrientQuantity(n.maxAmount))} ${escapeHtml(n.unit)}</span></div><button type="button" class="sc-tr-btn" data-tr-action="close-drilldown">\u2715 Close</button></div>`
       );
+      const chartSvg = buildNutrientDrilldownChartSvg(drilldown, showRollingAvg);
+      if (chartSvg) {
+        parts.push(`<div class="sc-tr-drilldown-chart"><div class="sc-tr-svg-wrap">${chartSvg}</div></div>`);
+      }
       parts.push('<div class="sc-tr-drilldown-grid">');
       parts.push('<div class="sc-tr-drilldown-pane">');
       parts.push(

@@ -782,18 +782,28 @@ export function buildCronometerModalViewportCss(insets: ModalViewportInsets): st
       padding-bottom: 16px !important;
     }
     .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-dialog {
+      min-width: 0 !important;
       max-width: calc(100vw - ${horiz + 24}px) !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
       box-sizing: border-box !important;
     }
     .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-content {
+      min-width: 0 !important;
+      max-width: 100% !important;
       max-height: calc(100vh - ${vert + 24}px) !important;
       display: flex !important;
       flex-direction: column !important;
       overflow: hidden !important;
+      box-sizing: border-box !important;
     }
     .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-body {
       overflow-y: auto !important;
+      overflow-x: auto !important;
       min-height: 0 !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
     }
     .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]),
@@ -806,6 +816,7 @@ export function buildCronometerModalViewportCss(insets: ModalViewportInsets): st
       bottom: auto !important;
       transform: translate(-50%, -50%) !important;
       margin: 0 !important;
+      min-width: 0 !important;
       max-width: calc(100vw - ${horiz + 20}px) !important;
       max-height: calc(100vh - ${vert + 16}px) !important;
       overflow-y: auto !important;
@@ -820,45 +831,95 @@ export function buildCronometerModalViewportCss(insets: ModalViewportInsets): st
       display: flex !important;
       flex-direction: column !important;
       flex: 1 1 auto !important;
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
       min-height: 0 !important;
       max-height: calc(100vh - ${vert + 16}px) !important;
       overflow-y: auto !important;
+      overflow-x: auto !important;
       box-sizing: border-box !important;
     }
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) > .popupContent > .container {
       display: flex !important;
       flex-direction: column !important;
       flex: 1 1 auto !important;
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
       min-height: 0 !important;
       max-height: 100% !important;
       overflow-y: auto !important;
+      overflow-x: auto !important;
       box-sizing: border-box !important;
     }
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .titlebar-container,
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .static-panel {
       flex: 0 0 auto !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
     }
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dynamic-add-exercise-container {
       display: flex !important;
       flex-direction: column !important;
       flex: 1 1 auto !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
       min-height: 0 !important;
       max-height: calc(100vh - ${vert + 84}px) !important;
       overflow-y: auto !important;
+      overflow-x: auto !important;
       padding-bottom: 8px !important;
       box-sizing: border-box !important;
     }
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container {
       flex: 1 1 auto !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
       min-height: 120px !important;
       max-height: clamp(160px, calc(100vh - ${vert + 260}px), 520px) !important;
       overflow: auto !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container > table,
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .gwt-TabPanel,
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .gwt-TabPanelBottom,
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .gwt-TabPanelBottom > div {
+      width: 100% !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
     }
     .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .top-level-scroll-container .gwt-TabPanelBottom [style*="overflow: auto"] {
       max-height: clamp(120px, calc(100vh - ${vert + 340}px), 420px) !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) [style*="min-width"],
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-content [style*="min-width"] {
+      min-width: 0 !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) [style*="width:"],
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .modal-content [style*="width:"] {
+      max-width: 100% !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .row > *,
+    .modal:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .row > * {
+      min-width: 0 !important;
+      box-sizing: border-box !important;
+    }
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) input[type="text"],
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) input[type="search"],
+    .pretty-dialog:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) select {
+      min-width: 0 !important;
+      max-width: 100% !important;
+      box-sizing: border-box !important;
     }
     .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dialogContent,
     .gwt-DialogBox:not([id^="cronometer-sc-"]):not([id^="cronometer-wb-"]) .dialogMiddleCenterInner {
+      min-width: 0 !important;
       max-width: calc(100vw - ${horiz + 36}px) !important;
       box-sizing: border-box !important;
     }
@@ -2118,6 +2179,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       { preset: '7d', label: 'Trends: Last 7 Days' },
       { preset: '14d', label: 'Trends: Last 14 Days' },
       { preset: '30d', label: 'Trends: Last 30 Days' },
+      { preset: '90d', label: 'Trends: Last 90 Days' },
       { preset: 'thisMonth', label: 'Trends: This Month' },
     ];
     for (const item of trendPresets) {

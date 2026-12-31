@@ -316,6 +316,21 @@ import {
   TRENDS_MAX_RANGE_DAYS,
 } from '../extension-src/cronometer/trendsEngine.ts';
 import {
+  buildBiometricTrendChartSvg,
+  buildCaloriesMacrosChartSvg,
+  buildNutrientDrilldownChartSvg,
+  buildTrendsChartsCss,
+  computeNiceAxisMax,
+  computeRollingAverage,
+  extractBiometricTrendSeries,
+} from '../extension-src/cronometer/trendsCharts.ts';
+import {
+  buildTrendsSummaryTsv,
+  buildTrendsWorkbookXlsx,
+  formatTrendsExportFileName,
+  formatTrendsGoogleSheetTitle,
+} from '../extension-src/cronometer/trendsExporter.ts';
+import {
   addMonths,
   buildCalendarPanelCss,
   buildCompactMonthGrid,
@@ -6239,6 +6254,227 @@ async function runAll(): Promise<void> {
       viewportWidth: 1700,
     });
     assert.ok(classicPinnedNarrowCss.includes('.row:has(> .calendar-sidebar) > .calendar-sidebar { display: none !important; }'));
+
+    // Cronometer modal viewport CSS resets min-width and constrains inner Add Food containers between dual panels
+    const dualModalCss = buildCronometerModalViewportCss({
+      left: 364,
+      right: 344,
+      top: 64,
+      bottom: 24,
+    });
+    assert.ok(dualModalCss.includes('min-width: 0 !important;'));
+    assert.ok(dualModalCss.includes('max-width: calc(100vw - 728px) !important;'));
+    assert.ok(dualModalCss.includes('[style*="min-width"]'));
+    assert.ok(dualModalCss.includes('[style*="width:"]'));
+    assert.ok(dualModalCss.includes('.gwt-TabPanelBottom'));
+  });
+
+  await test('Phase 2A-2: 90d preset, rolling averages, biometric trend series, inline SVG charts, and XLSX/TSV Trends exports work accurately', () => {
+    // 1. 90d preset spans exactly 90 calendar days ending on today
+    const preset90 = buildPresetDateRange('90d', { year: 2026, month: 12, day: 31 });
+    assert.deepEqual(preset90.end, { year: 2026, month: 12, day: 31 });
+    assert.equal(enumerateDateRange(preset90.start, preset90.end).dates.length, 90);
+
+    // 2. Rolling average ignores nulls cleanly
+    const rolling = computeRollingAverage([100, null, 200, 300], 2);
+    assert.deepEqual(rolling, [100, 100, 200, 250]);
+    assert.equal(computeNiceAxisMax(1850), 2000);
+
+    // 3. Build a 3-day range with foods, exercises, and biometrics
+    const dates = enumerateDateRange(
+      { year: 2026, month: 12, day: 29 },
+      { year: 2026, month: 12, day: 31 }
+    ).dates;
+    const profiles = new Map([
+      [
+        101,
+        {
+          foodId: 101,
+          name: 'Oats',
+          cachedAt: Date.now(),
+          nutrients: {
+            208: 380, // kcal
+            203: 14,  // protein g
+            204: 7,   // fat g
+            205: 66,  // total carbs g
+            291: 10,  // fiber g -> net carbs 56g
+            401: 20,  // vitamin C mg
+          },
+        },
+      ],
+    ]);
+    const entriesByIso = new Map([
+      [
+        '2026-12-29',
+        {
+          date: dates[0],
+          servings: [{ servingId: 's1', foodId: 101, measureId: 1, quantity: 100, group: 0, order: 1, time: '08:00' }],
+          exercises: [
+            {
+              entryId: 'e1',
+              activityId: 1,
+              categoryId: 1,
+              extraInt: 0,
+              calories: -250,
+              field7: 0,
+              field8: 0,
+              minutes: 30,
+              name: 'Walk',
+              group: 0,
+              order: 2,
+              source: null,
+              time: '12:00',
+              userId: 1,
+              weight: 165,
+            },
+          ],
+          biometrics: [
+            { entryId: 'b1', metricId: 1, unitId: 10, amount: 75.4, group: 0, order: 3, time: '07:00', userId: 1, meta: null, externalId: null, source: null },
+            { entryId: 'b2', metricId: 1, unitId: 10, amount: 75.0, group: 0, order: 4, time: '19:00', userId: 1, meta: null, externalId: null, source: null },
+          ],
+          notes: [],
+        },
+      ],
+      [
+        '2026-12-30',
+        {
+          date: dates[1],
+          servings: [],
+          exercises: [],
+          biometrics: [],
+          notes: [],
+        },
+      ],
+      [
+        '2026-12-31',
+        {
+          date: dates[2],
+          servings: [{ servingId: 's2', foodId: 101, measureId: 1, quantity: 200, group: 0, order: 1, time: '09:00' }],
+          exercises: [],
+          biometrics: [
+            { entryId: 'b3', metricId: 1, unitId: 10, amount: 74.6, group: 0, order: 2, time: '07:15', userId: 1, meta: null, externalId: null, source: null },
+          ],
+          notes: [],
+        },
+      ],
+    ]);
+
+    const bioCatalog = {
+      categories: [{ id: 1, name: 'Body', icon: '' }],
+      metrics: [
+        {
+          metricId: 1,
+          name: 'Weight',
+          icon: '',
+          isDuration: false,
+          categoryId: 1,
+          categoryName: 'Body',
+          categoryIds: [1],
+          units: [{ unitId: 10, name: 'kg', rawName: 'Kilograms', conversionFactor: 1 }],
+          userId: 0,
+        },
+      ],
+      metricsById: {
+        1: {
+          metricId: 1,
+          name: 'Weight',
+          icon: '',
+          isDuration: false,
+          categoryId: 1,
+          categoryName: 'Body',
+          categoryIds: [1],
+          units: [{ unitId: 10, name: 'kg', rawName: 'Kilograms', conversionFactor: 1 }],
+          userId: 0,
+        },
+      },
+    };
+
+    const bioSeries = extractBiometricTrendSeries({
+      dates,
+      entriesByIso,
+      biometricCatalog: bioCatalog,
+    });
+    assert.equal(bioSeries.length, 1);
+    assert.equal(bioSeries[0].name, 'Weight');
+    assert.equal(bioSeries[0].unit, 'kg');
+    assert.equal(bioSeries[0].loggedDays, 2);
+    assert.equal(bioSeries[0].totalReadings, 3);
+    // Day 1 averages 75.4 and 75.0 => 75.2; Day 2 is null; Day 3 is 74.6
+    assert.equal(Math.round((bioSeries[0].points[0].value ?? 0) * 10), 752);
+    assert.equal(bioSeries[0].points[1].value, null);
+    assert.equal(Math.round((bioSeries[0].points[2].value ?? 0) * 10), 746);
+    assert.equal(Math.round(bioSeries[0].delta * 10), -6);
+
+    const prefs = normalizePreferences({}).dayViewNutrients;
+    const comp = computeRangeTrendsSummary({
+      dates,
+      entriesByIso,
+      profilesById: profiles,
+      nutrientPrefs: prefs,
+      calorieTargetKcal: 2000,
+      includeEmptyDays: false,
+    });
+
+    // 4. SVG charts render cleanly with clickable day hooks, target lines, and rolling avg
+    const macrosSvg = buildCaloriesMacrosChartSvg(comp, { mode: 'macros', showRollingAvg: true });
+    assert.ok(macrosSvg.includes('<svg class="sc-tr-svg-chart"'));
+    assert.ok(macrosSvg.includes('data-tr-open-day="2026-12-29"'));
+    assert.ok(macrosSvg.includes('sc-tr-bar-fat'));
+    assert.ok(macrosSvg.includes('sc-tr-line-target'));
+    assert.ok(macrosSvg.includes('sc-tr-line-rolling'));
+
+    const netSvg = buildCaloriesMacrosChartSvg(comp, { mode: 'net', showRollingAvg: false });
+    assert.ok(netSvg.includes('sc-tr-bar-burned'));
+    assert.ok(netSvg.includes('sc-tr-line-net'));
+    assert.ok(!netSvg.includes('sc-tr-line-rolling'));
+
+    const drilldown = computeRangeNutrientContributors({
+      nutrientKey: 'vitamin_c',
+      computation: comp,
+      entriesByIso,
+      profilesById: profiles,
+      nutrientPrefs: prefs,
+    });
+    assert.ok(drilldown);
+    const drillSvg = buildNutrientDrilldownChartSvg(drilldown!, true);
+    assert.ok(drillSvg.includes('<svg class="sc-tr-svg-chart"'));
+    assert.ok(drillSvg.includes('data-tr-open-day="2026-12-31"'));
+
+    const bioSvg = buildBiometricTrendChartSvg(bioSeries[0], true);
+    assert.ok(bioSvg.includes('sc-tr-bio-line'));
+    assert.ok(bioSvg.includes('sc-tr-bio-dot'));
+    assert.ok(bioSvg.includes('data-tr-open-day="2026-12-29"'));
+
+    const chartsCss = buildTrendsChartsCss();
+    assert.ok(chartsCss.includes('var(--tr-surface)'));
+    assert.ok(!chartsCss.includes('var(--tr-card)'));
+
+    // 5. Trends XLSX workbook & TSV exports
+    assert.equal(
+      formatTrendsExportFileName(dates[0], dates[2], 'xlsx'),
+      'cronometer-trends_2026-12-29_to_2026-12-31.xlsx'
+    );
+    assert.ok(
+      formatTrendsGoogleSheetTitle(dates[0], dates[2], new Date(2026, 11, 31, 14, 5)).startsWith(
+        'Cronometer Trends 2026-12-29 to 2026-12-31 1405'
+      )
+    );
+
+    const tsv = buildTrendsSummaryTsv(comp, bioSeries);
+    assert.ok(tsv.includes('Cronometer Trends\t2026-12-29 to 2026-12-31'));
+    assert.ok(tsv.includes('Vitamin C'));
+    assert.ok(tsv.includes('Weight\tkg\t2'));
+
+    const xlsxBytes = buildTrendsWorkbookXlsx({ computation: comp, biometricSeries: bioSeries });
+    // Valid ZIP header 'PK\x03\x04' and contains all 4 worksheets
+    assert.equal(xlsxBytes[0], 0x50);
+    assert.equal(xlsxBytes[1], 0x4b);
+    const decodedXml = new TextDecoder().decode(xlsxBytes);
+    assert.ok(decodedXml.includes('name="Summary"'));
+    assert.ok(decodedXml.includes('name="Nutrient Averages"'));
+    assert.ok(decodedXml.includes('name="Daily Totals"'));
+    assert.ok(decodedXml.includes('name="Biometrics"'));
+    assert.ok(decodedXml.includes('Weight (kg)'));
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

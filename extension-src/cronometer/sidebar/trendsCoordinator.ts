@@ -22,6 +22,7 @@ import {
 import { CalendarDate, fromLocalJsDate, toIsoDateKey } from '../calendarPanel.ts';
 import { CronometerDirectClientPort } from '../directApiClient.ts';
 import { ParsedDayInfoResponse } from '../nutrientEngine.ts';
+import { BiometricCatalogData } from '../rpc/biometricRpc.ts';
 import {
   buildPresetDateRange,
   computeRangeTrendsSummary,
@@ -87,6 +88,8 @@ export interface TrendsCoordinatorHost {
   getNutrientPrefs(): DayViewNutrientPreferences;
   getNutrientGroupOrder(): NutrientGroupId[];
   getEffectiveCalorieTargetKcal(): number | null;
+  getBiometricCatalog(): BiometricCatalogData | null;
+  ensureBiometricCatalogLoaded(): Promise<BiometricCatalogData | null>;
   openTrendsMainTab(tabId: TrendsMainTabId): void;
   onRefreshNutrientCacheCount(): void;
   showToast(message: string, tone?: ToastTone, duration?: number): void;
@@ -347,6 +350,10 @@ export class TrendsCoordinator {
       state.entriesByIso = entriesByIso;
       state.profilesById = profilesById;
       state.computation = this.computeForState(state);
+      if (state.computation.totalBiometrics > 0 && !this.host.getBiometricCatalog()) {
+        await this.host.ensureBiometricCatalogLoaded();
+        if (seq !== state.loadSeq) return;
+      }
       state.loading = false;
       state.progress = null;
       if (failedDayCount > 0) {
@@ -438,6 +445,7 @@ export class TrendsCoordinator {
         computation: null,
         entriesByIso: new Map(),
         profilesById: new Map(),
+        biometricCatalog: this.host.getBiometricCatalog(),
         nutrientPrefs: this.host.getNutrientPrefs(),
       });
       return;
@@ -466,6 +474,7 @@ export class TrendsCoordinator {
       computation: state?.computation ?? null,
       entriesByIso: state?.entriesByIso ?? new Map(),
       profilesById: state?.profilesById ?? new Map(),
+      biometricCatalog: this.host.getBiometricCatalog(),
       nutrientPrefs: this.host.getNutrientPrefs(),
     });
   }

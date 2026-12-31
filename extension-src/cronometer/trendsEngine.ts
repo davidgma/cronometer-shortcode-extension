@@ -36,7 +36,7 @@ import { DayViewNutrientPreferences, NutrientGroupId } from './types.ts';
 export const TRENDS_MAX_RANGE_DAYS = 90;
 export const TRENDS_SOFT_WARN_DAYS = 31;
 
-export type TrendsPresetId = '7d' | '14d' | '30d' | 'thisMonth';
+export type TrendsPresetId = '7d' | '14d' | '30d' | '90d' | 'thisMonth';
 
 const MACRO_ENTRIES = {
   fat: NUTRIENT_CATALOG.find((e) => e.key === 'fat')!,
@@ -216,6 +216,9 @@ export function buildPresetDateRange(
   }
   if (preset === '30d') {
     return { start: addDaysUtc(today, -29), end: today };
+  }
+  if (preset === '90d') {
+    return { start: addDaysUtc(today, -89), end: today };
   }
   // 'thisMonth': 1st of current month through today
   return {
