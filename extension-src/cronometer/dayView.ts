@@ -44,6 +44,7 @@ import {
   shouldCaptureDayViewScroll,
 } from './dayServingTransfer.ts';
 import { DayDiarySnapshot, DayFoodItem } from './daySyncController.ts';
+import { DAY_TIMESTAMP_MODAL_ID } from './dayTimestampModal.ts';
 import { DAY_TRANSFER_FOOD_MODAL_ID } from './dayTransferFoodModal.ts';
 import {
   computeDayViewSummary,
@@ -887,9 +888,9 @@ export class CronometerDayView implements DayViewPort {
           type="button"
           class="sc-dv-btn sc-dv-btn-sm"
           data-dv-action="add-timestamp"
-          title="${isComplete ? 'Day is marked complete — mark incomplete to edit' : 'Set timestamp on selected items rounded to nearest 5 minutes'}"
+          title="${isComplete ? 'Day is marked complete — mark incomplete to edit' : 'Choose or enter a timestamp for selected items'}"
           ${isComplete ? 'disabled' : ''}
-        >Add timestamp (5m)</button>
+        >Add timestamp…</button>
         <button
           type="button"
           class="sc-dv-btn sc-dv-btn-sm"
@@ -2232,6 +2233,7 @@ export class CronometerDayView implements DayViewPort {
       document.getElementById(DAY_EXERCISE_MODAL_ID) ||
       document.getElementById(DAY_BIOMETRIC_MODAL_ID) ||
       document.getElementById(DAY_NOTE_MODAL_ID) ||
+      document.getElementById(DAY_TIMESTAMP_MODAL_ID) ||
       document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) ||
       document.getElementById('cronometer-sc-day-food-inspector-modal')
     ) {
@@ -2672,7 +2674,7 @@ export class CronometerDayView implements DayViewPort {
       ? `
         <div class="sc-dv-ctx-sep"></div>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-timestamp"${lockAttr}>
-          <span>${multiCount > 1 ? `Add Timestamp to ${multiCount} Selected (5m)` : 'Add Timestamp (nearest 5 min)'}</span>
+          <span>${multiCount > 1 ? `Add Timestamp to ${multiCount} Selected…` : 'Add Timestamp…'}</span>
         </button>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-food">
           <span>${multiCount > 1 ? `Copy ${multiCount} Selected Items` : singleCopyLabel}</span>

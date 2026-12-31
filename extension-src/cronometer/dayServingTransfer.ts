@@ -227,6 +227,86 @@ export function formatHmsHhMm(hms: Pick<ResolvedServingHms, 'hour' | 'minute'>):
   return `${hh}:${mm}`;
 }
 
+export interface TimestampPresetSlots {
+  /** Nearest 5-minute default timestamp (clamped at 23:55). */
+  defaultHms: ResolvedServingHms;
+  /** Formatted 24-hour `HH:MM` default timestamp (e.g. `14:05`). */
+  defaultTime: string;
+  /** Up to `countEachSide` strictly earlier 10-minute marks in chronological order within `00:00`–`23:50`. */
+  earlierTimes: string[];
+  /** Up to `countEachSide` strictly later 10-minute marks in chronological order within `00:00`–`23:50`. */
+  laterTimes: string[];
+}
+
+/**
+ * Computes the nearest-5-minute default timestamp and up to `countEachSide`
+ * strictly earlier and strictly later rounded 10-minute quick-pick buttons
+ * bounded to the current diary day (`00:00`–`23:50`).
+ */
+export function computeTenMinuteTimestampPresets(
+  date: Date = new Date(),
+  countEachSide = 5
+): TimestampPresetSlots {
+  const count = Math.max(0, Math.trunc(countEachSide));
+  const defaultHms = roundDateToNearestFiveMinutes(date);
+  const defaultTime = formatHmsHhMm(defaultHms);
+  const defaultMins = defaultHms.hour * 60 + defaultHms.minute;
+
+  const firstEarlier =
+    defaultMins % 10 === 0 ? defaultMins - 10 : Math.floor(defaultMins / 10) * 10;
+  const earlierDesc: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const mins = firstEarlier - i * 10;
+    if (mins < 0) break;
+    earlierDesc.push(formatHmsHhMm({ hour: Math.floor(mins / 60), minute: mins % 60 }));
+  }
+
+  const firstLater =
+    defaultMins % 10 === 0 ? defaultMins + 10 : Math.ceil(defaultMins / 10) * 10;
+  const laterTimes: string[] = [];
+  const maxTenMinSlot = 23 * 60 + 50;
+  for (let i = 0; i < count; i += 1) {
+    const mins = firstLater + i * 10;
+    if (mins > maxTenMinSlot) break;
+    laterTimes.push(formatHmsHhMm({ hour: Math.floor(mins / 60), minute: mins % 60 }));
+  }
+
+  return {
+    defaultHms,
+    defaultTime,
+    earlierTimes: earlierDesc.reverse(),
+    laterTimes,
+  };
+}
+
+/**
+ * Parses a user-entered 24-hour timestamp into validated hour/minute/second parts.
+ * Accepts `HH:MM`, `H:MM`, `HH:MM:SS`, dot-separated `HH.MM`, and compact 3- or 4-digit
+ * shorthand such as `1345` (`13:45`) or `930` (`09:30`).
+ */
+export function parseFlexibleTimeInputToHms(raw: string): ResolvedServingHms | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+
+  const colonParsed = parseServingTimeParts(trimmed, 0);
+  if (colonParsed) return colonParsed;
+
+  const dotMatch = trimmed.match(/^(\d{1,2})\.(\d{2})$/);
+  if (dotMatch) {
+    return parseServingTimeParts(`${dotMatch[1]}:${dotMatch[2]}`, 0);
+  }
+
+  const compactMatch = trimmed.match(/^(\d{3,4})$/);
+  if (compactMatch) {
+    const digits = compactMatch[1];
+    const hourStr = digits.length === 3 ? digits.slice(0, 1) : digits.slice(0, 2);
+    const minStr = digits.slice(-2);
+    return parseServingTimeParts(`${hourStr}:${minStr}`, 0);
+  }
+
+  return null;
+}
+
 /**
  * Returns `true` when pasting `clipboard` onto `targetIsoDate` should preserve
  * each entry's original meal group rather than collapsing everything into the

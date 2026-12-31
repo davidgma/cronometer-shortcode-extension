@@ -36,9 +36,9 @@ import {
   matchDayRowsToOrderedEntries,
   NoteClipboardEntry,
   parseServingTimeParts,
+  ResolvedServingHms,
   resolvePastedTimestamp,
   resolvePasteEntryTargetGroup,
-  roundDateToNearestFiveMinutes,
   shouldPreserveOriginalGroupsOnPaste,
   UnifiedOrderChange,
 } from '../dayServingTransfer.ts';
@@ -59,6 +59,7 @@ import {
   isPendingServingId,
   matchReconciledServerServingId,
 } from '../daySyncQueue.ts';
+import { DayTimestampModalPort } from '../dayTimestampModal.ts';
 import { DayTransferFoodModalPort, DayTransferPreviewItem } from '../dayTransferFoodModal.ts';
 import { DayViewPort, formatCompactMetric } from '../dayView.ts';
 import {
@@ -95,6 +96,7 @@ export interface DayTransferDeps {
   foodNutrientCache: FoodNutrientCachePort;
   dayView: DayViewPort;
   dayDeleteConfirmModal: DayDeleteConfirmModalPort;
+  dayTimestampModal: DayTimestampModalPort;
   dayTransferFoodModal: DayTransferFoodModalPort;
 }
 
@@ -481,9 +483,9 @@ export class DayTransferCoordinator {
   }
 
   /**
-   * Stamps all selected diary rows (foods, exercises, biometrics, and notes)
-   * with the current time rounded to the nearest 5 minutes (clamped at 23:55),
-   * updating the UI optimistically and syncing via `DaySyncQueue`.
+   * Opens the keyboard-first Add Timestamp modal for the selected diary rows
+   * (defaulting to the nearest 5-minute mark with 1-click 10-minute preset buttons),
+   * then stamps all matched entries optimistically and syncs via `DaySyncQueue`.
    */
   public async addRoundedTimestampToRows(
     isoDate: string,
@@ -498,10 +500,34 @@ export class DayTransferCoordinator {
     const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
     if (!resolved || resolved.paired.length === 0) return;
 
-    const hms = roundDateToNearestFiveMinutes(now);
+    const { itemNounSingular, itemNounPlural } = describeMatchedEntryKinds(
+      resolved.paired.map((p) => p.entry)
+    );
+
+    this.deps.dayTimestampModal.open({
+      date,
+      theme: this.host.getTheme(),
+      itemCount: resolved.paired.length,
+      itemNounSingular,
+      itemNounPlural,
+      now,
+      onConfirm: (hms) => {
+        this.applyTimestampToMatchedEntries(isoDate, date, snapshot, resolved, hms);
+      },
+    });
+  }
+
+  private applyTimestampToMatchedEntries(
+    isoDate: string,
+    date: CalendarDate,
+    fallbackSnapshot: DayDiarySnapshot,
+    resolved: ResolvedMatchedEntries,
+    hms: ResolvedServingHms
+  ): void {
+    if (!this.guardEditableDay(isoDate)) return;
     const timeStr = formatHmsHhMm(hms);
 
-    let workingSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+    let workingSnapshot = this.host.getDaySnapshot(isoDate) ?? fallbackSnapshot;
     let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
     let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
     let workingBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;

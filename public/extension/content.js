@@ -1604,7 +1604,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.363";
+  var APP_VERSION = "1.364";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -6571,6 +6571,51 @@
     const hh = String(Math.max(0, Math.min(23, Math.trunc(hms.hour)))).padStart(2, "0");
     const mm = String(Math.max(0, Math.min(59, Math.trunc(hms.minute)))).padStart(2, "0");
     return `${hh}:${mm}`;
+  }
+  function computeTenMinuteTimestampPresets(date = /* @__PURE__ */ new Date(), countEachSide = 5) {
+    const count = Math.max(0, Math.trunc(countEachSide));
+    const defaultHms = roundDateToNearestFiveMinutes(date);
+    const defaultTime = formatHmsHhMm(defaultHms);
+    const defaultMins = defaultHms.hour * 60 + defaultHms.minute;
+    const firstEarlier = defaultMins % 10 === 0 ? defaultMins - 10 : Math.floor(defaultMins / 10) * 10;
+    const earlierDesc = [];
+    for (let i = 0; i < count; i += 1) {
+      const mins = firstEarlier - i * 10;
+      if (mins < 0) break;
+      earlierDesc.push(formatHmsHhMm({ hour: Math.floor(mins / 60), minute: mins % 60 }));
+    }
+    const firstLater = defaultMins % 10 === 0 ? defaultMins + 10 : Math.ceil(defaultMins / 10) * 10;
+    const laterTimes = [];
+    const maxTenMinSlot = 23 * 60 + 50;
+    for (let i = 0; i < count; i += 1) {
+      const mins = firstLater + i * 10;
+      if (mins > maxTenMinSlot) break;
+      laterTimes.push(formatHmsHhMm({ hour: Math.floor(mins / 60), minute: mins % 60 }));
+    }
+    return {
+      defaultHms,
+      defaultTime,
+      earlierTimes: earlierDesc.reverse(),
+      laterTimes
+    };
+  }
+  function parseFlexibleTimeInputToHms(raw) {
+    const trimmed = String(raw ?? "").trim();
+    if (!trimmed) return null;
+    const colonParsed = parseServingTimeParts(trimmed, 0);
+    if (colonParsed) return colonParsed;
+    const dotMatch = trimmed.match(/^(\d{1,2})\.(\d{2})$/);
+    if (dotMatch) {
+      return parseServingTimeParts(`${dotMatch[1]}:${dotMatch[2]}`, 0);
+    }
+    const compactMatch = trimmed.match(/^(\d{3,4})$/);
+    if (compactMatch) {
+      const digits = compactMatch[1];
+      const hourStr = digits.length === 3 ? digits.slice(0, 1) : digits.slice(0, 2);
+      const minStr = digits.slice(-2);
+      return parseServingTimeParts(`${hourStr}:${minStr}`, 0);
+    }
+    return null;
   }
   function shouldPreserveOriginalGroupsOnPaste(clipboard, targetIsoDate) {
     if (!clipboard || clipboard.entries.length === 0) return false;
@@ -13855,6 +13900,422 @@ ${clone.outerHTML}`;
     }
   };
 
+  // extension-src/cronometer/dayTimestampModal.ts
+  var DAY_TIMESTAMP_MODAL_ID = "cronometer-sc-day-timestamp-modal";
+  var DAY_TIMESTAMP_STYLE_ID = "cronometer-sc-day-timestamp-styles";
+  function buildDayTimestampModalCss() {
+    return `
+    #${DAY_TIMESTAMP_MODAL_ID} {
+      --dts-bg: #ffffff;
+      --dts-surface: #f8fafc;
+      --dts-border: #cbd5e1;
+      --dts-border-soft: #e2e8f0;
+      --dts-text: #0f172a;
+      --dts-muted: #64748b;
+      --dts-blue: #2563eb;
+      --dts-blue-hover: #1d4ed8;
+      --dts-blue-soft: #eff6ff;
+      --dts-blue-border: #93c5fd;
+      --dts-green: #16a34a;
+      --dts-green-hover: #15803d;
+      --dts-danger: #dc2626;
+      --dts-danger-soft: #fef2f2;
+      position: fixed;
+      inset: 0;
+      z-index: 1000019;
+      background: rgba(15, 23, 42, 0.54);
+      backdrop-filter: blur(2px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    #${DAY_TIMESTAMP_MODAL_ID}[data-theme="dark"] {
+      --dts-bg: #0f172a;
+      --dts-surface: #1e293b;
+      --dts-border: #334155;
+      --dts-border-soft: #263449;
+      --dts-text: #f1f5f9;
+      --dts-muted: #94a3b8;
+      --dts-blue: #3b82f6;
+      --dts-blue-hover: #2563eb;
+      --dts-blue-soft: #172554;
+      --dts-blue-border: #1d4ed8;
+      --dts-green: #22c55e;
+      --dts-green-hover: #16a34a;
+      --dts-danger: #f87171;
+      --dts-danger-soft: #450a0a;
+    }
+
+    .sc-dts-card {
+      width: min(460px, 94vw);
+      background: var(--dts-bg);
+      color: var(--dts-text);
+      border: 1px solid var(--dts-border);
+      border-radius: 10px;
+      box-shadow: 0 24px 54px rgba(2, 6, 23, 0.42);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .sc-dts-header {
+      padding: 13px 16px;
+      background: var(--dts-surface);
+      border-bottom: 1px solid var(--dts-border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .sc-dts-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--dts-text);
+    }
+
+    .sc-dts-subtitle {
+      font-size: 12px;
+      color: var(--dts-muted);
+      margin-top: 2px;
+    }
+
+    .sc-dts-close {
+      border: 1px solid var(--dts-border);
+      background: var(--dts-bg);
+      color: var(--dts-text);
+      border-radius: 6px;
+      width: 28px;
+      height: 28px;
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+
+    .sc-dts-close:hover {
+      background: var(--dts-surface);
+    }
+
+    .sc-dts-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .sc-dts-band {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .sc-dts-band-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--dts-muted);
+    }
+
+    .sc-dts-preset-row {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .sc-dts-preset-btn {
+      padding: 7px 4px;
+      border-radius: 7px;
+      border: 1px solid var(--dts-border);
+      background: var(--dts-surface);
+      color: var(--dts-text);
+      font-size: 13px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+
+    .sc-dts-preset-btn:hover,
+    .sc-dts-preset-btn:focus-visible {
+      background: var(--dts-blue-soft);
+      border-color: var(--dts-blue);
+      color: var(--dts-blue);
+      outline: none;
+    }
+
+    .sc-dts-preset-empty {
+      font-size: 12px;
+      color: var(--dts-muted);
+      font-style: italic;
+    }
+
+    .sc-dts-center-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      padding: 12px;
+      border: 1px solid var(--dts-blue-border);
+      border-radius: 8px;
+      background: var(--dts-blue-soft);
+    }
+
+    .sc-dts-input-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--dts-text);
+    }
+
+    .sc-dts-input {
+      width: 148px;
+      padding: 8px 12px;
+      border-radius: 7px;
+      border: 2px solid var(--dts-blue);
+      background: var(--dts-bg);
+      color: var(--dts-text);
+      font-size: 20px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      text-align: center;
+      letter-spacing: 0.04em;
+      box-sizing: border-box;
+    }
+
+    .sc-dts-input:focus {
+      outline: none;
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.22);
+    }
+
+    .sc-dts-hint {
+      font-size: 11.5px;
+      color: var(--dts-muted);
+      text-align: center;
+    }
+
+    .sc-dts-error {
+      display: none;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--dts-danger-soft);
+      color: var(--dts-danger);
+      font-size: 12px;
+      font-weight: 600;
+      text-align: center;
+    }
+
+    .sc-dts-error.is-visible {
+      display: block;
+    }
+
+    .sc-dts-footer {
+      padding: 12px 16px;
+      background: var(--dts-surface);
+      border-top: 1px solid var(--dts-border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .sc-dts-btn {
+      padding: 7px 14px;
+      border-radius: 7px;
+      border: 1px solid var(--dts-border);
+      background: var(--dts-bg);
+      color: var(--dts-text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .sc-dts-btn:hover {
+      background: var(--dts-surface);
+    }
+
+    .sc-dts-btn-primary {
+      background: var(--dts-green);
+      border-color: var(--dts-green);
+      color: #ffffff;
+    }
+
+    .sc-dts-btn-primary:hover {
+      background: var(--dts-green-hover);
+      border-color: var(--dts-green-hover);
+    }
+  `;
+  }
+  function ensureTimestampModalStyles() {
+    if (document.getElementById(DAY_TIMESTAMP_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = DAY_TIMESTAMP_STYLE_ID;
+    style.textContent = buildDayTimestampModalCss();
+    (document.head || document.documentElement).appendChild(style);
+  }
+  var DayTimestampModal = class {
+    constructor() {
+      this.overlayEl = null;
+      this.keydownHandler = null;
+      this.currentTheme = "light";
+    }
+    isOpen() {
+      return Boolean(this.overlayEl && this.overlayEl.isConnected);
+    }
+    setTheme(theme) {
+      this.currentTheme = theme;
+      if (this.overlayEl) {
+        this.overlayEl.setAttribute("data-theme", theme);
+      }
+    }
+    open(options) {
+      this.close();
+      ensureTimestampModalStyles();
+      this.currentTheme = options.theme;
+      const presets = computeTenMinuteTimestampPresets(options.now ?? /* @__PURE__ */ new Date(), 5);
+      const noun = options.itemCount === 1 ? options.itemNounSingular : options.itemNounPlural;
+      const subtitle = `${options.itemCount} ${noun} \xB7 ${formatShortDisplayDate(options.date)}`;
+      const renderPresetBand = (label, times) => {
+        if (times.length === 0) {
+          return `
+          <div class="sc-dts-band">
+            <div class="sc-dts-band-label">${escapeHtml(label)}</div>
+            <div class="sc-dts-preset-empty">No 10-minute slots remaining on this day.</div>
+          </div>
+        `;
+        }
+        const buttons = times.map(
+          (time) => `<button type="button" class="sc-dts-preset-btn" data-dts-preset="${escapeHtml(time)}" title="Apply ${escapeHtml(time)} immediately">${escapeHtml(time)}</button>`
+        ).join("");
+        return `
+        <div class="sc-dts-band">
+          <div class="sc-dts-band-label">${escapeHtml(label)}</div>
+          <div class="sc-dts-preset-row">${buttons}</div>
+        </div>
+      `;
+      };
+      const overlay = document.createElement("div");
+      overlay.id = DAY_TIMESTAMP_MODAL_ID;
+      overlay.setAttribute("data-theme", options.theme);
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-labelledby", "sc-dts-heading");
+      overlay.innerHTML = `
+      <form class="sc-dts-card" novalidate>
+        <div class="sc-dts-header">
+          <div>
+            <h3 class="sc-dts-title" id="sc-dts-heading">Add Timestamp</h3>
+            <div class="sc-dts-subtitle">${escapeHtml(subtitle)}</div>
+          </div>
+          <button type="button" class="sc-dts-close" data-dts-close aria-label="Close">\xD7</button>
+        </div>
+        <div class="sc-dts-body">
+          ${renderPresetBand("Earlier (10-minute intervals)", presets.earlierTimes)}
+          <div class="sc-dts-center-box">
+            <label class="sc-dts-input-label" for="sc-dts-time-input">Timestamp (24-hour HH:MM)</label>
+            <input
+              id="sc-dts-time-input"
+              type="text"
+              class="sc-dts-input"
+              value="${escapeHtml(presets.defaultTime)}"
+              inputmode="numeric"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="8"
+              placeholder="HH:MM"
+            />
+            <div class="sc-dts-hint">Press Enter to apply ${escapeHtml(presets.defaultTime)}, type a custom time, or click a quick-pick button.</div>
+          </div>
+          ${renderPresetBand("Later (10-minute intervals)", presets.laterTimes)}
+          <div class="sc-dts-error" data-dts-error role="alert"></div>
+        </div>
+        <div class="sc-dts-footer">
+          <button type="button" class="sc-dts-btn" data-dts-close>Cancel (Esc)</button>
+          <button type="submit" class="sc-dts-btn sc-dts-btn-primary">Apply (Enter)</button>
+        </div>
+      </form>
+    `;
+      const formEl = overlay.querySelector("form.sc-dts-card");
+      const inputEl = overlay.querySelector("#sc-dts-time-input");
+      const errorEl = overlay.querySelector("[data-dts-error]");
+      const showError = (msg) => {
+        if (!errorEl) return;
+        errorEl.textContent = msg;
+        errorEl.classList.toggle("is-visible", Boolean(msg));
+      };
+      const submitHms = (hms) => {
+        this.close();
+        void options.onConfirm(hms);
+      };
+      overlay.addEventListener("click", (ev) => {
+        if (ev.target === overlay) {
+          this.close();
+          return;
+        }
+        const target = ev.target;
+        if (!target) return;
+        if (target.closest("[data-dts-close]")) {
+          this.close();
+          return;
+        }
+        const presetBtn = target.closest("[data-dts-preset]");
+        if (presetBtn) {
+          const parsed = parseFlexibleTimeInputToHms(presetBtn.dataset.dtsPreset ?? "");
+          if (parsed) {
+            submitHms(parsed);
+          }
+        }
+      });
+      inputEl?.addEventListener("input", () => {
+        showError("");
+      });
+      formEl?.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        const parsed = parseFlexibleTimeInputToHms(inputEl?.value ?? "");
+        if (!parsed) {
+          showError("Enter a valid 24-hour time such as 14:05 or 1405.");
+          inputEl?.focus();
+          inputEl?.select();
+          return;
+        }
+        submitHms(parsed);
+      });
+      const onKeydown = (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.close();
+        }
+      };
+      this.keydownHandler = onKeydown;
+      document.addEventListener("keydown", onKeydown, true);
+      document.body.appendChild(overlay);
+      this.overlayEl = overlay;
+      requestAnimationFrame(() => {
+        if (!this.overlayEl || !inputEl) return;
+        inputEl.focus();
+        inputEl.select();
+      });
+    }
+    close() {
+      if (this.keydownHandler) {
+        document.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
+      if (this.overlayEl) {
+        this.overlayEl.remove();
+        this.overlayEl = null;
+      }
+    }
+    dispose() {
+      this.close();
+      const styleEl = document.getElementById(DAY_TIMESTAMP_STYLE_ID);
+      if (styleEl) styleEl.remove();
+    }
+  };
+
   // extension-src/cronometer/dayTransferFoodModal.ts
   var DAY_TRANSFER_FOOD_MODAL_ID = "cronometer-sc-day-transfer-food-modal";
   var DAY_TRANSFER_FOOD_STYLE_ID = "cronometer-sc-day-transfer-food-styles";
@@ -17566,7 +18027,7 @@ ${clone.outerHTML}`;
       editGroup.dropdown.appendChild(deleteFoodItem);
       const addTimestampItem = this.createMenuItem({
         id: "cronometer-wb-menu-add-timestamp",
-        label: "Add Timestamp (nearest 5 min)",
+        label: "Add Timestamp\u2026",
         onClick: () => {
           if (addTimestampItem.disabled) return;
           this.closeMenus();
@@ -19047,9 +19508,9 @@ ${clone.outerHTML}`;
           type="button"
           class="sc-dv-btn sc-dv-btn-sm"
           data-dv-action="add-timestamp"
-          title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : "Set timestamp on selected items rounded to nearest 5 minutes"}"
+          title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : "Choose or enter a timestamp for selected items"}"
           ${isComplete ? "disabled" : ""}
-        >Add timestamp (5m)</button>
+        >Add timestamp\u2026</button>
         <button
           type="button"
           class="sc-dv-btn sc-dv-btn-sm"
@@ -20159,7 +20620,7 @@ ${clone.outerHTML}`;
       if (!this.lastState?.visible || !this.lastState.date || !this.lastState.snapshot || !this.activeIsoDate) {
         return;
       }
-      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal") || document.getElementById("cronometer-sc-day-add-food-modal") || document.getElementById("cronometer-sc-day-edit-food-modal") || document.getElementById("cronometer-sc-day-delete-confirm-modal") || document.getElementById(DAY_EXERCISE_MODAL_ID) || document.getElementById(DAY_BIOMETRIC_MODAL_ID) || document.getElementById(DAY_NOTE_MODAL_ID) || document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) || document.getElementById("cronometer-sc-day-food-inspector-modal")) {
+      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal") || document.getElementById("cronometer-sc-day-add-food-modal") || document.getElementById("cronometer-sc-day-edit-food-modal") || document.getElementById("cronometer-sc-day-delete-confirm-modal") || document.getElementById(DAY_EXERCISE_MODAL_ID) || document.getElementById(DAY_BIOMETRIC_MODAL_ID) || document.getElementById(DAY_NOTE_MODAL_ID) || document.getElementById(DAY_TIMESTAMP_MODAL_ID) || document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) || document.getElementById("cronometer-sc-day-food-inspector-modal")) {
         return;
       }
       const activeEl = document.activeElement;
@@ -20456,7 +20917,7 @@ ${clone.outerHTML}`;
       const transferActionsHtml = isEditable ? `
         <div class="sc-dv-ctx-sep"></div>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-timestamp"${lockAttr}>
-          <span>${multiCount > 1 ? `Add Timestamp to ${multiCount} Selected (5m)` : "Add Timestamp (nearest 5 min)"}</span>
+          <span>${multiCount > 1 ? `Add Timestamp to ${multiCount} Selected\u2026` : "Add Timestamp\u2026"}</span>
         </button>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-food">
           <span>${multiCount > 1 ? `Copy ${multiCount} Selected Items` : singleCopyLabel}</span>
@@ -22397,9 +22858,9 @@ ${clone.outerHTML}`;
       });
     }
     /**
-     * Stamps all selected diary rows (foods, exercises, biometrics, and notes)
-     * with the current time rounded to the nearest 5 minutes (clamped at 23:55),
-     * updating the UI optimistically and syncing via `DaySyncQueue`.
+     * Opens the keyboard-first Add Timestamp modal for the selected diary rows
+     * (defaulting to the nearest 5-minute mark with 1-click 10-minute preset buttons),
+     * then stamps all matched entries optimistically and syncs via `DaySyncQueue`.
      */
     async addRoundedTimestampToRows(isoDate, rowIndices, now = /* @__PURE__ */ new Date()) {
       if (!this.guardEditableDay(isoDate)) return;
@@ -22408,9 +22869,25 @@ ${clone.outerHTML}`;
       if (!date || !snapshot) return;
       const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
       if (!resolved || resolved.paired.length === 0) return;
-      const hms = roundDateToNearestFiveMinutes(now);
+      const { itemNounSingular, itemNounPlural } = describeMatchedEntryKinds(
+        resolved.paired.map((p) => p.entry)
+      );
+      this.deps.dayTimestampModal.open({
+        date,
+        theme: this.host.getTheme(),
+        itemCount: resolved.paired.length,
+        itemNounSingular,
+        itemNounPlural,
+        now,
+        onConfirm: (hms) => {
+          this.applyTimestampToMatchedEntries(isoDate, date, snapshot, resolved, hms);
+        }
+      });
+    }
+    applyTimestampToMatchedEntries(isoDate, date, fallbackSnapshot, resolved, hms) {
+      if (!this.guardEditableDay(isoDate)) return;
       const timeStr = formatHmsHhMm(hms);
-      let workingSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+      let workingSnapshot = this.host.getDaySnapshot(isoDate) ?? fallbackSnapshot;
       let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
       let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
       let workingBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
@@ -26753,6 +27230,7 @@ ${clone.outerHTML}`;
           foodNutrientCache: deps.foodNutrientCache,
           dayView: deps.dayView,
           dayDeleteConfirmModal: deps.dayDeleteConfirmModal,
+          dayTimestampModal: deps.dayTimestampModal,
           dayTransferFoodModal: deps.dayTransferFoodModal
         },
         {
@@ -27470,6 +27948,7 @@ ${clone.outerHTML}`;
       this.deps.dayBiometricModal.dispose();
       this.deps.dayNoteModal.dispose();
       this.deps.dayDeleteConfirmModal.dispose();
+      this.deps.dayTimestampModal.dispose();
       this.deps.dayTransferFoodModal.dispose();
       this.deps.dayFoodInspectorModal.dispose();
       this.deps.nutrientBreakdownModal.dispose();
@@ -27953,6 +28432,7 @@ ${clone.outerHTML}`;
       this.deps.dayBiometricModal.setTheme(this.theme);
       this.deps.dayNoteModal.setTheme(this.theme);
       this.deps.dayDeleteConfirmModal.setTheme(this.theme);
+      this.deps.dayTimestampModal.setTheme(this.theme);
       this.deps.dayTransferFoodModal.setTheme(this.theme);
       this.deps.dayFoodInspectorModal.setTheme(this.theme);
       this.updatePinnedUI();
@@ -41856,6 +42336,7 @@ ${clone.outerHTML}`;
     const dayBiometricModal = new DayBiometricModal();
     const dayNoteModal = new DayNoteModal();
     const dayDeleteConfirmModal = new DayDeleteConfirmModal();
+    const dayTimestampModal = new DayTimestampModal();
     const dayTransferFoodModal = new DayTransferFoodModal();
     const dayFoodInspectorModal = new DayFoodInspectorModal();
     const nutrientBreakdownModal = new NutrientBreakdownModal();
@@ -41884,6 +42365,7 @@ ${clone.outerHTML}`;
       dayBiometricModal,
       dayNoteModal,
       dayDeleteConfirmModal,
+      dayTimestampModal,
       dayTransferFoodModal,
       dayFoodInspectorModal,
       nutrientBreakdownModal,

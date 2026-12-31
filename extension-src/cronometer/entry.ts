@@ -22,6 +22,7 @@ import { DayFoodInspectorModal } from './dayFoodInspectorModal.ts';
 import { DayNoteModal } from './dayNoteModal.ts';
 import { CronometerDaySyncController } from './daySyncController.ts';
 import { DaySyncQueue } from './daySyncQueue.ts';
+import { DayTimestampModal } from './dayTimestampModal.ts';
 import { DayTransferFoodModal } from './dayTransferFoodModal.ts';
 import { CronometerDayView } from './dayView.ts';
 import { CronometerDetailExporter } from './diaryExporter.ts';
@@ -62,6 +63,7 @@ if (!window.hasCronometerShortcodeCompanion) {
   const dayBiometricModal = new DayBiometricModal();
   const dayNoteModal = new DayNoteModal();
   const dayDeleteConfirmModal = new DayDeleteConfirmModal();
+  const dayTimestampModal = new DayTimestampModal();
   const dayTransferFoodModal = new DayTransferFoodModal();
   const dayFoodInspectorModal = new DayFoodInspectorModal();
   const nutrientBreakdownModal = new NutrientBreakdownModal();
@@ -91,6 +93,7 @@ if (!window.hasCronometerShortcodeCompanion) {
     dayBiometricModal,
     dayNoteModal,
     dayDeleteConfirmModal,
+    dayTimestampModal,
     dayTransferFoodModal,
     dayFoodInspectorModal,
     nutrientBreakdownModal,

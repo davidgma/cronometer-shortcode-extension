@@ -2017,7 +2017,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
     const addTimestampItem = this.createMenuItem({
       id: 'cronometer-wb-menu-add-timestamp',
-      label: 'Add Timestamp (nearest 5 min)',
+      label: 'Add Timestamp…',
       onClick: () => {
         if (addTimestampItem.disabled) return;
         this.closeMenus();

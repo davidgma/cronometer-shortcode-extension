@@ -190,10 +190,12 @@ import {
   computeNextGroupOrderForAllEntries,
   computeReorderedGroupUpdates,
   computeSequentialGroupOrders,
+  computeTenMinuteTimestampPresets,
   computeUnifiedReorderedGroupUpdates,
   formatHmsHhMm,
   matchDayRowsToOrderedEntries,
   normalizeExerciseMatchName,
+  parseFlexibleTimeInputToHms,
   parseServingTimeParts,
   resolvePastedTimestamp,
   resolvePasteEntryTargetGroup,
@@ -201,6 +203,10 @@ import {
   shouldCaptureDayViewScroll,
   shouldPreserveOriginalGroupsOnPaste,
 } from '../extension-src/cronometer/dayServingTransfer.ts';
+import {
+  buildDayTimestampModalCss,
+  DAY_TIMESTAMP_MODAL_ID,
+} from '../extension-src/cronometer/dayTimestampModal.ts';
 import {
   applyOptimisticAddBiometric,
   applyOptimisticAddExercise,
@@ -6733,6 +6739,58 @@ async function runAll(): Promise<void> {
     assert.ok(calCss.includes('.sc-cal-day-complete::after'));
     assert.ok(!/user-select\s*:\s*none/i.test(calCss));
     assert.ok(!/text-transform\s*:\s*uppercase/i.test(calCss));
+  });
+
+  await test('Add Timestamp modal: 10-minute preset slots, midnight boundaries, flexible HH:MM parsing, and modal CSS', () => {
+    // 1. Standard mid-day example: 14:03 -> default 14:05, 5 earlier & 5 later 10-min marks
+    const midDay = computeTenMinuteTimestampPresets(new Date(2026, 11, 31, 14, 3, 0));
+    assert.equal(midDay.defaultTime, '14:05');
+    assert.deepEqual(midDay.earlierTimes, ['13:20', '13:30', '13:40', '13:50', '14:00']);
+    assert.deepEqual(midDay.laterTimes, ['14:10', '14:20', '14:30', '14:40', '14:50']);
+
+    // 2. Exact 10-minute default (14:01 -> 14:00): does not duplicate 14:00 in presets
+    const exactTen = computeTenMinuteTimestampPresets(new Date(2026, 11, 31, 14, 1, 0));
+    assert.equal(exactTen.defaultTime, '14:00');
+    assert.deepEqual(exactTen.earlierTimes, ['13:10', '13:20', '13:30', '13:40', '13:50']);
+    assert.deepEqual(exactTen.laterTimes, ['14:10', '14:20', '14:30', '14:40', '14:50']);
+
+    // 3. Midnight lower boundary: omits negative/previous-day slots
+    const earlyMorning = computeTenMinuteTimestampPresets(new Date(2026, 11, 31, 0, 14, 0));
+    assert.equal(earlyMorning.defaultTime, '00:15');
+    assert.deepEqual(earlyMorning.earlierTimes, ['00:00', '00:10']);
+    assert.deepEqual(earlyMorning.laterTimes, ['00:20', '00:30', '00:40', '00:50', '01:00']);
+
+    const midnight = computeTenMinuteTimestampPresets(new Date(2026, 11, 31, 0, 1, 0));
+    assert.equal(midnight.defaultTime, '00:00');
+    assert.deepEqual(midnight.earlierTimes, []);
+    assert.deepEqual(midnight.laterTimes, ['00:10', '00:20', '00:30', '00:40', '00:50']);
+
+    // 4. Midnight upper boundary: clamped at 23:55 with no wrap-around later slots
+    const lateNight = computeTenMinuteTimestampPresets(new Date(2026, 11, 31, 23, 58, 0));
+    assert.equal(lateNight.defaultTime, '23:55');
+    assert.deepEqual(lateNight.earlierTimes, ['23:10', '23:20', '23:30', '23:40', '23:50']);
+    assert.deepEqual(lateNight.laterTimes, []);
+
+    // 5. Flexible 24-hour user time input parsing
+    assert.deepEqual(parseFlexibleTimeInputToHms('14:05'), { hour: 14, minute: 5, second: 0 });
+    assert.deepEqual(parseFlexibleTimeInputToHms('9:30'), { hour: 9, minute: 30, second: 0 });
+    assert.deepEqual(parseFlexibleTimeInputToHms('1345'), { hour: 13, minute: 45, second: 0 });
+    assert.deepEqual(parseFlexibleTimeInputToHms('930'), { hour: 9, minute: 30, second: 0 });
+    assert.deepEqual(parseFlexibleTimeInputToHms('14.05'), { hour: 14, minute: 5, second: 0 });
+    assert.deepEqual(parseFlexibleTimeInputToHms('23:59:12'), { hour: 23, minute: 59, second: 12 });
+    assert.equal(parseFlexibleTimeInputToHms(''), null);
+    assert.equal(parseFlexibleTimeInputToHms('24:00'), null);
+    assert.equal(parseFlexibleTimeInputToHms('14:60'), null);
+    assert.equal(parseFlexibleTimeInputToHms('abc'), null);
+    assert.equal(parseFlexibleTimeInputToHms('99'), null);
+
+    // 6. Modal CSS checks
+    const tsCss = buildDayTimestampModalCss();
+    assert.ok(tsCss.includes(`#${DAY_TIMESTAMP_MODAL_ID}`));
+    assert.ok(tsCss.includes('.sc-dts-preset-row'));
+    assert.ok(tsCss.includes('.sc-dts-input'));
+    assert.ok(!/user-select\s*:\s*none/i.test(tsCss));
+    assert.ok(!/text-transform\s*:\s*uppercase/i.test(tsCss));
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

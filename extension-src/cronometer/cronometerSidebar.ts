@@ -63,6 +63,7 @@ import {
   isPendingServingId,
   matchReconciledServerServingId,
 } from './daySyncQueue.ts';
+import { DayTimestampModalPort } from './dayTimestampModal.ts';
 import { DayTransferFoodModalPort } from './dayTransferFoodModal.ts';
 import { DayViewNutrientSelectionContext, DayViewPort } from './dayView.ts';
 import { DayViewNutrientsState } from './dayViewNutrients.ts';
@@ -231,6 +232,7 @@ export interface CronometerSidebarDeps {
   dayBiometricModal: DayBiometricModalPort;
   dayNoteModal: DayNoteModalPort;
   dayDeleteConfirmModal: DayDeleteConfirmModalPort;
+  dayTimestampModal: DayTimestampModalPort;
   dayTransferFoodModal: DayTransferFoodModalPort;
   dayFoodInspectorModal: DayFoodInspectorPort;
   nutrientBreakdownModal: NutrientBreakdownModalPort;
@@ -580,6 +582,7 @@ export class CronometerSidebarController {
         foodNutrientCache: deps.foodNutrientCache,
         dayView: deps.dayView,
         dayDeleteConfirmModal: deps.dayDeleteConfirmModal,
+        dayTimestampModal: deps.dayTimestampModal,
         dayTransferFoodModal: deps.dayTransferFoodModal,
       },
       {
@@ -1374,6 +1377,7 @@ export class CronometerSidebarController {
     this.deps.dayBiometricModal.dispose();
     this.deps.dayNoteModal.dispose();
     this.deps.dayDeleteConfirmModal.dispose();
+    this.deps.dayTimestampModal.dispose();
     this.deps.dayTransferFoodModal.dispose();
     this.deps.dayFoodInspectorModal.dispose();
     this.deps.nutrientBreakdownModal.dispose();
@@ -2035,6 +2039,7 @@ export class CronometerSidebarController {
     this.deps.dayBiometricModal.setTheme(this.theme);
     this.deps.dayNoteModal.setTheme(this.theme);
     this.deps.dayDeleteConfirmModal.setTheme(this.theme);
+    this.deps.dayTimestampModal.setTheme(this.theme);
     this.deps.dayTransferFoodModal.setTheme(this.theme);
     this.deps.dayFoodInspectorModal.setTheme(this.theme);
     this.updatePinnedUI();
