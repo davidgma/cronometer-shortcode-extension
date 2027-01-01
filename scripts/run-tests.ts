@@ -443,7 +443,7 @@ async function runAll(): Promise<void> {
   await test('standardized ZIP, deploy script, and timestamped config export filenames match spec', () => {
     assert.equal(ZIP_BASE_NAME, 'cronometer-shortcodes');
     assert.equal(CONFIG_EXPORT_BASE_NAME, 'cronometer-shortcodes-config');
-    assert.equal(DEPLOY_SCRIPT_VERSION, '1.001');
+    assert.equal(DEPLOY_SCRIPT_VERSION, '1.002');
     assert.equal(getExtensionZipFileName('1.336'), 'cronometer-shortcodes_v1.336.zip');
     assert.equal(
       formatConfigExportFileName(new Date(2026, 11, 24, 15, 12)),
@@ -2970,15 +2970,24 @@ async function runAll(): Promise<void> {
       ValidationError
     );
 
+    // Verify deploy script derives the current year dynamically instead of hardcoding 2026
+    assert.equal(rawScript.includes('pCloudDrive/2026/'), false, 'Deploy script must not hardcode 2026');
+    assert.ok(rawScript.includes('date +%Y'), 'Deploy script must resolve current year via date +%Y');
+
     // Syntax check via bash -n
     execFileSync('bash', ['-n', scriptPath], { stdio: 'pipe' });
 
-    // End-to-end sandbox test with mocked HOME
+    // End-to-end sandbox test with mocked HOME using the live system year
+    const liveYear = execFileSync('date', ['+%Y'], { encoding: 'utf8' }).trim();
+    assert.match(liveYear, /^\d{4}$/);
     const sandboxHome = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-script-e2e-'));
     try {
-      const downloadsDir = path.join(sandboxHome, 'pCloudDrive/2026/downloads');
+      const downloadsDir = path.join(sandboxHome, `pCloudDrive/${liveYear}/downloads`);
       const localTargetDir = path.join(sandboxHome, 'local/setup/chrome', TARGET_DIRECTORY);
-      const pcloudBaseDir = path.join(sandboxHome, 'pCloudDrive/2026/subjects/computers/setup/chrome');
+      const pcloudBaseDir = path.join(
+        sandboxHome,
+        `pCloudDrive/${liveYear}/subjects/computers/setup/chrome`
+      );
       const pcloudTargetDir = path.join(pcloudBaseDir, TARGET_DIRECTORY);
 
       fs.mkdirSync(downloadsDir, { recursive: true });

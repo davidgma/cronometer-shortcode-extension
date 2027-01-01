@@ -6,17 +6,23 @@
 set -euo pipefail
 
 # Script & extension identifiers (kept in sync with extension-src/shared/version.ts)
-scriptVersion="1.001"
+scriptVersion="1.002"
 targetDirectory="cronometer-helper"
 zipBaseName="cronometer-shortcodes"
+currentYear="$(date +%Y)"
 
 # Base directories
 targetBaseDirectory="$HOME/local/setup/chrome"
-sourceDirectory="$HOME/pCloudDrive/2026/downloads"
-pcloudBaseDirectory="$HOME/pCloudDrive/2026/subjects/computers/setup/chrome"
+sourceDirectory="$HOME/pCloudDrive/${currentYear}/downloads"
+pcloudBaseDirectory="$HOME/pCloudDrive/${currentYear}/subjects/computers/setup/chrome"
 
 if [[ -z "$scriptVersion" || -z "$targetDirectory" || -z "$zipBaseName" ]]; then
   echo "Error: scriptVersion, targetDirectory, and zipBaseName must be non-empty." >&2
+  exit 1
+fi
+
+if [[ ! "$currentYear" =~ ^[0-9]{4}$ ]]; then
+  echo "Error: Could not determine valid 4-digit current year (got '${currentYear}')." >&2
   exit 1
 fi
 
