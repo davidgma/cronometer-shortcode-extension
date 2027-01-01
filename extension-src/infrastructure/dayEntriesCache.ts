@@ -83,12 +83,17 @@ export class IndexedDbDayEntriesCache implements DayEntriesCachePort {
   private readonly memory = new Map<string, CachedDayEntriesRecord>();
   private dbPromise: Promise<IDBDatabase> | null = null;
   private openDbInstance: IDBDatabase | null = null;
+  private disposed = false;
 
   private get hasIndexedDb(): boolean {
-    return typeof indexedDB !== 'undefined' && indexedDB !== null;
+    return !this.disposed && typeof indexedDB !== 'undefined' && indexedDB !== null;
   }
 
   private openDb(): Promise<IDBDatabase> {
+    if (this.disposed) {
+      return Promise.reject(new StorageError('Day entries cache has been disposed.'));
+    }
+    if (this.openDbInstance) return Promise.resolve(this.openDbInstance);
     if (this.dbPromise) return this.dbPromise;
 
     this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
@@ -101,8 +106,22 @@ export class IndexedDbDayEntriesCache implements DayEntriesCachePort {
           }
         };
         req.onsuccess = () => {
-          this.openDbInstance = req.result;
-          resolve(req.result);
+          const db = req.result;
+          if (this.disposed) {
+            db.close();
+            this.dbPromise = null;
+            reject(new StorageError('Day entries cache has been disposed.'));
+            return;
+          }
+          db.onversionchange = () => {
+            db.close();
+            if (this.openDbInstance === db) {
+              this.openDbInstance = null;
+              this.dbPromise = null;
+            }
+          };
+          this.openDbInstance = db;
+          resolve(db);
         };
         req.onerror = () => {
           this.dbPromise = null;
@@ -171,6 +190,7 @@ export class IndexedDbDayEntriesCache implements DayEntriesCachePort {
   }
 
   public async putMany(records: readonly CachedDayEntriesRecord[]): Promise<void> {
+    if (this.disposed) return;
     const valid = records.filter((rec) => isValidCachedDayRecord(rec));
     if (valid.length === 0) return;
 
@@ -333,6 +353,7 @@ export class IndexedDbDayEntriesCache implements DayEntriesCachePort {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.openDbInstance?.close();
     this.openDbInstance = null;
     this.dbPromise = null;

@@ -185,6 +185,23 @@ export function buildDayViewCss(): string {
       font-size: 11.5px;
     }
 
+    .sc-dv-btn-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      flex-shrink: 0;
+    }
+
+    .sc-dv-btn-icon svg {
+      width: 14px;
+      height: 14px;
+      display: block;
+      pointer-events: none;
+    }
+
     .sc-dv-btn-primary {
       background-color: #2563eb;
       border-color: #2563eb;
@@ -319,6 +336,67 @@ export function buildDayViewCss(): string {
 
     .sc-dv-filter-input:focus {
       border-color: var(--dv-blue);
+    }
+
+    /* Fixed single-line Diary toolbar prevents vertical reflow and scroll jumps on row selection */
+    .sc-dv-diary-toolbar {
+      flex-wrap: nowrap;
+      height: 38px;
+      min-height: 38px;
+      padding: 0 12px;
+      gap: 8px;
+      box-sizing: border-box;
+      overflow: hidden;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-section-heading {
+      min-width: 0;
+      flex: 1 1 auto;
+      flex-wrap: nowrap;
+      white-space: nowrap;
+      overflow: hidden;
+      gap: 6px;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-count-hint {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-selection-slot {
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-selection-bar {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: nowrap;
+      gap: 4px;
+      margin-left: 2px;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-selection-badge {
+      white-space: nowrap;
+      padding: 1px 6px;
+      font-size: 11px;
+      line-height: 1.4;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-toolbar-controls {
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+      gap: 5px;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-filter-input {
+      width: 148px;
+      min-width: 84px;
+      height: 26px;
+      padding: 2px 8px;
     }
 
     .sc-dv-banner {

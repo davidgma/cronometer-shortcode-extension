@@ -7,7 +7,7 @@
  */
 
 import { getChromeApi } from '../shared/chromeEnv.ts';
-import { escapeHtml } from '../shared/validation.ts';
+import { escapeHtml, resolveToggleActionForUrl } from '../shared/validation.ts';
 import { APP_VERSION } from '../shared/version.ts';
 import { ChromeMessageBus, MessageBusPort } from '../infrastructure/messageBus.ts';
 import {
@@ -80,7 +80,7 @@ class PopupController {
       }
     });
 
-    window.addEventListener('unload', () => this.dispose(), { once: true });
+    window.addEventListener('pagehide', () => this.dispose(), { once: true });
     void this.loadAndRender();
   }
 
@@ -98,20 +98,10 @@ class PopupController {
   private async toggleActiveTabSidebar(): Promise<void> {
     try {
       const tab = await this.messageBus.queryActiveTab();
-      const url = tab?.url ?? '';
-      if (typeof tab?.id === 'number') {
-        if (url.includes('cronometer.com')) {
-          await this.messageBus.sendTabMessage(tab.id, { action: 'toggle_sidebar' });
-          return;
-        }
-        if (url.includes('waitrose.com')) {
-          await this.messageBus.sendTabMessage(tab.id, { action: 'toggle_waitrose_panel' });
-          return;
-        }
-        if (url.includes('ocado.com')) {
-          await this.messageBus.sendTabMessage(tab.id, { action: 'toggle_ocado_panel' });
-          return;
-        }
+      const action = resolveToggleActionForUrl(tab?.url);
+      if (action && typeof tab?.id === 'number') {
+        await this.messageBus.sendTabMessage(tab.id, { action });
+        return;
       }
       this.messageBus.openTab('https://cronometer.com');
     } catch (err) {
@@ -138,10 +128,7 @@ class PopupController {
     const keys = Object.keys(this.shortcodes).sort();
     if (keys.length === 0) {
       const emptyEl = document.createElement('div');
-      emptyEl.className = 'shortcode-item';
-      emptyEl.style.justifyContent = 'center';
-      emptyEl.style.color = '#94a3b8';
-      emptyEl.style.fontStyle = 'italic';
+      emptyEl.className = 'shortcode-item shortcode-empty';
       emptyEl.textContent = 'No codes saved yet.';
       this.codeListEl.appendChild(emptyEl);
       return;
@@ -157,12 +144,12 @@ class PopupController {
       row.innerHTML = `
         <div class="shortcode-info">
           <span class="shortcode-meta">${escapeHtml(key)}</span> &rarr;
-          <span style="color:#ffffff; font-size:12px; font-weight:500;">${escapeHtml(qty)} ${escapeHtml(data.unit)}</span>
+          <span class="shortcode-qty">${escapeHtml(qty)} ${escapeHtml(data.unit)}</span>
           <div class="shortcode-name">${escapeHtml(data.foodName)}</div>
         </div>
-        <div style="display:flex; gap:4px; align-items:center;">
-          <button type="button" class="edit-btn" title="Edit">✏️</button>
-          <button type="button" class="delete-btn ${isConfirming ? 'confirming' : ''}" title="${isConfirming ? 'Click again to delete' : 'Delete'}">${isConfirming ? 'Del?' : '&times;'}</button>
+        <div class="shortcode-actions">
+          <button type="button" class="edit-btn" title="Edit" aria-label="Edit shortcode ${escapeHtml(key)}">✏️</button>
+          <button type="button" class="delete-btn ${isConfirming ? 'confirming' : ''}" title="${isConfirming ? 'Click again to delete' : 'Delete'}" aria-label="${isConfirming ? `Confirm delete shortcode ${escapeHtml(key)}` : `Delete shortcode ${escapeHtml(key)}`}">${isConfirming ? 'Del?' : '&times;'}</button>
         </div>
       `;
 
@@ -230,11 +217,18 @@ class PopupController {
   private async handleSave(): Promise<void> {
     const rawKey = (this.codeIn?.value ?? '').trim().toLowerCase();
     const foodName = (this.foodNameIn?.value ?? '').trim();
-    const qty = parseFloat(this.quantityIn?.value ?? '1') || 1;
+    const rawQtyStr = (this.quantityIn?.value ?? '').trim();
+    const qty = rawQtyStr === '' ? 1 : Number(rawQtyStr);
     const unit = (this.unitIn?.value ?? '').trim() || 'g';
 
     if (!rawKey || !foodName) {
       this.setStatus('Please provide both a shortcode and a Cronometer food search name.', true);
+      return;
+    }
+
+    if (!Number.isFinite(qty) || qty <= 0) {
+      this.setStatus('Default quantity must be a positive number.', true);
+      this.quantityIn?.focus();
       return;
     }
 

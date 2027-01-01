@@ -10,6 +10,10 @@
 
 import { ValidationError } from '../../shared/errors.ts';
 import {
+  assertValidRpcAuthToken,
+  assertValidRpcDate,
+  assertValidRpcEntryId,
+  assertValidRpcUserId,
   CRONOMETER_MODULE_BASE,
   CRONOMETER_RPC_SERVICE,
   DEFAULT_ARRAY_LIST_TYPE,
@@ -119,24 +123,9 @@ export interface UpdateOrdersParams {
  * wire contract for reordering/moving any mix of Serving, Exercise, Biometric, and Note entries.
  */
 export function buildUpdateOrdersPayload(params: UpdateOrdersParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
-  if (
-    !Number.isInteger(params.day) ||
-    params.day < 1 ||
-    params.day > 31 ||
-    !Number.isInteger(params.month) ||
-    params.month < 1 ||
-    params.month > 12 ||
-    !Number.isInteger(params.year) ||
-    params.year < 2000
-  ) {
-    throw new ValidationError('Invalid Cronometer diary date.', 'date');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
+  assertValidRpcDate(params.day, params.month, params.year);
   if (!Array.isArray(params.entries) || params.entries.length === 0) {
     throw new ValidationError('updateOrders requires at least one entry.', 'entries');
   }
@@ -207,19 +196,23 @@ export function buildUpdateOrdersPayload(params: UpdateOrdersParams): string {
     }
   };
 
+  const appendShortTokens = (shortVal: number | null | undefined): void => {
+    if (typeof shortVal === 'number' && Number.isInteger(shortVal)) {
+      dataTail.push(intern(shortType), shortVal);
+    } else {
+      dataTail.push(0);
+    }
+  };
+
   for (const entry of params.entries) {
     const packedOrder = packGroupOrder(entry.group, entry.order);
-    const safeShort =
-      typeof entry.shortVal === 'number' && Number.isInteger(entry.shortVal) ? entry.shortVal : 0;
 
     if (entry.kind === 'serving') {
-      const cleanId = String(entry.servingId ?? '').trim();
-      if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-        throw new ValidationError('Invalid Cronometer servingId in updateOrders.', 'servingId');
-      }
+      const cleanId = assertValidRpcEntryId(entry.servingId, 'servingId', {
+        label: 'servingId in updateOrders',
+      });
       const servingIdx = intern(servingType);
       const dayIdx = intern(dayType);
-      const shortIdx = intern(shortType);
       const safeFlag1 =
         typeof entry.flag1 === 'number' && Number.isInteger(entry.flag1) && entry.flag1 >= 0
           ? entry.flag1
@@ -242,11 +235,10 @@ export function buildUpdateOrdersPayload(params: UpdateOrdersParams): string {
         params.month,
         params.year,
         safeFlag1,
-        safeFlag2,
-        shortIdx,
-        safeShort,
-        packedOrder
+        safeFlag2
       );
+      appendShortTokens(entry.shortVal);
+      dataTail.push(packedOrder);
       appendTimeTokens(entry.hour, entry.minute, entry.second);
       dataTail.push(
         params.userId,
@@ -257,14 +249,12 @@ export function buildUpdateOrdersPayload(params: UpdateOrdersParams): string {
         safeTranslationId
       );
     } else if (entry.kind === 'exercise') {
-      const cleanId = String(entry.entryId ?? '').trim();
-      if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-        throw new ValidationError('Invalid Cronometer exercise entryId in updateOrders.', 'entryId');
-      }
+      const cleanId = assertValidRpcEntryId(entry.entryId, 'entryId', {
+        label: 'exercise entryId in updateOrders',
+      });
       const exerciseIdx = intern(exerciseType);
       const dayIdx = intern(dayType);
       const nameIdx = intern(entry.name);
-      const shortIdx = intern(shortType);
       const sourceIdx = entry.source !== null ? intern(entry.source) : 0;
 
       dataTail.push(
@@ -281,19 +271,16 @@ export function buildUpdateOrdersPayload(params: UpdateOrdersParams): string {
         entry.field7,
         entry.field8,
         entry.minutes,
-        nameIdx,
-        shortIdx,
-        safeShort,
-        packedOrder,
-        sourceIdx
+        nameIdx
       );
+      appendShortTokens(entry.shortVal);
+      dataTail.push(packedOrder, sourceIdx);
       appendTimeTokens(entry.hour, entry.minute, entry.second);
       dataTail.push(params.userId, entry.weight);
     } else if (entry.kind === 'biometric') {
-      const cleanId = String(entry.entryId ?? '').trim();
-      if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-        throw new ValidationError('Invalid Cronometer biometric entryId in updateOrders.', 'entryId');
-      }
+      const cleanId = assertValidRpcEntryId(entry.entryId, 'entryId', {
+        label: 'biometric entryId in updateOrders',
+      });
       const bioIdx = intern(biometricType);
       const dayIdx = intern(dayType);
       const externalIdIdx =
@@ -302,7 +289,6 @@ export function buildUpdateOrdersPayload(params: UpdateOrdersParams): string {
           : 0;
       const metaIdx =
         typeof entry.meta === 'string' && entry.meta.length > 0 ? intern(entry.meta) : 0;
-      const shortIdx = intern(shortType);
       const hasExtraIntObj =
         typeof entry.extraIntObj === 'number' && Number.isInteger(entry.extraIntObj);
       const intIdx = hasExtraIntObj ? intern(DEFAULT_INTEGER_TYPE) : 0;
@@ -323,13 +309,10 @@ export function buildUpdateOrdersPayload(params: UpdateOrdersParams): string {
         externalIdIdx,
         cleanId,
         metaIdx,
-        entry.metricId,
-        shortIdx,
-        safeShort,
-        packedOrder,
-        safeField9,
-        safeField10
+        entry.metricId
       );
+      appendShortTokens(entry.shortVal);
+      dataTail.push(packedOrder, safeField9, safeField10);
       if (hasExtraIntObj) {
         dataTail.push(intIdx, entry.extraIntObj as number);
       } else {
@@ -339,14 +322,12 @@ export function buildUpdateOrdersPayload(params: UpdateOrdersParams): string {
       appendTimeTokens(entry.hour, entry.minute, entry.second);
       dataTail.push(entry.unitId, params.userId);
     } else {
-      const cleanId = String(entry.entryId ?? '').trim();
-      if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-        throw new ValidationError('Invalid Cronometer note entryId in updateOrders.', 'entryId');
-      }
+      const cleanId = assertValidRpcEntryId(entry.entryId, 'entryId', {
+        label: 'note entryId in updateOrders',
+      });
       const noteIdx = intern(noteType);
       const dayIdx = intern(dayType);
       const metadataIdx = entry.metadata !== null ? intern(entry.metadata) : 0;
-      const shortIdx = intern(shortType);
       const textIdx = intern(entry.text);
 
       dataTail.push(
@@ -356,12 +337,10 @@ export function buildUpdateOrdersPayload(params: UpdateOrdersParams): string {
         params.month,
         params.year,
         cleanId,
-        metadataIdx,
-        shortIdx,
-        safeShort,
-        packedOrder,
-        textIdx
+        metadataIdx
       );
+      appendShortTokens(entry.shortVal);
+      dataTail.push(packedOrder, textIdx);
       appendTimeTokens(entry.hour, entry.minute, entry.second);
       dataTail.push(params.userId);
     }

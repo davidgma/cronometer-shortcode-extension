@@ -12,6 +12,9 @@
 
 import { ValidationError } from '../../shared/errors.ts';
 import {
+  assertValidRpcAuthToken,
+  assertValidRpcEntryId,
+  assertValidRpcUserId,
   CRONOMETER_MODULE_BASE,
   CRONOMETER_RPC_SERVICE,
   DEFAULT_AUTH_SCOPE_TYPE,
@@ -36,12 +39,8 @@ export interface GenerateAuthTokenParams {
  * mint a short-lived 32-character hex `nonce` before posting to `/photoupload`.
  */
 export function buildGenerateAuthTokenPayload(params: GenerateAuthTokenParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
 
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
@@ -110,16 +109,12 @@ export interface RemoveNoteParams {
  * `CronometerService.removeNote(String authToken, long noteId, int userId)` wire contract.
  */
 export function buildRemoveNotePayload(params: RemoveNoteParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
-  const cleanNoteId = String(params.noteEntryId ?? '').trim();
-  if (!cleanNoteId || !/^[A-Za-z0-9_$+-]{1,32}$/.test(cleanNoteId)) {
-    throw new ValidationError('Invalid or missing Cronometer noteId.', 'noteEntryId');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
+  const cleanNoteId = assertValidRpcEntryId(params.noteEntryId, 'noteEntryId', {
+    minLength: 1,
+    label: 'noteId',
+  });
 
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;

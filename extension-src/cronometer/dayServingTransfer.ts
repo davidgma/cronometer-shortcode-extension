@@ -12,7 +12,7 @@
 
 import type { CachedFoodNutrientProfile } from '../infrastructure/foodNutrientCache.ts';
 import { formatShortDisplayDate, parseIsoDateKey } from './calendarPanel.ts';
-import { matchSelectedFoodRowsToServings } from './daySelection.ts';
+import { matchFoodRowsToServingMap } from './daySelection.ts';
 import type { DayFoodItem } from './daySyncController.ts';
 import {
   BiometricCatalogData,
@@ -587,28 +587,17 @@ export function matchDayRowsToOrderedEntries(params: {
   ).sort((a, b) => a - b);
   if (uniqueIndices.length === 0) return matched;
 
-  // 1. Match food rows via existing deterministic food-to-serving matcher
+  // 1. Match food rows via single-pass deterministic food-to-serving map
   const foodIndices = uniqueIndices.filter((i) => (params.foods[i]?.kind ?? 'food') === 'food');
   if (foodIndices.length > 0 && params.servings.length > 0) {
-    const matchedServings = matchSelectedFoodRowsToServings(
+    const servingByRowIdx = matchFoodRowsToServingMap(
       params.foods,
-      new Set(foodIndices),
       params.servings,
       params.profilesById
     );
-    // Align each matched food index in order (using per-index single match for exact index mapping)
-    const usedServingIds = new Set<string>();
     for (const rowIdx of foodIndices) {
-      const available = params.servings.filter((s) => !usedServingIds.has(s.servingId));
-      const single = matchSelectedFoodRowsToServings(
-        params.foods,
-        new Set([rowIdx]),
-        available,
-        params.profilesById
-      );
-      const chosen = single[0] ?? matchedServings.find((s) => !usedServingIds.has(s.servingId));
+      const chosen = servingByRowIdx.get(rowIdx);
       if (chosen?.servingId) {
-        usedServingIds.add(chosen.servingId);
         matched.set(rowIdx, {
           kind: 'food',
           key: `food:${chosen.servingId}`,

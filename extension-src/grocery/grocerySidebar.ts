@@ -910,5 +910,6 @@ export class GrocerySidebarController {
     document.getElementById(this.config.layoutStyleId)?.remove();
     this.messageBus.dispose();
     this.storage.dispose();
+    this.folderStore.dispose();
   }
 }

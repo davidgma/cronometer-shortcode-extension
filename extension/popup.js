@@ -31,12 +31,33 @@ function isContextInvalidatedMessage(message) {
 }
 
 // extension-src/shared/validation.ts
+function resolveToggleActionForUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (host === "cronometer.com" || host.endsWith(".cronometer.com")) {
+    return "toggle_sidebar";
+  }
+  if (host === "waitrose.com" || host.endsWith(".waitrose.com")) {
+    return "toggle_waitrose_panel";
+  }
+  if (host === "ocado.com" || host.endsWith(".ocado.com")) {
+    return "toggle_ocado_panel";
+  }
+  return null;
+}
 function escapeHtml(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 // extension-src/shared/version.ts
-var APP_VERSION = "1.364";
+var APP_VERSION = "1.367";
 var APP_AUTHOR = "David Ma";
 var APP_COPYRIGHT_YEAR = "2026";
 var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -184,6 +205,10 @@ var ChromeMessageBus = class {
       return () => void 0;
     }
     const listener = (rawMessage, sender, sendResponse) => {
+      const senderId = sender && typeof sender === "object" && "id" in sender ? sender.id : void 0;
+      if (typeof runtime.id === "string" && runtime.id.length > 0 && typeof senderId === "string" && senderId !== runtime.id) {
+        return void 0;
+      }
       if (!isExtensionMessage(rawMessage)) return void 0;
       const outcome = handler(rawMessage, sender);
       if (outcome === void 0) return void 0;
@@ -311,13 +336,18 @@ var ChromeStorageRepository = class {
         storage.remove(keys, () => {
           const errMsg = runtime?.lastError?.message;
           if (errMsg) {
-            reject(new StorageError(errMsg, "remove"));
+            reject(
+              isContextInvalidatedMessage(errMsg) ? new ExtensionContextInvalidatedError(errMsg) : new StorageError(errMsg, "remove")
+            );
             return;
           }
           resolve();
         });
       } catch (err) {
-        reject(new StorageError(err instanceof Error ? err.message : String(err), "remove", err));
+        const msg = err instanceof Error ? err.message : String(err);
+        reject(
+          isContextInvalidatedMessage(msg) ? new ExtensionContextInvalidatedError(msg) : new StorageError(msg, "remove", err)
+        );
       }
     });
   }
@@ -428,7 +458,7 @@ var PopupController = class {
         this.renderList();
       }
     });
-    window.addEventListener("unload", () => this.dispose(), { once: true });
+    window.addEventListener("pagehide", () => this.dispose(), { once: true });
     void this.loadAndRender();
   }
   setStatus(message, isError = false) {
@@ -444,20 +474,10 @@ var PopupController = class {
   async toggleActiveTabSidebar() {
     try {
       const tab = await this.messageBus.queryActiveTab();
-      const url = tab?.url ?? "";
-      if (typeof tab?.id === "number") {
-        if (url.includes("cronometer.com")) {
-          await this.messageBus.sendTabMessage(tab.id, { action: "toggle_sidebar" });
-          return;
-        }
-        if (url.includes("waitrose.com")) {
-          await this.messageBus.sendTabMessage(tab.id, { action: "toggle_waitrose_panel" });
-          return;
-        }
-        if (url.includes("ocado.com")) {
-          await this.messageBus.sendTabMessage(tab.id, { action: "toggle_ocado_panel" });
-          return;
-        }
+      const action = resolveToggleActionForUrl(tab?.url);
+      if (action && typeof tab?.id === "number") {
+        await this.messageBus.sendTabMessage(tab.id, { action });
+        return;
       }
       this.messageBus.openTab("https://cronometer.com");
     } catch (err) {
@@ -481,10 +501,7 @@ var PopupController = class {
     const keys = Object.keys(this.shortcodes).sort();
     if (keys.length === 0) {
       const emptyEl = document.createElement("div");
-      emptyEl.className = "shortcode-item";
-      emptyEl.style.justifyContent = "center";
-      emptyEl.style.color = "#94a3b8";
-      emptyEl.style.fontStyle = "italic";
+      emptyEl.className = "shortcode-item shortcode-empty";
       emptyEl.textContent = "No codes saved yet.";
       this.codeListEl.appendChild(emptyEl);
       return;
@@ -498,12 +515,12 @@ var PopupController = class {
       row.innerHTML = `
         <div class="shortcode-info">
           <span class="shortcode-meta">${escapeHtml(key)}</span> &rarr;
-          <span style="color:#ffffff; font-size:12px; font-weight:500;">${escapeHtml(qty)} ${escapeHtml(data.unit)}</span>
+          <span class="shortcode-qty">${escapeHtml(qty)} ${escapeHtml(data.unit)}</span>
           <div class="shortcode-name">${escapeHtml(data.foodName)}</div>
         </div>
-        <div style="display:flex; gap:4px; align-items:center;">
-          <button type="button" class="edit-btn" title="Edit">\u270F\uFE0F</button>
-          <button type="button" class="delete-btn ${isConfirming ? "confirming" : ""}" title="${isConfirming ? "Click again to delete" : "Delete"}">${isConfirming ? "Del?" : "&times;"}</button>
+        <div class="shortcode-actions">
+          <button type="button" class="edit-btn" title="Edit" aria-label="Edit shortcode ${escapeHtml(key)}">\u270F\uFE0F</button>
+          <button type="button" class="delete-btn ${isConfirming ? "confirming" : ""}" title="${isConfirming ? "Click again to delete" : "Delete"}" aria-label="${isConfirming ? `Confirm delete shortcode ${escapeHtml(key)}` : `Delete shortcode ${escapeHtml(key)}`}">${isConfirming ? "Del?" : "&times;"}</button>
         </div>
       `;
       row.querySelector(".edit-btn")?.addEventListener("click", () => {
@@ -561,10 +578,16 @@ var PopupController = class {
   async handleSave() {
     const rawKey = (this.codeIn?.value ?? "").trim().toLowerCase();
     const foodName = (this.foodNameIn?.value ?? "").trim();
-    const qty = parseFloat(this.quantityIn?.value ?? "1") || 1;
+    const rawQtyStr = (this.quantityIn?.value ?? "").trim();
+    const qty = rawQtyStr === "" ? 1 : Number(rawQtyStr);
     const unit = (this.unitIn?.value ?? "").trim() || "g";
     if (!rawKey || !foodName) {
       this.setStatus("Please provide both a shortcode and a Cronometer food search name.", true);
+      return;
+    }
+    if (!Number.isFinite(qty) || qty <= 0) {
+      this.setStatus("Default quantity must be a positive number.", true);
+      this.quantityIn?.focus();
       return;
     }
     const updated = { ...this.shortcodes };

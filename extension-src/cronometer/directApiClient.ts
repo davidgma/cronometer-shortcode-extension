@@ -17,6 +17,7 @@ import {
   buildFoodSearchUrl,
   createDefaultApiProfiles,
   CronometerApiProfiles,
+  sanitizeCronometerUrl,
 } from './apiProfiles.ts';
 import { CalendarDate, toIsoDateKey } from './calendarPanel.ts';
 import { DayDiarySnapshot } from './daySyncController.ts';
@@ -72,12 +73,28 @@ import { ShortcodeEntry } from './types.ts';
 
 const SNIFFER_SOURCE = 'cronometer-sc-sniffer';
 const EXT_SOURCE = 'cronometer-sc-ext';
+const DEFAULT_RPC_URL = 'https://cronometer.com/cronometer/app';
+const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
+const MAX_SEARCH_CACHE_ENTRIES = 200;
+const MAX_FOOD_DETAILS_CACHE_ENTRIES = 500;
+
+interface ResolvedRpcSession {
+  userId: number;
+  authToken: string;
+  gwtPermutation: string;
+  rpcUrl: string;
+  moduleBase: string;
+  gwtStrongName: string;
+}
 
 export interface DirectLogResult {
   foodName: string;
   foodId: number;
   measureId: number;
+  /** User-entered quantity in the selected measure's units. */
   quantity: number;
+  /** Cronometer wire normalized base quantity (grams / base units). */
+  baseGrams: number;
   group: number;
   order: number;
 }
@@ -435,18 +452,37 @@ export function findCronometerDateNavButtons(
 /**
  * Returns grams per 1 unit of a Cronometer `FoodMeasure`.
  * Cronometer's `/api/v3/food/{id}` measures store `value` as the gram weight
- * corresponding to `amount` units (defaulting to 1 when omitted).
+ * corresponding to `amount` units (defaulting to 1 when omitted). Some foods
+ * return a `"g"` measure with `value: 100` and no `amount` (or `amount: 1`);
+ * gram units always equal exactly 1 g/unit, and milliliter units with an
+ * un-divided per-100ml weight (`>= 10`) are normalized by dividing by 100.
  */
 export function getMeasureGramsPerUnit(measure: FoodMeasure | null | undefined): number {
   if (!measure) return 1;
-  const weight = typeof measure.value === 'number' && Number.isFinite(measure.value) && measure.value > 0
-    ? measure.value
-    : 0;
+  const name = (measure.name || '').trim().toLowerCase();
+  if (name === 'g' || name === 'gram' || name === 'grams') {
+    return 1;
+  }
+  const weight =
+    typeof measure.value === 'number' && Number.isFinite(measure.value) && measure.value > 0
+      ? measure.value
+      : 0;
   if (weight <= 0) return 1;
   const divisor =
     typeof measure.amount === 'number' && Number.isFinite(measure.amount) && measure.amount > 0
       ? measure.amount
       : 1;
+  if (
+    divisor === 1 &&
+    weight >= 10 &&
+    (name === 'ml' ||
+      name === 'milliliter' ||
+      name === 'milliliters' ||
+      name === 'millilitre' ||
+      name === 'millilitres')
+  ) {
+    return weight / 100;
+  }
   return weight / divisor;
 }
 
@@ -676,9 +712,14 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
   private profiles: CronometerApiProfiles = createDefaultApiProfiles();
   private readonly searchCache = new Map<string, FoodSearchHit>();
   private readonly foodDetailsCache = new Map<number, FoodDetailBundle>();
+  private readonly foodDetailsInFlight = new Map<number, Promise<FoodDetailBundle | null>>();
   private exerciseCatalogCache: ExerciseCatalogData | null = null;
+  private exerciseCatalogInFlight: Promise<ExerciseCatalogData | null> | null = null;
   private biometricCatalogCache: BiometricCatalogData | null = null;
+  private biometricCatalogInFlight: Promise<BiometricCatalogData | null> | null = null;
+  private readonly disposeAbortController = new AbortController();
   private readonly handleWindowMessage: (event: MessageEvent) => void;
+  private profileEpoch = 0;
   private disposed = false;
 
   constructor() {
@@ -715,16 +756,194 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     }
   }
 
+  private getLruValue<K, V>(cache: Map<K, V>, key: K): V | undefined {
+    const val = cache.get(key);
+    if (val === undefined) return undefined;
+    cache.delete(key);
+    cache.set(key, val);
+    return val;
+  }
+
+  private setLruValue<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number): void {
+    if (cache.has(key)) {
+      cache.delete(key);
+    }
+    cache.set(key, value);
+    while (cache.size > maxEntries) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
+    }
+  }
+
+  private async fetchWithTimeout(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS
+  ): Promise<Response> {
+    if (this.disposed) {
+      throw new ValidationError('Direct API client has been disposed.');
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const onDisposeAbort = (): void => {
+      controller.abort();
+    };
+    if (this.disposeAbortController.signal.aborted) {
+      controller.abort();
+    } else {
+      this.disposeAbortController.signal.addEventListener('abort', onDisposeAbort, { once: true });
+    }
+
+    const timerId = globalThis.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } catch (err) {
+      if (timedOut) {
+        throw new NetworkError(`Cronometer request timed out after ${timeoutMs}ms.`, url);
+      }
+      throw err;
+    } finally {
+      globalThis.clearTimeout(timerId);
+      this.disposeAbortController.signal.removeEventListener('abort', onDisposeAbort);
+    }
+  }
+
+  private isAbortError(err: unknown): boolean {
+    return (
+      this.disposed ||
+      (err instanceof Error && (err.name === 'AbortError' || err.message.includes('aborted')))
+    );
+  }
+
+  private async resolveSessionContext(requireUserId = true): Promise<ResolvedRpcSession | null> {
+    if (this.disposed) return null;
+
+    if (!this.hasSessionContext()) {
+      this.requestContextFromSniffer();
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 60));
+    }
+
+    if (this.disposed) return null;
+
+    const userId = this.context.userId ?? 0;
+    const authToken = this.context.authToken;
+    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+    if (!authToken || !gwtPermutation || (requireUserId && !userId)) {
+      return null;
+    }
+
+    const addProfile = this.profiles.addServing;
+    const rpcUrl = sanitizeCronometerUrl(addProfile.rpcUrl, DEFAULT_RPC_URL);
+    const moduleBase = sanitizeCronometerUrl(
+      this.context.moduleBase || addProfile.moduleBase,
+      CRONOMETER_MODULE_BASE
+    );
+    const gwtStrongName = this.context.gwtStrongName || addProfile.gwtStrongName;
+
+    return {
+      userId,
+      authToken,
+      gwtPermutation,
+      rpcUrl,
+      moduleBase,
+      gwtStrongName,
+    };
+  }
+
+  private async requireSessionContext(hint?: string): Promise<ResolvedRpcSession> {
+    if (this.disposed) {
+      throw new ValidationError('Direct API client has been disposed.');
+    }
+    const session = await this.resolveSessionContext(true);
+    if (!session) {
+      throw new ValidationError(
+        hint ??
+          'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
+      );
+    }
+    return session;
+  }
+
+  private async postGwtRpc(
+    session: ResolvedRpcSession,
+    rpcBody: string,
+    methodName: string
+  ): Promise<string> {
+    const response = await this.fetchWithTimeout(session.rpcUrl, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'include',
+      headers: {
+        accept: '*/*',
+        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
+        'x-gwt-module-base': session.moduleBase,
+        'x-gwt-permutation': session.gwtPermutation,
+      },
+      body: rpcBody,
+    });
+
+    const responseText = await response.text();
+    if (!response.ok || !responseText.startsWith('//OK')) {
+      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
+      throw new NetworkError(
+        `Cronometer ${methodName} failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
+        session.rpcUrl,
+        response.status
+      );
+    }
+    return responseText;
+  }
+
+  private async postGwtRpcSoft(
+    session: ResolvedRpcSession,
+    rpcBody: string,
+    methodName: string
+  ): Promise<string | null> {
+    try {
+      const response = await this.fetchWithTimeout(session.rpcUrl, {
+        method: 'POST',
+        mode: 'cors',
+        credentials: 'include',
+        headers: {
+          accept: '*/*',
+          'content-type': 'text/x-gwt-rpc; charset=UTF-8',
+          'x-gwt-module-base': session.moduleBase,
+          'x-gwt-permutation': session.gwtPermutation,
+        },
+        body: rpcBody,
+      });
+
+      if (!response.ok) return null;
+      const responseText = await response.text();
+      return responseText.startsWith('//OK') ? responseText : null;
+    } catch (err) {
+      if (!this.isAbortError(err)) {
+        console.warn(`[CronometerDirectApiClient] ${methodName} request failed:`, err);
+      }
+      return null;
+    }
+  }
+
   public getContext(): RpcSessionContext {
     return { ...this.context };
   }
 
   public setApiProfiles(profiles: CronometerApiProfiles): void {
     this.profiles = profiles;
+    this.profileEpoch += 1;
     this.searchCache.clear();
     this.foodDetailsCache.clear();
+    this.foodDetailsInFlight.clear();
     this.exerciseCatalogCache = null;
+    this.exerciseCatalogInFlight = null;
     this.biometricCatalogCache = null;
+    this.biometricCatalogInFlight = null;
   }
 
   public getApiProfiles(): CronometerApiProfiles {
@@ -740,22 +959,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     foodData: Pick<ShortcodeEntry, 'foodName' | 'unit'>,
     callbacks?: DirectLogCallbacks
   ): Promise<ResolvedShortcodeFoodSelection> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
+    const session = await this.requireSessionContext();
 
     const query = foodData.foodName.trim();
     if (!query) {
@@ -763,7 +967,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     }
 
     callbacks?.onStep(`Direct search: '${query}'...`);
-    const hit = await this.findFoodHit(userId, query);
+    const hit = await this.findFoodHit(session.userId, query);
     if (!hit) {
       throw new ValidationError(`No Cronometer food or recipe matched '${query}'.`, 'foodName');
     }
@@ -800,13 +1004,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     targetOverride?: { date: CalendarDate; group: number; order: number }
   ): Promise<DirectLogResult> {
     const resolved = await this.resolveShortcodeFoodSelection(foodData, callbacks);
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
+    const session = await this.requireSessionContext();
 
     const { hit, measure, measureId, translationId } = resolved;
     const { day, month, year } = targetOverride
@@ -821,12 +1019,10 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
 
     const baseGrams = computeFoodServingGrams(measure, quantity);
     const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
 
     const rpcBody = buildUpdateDiaryPayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       foodId: hit.id,
       measureId,
       quantity: baseGrams,
@@ -839,8 +1035,8 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       group,
       order,
       translationId,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
       addEntryChangeType: this.context.addEntryChangeType || addProfile.addEntryChangeType,
       servingType: this.context.servingType || addProfile.servingType,
       dayType: this.context.dayType || addProfile.dayType,
@@ -848,28 +1044,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     });
 
     callbacks.onStep(`Sending Direct updateDiary (${quantity} ${foodData.unit})...`);
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    if (!response.ok || !responseText.startsWith('//OK')) {
-      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
-      throw new NetworkError(
-        `Cronometer updateDiary failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
-      );
-    }
+    await this.postGwtRpc(session, rpcBody, 'updateDiary');
 
     // Track last-used group and incremented order for subsequent direct logs
     this.context = {
@@ -884,6 +1059,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       foodId: hit.id,
       measureId,
       quantity,
+      baseGrams,
       group,
       order,
     };
@@ -906,7 +1082,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
 
     if (!this.context.userId) {
       this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 60));
     }
 
     const userId = this.context.userId;
@@ -928,53 +1104,73 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
 
   /**
    * Fetches `/api/v3/food/{foodId}` once and returns measures, defaultMeasureId,
-   * and extracted per-100 nutrient profile (cached in memory for repeat views).
+   * and extracted per-100 nutrient profile (cached with bounded LRU eviction and
+   * in-flight request deduplication).
    */
   public async fetchFoodDetailBundle(foodId: number): Promise<FoodDetailBundle | null> {
     if (this.disposed || !Number.isInteger(foodId) || foodId <= 0) return null;
-    const cached = this.foodDetailsCache.get(foodId);
+    const cached = this.getLruValue(this.foodDetailsCache, foodId);
     if (cached) return cached;
 
+    const pending = this.foodDetailsInFlight.get(foodId);
+    if (pending) return pending;
+
+    const epoch = this.profileEpoch;
     const url = buildFoodDataUrl(this.profiles.foodData, foodId);
-    try {
-      const response = await fetch(url, {
-        method: this.profiles.foodData.method || 'GET',
-        mode: 'cors',
-        credentials: 'include',
-        headers: { accept: 'application/json, */*' },
-      });
-      if (!response.ok) return null;
+    let task: Promise<FoodDetailBundle | null> | null = null;
+    task = (async (): Promise<FoodDetailBundle | null> => {
+      try {
+        const response = await this.fetchWithTimeout(url, {
+          method: this.profiles.foodData.method || 'GET',
+          mode: 'cors',
+          credentials: 'include',
+          headers: { accept: 'application/json, */*' },
+        });
+        if (!response.ok) return null;
 
-      const parsed = (await response.json()) as {
-        id?: unknown;
-        name?: unknown;
-        defaultMeasureId?: unknown;
-        measures?: unknown;
-      };
+        const parsed = (await response.json()) as {
+          id?: unknown;
+          name?: unknown;
+          defaultMeasureId?: unknown;
+          measures?: unknown;
+        };
 
-      const measures: FoodMeasure[] = Array.isArray(parsed.measures)
-        ? parsed.measures.filter(
-            (m): m is FoodMeasure =>
-              Boolean(m && typeof m === 'object') &&
-              typeof (m as FoodMeasure).id === 'number' &&
-              typeof (m as FoodMeasure).name === 'string'
-          )
-        : [];
+        const measures: FoodMeasure[] = Array.isArray(parsed.measures)
+          ? parsed.measures.filter(
+              (m): m is FoodMeasure =>
+                Boolean(m && typeof m === 'object') &&
+                typeof (m as FoodMeasure).id === 'number' &&
+                typeof (m as FoodMeasure).name === 'string'
+            )
+          : [];
 
-      const nutrientProfile = extractFoodNutrientProfile(parsed);
-      const bundle: FoodDetailBundle = {
-        foodId,
-        name: typeof parsed.name === 'string' ? parsed.name.trim() : nutrientProfile?.name ?? '',
-        defaultMeasureId:
-          typeof parsed.defaultMeasureId === 'number' ? parsed.defaultMeasureId : undefined,
-        measures,
-        nutrientProfile,
-      };
-      this.foodDetailsCache.set(foodId, bundle);
-      return bundle;
-    } catch {
-      return null;
-    }
+        const nutrientProfile = extractFoodNutrientProfile(parsed);
+        const bundle: FoodDetailBundle = {
+          foodId,
+          name: typeof parsed.name === 'string' ? parsed.name.trim() : nutrientProfile?.name ?? '',
+          defaultMeasureId:
+            typeof parsed.defaultMeasureId === 'number' ? parsed.defaultMeasureId : undefined,
+          measures,
+          nutrientProfile,
+        };
+        if (!this.disposed && this.profileEpoch === epoch) {
+          this.setLruValue(this.foodDetailsCache, foodId, bundle, MAX_FOOD_DETAILS_CACHE_ENTRIES);
+        }
+        return bundle;
+      } catch (err) {
+        if (!this.isAbortError(err)) {
+          console.warn(`[CronometerDirectApiClient] fetchFoodDetailBundle(${foodId}) failed:`, err);
+        }
+        return null;
+      } finally {
+        if (this.foodDetailsInFlight.get(foodId) === task) {
+          this.foodDetailsInFlight.delete(foodId);
+        }
+      }
+    })();
+
+    this.foodDetailsInFlight.set(foodId, task);
+    return task;
   }
 
   /**
@@ -983,22 +1179,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * Cronometer's normalized base grams (`Serving.grams`).
    */
   public async addFoodServing(params: AddFoodServingRequest): Promise<DirectLogResult> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
+    const session = await this.requireSessionContext();
 
     if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
       throw new ValidationError('Quantity must be a positive number.', 'quantity');
@@ -1010,12 +1191,9 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     }
 
     const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-
     const rpcBody = buildUpdateDiaryPayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       foodId: params.foodId,
       measureId: params.measureId,
       quantity: baseGrams,
@@ -1028,36 +1206,15 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       group: params.group,
       order: params.order,
       translationId: params.translationId ?? 0,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
       addEntryChangeType: this.context.addEntryChangeType || addProfile.addEntryChangeType,
       servingType: this.context.servingType || addProfile.servingType,
       dayType: this.context.dayType || addProfile.dayType,
       timeType: this.context.timeType || addProfile.timeType,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    if (!response.ok || !responseText.startsWith('//OK')) {
-      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
-      throw new NetworkError(
-        `Cronometer updateDiary failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
-      );
-    }
+    await this.postGwtRpc(session, rpcBody, 'updateDiary');
 
     this.context = {
       ...this.context,
@@ -1069,7 +1226,8 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       foodName: params.foodName,
       foodId: params.foodId,
       measureId: params.measureId,
-      quantity: baseGrams,
+      quantity: params.quantity,
+      baseGrams,
       group: params.group,
       order: params.order,
     };
@@ -1081,22 +1239,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * quantity, unit/measure, meal group, order, and time.
    */
   public async editFoodServing(params: EditFoodServingRequest): Promise<DirectLogResult> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
+    const session = await this.requireSessionContext();
 
     if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
       throw new ValidationError('Quantity must be a positive number.', 'quantity');
@@ -1108,12 +1251,9 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     }
 
     const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-
     const rpcBody = buildEditServingPayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       servingId: params.servingId,
       foodId: params.foodId,
       measureId: params.measureId,
@@ -1130,42 +1270,22 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       shortVal: params.shortVal,
       flag1: params.flag1,
       flag2: params.flag2,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
       servingType: this.context.servingType || addProfile.servingType,
       dayType: this.context.dayType || addProfile.dayType,
       timeType: this.context.timeType || addProfile.timeType,
       shortType: this.context.shortType,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    if (!response.ok || !responseText.startsWith('//OK')) {
-      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
-      throw new NetworkError(
-        `Cronometer editServing failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
-      );
-    }
+    await this.postGwtRpc(session, rpcBody, 'editServing');
 
     return {
       foodName: params.foodName,
       foodId: params.foodId,
       measureId: params.measureId,
-      quantity: baseGrams,
+      quantity: params.quantity,
+      baseGrams,
       group: params.group,
       order: params.order,
     };
@@ -1175,57 +1295,16 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * Deletes an existing diary food serving via Cronometer's GWT-RPC `removeServing`.
    */
   public async removeFoodServing(servingId: string): Promise<void> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
-
-    const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-
+    const session = await this.requireSessionContext();
     const rpcBody = buildRemoveServingPayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       servingId,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    if (!response.ok || !responseText.startsWith('//OK')) {
-      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
-      throw new NetworkError(
-        `Cronometer removeServing failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
-      );
-    }
+    await this.postGwtRpc(session, rpcBody, 'removeServing');
   }
 
   /**
@@ -1233,57 +1312,23 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * required by Cronometer's `/photoupload` diary-note endpoint.
    */
   public async generateAuthToken(expirySeconds = 500, scopeOrdinal = 5): Promise<string> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
-
-    const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-
+    const session = await this.requireSessionContext();
     const rpcBody = buildGenerateAuthTokenPayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       expirySeconds,
       scopeOrdinal,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    const nonce = response.ok ? parseGenerateAuthTokenResponse(responseText) : null;
+    const responseText = await this.postGwtRpc(session, rpcBody, 'generateAuthorizationToken');
+    const nonce = parseGenerateAuthTokenResponse(responseText);
     if (!nonce) {
       const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
       throw new NetworkError(
-        `Cronometer generateAuthorizationToken failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
+        `Cronometer generateAuthorizationToken failed: ${preview || 'Unexpected RPC response'}`,
+        session.rpcUrl
       );
     }
     return nonce;
@@ -1331,7 +1376,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     formData.append('photofile', new Blob([], { type: 'application/octet-stream' }), '');
 
     const uploadUrl = 'https://cronometer.com/photoupload';
-    const response = await fetch(uploadUrl, {
+    const response = await this.fetchWithTimeout(uploadUrl, {
       method: 'POST',
       mode: 'cors',
       credentials: 'include',
@@ -1364,112 +1409,56 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * Deletes an existing diary note via Cronometer's GWT-RPC `removeNote`.
    */
   public async removeDiaryNote(entryId: string): Promise<void> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
-
-    const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-
+    const session = await this.requireSessionContext();
     const rpcBody = buildRemoveNotePayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       noteEntryId: entryId,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    if (!response.ok || !responseText.startsWith('//OK')) {
-      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
-      throw new NetworkError(
-        `Cronometer removeNote failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
-      );
-    }
+    await this.postGwtRpc(session, rpcBody, 'removeNote');
   }
 
   /**
    * Fetches and caches Cronometer's full exercise activity catalog via GWT-RPC
-   * `getAllActivities(authToken)` (groups, 211 activities, keywords, and MET specs).
+   * `getAllActivities(authToken)` (deduplicating concurrent calls).
    */
   public async fetchExerciseCatalog(): Promise<ExerciseCatalogData | null> {
     if (this.disposed) return null;
     if (this.exerciseCatalogCache) return this.exerciseCatalogCache;
+    if (this.exerciseCatalogInFlight) return this.exerciseCatalogInFlight;
 
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
+    const epoch = this.profileEpoch;
+    let task: Promise<ExerciseCatalogData | null> | null = null;
+    task = (async (): Promise<ExerciseCatalogData | null> => {
+      try {
+        const session = await this.resolveSessionContext(false);
+        if (!session) return null;
 
-    const { authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!authToken || !gwtPermutation) return null;
+        const rpcBody = buildGetAllActivitiesPayload({
+          authToken: session.authToken,
+          moduleBase: session.moduleBase,
+          gwtStrongName: session.gwtStrongName,
+        });
+        const responseText = await this.postGwtRpcSoft(session, rpcBody, 'getAllActivities');
+        if (!responseText) return null;
 
-    const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-
-    try {
-      const rpcBody = buildGetAllActivitiesPayload({
-        authToken,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
-      });
-
-      const response = await fetch(rpcUrl, {
-        method: 'POST',
-        mode: 'cors',
-        credentials: 'include',
-        headers: {
-          accept: '*/*',
-          'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-          'x-gwt-module-base': moduleBase,
-          'x-gwt-permutation': gwtPermutation,
-        },
-        body: rpcBody,
-      });
-
-      if (!response.ok) return null;
-      const responseText = await response.text();
-      if (!responseText.startsWith('//OK')) return null;
-
-      const parsed = parseGetAllActivitiesResponse(responseText);
-      if (parsed) {
-        this.exerciseCatalogCache = parsed;
+        const parsed = parseGetAllActivitiesResponse(responseText);
+        if (parsed && !this.disposed && this.profileEpoch === epoch) {
+          this.exerciseCatalogCache = parsed;
+        }
+        return parsed;
+      } finally {
+        if (this.exerciseCatalogInFlight === task) {
+          this.exerciseCatalogInFlight = null;
+        }
       }
-      return parsed;
-    } catch {
-      return null;
-    }
+    })();
+
+    this.exerciseCatalogInFlight = task;
+    return task;
   }
 
   /**
@@ -1481,7 +1470,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
 
     if (!this.context.userId) {
       this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 60));
     }
 
     const userId = this.context.userId;
@@ -1489,7 +1478,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
 
     const url = `https://cronometer.com/api/v3/user/${userId}/recent-exercises`;
     try {
-      const response = await fetch(url, {
+      const response = await this.fetchWithTimeout(url, {
         method: 'GET',
         mode: 'cors',
         credentials: 'include',
@@ -1543,7 +1532,10 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
         });
       }
       return items;
-    } catch {
+    } catch (err) {
+      if (!this.isAbortError(err)) {
+        console.warn('[CronometerDirectApiClient] fetchRecentExercises failed:', err);
+      }
       return [];
     }
   }
@@ -1553,30 +1545,12 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * the authoritative GWT base-64 `entryId` returned immediately in `//OK["<id>",...]`.
    */
   public async addExercise(params: AddExerciseRequest): Promise<AddExerciseResult> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
-
+    const session = await this.requireSessionContext();
     const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
 
     const rpcBody = buildAddExercisePayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       activityId: params.activityId,
       activitySpecId: params.activitySpecId,
       calorieOverride: params.calorieOverride,
@@ -1596,35 +1570,21 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       shortVal: params.shortVal ?? null,
       field7: params.field7 ?? 0,
       field8: params.field8 ?? 0,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
       exerciseType: this.context.exerciseType,
       dayType: this.context.dayType || addProfile.dayType,
       timeType: this.context.timeType || addProfile.timeType,
       shortType: this.context.shortType,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    const entryId = response.ok ? parseAddExerciseResponse(responseText) : null;
+    const responseText = await this.postGwtRpc(session, rpcBody, 'addExercise');
+    const entryId = parseAddExerciseResponse(responseText);
     if (!entryId) {
       const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
       throw new NetworkError(
-        `Cronometer addExercise failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
+        `Cronometer addExercise failed: ${preview || 'Unexpected RPC response'}`,
+        session.rpcUrl
       );
     }
 
@@ -1646,30 +1606,12 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * Updates an existing diary exercise via Cronometer's GWT-RPC `editExercise`.
    */
   public async editExercise(params: EditExerciseRequest): Promise<void> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
-
+    const session = await this.requireSessionContext();
     const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
 
     const rpcBody = buildEditExercisePayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       entryId: params.entryId,
       activityId: params.activityId,
       activitySpecId: params.activitySpecId,
@@ -1690,149 +1632,72 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       shortVal: params.shortVal ?? null,
       field7: params.field7 ?? 0,
       field8: params.field8 ?? 0,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
       exerciseType: this.context.exerciseType,
       dayType: this.context.dayType || addProfile.dayType,
       timeType: this.context.timeType || addProfile.timeType,
       shortType: this.context.shortType,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    if (!response.ok || !responseText.startsWith('//OK')) {
-      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
-      throw new NetworkError(
-        `Cronometer editExercise failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
-      );
-    }
+    await this.postGwtRpc(session, rpcBody, 'editExercise');
   }
 
   /**
    * Deletes an existing diary exercise via Cronometer's GWT-RPC `removeExercise`.
    */
   public async removeExercise(entryId: string): Promise<void> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
-
-    const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-
+    const session = await this.requireSessionContext();
     const rpcBody = buildRemoveExercisePayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       exerciseEntryId: entryId,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    if (!response.ok || !responseText.startsWith('//OK')) {
-      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
-      throw new NetworkError(
-        `Cronometer removeExercise failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
-      );
-    }
+    await this.postGwtRpc(session, rpcBody, 'removeExercise');
   }
 
   /**
    * Fetches and caches Cronometer's biometric metric forest via GWT-RPC
-   * `getMetricForest(authToken, userId)` (categories, metrics, and measurement units).
+   * `getMetricForest(authToken, userId)` (deduplicating concurrent calls).
    */
   public async fetchBiometricCatalog(): Promise<BiometricCatalogData | null> {
     if (this.disposed) return null;
     if (this.biometricCatalogCache) return this.biometricCatalogCache;
+    if (this.biometricCatalogInFlight) return this.biometricCatalogInFlight;
 
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
+    const epoch = this.profileEpoch;
+    let task: Promise<BiometricCatalogData | null> | null = null;
+    task = (async (): Promise<BiometricCatalogData | null> => {
+      try {
+        const session = await this.resolveSessionContext(true);
+        if (!session) return null;
 
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) return null;
+        const rpcBody = buildGetMetricForestPayload({
+          authToken: session.authToken,
+          userId: session.userId,
+          moduleBase: session.moduleBase,
+          gwtStrongName: session.gwtStrongName,
+        });
+        const responseText = await this.postGwtRpcSoft(session, rpcBody, 'getMetricForest');
+        if (!responseText) return null;
 
-    const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-
-    try {
-      const rpcBody = buildGetMetricForestPayload({
-        authToken,
-        userId,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
-      });
-
-      const response = await fetch(rpcUrl, {
-        method: 'POST',
-        mode: 'cors',
-        credentials: 'include',
-        headers: {
-          accept: '*/*',
-          'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-          'x-gwt-module-base': moduleBase,
-          'x-gwt-permutation': gwtPermutation,
-        },
-        body: rpcBody,
-      });
-
-      if (!response.ok) return null;
-      const responseText = await response.text();
-      if (!responseText.startsWith('//OK')) return null;
-
-      const parsed = parseGetMetricForestResponse(responseText);
-      if (parsed) {
-        this.biometricCatalogCache = parsed;
+        const parsed = parseGetMetricForestResponse(responseText);
+        if (parsed && !this.disposed && this.profileEpoch === epoch) {
+          this.biometricCatalogCache = parsed;
+        }
+        return parsed;
+      } finally {
+        if (this.biometricCatalogInFlight === task) {
+          this.biometricCatalogInFlight = null;
+        }
       }
-      return parsed;
-    } catch {
-      return null;
-    }
+    })();
+
+    this.biometricCatalogInFlight = task;
+    return task;
   }
 
   /**
@@ -1840,50 +1705,17 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * `getRecentBiometrics(authToken, userId)`.
    */
   public async fetchRecentBiometrics(): Promise<RecentBiometricEntry[]> {
-    if (this.disposed) return [];
+    const session = await this.resolveSessionContext(true);
+    if (!session) return [];
 
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) return [];
-
-    const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-
-    try {
-      const rpcBody = buildGetRecentBiometricsPayload({
-        authToken,
-        userId,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
-      });
-
-      const response = await fetch(rpcUrl, {
-        method: 'POST',
-        mode: 'cors',
-        credentials: 'include',
-        headers: {
-          accept: '*/*',
-          'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-          'x-gwt-module-base': moduleBase,
-          'x-gwt-permutation': gwtPermutation,
-        },
-        body: rpcBody,
-      });
-
-      if (!response.ok) return [];
-      const responseText = await response.text();
-      if (!responseText.startsWith('//OK')) return [];
-
-      return parseGetRecentBiometricsResponse(responseText);
-    } catch {
-      return [];
-    }
+    const rpcBody = buildGetRecentBiometricsPayload({
+      authToken: session.authToken,
+      userId: session.userId,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
+    });
+    const responseText = await this.postGwtRpcSoft(session, rpcBody, 'getRecentBiometrics');
+    return responseText ? parseGetRecentBiometricsResponse(responseText) : [];
   }
 
   /**
@@ -1891,30 +1723,12 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * the authoritative GWT base-64 `entryId` returned in `//OK["<id>",[],0,7]`.
    */
   public async addBiometric(params: AddBiometricRequest): Promise<AddBiometricResult> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
-
+    const session = await this.requireSessionContext();
     const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
 
     const rpcBody = buildAddBiometricPayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       metricId: params.metricId,
       unitId: params.unitId,
       amount: params.amount,
@@ -1933,35 +1747,21 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       extraIntObj: params.extraIntObj ?? null,
       field9: params.field9 ?? 0,
       field10: params.field10 ?? 0,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
       biometricType: this.context.biometricType,
       dayType: this.context.dayType || addProfile.dayType,
       timeType: this.context.timeType || addProfile.timeType,
       shortType: this.context.shortType,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    const entryId = response.ok ? parseAddBiometricResponse(responseText) : null;
+    const responseText = await this.postGwtRpc(session, rpcBody, 'addBiometric');
+    const entryId = parseAddBiometricResponse(responseText);
     if (!entryId) {
       const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
       throw new NetworkError(
-        `Cronometer addBiometric failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
+        `Cronometer addBiometric failed: ${preview || 'Unexpected RPC response'}`,
+        session.rpcUrl
       );
     }
 
@@ -1979,30 +1779,12 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * Updates an existing diary biometric via Cronometer's GWT-RPC `editBiometric`.
    */
   public async editBiometric(params: EditBiometricRequest): Promise<void> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
-
+    const session = await this.requireSessionContext();
     const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
 
     const rpcBody = buildEditBiometricPayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       entryId: params.entryId,
       metricId: params.metricId,
       unitId: params.unitId,
@@ -2022,93 +1804,31 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       extraIntObj: params.extraIntObj ?? null,
       field9: params.field9 ?? 0,
       field10: params.field10 ?? 0,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
       biometricType: this.context.biometricType,
       dayType: this.context.dayType || addProfile.dayType,
       timeType: this.context.timeType || addProfile.timeType,
       shortType: this.context.shortType,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    if (!response.ok || !responseText.startsWith('//OK')) {
-      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
-      throw new NetworkError(
-        `Cronometer editBiometric failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
-      );
-    }
+    await this.postGwtRpc(session, rpcBody, 'editBiometric');
   }
 
   /**
    * Deletes an existing diary biometric via Cronometer's GWT-RPC `removeMeasurement`.
    */
   public async removeMeasurement(entryId: string): Promise<void> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
-
-    const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-
+    const session = await this.requireSessionContext();
     const rpcBody = buildRemoveMeasurementPayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       biometricEntryId: entryId,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    if (!response.ok || !responseText.startsWith('//OK')) {
-      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
-      throw new NetworkError(
-        `Cronometer removeMeasurement failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
-      );
-    }
+    await this.postGwtRpc(session, rpcBody, 'removeMeasurement');
   }
 
   /**
@@ -2124,32 +1844,18 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     }
     if (entries.length === 0) return;
 
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or log one item normally.'
-      );
-    }
-
+    const session = await this.requireSessionContext();
     const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
 
     const rpcBody = buildUpdateOrdersPayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       day: date.day,
       month: date.month,
       year: date.year,
       entries,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
       servingType: this.context.servingType || addProfile.servingType,
       exerciseType: this.context.exerciseType,
       biometricType: this.context.biometricType,
@@ -2159,28 +1865,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       shortType: this.context.shortType,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    if (!response.ok || !responseText.startsWith('//OK')) {
-      const preview = responseText.slice(0, 140).replace(/\s+/g, ' ');
-      throw new NetworkError(
-        `Cronometer updateOrders failed (${response.status}): ${preview || 'Unexpected RPC response'}`,
-        rpcUrl,
-        response.status
-      );
-    }
+    await this.postGwtRpc(session, rpcBody, 'updateOrders');
   }
 
   /**
@@ -2200,56 +1885,23 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * captured session token and permutation, returning parsed servings, exercises, and notes.
    */
   public async fetchDayInfoEntries(date: CalendarDate): Promise<ParsedDayInfoResponse | null> {
-    if (this.disposed) return null;
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      return null;
-    }
+    const session = await this.resolveSessionContext(true);
+    if (!session) return null;
 
     const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+    const rpcBody = buildGetDayInfoPayload({
+      authToken: session.authToken,
+      userId: session.userId,
+      day: date.day,
+      month: date.month,
+      year: date.year,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
+      dayType: this.context.dayType || addProfile.dayType,
+    });
 
-    try {
-      const rpcBody = buildGetDayInfoPayload({
-        authToken,
-        userId,
-        day: date.day,
-        month: date.month,
-        year: date.year,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
-        dayType: this.context.dayType || addProfile.dayType,
-      });
-
-      const response = await fetch(rpcUrl, {
-        method: 'POST',
-        mode: 'cors',
-        credentials: 'include',
-        headers: {
-          accept: '*/*',
-          'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-          'x-gwt-module-base': moduleBase,
-          'x-gwt-permutation': gwtPermutation,
-        },
-        body: rpcBody,
-      });
-
-      if (!response.ok) return null;
-      const responseText = await response.text();
-      if (!responseText.startsWith('//OK')) return null;
-
-      return parseGetDayInfoResponse(responseText);
-    } catch {
-      return null;
-    }
+    const responseText = await this.postGwtRpcSoft(session, rpcBody, 'getDayInfo');
+    return responseText ? parseGetDayInfoResponse(responseText) : null;
   }
 
   /**
@@ -2265,59 +1917,24 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
    * returning the server-confirmed completion flag from the `DayInfo` response.
    */
   public async setDayComplete(date: CalendarDate, complete: boolean): Promise<boolean> {
-    if (this.disposed) {
-      throw new ValidationError('Direct API client has been disposed.');
-    }
-
-    if (!this.hasSessionContext()) {
-      this.requestContextFromSniffer();
-      await new Promise((resolve) => window.setTimeout(resolve, 60));
-    }
-
-    const { userId, authToken } = this.context;
-    const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-    if (!userId || !authToken || !gwtPermutation) {
-      throw new ValidationError(
-        'Direct API session context not captured yet. Reload the Cronometer page once or open a day normally.'
-      );
-    }
-
+    const session = await this.requireSessionContext(
+      'Direct API session context not captured yet. Reload the Cronometer page once or open a day normally.'
+    );
     const addProfile = this.profiles.addServing;
-    const rpcUrl = addProfile.rpcUrl || 'https://cronometer.com/cronometer/app';
-    const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
 
     const rpcBody = buildSetDayCompletePayload({
-      authToken,
-      userId,
+      authToken: session.authToken,
+      userId: session.userId,
       day: date.day,
       month: date.month,
       year: date.year,
       complete,
-      moduleBase,
-      gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+      moduleBase: session.moduleBase,
+      gwtStrongName: session.gwtStrongName,
       dayType: this.context.dayType || addProfile.dayType,
     });
 
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'include',
-      headers: {
-        accept: '*/*',
-        'content-type': 'text/x-gwt-rpc; charset=UTF-8',
-        'x-gwt-module-base': moduleBase,
-        'x-gwt-permutation': gwtPermutation,
-      },
-      body: rpcBody,
-    });
-
-    const responseText = await response.text();
-    if (!response.ok || !responseText.startsWith('//OK')) {
-      throw new ValidationError(
-        `Cronometer rejected setDayComplete (${response.status}): ${responseText.slice(0, 180)}`
-      );
-    }
-
+    const responseText = await this.postGwtRpc(session, rpcBody, 'setDayComplete');
     const parsed = parseGetDayInfoResponse(responseText);
     return typeof parsed.isComplete === 'boolean' ? parsed.isComplete : complete;
   }
@@ -2339,7 +1956,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
         : this.profiles.foodSearch;
     const searchUrl = buildFoodSearchUrl(profile, userId, query);
 
-    const response = await fetch(searchUrl, {
+    const response = await this.fetchWithTimeout(searchUrl, {
       method: this.profiles.foodSearch.method || 'GET',
       mode: 'cors',
       credentials: 'include',
@@ -2369,13 +1986,14 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
 
   private async findFoodHit(userId: number, query: string): Promise<FoodSearchHit | null> {
     const cacheKey = `${userId}:${query.toLowerCase()}`;
-    const cached = this.searchCache.get(cacheKey);
+    const cached = this.getLruValue(this.searchCache, cacheKey);
     if (cached) return cached;
 
+    const epoch = this.profileEpoch;
     const hits = await this.fetchFoodSearchHits(userId, query);
     const best = selectBestFoodSearchResult(hits, query);
-    if (best) {
-      this.searchCache.set(cacheKey, best);
+    if (best && !this.disposed && this.profileEpoch === epoch) {
+      this.setLruValue(this.searchCache, cacheKey, best, MAX_SEARCH_CACHE_ENTRIES);
     }
     return best;
   }
@@ -2461,10 +2079,14 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
 
   public dispose(): void {
     this.disposed = true;
+    this.disposeAbortController.abort();
     window.removeEventListener('message', this.handleWindowMessage);
     this.searchCache.clear();
     this.foodDetailsCache.clear();
+    this.foodDetailsInFlight.clear();
     this.exerciseCatalogCache = null;
+    this.exerciseCatalogInFlight = null;
     this.biometricCatalogCache = null;
+    this.biometricCatalogInFlight = null;
   }
 }

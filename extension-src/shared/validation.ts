@@ -54,6 +54,61 @@ export function validateSafeUrl(
   return parsed.toString();
 }
 
+/** Allowlisted raster image MIME types permitted in background proxy data: URLs. */
+const ALLOWED_RASTER_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/bmp',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+]);
+
+/**
+ * Extracts and validates a safe raster `image/*` MIME type from a Content-Type header,
+ * stripping parameters (`; charset=...`) and rejecting non-image or script-capable types.
+ */
+export function sanitizeImageContentType(rawHeader: string | null | undefined): string | null {
+  if (typeof rawHeader !== 'string') return null;
+  const mediaType = rawHeader.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (!ALLOWED_RASTER_IMAGE_MIMES.has(mediaType)) return null;
+  return mediaType === 'image/jpg' ? 'image/jpeg' : mediaType;
+}
+
+export type SupportedToggleAction =
+  | 'toggle_sidebar'
+  | 'toggle_waitrose_panel'
+  | 'toggle_ocado_panel';
+
+/**
+ * Determines which extension panel toggle action matches a tab URL using strict
+ * HTTPS protocol and exact hostname/subdomain verification.
+ */
+export function resolveToggleActionForUrl(rawUrl: string | undefined): SupportedToggleAction | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'cronometer.com' || host.endsWith('.cronometer.com')) {
+    return 'toggle_sidebar';
+  }
+  if (host === 'waitrose.com' || host.endsWith('.waitrose.com')) {
+    return 'toggle_waitrose_panel';
+  }
+  if (host === 'ocado.com' || host.endsWith('.ocado.com')) {
+    return 'toggle_ocado_panel';
+  }
+  return null;
+}
+
 /**
  * Normalizes a potentially relative URL against a known base origin.
  * Returns an empty string if the resulting URL is invalid or uses a dangerous scheme.

@@ -110,13 +110,22 @@ export class ChromeStorageRepository implements StorageRepositoryPort {
         storage.remove(keys, () => {
           const errMsg = runtime?.lastError?.message;
           if (errMsg) {
-            reject(new StorageError(errMsg, 'remove'));
+            reject(
+              isContextInvalidatedMessage(errMsg)
+                ? new ExtensionContextInvalidatedError(errMsg)
+                : new StorageError(errMsg, 'remove')
+            );
             return;
           }
           resolve();
         });
       } catch (err) {
-        reject(new StorageError(err instanceof Error ? err.message : String(err), 'remove', err));
+        const msg = err instanceof Error ? err.message : String(err);
+        reject(
+          isContextInvalidatedMessage(msg)
+            ? new ExtensionContextInvalidatedError(msg)
+            : new StorageError(msg, 'remove', err)
+        );
       }
     });
   }

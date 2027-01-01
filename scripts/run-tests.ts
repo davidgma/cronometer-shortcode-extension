@@ -24,8 +24,15 @@ import {
   toManifestVersion,
   ZIP_BASE_NAME,
 } from '../extension-src/shared/version.ts';
-import { H2BridgeError, ValidationError } from '../extension-src/shared/errors.ts';
+import {
+  ExtensionContextInvalidatedError,
+  H2BridgeError,
+  ValidationError,
+} from '../extension-src/shared/errors.ts';
 import type { ChromeApiLike } from '../extension-src/shared/chromeEnv.ts';
+import { ChromeMessageBus } from '../extension-src/infrastructure/messageBus.ts';
+import { ChromeStorageRepository } from '../extension-src/infrastructure/storageRepository.ts';
+import { mergeDefaultsPreservingUser } from '../extension-src/background/index.ts';
 import {
   buildGoogleSheetsCreateUrl,
   buildH2RequestEnvelope,
@@ -53,7 +60,9 @@ import {
   XLSX_MIME_TYPE,
 } from '../extension-src/infrastructure/h2BridgeClient.ts';
 import {
+  resolveToggleActionForUrl,
   sanitizeFileName,
+  sanitizeImageContentType,
   validateSafeUrl,
   validateStringArray,
   validateStringMap,
@@ -71,11 +80,15 @@ import { buildOrderCalculationXlsx } from '../extension-src/grocery/xlsxBuilder.
 import { parseShortcodeCommands } from '../extension-src/cronometer/shortcodeEngine.ts';
 import {
   buildDiarySummary,
+  buildSafeStylesheetLinkTag,
   normalizeFoodName,
   parseCronometerDateText,
   parseEnergyTargetBarText,
   parseEnergyTargetValueText,
+  sanitizeInlineCssText,
+  stripUnsafeDomAttributes,
 } from '../extension-src/cronometer/diaryExporter.ts';
+import { createGwtRpcStackReader } from '../extension-src/cronometer/rpc/rpcCore.ts';
 import { extractLastTokenPrefix } from '../extension-src/cronometer/listRenderers.ts';
 import { sanitizeSummaryPath } from '../extension-src/cronometer/cronometerSidebar.ts';
 import {
@@ -127,6 +140,7 @@ import {
   createEmptyRowSelection,
   invertRowSelection,
   matchesSelectionPattern,
+  matchFoodRowsToServingMap,
   matchSelectedFoodRowsToServings,
   selectAllRows,
   selectRowsByPattern,
@@ -224,6 +238,7 @@ import {
   DaySyncQueue,
   isPendingServingId,
   matchReconciledServerServingId,
+  rebuildDaySnapshotTotals,
   type DaySyncQueueStatus,
 } from '../extension-src/cronometer/daySyncQueue.ts';
 import {
@@ -238,9 +253,11 @@ import {
   createDefaultApiProfiles,
   extractGwtRpcMethodName,
   isCronometerApiUrl,
+  isSafeCronometerHttpsUrl,
   mergeStoredApiProfiles,
   redactGwtRpcBody,
   redactTrace,
+  sanitizeCronometerUrl,
 } from '../extension-src/cronometer/apiProfiles.ts';
 import {
   areDayViewNutrientsDefault,
@@ -359,6 +376,7 @@ import {
 import {
   classifyDiaryRow,
   computeMonthNavSteps,
+  createMismatchedDaySnapshot,
   DayFoodItem,
   extractEnergyAndUnit,
   findStableDiaryObserverRoot,
@@ -2152,8 +2170,8 @@ async function runAll(): Promise<void> {
     const war = manifestJson.web_accessible_resources?.[0];
     assert.ok(war?.resources?.includes('data/lucide-catalog.json'));
     assert.ok(war?.resources?.includes('data/emoji-catalog.json'));
-    assert.ok(war?.matches?.includes('*://cronometer.com/*'));
-    assert.ok(war?.matches?.includes('*://*.cronometer.com/*'));
+    assert.ok(war?.matches?.includes('https://cronometer.com/*'));
+    assert.ok(war?.matches?.includes('https://*.cronometer.com/*'));
 
     // 11. Verify IconCatalogService records lucideError / emojiError instead of hanging silently on failure
     const stubStorage = {
@@ -6791,6 +6809,545 @@ async function runAll(): Promise<void> {
     assert.ok(tsCss.includes('.sc-dts-input'));
     assert.ok(!/user-select\s*:\s*none/i.test(tsCss));
     assert.ok(!/text-transform\s*:\s*uppercase/i.test(tsCss));
+  });
+
+  await test('Audit Pass 1: HTTPS-only manifest, strict URL/MIME guards, user-preserving install merge, sender check, and offline popup', async () => {
+    // 1. Manifest least-privilege & HTTPS-only patterns
+    const manifest = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'extension/manifest.json'), 'utf8')
+    ) as {
+      permissions: string[];
+      host_permissions: string[];
+      content_scripts: Array<{ matches: string[] }>;
+      web_accessible_resources: Array<{ matches: string[] }>;
+      key: string;
+    };
+    assert.ok(!manifest.permissions.includes('scripting'));
+    assert.ok(manifest.host_permissions.every((p) => p.startsWith('https://')));
+    assert.ok(manifest.content_scripts.every((cs) => cs.matches.every((m) => m.startsWith('https://'))));
+    assert.ok(
+      manifest.web_accessible_resources.every((war) => war.matches.every((m) => m.startsWith('https://')))
+    );
+    assert.ok(manifest.key.length > 200);
+
+    // 2. Strict hostname toggle URL resolver
+    assert.equal(resolveToggleActionForUrl('https://cronometer.com/#diary'), 'toggle_sidebar');
+    assert.equal(resolveToggleActionForUrl('https://app.cronometer.com/'), 'toggle_sidebar');
+    assert.equal(resolveToggleActionForUrl('https://www.waitrose.com/ecom/my-orders'), 'toggle_waitrose_panel');
+    assert.equal(resolveToggleActionForUrl('https://www.ocado.com/webshop/'), 'toggle_ocado_panel');
+    assert.equal(resolveToggleActionForUrl('http://cronometer.com/'), null);
+    assert.equal(resolveToggleActionForUrl('https://evil.example/?ref=cronometer.com'), null);
+    assert.equal(resolveToggleActionForUrl('https://notcronometer.com/'), null);
+    assert.equal(resolveToggleActionForUrl(undefined), null);
+
+    // 3. Safe raster image Content-Type sanitization
+    assert.equal(sanitizeImageContentType('image/jpeg; charset=utf-8'), 'image/jpeg');
+    assert.equal(sanitizeImageContentType('image/jpg'), 'image/jpeg');
+    assert.equal(sanitizeImageContentType('IMAGE/PNG'), 'image/png');
+    assert.equal(sanitizeImageContentType('image/webp'), 'image/webp');
+    assert.equal(sanitizeImageContentType('image/svg+xml'), null);
+    assert.equal(sanitizeImageContentType('text/html'), null);
+    assert.equal(sanitizeImageContentType(null), null);
+
+    // 4. Install/update default merging preserves user edits while adding new defaults
+    const merged = mergeDefaultsPreservingUser(
+      { pb: 'Default PB', oats: 'Default Oats' },
+      { pb: 'My Custom PB', chia: 'My Chia' }
+    );
+    assert.deepEqual(merged, {
+      pb: 'My Custom PB',
+      oats: 'Default Oats',
+      chia: 'My Chia',
+    });
+
+    // 5. ChromeStorageRepository.remove maps Extension context invalidated error consistently
+    const invalidatedChrome: ChromeApiLike = {
+      runtime: {
+        id: 'ext-self',
+        lastError: { message: 'Extension context invalidated.' },
+        getURL: (p) => p,
+        sendMessage: () => undefined,
+        onMessage: { addListener: () => undefined, removeListener: () => undefined },
+        onInstalled: { addListener: () => undefined },
+      },
+      storage: {
+        local: {
+          get: (_k, cb) => cb({}),
+          set: (_v, cb) => cb?.(),
+          remove: (_k, cb) => cb?.(),
+        },
+        onChanged: { addListener: () => undefined, removeListener: () => undefined },
+      },
+    };
+    const storageRepo = new ChromeStorageRepository(invalidatedChrome);
+    await assert.rejects(
+      () => storageRepo.remove(['wtr_exclusions']),
+      ExtensionContextInvalidatedError
+    );
+
+    // 6. ChromeMessageBus.onMessage rejects foreign sender.id
+    const capturedListeners: Array<
+      (msg: unknown, sender: unknown, sendResponse: (res?: unknown) => void) => boolean | void
+    > = [];
+    const busChrome: ChromeApiLike = {
+      runtime: {
+        id: 'ext-self',
+        getURL: (p) => p,
+        sendMessage: () => undefined,
+        onMessage: {
+          addListener: (fn) => {
+            capturedListeners.push(fn);
+          },
+          removeListener: () => undefined,
+        },
+        onInstalled: { addListener: () => undefined },
+      },
+    };
+    const bus = new ChromeMessageBus(busChrome);
+    let handledCount = 0;
+    bus.onMessage(() => {
+      handledCount += 1;
+      return { ok: true };
+    });
+    assert.equal(capturedListeners.length, 1);
+    const listener = capturedListeners[0];
+    listener({ action: 'toggle_sidebar' }, { id: 'foreign-ext' }, () => undefined);
+    assert.equal(handledCount, 0);
+    listener({ action: 'toggle_sidebar' }, { id: 'ext-self' }, () => undefined);
+    assert.equal(handledCount, 1);
+    bus.dispose();
+
+    // 7. Offline popup.html (no Google Fonts CDN link, no inline style attributes)
+    const popupHtml = fs.readFileSync(path.resolve(process.cwd(), 'extension/popup.html'), 'utf8');
+    assert.ok(!popupHtml.includes('fonts.googleapis.com'));
+    assert.ok(!popupHtml.includes('fonts.gstatic.com'));
+    assert.ok(!/\sstyle\s*=/i.test(popupHtml));
+  });
+
+  await test('Audit Pass 2: URL/HTML/TSV hardening, RPC validators, optimistic queue, single-pass matcher, strict shortcodes, and caches', async () => {
+    // 1. Cronometer HTTPS-only URL guards in apiProfiles
+    assert.equal(isSafeCronometerHttpsUrl('https://cronometer.com/cronometer/app'), true);
+    assert.equal(isSafeCronometerHttpsUrl('https://api.cronometer.com/api/v3/food/123'), true);
+    assert.equal(isSafeCronometerHttpsUrl('http://cronometer.com/cronometer/app'), false);
+    assert.equal(isSafeCronometerHttpsUrl('https://evil.example/cronometer/app'), false);
+    assert.equal(isSafeCronometerHttpsUrl('https://user:pass@cronometer.com/app'), false);
+    assert.equal(
+      sanitizeCronometerUrl('https://evil.example/steal', 'https://cronometer.com/cronometer/app'),
+      'https://cronometer.com/cronometer/app'
+    );
+
+    const poisonedProfiles = mergeStoredApiProfiles({
+      foodSearch: { urlTemplate: 'https://evil.example/search?query={query}' },
+      foodData: { urlTemplate: 'http://cronometer.com/api/v3/food/{foodId}' },
+      addServing: { rpcUrl: 'https://evil.example/rpc', moduleBase: 'http://evil.example/' },
+      dayData: { rpcUrl: 'http://cronometer.com/rpc', moduleBase: 'https://evil.example/' },
+    });
+    assert.ok(poisonedProfiles.foodSearch.urlTemplate.startsWith('https://cronometer.com/'));
+    assert.ok(poisonedProfiles.foodData.urlTemplate.startsWith('https://cronometer.com/'));
+    assert.ok(poisonedProfiles.addServing.rpcUrl.startsWith('https://cronometer.com/'));
+    assert.ok(poisonedProfiles.addServing.moduleBase.startsWith('https://cronometer.com/'));
+    assert.ok(poisonedProfiles.dayData.rpcUrl.startsWith('https://cronometer.com/'));
+    assert.ok(poisonedProfiles.dayData.moduleBase.startsWith('https://cronometer.com/'));
+    const defaultProfiles = createDefaultApiProfiles();
+    assert.ok(
+      buildFoodSearchUrl(
+        { ...defaultProfiles.foodSearch, urlTemplate: 'https://evil.example/{userId}?query={query}' },
+        7862,
+        'oats'
+      ).startsWith('https://cronometer.com/')
+    );
+    assert.ok(
+      buildFoodDataUrl(
+        { ...defaultProfiles.foodData, urlTemplate: 'javascript:alert(1)' },
+        42
+      ).startsWith('https://cronometer.com/')
+    );
+
+    // 2. HTML snapshot sanitization & Tomorrow date parsing in diaryExporter
+    assert.equal(
+      parseCronometerDateText('Tomorrow', new Date(2026, 11, 31, 12, 0, 0)),
+      '20270101'
+    );
+    assert.equal(
+      sanitizeInlineCssText('body { color: red; }</style><script>alert(1)</script>'),
+      'body { color: red; }<\\/style><script>alert(1)</script>'
+    );
+    assert.equal(
+      buildSafeStylesheetLinkTag('https://cdn.example.com/a.css?x=1&y="2"'),
+      '<link rel="stylesheet" href="https://cdn.example.com/a.css?x=1&amp;y=%222%22">'
+    );
+    assert.equal(buildSafeStylesheetLinkTag('javascript:alert(1)'), null);
+    assert.equal(buildSafeStylesheetLinkTag('http://insecure.example.com/a.css'), null);
+
+    const removedAttrs: string[] = [];
+    const fakeEl = {
+      attributes: [
+        { name: 'class', value: 'row' },
+        { name: 'onclick', value: 'alert(1)' },
+        { name: 'href', value: 'javascript:alert(2)' },
+        { name: 'src', value: 'data:text/html,<script>1</script>' },
+      ],
+      removeAttribute(name: string) {
+        removedAttrs.push(name);
+      },
+      querySelectorAll() {
+        return [];
+      },
+    };
+    stripUnsafeDomAttributes(fakeEl as unknown as Element);
+    assert.deepEqual(removedAttrs, ['onclick', 'href', 'src']);
+
+    // 3. TSV formula neutralization (preserves negative numbers while neutralizing formula text)
+    const formulaBreakdown = computeNutrientBreakdown({
+      nutrientKey: 'protein',
+      servings: [
+        { servingId: 's1', foodId: 1, measureId: 1, quantity: 100, group: 0, order: 1, time: '08:00' },
+      ],
+      profilesById: new Map([
+        [1, { foodId: 1, name: "=cmd|' /C calc'!A0", nutrients: { 203: 12 }, cachedAt: 1 }],
+      ]),
+      nutrientPrefs: createDefaultDayViewNutrients(),
+      mode: 'grouped',
+    })!;
+    const formulaTsv = buildNutrientBreakdownTsv(formulaBreakdown, '=SUM(A1:A2)');
+    assert.ok(formulaTsv.includes("'=cmd|' /C calc'!A0"));
+    assert.ok(formulaTsv.includes('=SUM(A1:A2)'));
+
+    // 4. Unified RPC validators (year upper bound 2199) & null shortVal encoding in updateOrders & stack reader
+    assert.throws(
+      () =>
+        buildUpdateDiaryPayload({
+          authToken: '6911b17589c915c9f0c8911b1133ad7b',
+          userId: 7862,
+          foodId: 1,
+          measureId: 1,
+          quantity: 100,
+          day: 1,
+          month: 1,
+          year: 2250,
+          group: 0,
+          order: 1,
+          hour: 8,
+          minute: 0,
+          second: 0,
+        }),
+      ValidationError
+    );
+    assert.throws(
+      () =>
+        buildUpdateOrdersPayload({
+          authToken: '6911b17589c915c9f0c8911b1133ad7b',
+          userId: 7862,
+          day: 1,
+          month: 1,
+          year: 2250,
+          entries: [],
+        }),
+      ValidationError
+    );
+    const nullShortPayload = buildUpdateOrdersPayload({
+      authToken: '6911b17589c915c9f0c8911b1133ad7b',
+      userId: 7862,
+      day: 31,
+      month: 12,
+      year: 2026,
+      entries: [
+        {
+          kind: 'note',
+          entryId: 'B5n0te',
+          metadata: null,
+          text: 'Test',
+          group: 0,
+          order: 1,
+          shortVal: null,
+        },
+      ],
+    });
+    assert.ok(!nullShortPayload.includes('java.lang.Short/551743396'));
+
+    const stackReader = createGwtRpcStackReader('//OK[0,2,1,20,30,["Alpha","Beta"],0,7]');
+    assert.ok(stackReader);
+    assert.equal(stackReader.read(), 30);
+    assert.equal(stackReader.readNum(), 20);
+    assert.equal(stackReader.readStr(), 'Alpha');
+    assert.equal(stackReader.readStr(), 'Beta');
+    assert.equal(stackReader.readNullableStr(), null);
+
+    // 5. rebuildDaySnapshotTotals handles Negative Adj & L -> mL conversion
+    const totalsSnap = rebuildDaySnapshotTotals({
+      isoDate: '2026-12-31',
+      date: { year: 2026, month: 12, day: 31 },
+      groups: ['Breakfast', 'Lunch', 'Dinner'],
+      foods: [
+        {
+          kind: 'food',
+          meal: 'Breakfast',
+          time: '08:00',
+          name: 'Water',
+          weight: 0.5,
+          weightType: 'L',
+          calories: 0,
+          calorieType: 'kcal',
+        },
+        {
+          kind: 'food',
+          meal: 'Breakfast',
+          time: '08:05',
+          name: 'Oats',
+          weight: 100,
+          weightType: 'g',
+          calories: 380,
+          calorieType: 'kcal',
+        },
+        {
+          kind: 'food',
+          meal: 'Breakfast',
+          time: '08:10',
+          name: 'Negative Adj Leftover',
+          weight: 20,
+          weightType: 'g',
+          calories: 80,
+          calorieType: 'kcal',
+        },
+      ],
+      notes: [],
+      foodCount: 0,
+      exerciseCount: 0,
+      noteCount: 0,
+      totalWeightGrams: 0,
+      hasGramEquivalentWeight: false,
+      totalCalories: 0,
+      exerciseCalories: 0,
+      netCalories: 0,
+      calorieType: 'kcal',
+      syncedAtIso: '',
+    });
+    assert.equal(totalsSnap.totalWeightGrams, 580);
+    assert.equal(totalsSnap.totalCalories, 300);
+    assert.equal(totalsSnap.hasGramEquivalentWeight, true);
+
+    // 6. applyOptimisticEditFood places item moved into empty middle group by snapshot.groups order
+    const editOrderSnap = {
+      ...totalsSnap,
+      groups: ['Breakfast', 'Lunch', 'Dinner'],
+      foods: [
+        {
+          kind: 'food' as const,
+          meal: 'Breakfast',
+          time: '08:00',
+          name: 'Oats',
+          weight: 50,
+          weightType: 'g',
+          calories: 200,
+          calorieType: 'kcal',
+        },
+        {
+          kind: 'food' as const,
+          meal: 'Dinner',
+          time: '19:00',
+          name: 'Salmon',
+          weight: 150,
+          weightType: 'g',
+          calories: 300,
+          calorieType: 'kcal',
+        },
+      ],
+    };
+    const movedToEmptyLunch = applyOptimisticEditFood(
+      editOrderSnap,
+      [
+        { servingId: 's1', foodId: 1, measureId: 1, quantity: 50, group: 0, order: 1, time: '08:00' },
+        { servingId: 's2', foodId: 2, measureId: 1, quantity: 150, group: 2, order: 1, time: '19:00' },
+      ],
+      {
+        rowIndex: 1,
+        servingId: 's2',
+        updatedItem: { meal: 'Lunch' },
+        updatedServing: { group: 1, order: 1 },
+      }
+    );
+    assert.deepEqual(
+      movedToEmptyLunch.snapshot.foods.map((f) => `${f.meal}:${f.name}`),
+      ['Breakfast:Oats', 'Lunch:Salmon']
+    );
+
+    const movedToEmptyFirst = applyOptimisticEditFood(
+      {
+        ...editOrderSnap,
+        foods: [
+          {
+            kind: 'food',
+            meal: 'Dinner',
+            time: '19:00',
+            name: 'Salmon',
+            weight: 150,
+            weightType: 'g',
+            calories: 300,
+            calorieType: 'kcal',
+          },
+          {
+            kind: 'food',
+            meal: 'Dinner',
+            time: '19:05',
+            name: 'Rice',
+            weight: 100,
+            weightType: 'g',
+            calories: 130,
+            calorieType: 'kcal',
+          },
+        ],
+      },
+      [
+        { servingId: 's2', foodId: 2, measureId: 1, quantity: 150, group: 2, order: 1, time: '19:00' },
+        { servingId: 's3', foodId: 3, measureId: 1, quantity: 100, group: 2, order: 2, time: '19:05' },
+      ],
+      {
+        rowIndex: 1,
+        servingId: 's3',
+        updatedItem: { meal: 'Lunch' },
+        updatedServing: { group: 1, order: 1 },
+      }
+    );
+    assert.deepEqual(
+      movedToEmptyFirst.snapshot.foods.map((f) => `${f.meal}:${f.name}`),
+      ['Lunch:Rice', 'Dinner:Salmon']
+    );
+
+    // 7. DaySyncQueue reconciles touched dates even when a task fails, while preserving error status
+    const q = new DaySyncQueue();
+    const reconciledIsos: string[] = [];
+    const seenStates: string[] = [];
+    q.setCallbacks({
+      onStatusChange: (s) => seenStates.push(s.state),
+      onIdleReconcile: async (dates) => {
+        for (const d of dates) reconciledIsos.push(toIsoDateKey(d));
+      },
+    });
+    q.enqueue({
+      isoDate: '2026-12-30',
+      label: 'Good write',
+      run: async () => undefined,
+    });
+    q.enqueue({
+      isoDate: '2026-12-31',
+      label: 'Failing write',
+      run: async () => {
+        throw new Error('Simulated RPC failure');
+      },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(reconciledIsos, ['2026-12-30', '2026-12-31']);
+    assert.ok(seenStates.includes('error'));
+    q.dispose();
+
+    // 8. Single-pass matchFoodRowsToServingMap aligns rows accurately
+    const mapResult = matchFoodRowsToServingMap(
+      [
+        { kind: 'food', meal: 'Breakfast', time: '08:00', name: 'Oats', weight: 50, weightType: 'g', calories: 190, calorieType: 'kcal' },
+        { kind: 'note', meal: 'Breakfast', time: '08:05', name: 'Note', weight: null, weightType: '', calories: null, calorieType: '' },
+        { kind: 'food', meal: 'Lunch', time: '12:00', name: 'Oats', weight: 80, weightType: 'g', calories: 304, calorieType: 'kcal' },
+      ],
+      [
+        { servingId: 'srv-a', foodId: 10, measureId: 1, quantity: 50, group: 0, order: 1, time: '08:00' },
+        { servingId: 'srv-b', foodId: 10, measureId: 1, quantity: 80, group: 1, order: 1, time: '12:00' },
+      ],
+      new Map([[10, { foodId: 10, name: 'Oats', nutrients: {}, cachedAt: 1 }]])
+    );
+    assert.equal(mapResult.get(0)?.servingId, 'srv-a');
+    assert.equal(mapResult.get(1), undefined);
+    assert.equal(mapResult.get(2)?.servingId, 'srv-b');
+
+    // 9. Strict shortcode quantity parsing rejects malformed decimals and zero quantities
+    const scMap = {
+      e: { foodName: 'Egg', unit: 'Large', baseQuantity: 2, defaultQuantity: 2 },
+    };
+    const goodSc = parseShortcodeCommands('2e e1.5 .5e e', scMap);
+    assert.equal(goodSc.errors.length, 0);
+    assert.deepEqual(
+      goodSc.commands.map((c) => c.quantity),
+      [2, 1.5, 0.5, 2]
+    );
+    const badSc = parseShortcodeCommands('.e 1.2.3e 0e 1.e 2e3', scMap);
+    assert.equal(badSc.commands.length, 0);
+    assert.equal(badSc.errors.length, 5);
+
+    // 10. Pre-indexed getNutrientsByGroup & cached icon regex resolution & IconCatalogService error isolation
+    assert.equal(getNutrientsByGroup('vitamins'), getNutrientsByGroup('vitamins'));
+    const iconPrefs = createDefaultDayViewIcons();
+    iconPrefs.rules.push({
+      id: 'r1',
+      name: 'Coffee',
+      target: 'food',
+      pattern: 'coffee|espresso',
+      icon: { kind: 'emoji', value: '☕' },
+    });
+    assert.equal(resolveEntryIcon({ kind: 'food', name: 'Iced Espresso' }, iconPrefs).value, '☕');
+    assert.equal(resolveEntryIcon({ kind: 'food', name: 'Morning Coffee' }, iconPrefs).value, '☕');
+
+    const fakeStorage = {
+      get: async () => ({}),
+      set: async () => undefined,
+      remove: async () => undefined,
+      onChanged: () => () => undefined,
+    };
+    const fakeBus = {
+      sendRuntimeMessage: async () => ({ success: false }),
+      sendTabMessage: async () => ({}),
+      onMessage: () => () => undefined,
+      dispose: () => undefined,
+    };
+    const catalogSvc = new IconCatalogService(fakeStorage as never, fakeBus as never);
+    let secondListenerCalled = false;
+    catalogSvc.onChange(() => {
+      throw new Error('Boom in listener 1');
+    });
+    catalogSvc.onChange(() => {
+      secondListenerCalled = true;
+    });
+    // Trigger emitChange via failed load in Node (no chrome.runtime.getURL)
+    await catalogSvc.ensureEmojiLoaded();
+    assert.equal(secondListenerCalled, true);
+    catalogSvc.dispose();
+  });
+
+  await test('Day View bug fixes (mismatch snapshot, gram/ml measures, fixed-height diary toolbar CSS)', async () => {
+    // 1. Mismatched day snapshot never carries another day's rows
+    const mismatch = createMismatchedDaySnapshot(
+      { year: 2028, month: 1, day: 1 },
+      'Cronometer currently displays 2027-01-01 instead of 2028-01-01. Click Refresh to retry.'
+    );
+    assert.equal(mismatch.isoDate, '2028-01-01');
+    assert.equal(mismatch.foods.length, 0);
+    assert.equal(mismatch.notes.length, 0);
+    assert.equal(mismatch.foodCount, 0);
+    assert.equal(mismatch.totalCalories, 0);
+    assert.ok(mismatch.syncWarning?.includes('2028-01-01'));
+
+    // 2. Gram measures always equal 1 g/unit even when Cronometer sends value: 100 without amount: 100
+    const chickpeaGramMeasure = { id: 901, name: 'g', value: 100 };
+    assert.equal(getMeasureGramsPerUnit(chickpeaGramMeasure), 1);
+    assert.equal(computeFoodServingGrams(chickpeaGramMeasure, 2), 2);
+    assert.equal(computeDisplayQuantityFromBaseGrams(chickpeaGramMeasure, 2), 2);
+    assert.equal(formatMeasureOptionLabel(chickpeaGramMeasure), 'g');
+
+    assert.equal(getMeasureGramsPerUnit({ id: 902, name: 'grams', value: 100, amount: 1 }), 1);
+    assert.equal(getMeasureGramsPerUnit({ id: 903, name: 'ml', value: 100 }), 1);
+    assert.equal(formatMeasureOptionLabel({ id: 903, name: 'ml', value: 100 }), 'ml');
+
+    const oilMlMeasure = { id: 904, name: 'ml', value: 92 };
+    assert.equal(getMeasureGramsPerUnit(oilMlMeasure), 0.92);
+    assert.equal(formatMeasureOptionLabel(oilMlMeasure), 'ml (0.9 g)');
+
+    const cupMeasure = { id: 905, name: 'cup', value: 240 };
+    assert.equal(getMeasureGramsPerUnit(cupMeasure), 240);
+    assert.equal(formatMeasureOptionLabel(cupMeasure), 'cup (240 g)');
+
+    // 3. Fixed single-line Diary toolbar & icon buttons CSS with selectable text
+    const dvCss = buildDayViewCss();
+    assert.ok(dvCss.includes('.sc-dv-diary-toolbar'));
+    assert.ok(dvCss.includes('flex-wrap: nowrap;'));
+    assert.ok(dvCss.includes('.sc-dv-btn-icon'));
+    assert.ok(!/user-select\s*:\s*none/i.test(dvCss));
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

@@ -110,11 +110,21 @@ export function getDefaultQuantityForMeasure(measure: FoodMeasure | null | undef
 export function formatMeasureOptionLabel(measure: FoodMeasure): string {
   const name = measure.name.trim() || 'serving';
   const lower = name.toLowerCase();
-  if (lower === 'g' || lower === 'gram' || lower === 'grams' || lower === 'ml') {
+  if (lower === 'g' || lower === 'gram' || lower === 'grams') {
+    return name;
+  }
+  const perUnit = getMeasureGramsPerUnit(measure);
+  if (
+    (lower === 'ml' ||
+      lower === 'milliliter' ||
+      lower === 'milliliters' ||
+      lower === 'millilitre' ||
+      lower === 'millilitres') &&
+    Math.abs(perUnit - 1) < 0.001
+  ) {
     return name;
   }
   if (typeof measure.value === 'number' && Number.isFinite(measure.value) && measure.value > 0) {
-    const perUnit = getMeasureGramsPerUnit(measure);
     return `${name} (${formatCompactMetric(perUnit)} g)`;
   }
   return name;

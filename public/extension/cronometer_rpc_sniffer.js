@@ -214,7 +214,14 @@
             for (const node of Array.from(mutation.addedNodes)) {
               if (node instanceof HTMLIFrameElement) {
                 this.tryPatchIframe(node);
-              } else if (node instanceof Element) {
+              } else if (node instanceof Element && node.childElementCount > 0) {
+                const id = node.id || "";
+                if (id.startsWith("cronometer-sc-") || id.startsWith("cronometer-wb-")) {
+                  continue;
+                }
+                if (node.closest('[id^="cronometer-sc-"], [id^="cronometer-wb-"]')) {
+                  continue;
+                }
                 const nested = node.querySelectorAll("iframe");
                 for (const frame of Array.from(nested)) {
                   this.tryPatchIframe(frame);
@@ -507,7 +514,11 @@
           });
         }
         if (shouldTrace && url && isCronometerApiUrl(url)) {
-          const absoluteUrl = new URL(url, window.location.origin).toString();
+          let absoluteUrl = url;
+          try {
+            absoluteUrl = new URL(url, window.location.origin).toString();
+          } catch {
+          }
           const rpcMethod = requestBody ? extractGwtRpcMethodName(requestBody) : void 0;
           promise.then((res) => {
             const status = res.status;
@@ -613,7 +624,11 @@
             );
           }
           if (self.watchActive && isCronometerApiUrl(this.__scUrl)) {
-            const absoluteUrl = new URL(this.__scUrl, window.location.origin).toString();
+            let absoluteUrl = this.__scUrl;
+            try {
+              absoluteUrl = new URL(this.__scUrl, window.location.origin).toString();
+            } catch {
+            }
             const method = this.__scMethod || "GET";
             const headers = { ...this.__scHeaders || {} };
             const requestBody = rawBody;

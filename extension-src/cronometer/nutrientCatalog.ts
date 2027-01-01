@@ -227,9 +227,18 @@ export function resolveNutrientApiId(entry: NutrientCatalogEntry, unit: string):
   return entry.apiId;
 }
 
+const EMPTY_NUTRIENT_GROUP_ENTRIES: readonly NutrientCatalogEntry[] = [];
+
+const NUTRIENTS_BY_GROUP = new Map<NutrientGroupId, readonly NutrientCatalogEntry[]>(
+  NUTRIENT_GROUPS.map((g) => [
+    g.id,
+    NUTRIENT_CATALOG.filter((entry) => entry.group === g.id),
+  ])
+);
+
 /** Returns all catalog entries belonging to a specific nutrient group in Cronometer order. */
-export function getNutrientsByGroup(group: NutrientGroupId): NutrientCatalogEntry[] {
-  return NUTRIENT_CATALOG.filter((entry) => entry.group === group);
+export function getNutrientsByGroup(group: NutrientGroupId): readonly NutrientCatalogEntry[] {
+  return NUTRIENTS_BY_GROUP.get(group) ?? EMPTY_NUTRIENT_GROUP_ENTRIES;
 }
 
 /** Looks up a catalog entry by its stable preference key. */

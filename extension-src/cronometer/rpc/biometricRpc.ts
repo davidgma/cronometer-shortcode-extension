@@ -11,6 +11,11 @@
 
 import { ValidationError } from '../../shared/errors.ts';
 import {
+  assertValidRpcAuthToken,
+  assertValidRpcDate,
+  assertValidRpcEntryId,
+  assertValidRpcUserId,
+  createGwtRpcStackReader,
   CRONOMETER_MODULE_BASE,
   CRONOMETER_RPC_SERVICE,
   DEFAULT_BIOMETRIC_TYPE,
@@ -85,12 +90,8 @@ export interface GetMetricForestParams {
  * fetches Cronometer's biometric categories, metrics, and allowed measurement units.
  */
 export function buildGetMetricForestPayload(params: GetMetricForestParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
 
@@ -113,67 +114,19 @@ export function buildGetMetricForestPayload(params: GetMetricForestParams): stri
  * (including shared `Unit[]` arrays across multi-category metrics like SPO2).
  */
 export function parseGetMetricForestResponse(rawResponse: string): BiometricCatalogData | null {
-  if (typeof rawResponse !== 'string' || !rawResponse.trim()) return null;
-  let jsonSlice = rawResponse.trim();
-  if (jsonSlice.startsWith('//OK')) {
-    jsonSlice = jsonSlice.slice(4).trim();
-  }
-  if (!jsonSlice.startsWith('[')) return null;
+  const reader = createGwtRpcStackReader(rawResponse);
+  if (!reader) return null;
 
-  let arr: unknown;
-  try {
-    arr = JSON.parse(jsonSlice);
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(arr) || arr.length < 4) return null;
-
-  const stringTable = arr[arr.length - 3];
-  if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === 'string')) {
-    return null;
-  }
-
-  const data = arr.slice(0, arr.length - 3);
-  let pos = data.length - 1;
-  const read = (): unknown => (pos >= 0 ? data[pos--] : undefined);
-  const readNum = (): number => {
-    const v = read();
-    return typeof v === 'number' && Number.isFinite(v) ? v : 0;
-  };
-  const readStr = (): string => {
-    const idx = read();
-    if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 1 && idx <= stringTable.length) {
-      return stringTable[idx - 1];
-    }
-    return '';
-  };
-
-  const refs: unknown[] = [];
-  const track = <T>(obj: T): T => {
-    refs.push(obj);
-    return obj;
-  };
-
-  const readObject = (): unknown => {
-    const tok = read();
-    if (tok === 0 || tok === undefined) return null;
-    if (typeof tok === 'number' && tok < 0) {
-      return refs[-tok - 1] ?? null;
-    }
-    if (typeof tok !== 'number' || !Number.isInteger(tok) || tok < 1 || tok > stringTable.length) {
-      throw new Error('Invalid GWT-RPC metric forest type token');
-    }
-    const type = stringTable[tok - 1];
-
+  const deserialize = (type: string, readObject: () => unknown): unknown => {
     if (type.startsWith('com.cronometer.shared.metrics.MetricForest/')) {
-      const obj: Record<string, unknown> = track({});
+      const obj: Record<string, unknown> = reader.track({});
       obj.categoriesById = readObject();
       obj.metricsByCategoryId = readObject();
       return obj;
     }
     if (type.startsWith('java.util.HashMap/')) {
-      const map: Array<[unknown, unknown]> = track([]);
-      const size = Math.max(0, Math.trunc(readNum()));
+      const map: Array<[unknown, unknown]> = reader.track([]);
+      const size = Math.max(0, Math.trunc(reader.readNum()));
       for (let i = 0; i < size; i++) {
         const k = readObject();
         const v = readObject();
@@ -182,47 +135,47 @@ export function parseGetMetricForestResponse(rawResponse: string): BiometricCata
       return map;
     }
     if (type.startsWith('java.util.ArrayList/')) {
-      const list: unknown[] = track([]);
-      const size = Math.max(0, Math.trunc(readNum()));
+      const list: unknown[] = reader.track([]);
+      const size = Math.max(0, Math.trunc(reader.readNum()));
       for (let i = 0; i < size; i++) {
         list.push(readObject());
       }
       return list;
     }
     if (type.startsWith('java.lang.Integer/')) {
-      return track(Math.trunc(readNum()));
+      return reader.track(Math.trunc(reader.readNum()));
     }
     if (type.startsWith('com.cronometer.shared.metrics.MetricCategory/')) {
-      const obj: Record<string, unknown> = track({});
-      obj.id = Math.trunc(readNum());
-      obj.icon = readStr();
-      obj.name = readStr();
+      const obj: Record<string, unknown> = reader.track({});
+      obj.id = Math.trunc(reader.readNum());
+      obj.icon = reader.readStr();
+      obj.name = reader.readStr();
       return obj;
     }
     if (type.startsWith('com.cronometer.shared.metrics.Metric/')) {
-      const obj: Record<string, unknown> = track({});
-      obj.isDuration = Math.trunc(readNum()) !== 0;
-      obj.id = Math.trunc(readNum());
-      obj.icon = readStr();
-      obj.field4 = readNum();
-      obj.name = readStr();
+      const obj: Record<string, unknown> = reader.track({});
+      obj.isDuration = Math.trunc(reader.readNum()) !== 0;
+      obj.id = Math.trunc(reader.readNum());
+      obj.icon = reader.readStr();
+      obj.field4 = reader.readNum();
+      obj.name = reader.readStr();
       obj.units = readObject();
-      obj.userId = Math.trunc(readNum());
+      obj.userId = Math.trunc(reader.readNum());
       return obj;
     }
     if (type.startsWith('[Lcom.cronometer.shared.entries.models.Unit;/')) {
-      const unitArr: unknown[] = track([]);
-      const size = Math.max(0, Math.trunc(readNum()));
+      const unitArr: unknown[] = reader.track([]);
+      const size = Math.max(0, Math.trunc(reader.readNum()));
       for (let i = 0; i < size; i++) {
         unitArr.push(readObject());
       }
       return unitArr;
     }
     if (type.startsWith('com.cronometer.shared.entries.models.Unit/')) {
-      const obj: Record<string, unknown> = track({});
-      obj.conversionFactor = readNum();
-      obj.unitId = Math.trunc(readNum());
-      obj.name = readStr();
+      const obj: Record<string, unknown> = reader.track({});
+      obj.conversionFactor = reader.readNum();
+      obj.unitId = Math.trunc(reader.readNum());
+      obj.name = reader.readStr();
       return obj;
     }
     throw new Error(`Unsupported GWT-RPC metric forest type: ${type}`);
@@ -230,7 +183,7 @@ export function parseGetMetricForestResponse(rawResponse: string): BiometricCata
 
   let root: Record<string, unknown> | null = null;
   try {
-    const parsed = readObject();
+    const parsed = reader.readTypedObject(deserialize);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     root = parsed as Record<string, unknown>;
   } catch {
@@ -351,12 +304,8 @@ export interface GetRecentBiometricsParams {
  * Builds a GWT-RPC v7 `getRecentBiometrics(String authToken, int userId)` payload.
  */
 export function buildGetRecentBiometricsPayload(params: GetRecentBiometricsParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
 
@@ -378,116 +327,66 @@ export function buildGetRecentBiometricsPayload(params: GetRecentBiometricsParam
  * into typed recent biometric items, resolving boxed `Integer`/`Short`/`Day`/`Time` back-references.
  */
 export function parseGetRecentBiometricsResponse(rawResponse: string): RecentBiometricEntry[] {
-  if (typeof rawResponse !== 'string' || !rawResponse.trim()) return [];
-  let jsonSlice = rawResponse.trim();
-  if (jsonSlice.startsWith('//OK')) {
-    jsonSlice = jsonSlice.slice(4).trim();
-  }
-  if (!jsonSlice.startsWith('[')) return [];
-
-  let arr: unknown;
-  try {
-    arr = JSON.parse(jsonSlice);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(arr) || arr.length < 4) return [];
-
-  const stringTable = arr[arr.length - 3];
-  if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === 'string')) {
-    return [];
-  }
-
-  const data = arr.slice(0, arr.length - 3);
-  let pos = data.length - 1;
-  const read = (): unknown => (pos >= 0 ? data[pos--] : undefined);
-  const readNum = (): number => {
-    const v = read();
-    return typeof v === 'number' && Number.isFinite(v) ? v : 0;
-  };
-  const readStr = (): string | null => {
-    const idx = read();
-    if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 1 && idx <= stringTable.length) {
-      return stringTable[idx - 1];
-    }
-    return null;
-  };
-
-  const refs: unknown[] = [];
-  const track = <T>(obj: T): T => {
-    refs.push(obj);
-    return obj;
-  };
+  const reader = createGwtRpcStackReader(rawResponse);
+  if (!reader) return [];
 
   const pad2 = (n: number): string => String(Math.max(0, Math.trunc(n))).padStart(2, '0');
 
-  const readObject = (): unknown => {
-    const tok = read();
-    if (tok === 0 || tok === undefined) return null;
-    if (typeof tok === 'number' && tok < 0) {
-      return refs[-tok - 1] ?? null;
-    }
-    if (typeof tok !== 'number' || !Number.isInteger(tok) || tok < 1 || tok > stringTable.length) {
-      throw new Error('Invalid GWT-RPC recent biometric type token');
-    }
-    const type = stringTable[tok - 1];
-
+  const deserialize = (type: string, readObject: () => unknown): unknown => {
     if (type.startsWith('java.util.ArrayList/')) {
-      const list: unknown[] = track([]);
-      const size = Math.max(0, Math.trunc(readNum()));
+      const list: unknown[] = reader.track([]);
+      const size = Math.max(0, Math.trunc(reader.readNum()));
       for (let i = 0; i < size; i++) {
         list.push(readObject());
       }
       return list;
     }
     if (type.startsWith('com.cronometer.shared.biometrics.Biometric/')) {
-      const obj: Record<string, unknown> = track({});
-      obj.amount = readNum();
+      const obj: Record<string, unknown> = reader.track({});
+      obj.amount = reader.readNum();
       obj.day = readObject();
-      obj.externalId = readStr();
-      const rawEntryId = read();
+      obj.externalId = reader.readNullableStr();
+      const rawEntryId = reader.read();
       obj.entryId = typeof rawEntryId === 'string' ? rawEntryId : '';
-      obj.meta = readStr();
-      obj.metricId = Math.trunc(readNum());
+      obj.meta = reader.readNullableStr();
+      obj.metricId = Math.trunc(reader.readNum());
       obj.offset = readObject();
-      obj.packedOrder = Math.trunc(readNum());
-      obj.field9 = readNum();
-      obj.field10 = readNum();
+      obj.packedOrder = Math.trunc(reader.readNum());
+      obj.field9 = reader.readNum();
+      obj.field10 = reader.readNum();
       obj.extraIntObj = readObject();
-      obj.source = readStr();
+      obj.source = reader.readNullableStr();
       obj.time = readObject();
-      obj.unitId = Math.trunc(readNum());
-      obj.userId = Math.trunc(readNum());
+      obj.unitId = Math.trunc(reader.readNum());
+      obj.userId = Math.trunc(reader.readNum());
       return obj;
     }
     if (type.startsWith('com.cronometer.shared.entries.models.Day/')) {
-      const obj = track({
-        day: Math.trunc(readNum()),
-        month: Math.trunc(readNum()),
-        year: Math.trunc(readNum()),
+      return reader.track({
+        day: Math.trunc(reader.readNum()),
+        month: Math.trunc(reader.readNum()),
+        year: Math.trunc(reader.readNum()),
       });
-      return obj;
     }
     if (type.startsWith('com.cronometer.shared.entries.models.Time/')) {
-      const obj = track({
-        hour: Math.trunc(readNum()),
-        minute: Math.trunc(readNum()),
-        second: Math.trunc(readNum()),
+      return reader.track({
+        hour: Math.trunc(reader.readNum()),
+        minute: Math.trunc(reader.readNum()),
+        second: Math.trunc(reader.readNum()),
       });
-      return obj;
     }
     if (type.startsWith('java.lang.Short/')) {
-      return track(Math.trunc(readNum()));
+      return reader.track(Math.trunc(reader.readNum()));
     }
     if (type.startsWith('java.lang.Integer/')) {
-      return track(Math.trunc(readNum()));
+      return reader.track(Math.trunc(reader.readNum()));
     }
     throw new Error(`Unsupported GWT-RPC recent biometric type: ${type}`);
   };
 
   let rawList: unknown;
   try {
-    rawList = readObject();
+    rawList = reader.readTypedObject(deserialize);
   } catch {
     return [];
   }
@@ -568,12 +467,8 @@ function buildBiometricMutationPayload(
   rpcMethod: 'addBiometric' | 'editBiometric',
   params: MutateBiometricParams
 ): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
   if (!Number.isInteger(params.metricId) || params.metricId <= 0) {
     throw new ValidationError('Invalid Cronometer metricId.', 'metricId');
   }
@@ -583,27 +478,14 @@ function buildBiometricMutationPayload(
   if (!Number.isFinite(params.amount)) {
     throw new ValidationError('Biometric value must be a finite number.', 'amount');
   }
-  if (
-    !Number.isInteger(params.day) ||
-    params.day < 1 ||
-    params.day > 31 ||
-    !Number.isInteger(params.month) ||
-    params.month < 1 ||
-    params.month > 12 ||
-    !Number.isInteger(params.year) ||
-    params.year < 2000 ||
-    params.year > 2199
-  ) {
-    throw new ValidationError('Invalid Cronometer diary date.', 'date');
-  }
+  assertValidRpcDate(params.day, params.month, params.year);
 
   let wireEntryId = 'A';
   if (rpcMethod === 'editBiometric') {
-    const cleanId = String(params.entryId ?? '').trim();
-    if (!cleanId || cleanId === 'A' || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-      throw new ValidationError('Invalid or missing Cronometer biometric entryId.', 'entryId');
-    }
-    wireEntryId = cleanId;
+    wireEntryId = assertValidRpcEntryId(params.entryId, 'entryId', {
+      disallowPlaceholderA: true,
+      label: 'biometric entryId',
+    });
   }
 
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
@@ -745,16 +627,12 @@ export interface RemoveMeasurementParams {
  * `CronometerService.removeMeasurement(String authToken, long entryId, int userId)` wire contract.
  */
 export function buildRemoveMeasurementPayload(params: RemoveMeasurementParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
-  const cleanId = String(params.biometricEntryId ?? '').trim();
-  if (!cleanId || !/^[A-Za-z0-9_$+-]{1,32}$/.test(cleanId)) {
-    throw new ValidationError('Invalid or missing Cronometer biometric entryId.', 'biometricEntryId');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
+  const cleanId = assertValidRpcEntryId(params.biometricEntryId, 'biometricEntryId', {
+    minLength: 1,
+    label: 'biometric entryId',
+  });
 
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;

@@ -130,6 +130,40 @@ export interface ApplyTraceResult {
 const MAX_RECENT_CAPTURES = 60;
 const MAX_PREVIEW_LEN = 4000;
 const SENSITIVE_HEADER_KEYS = new Set(['authorization', 'cookie', 'set-cookie', 'x-api-key']);
+const CRONOMETER_HOST_RE = /(^|\.)cronometer\.com$/i;
+
+/**
+ * Returns true only for absolute HTTPS URLs targeting cronometer.com (or its subdomains)
+ * without embedded userinfo credentials.
+ */
+export function isSafeCronometerHttpsUrl(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'https:' &&
+      !parsed.username &&
+      !parsed.password &&
+      CRONOMETER_HOST_RE.test(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates a persisted or imported Cronometer endpoint URL (or template containing
+ * `{userId}`/`{foodId}` placeholders) and falls back to the trusted built-in default
+ * if the URL is malformed or points off-origin.
+ */
+export function sanitizeCronometerUrl(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  return isSafeCronometerHttpsUrl(trimmed) ? trimmed : fallback;
+}
 
 /** Returns the built-in default Cronometer API profiles. */
 export function createDefaultApiProfiles(): CronometerApiProfiles {
@@ -196,6 +230,10 @@ export function mergeStoredApiProfiles(raw: unknown): CronometerApiProfiles {
         ? {
             ...defaults.foodSearch,
             ...obj.foodSearch,
+            urlTemplate: sanitizeCronometerUrl(
+              obj.foodSearch.urlTemplate,
+              defaults.foodSearch.urlTemplate
+            ),
             staticParams:
               obj.foodSearch.staticParams && typeof obj.foodSearch.staticParams === 'object'
                 ? { ...obj.foodSearch.staticParams }
@@ -210,6 +248,10 @@ export function mergeStoredApiProfiles(raw: unknown): CronometerApiProfiles {
         ? {
             ...defaults.foodData,
             ...obj.foodData,
+            urlTemplate: sanitizeCronometerUrl(
+              obj.foodData.urlTemplate,
+              defaults.foodData.urlTemplate
+            ),
             responseKeys: Array.isArray(obj.foodData.responseKeys)
               ? obj.foodData.responseKeys.filter((k): k is string => typeof k === 'string')
               : defaults.foodData.responseKeys,
@@ -217,11 +259,27 @@ export function mergeStoredApiProfiles(raw: unknown): CronometerApiProfiles {
         : defaults.foodData,
     addServing:
       obj.addServing && typeof obj.addServing === 'object'
-        ? { ...defaults.addServing, ...obj.addServing }
+        ? {
+            ...defaults.addServing,
+            ...obj.addServing,
+            rpcUrl: sanitizeCronometerUrl(obj.addServing.rpcUrl, defaults.addServing.rpcUrl),
+            moduleBase: sanitizeCronometerUrl(
+              obj.addServing.moduleBase,
+              defaults.addServing.moduleBase
+            ),
+          }
         : defaults.addServing,
     dayData:
       obj.dayData && typeof obj.dayData === 'object'
-        ? { ...defaults.dayData, ...obj.dayData }
+        ? {
+            ...defaults.dayData,
+            ...obj.dayData,
+            rpcUrl: sanitizeCronometerUrl(obj.dayData.rpcUrl, defaults.dayData.rpcUrl),
+            moduleBase: sanitizeCronometerUrl(
+              obj.dayData.moduleBase,
+              defaults.dayData.moduleBase
+            ),
+          }
         : defaults.dayData,
     exercise:
       obj.exercise && typeof obj.exercise === 'object'
@@ -515,7 +573,10 @@ export function applyTraceToApiProfiles(
     summary = `Captured Exercise trace (${rpcMethod ? `RPC ${rpcMethod}` : endpoint})`;
   } else if (classified === 'foodSearch') {
     const parsedUrl = new URL(rawTrace.url, 'https://cronometer.com');
-    const urlTemplate = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/user\/\d+\//i, '/user/{userId}/')}`;
+    const urlTemplate = sanitizeCronometerUrl(
+      `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/user\/\d+\//i, '/user/{userId}/')}`,
+      current.foodSearch.urlTemplate
+    );
     const staticParams: Record<string, string> = {};
     let queryParam = current.foodSearch.queryParam || 'query';
 
@@ -541,7 +602,10 @@ export function applyTraceToApiProfiles(
     summary = `Updated Food Search profile (${urlTemplate})`;
   } else if (classified === 'foodData') {
     const parsedUrl = new URL(rawTrace.url, 'https://cronometer.com');
-    const urlTemplate = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/food\/\d+\/?$/i, '/food/{foodId}')}`;
+    const urlTemplate = sanitizeCronometerUrl(
+      `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/food\/\d+\/?$/i, '/food/{foodId}')}`,
+      current.foodData.urlTemplate
+    );
     const keys = inspectJsonKeys(rawTrace.responsePreview);
     next.foodData = {
       urlTemplate,
@@ -558,9 +622,13 @@ export function applyTraceToApiProfiles(
     const modBase =
       readHeaderCaseInsensitive(rawTrace.requestHeaders, 'x-gwt-module-base') ||
       parsedCtx.moduleBase;
+    const resolvedRpcUrl = new URL(rawTrace.url, 'https://cronometer.com');
     next.addServing = {
-      rpcUrl: rawTrace.url.split('?')[0],
-      moduleBase: modBase || current.addServing.moduleBase,
+      rpcUrl: sanitizeCronometerUrl(
+        `${resolvedRpcUrl.origin}${resolvedRpcUrl.pathname}`,
+        current.addServing.rpcUrl
+      ),
+      moduleBase: sanitizeCronometerUrl(modBase, current.addServing.moduleBase),
       gwtStrongName: parsedCtx.gwtStrongName || current.addServing.gwtStrongName,
       gwtPermutation: perm || current.addServing.gwtPermutation,
       rpcMethod: rpcMethod || current.addServing.rpcMethod,
@@ -581,9 +649,13 @@ export function applyTraceToApiProfiles(
     const modBase =
       readHeaderCaseInsensitive(rawTrace.requestHeaders, 'x-gwt-module-base') ||
       parsedCtx.moduleBase;
+    const resolvedRpcUrl = new URL(rawTrace.url, 'https://cronometer.com');
     next.dayData = {
-      rpcUrl: rawTrace.url.split('?')[0],
-      moduleBase: modBase || current.dayData.moduleBase,
+      rpcUrl: sanitizeCronometerUrl(
+        `${resolvedRpcUrl.origin}${resolvedRpcUrl.pathname}`,
+        current.dayData.rpcUrl
+      ),
+      moduleBase: sanitizeCronometerUrl(modBase, current.dayData.moduleBase),
       gwtStrongName: parsedCtx.gwtStrongName || current.dayData.gwtStrongName,
       gwtPermutation: perm || current.dayData.gwtPermutation,
       rpcMethod: rpcMethod || current.dayData.rpcMethod,
@@ -608,7 +680,11 @@ export function buildFoodSearchUrl(
   userId: number,
   query: string
 ): string {
-  const base = profile.urlTemplate.replace('{userId}', encodeURIComponent(String(userId)));
+  const safeTemplate = sanitizeCronometerUrl(
+    profile.urlTemplate,
+    createDefaultApiProfiles().foodSearch.urlTemplate
+  );
+  const base = safeTemplate.replace('{userId}', encodeURIComponent(String(userId)));
   const url = new URL(base);
   url.searchParams.set(profile.queryParam || 'query', query);
   for (const [k, v] of Object.entries(profile.staticParams || {})) {
@@ -619,5 +695,9 @@ export function buildFoodSearchUrl(
 
 /** Builds a concrete Cronometer food-details URL from the learned FoodDataProfile. */
 export function buildFoodDataUrl(profile: FoodDataProfile, foodId: number): string {
-  return profile.urlTemplate.replace('{foodId}', encodeURIComponent(String(foodId)));
+  const safeTemplate = sanitizeCronometerUrl(
+    profile.urlTemplate,
+    createDefaultApiProfiles().foodData.urlTemplate
+  );
+  return safeTemplate.replace('{foodId}', encodeURIComponent(String(foodId)));
 }

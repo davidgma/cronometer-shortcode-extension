@@ -397,23 +397,10 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     p -= 1;
     if (p < 8) return null;
 
-    // 1. Day field: inline [dayTypeIdx, day, month, year] OR back-ref (< 0) OR null (0)
-    const dayTok = arr[p];
-    if (dayTypeIdx > 0 && dayTok === dayTypeIdx) {
-      if (p < 4) return null;
-      const d = arr[p - 1];
-      const m = arr[p - 2];
-      const y = arr[p - 3];
-      if (!isValidDayParts(d, m, y)) return null;
-      if (dayInfoDate && (dayInfoDate.day !== d || dayInfoDate.month !== m || dayInfoDate.year !== y)) {
-        return null;
-      }
-      p -= 4;
-    } else if (isInt(dayTok) && dayTok <= 0) {
-      p -= 1;
-    } else {
-      return null;
-    }
+    // 1. Day field (inline Day or GWT back-ref/null; scanner consumes back-refs as 1 token)
+    const afterDay = readDayField(p);
+    if (afterDay === null) return null;
+    p = afterDay;
 
     // 2. Two small boolean/int flags (e.g. 1, 1)
     if (p < 8) return null;
@@ -424,56 +411,24 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
     }
     p -= 2;
 
-    // 3. Short field: inline [shortTypeIdx, shortVal] OR back-ref (< 0) OR null (0)
+    // 3. Short field (inline Short or GWT back-ref/null)
     if (p < 6) return null;
-    let shortVal: number | null = null;
-    const shortTok = arr[p];
-    if (shortTypeIdx > 0 && shortTok === shortTypeIdx) {
-      if (p < 2 || !isInt(arr[p - 1])) return null;
-      shortVal = arr[p - 1] as number;
-      p -= 2;
-    } else if (isInt(shortTok) && shortTok <= 0) {
-      p -= 1;
-    } else {
-      return null;
-    }
+    const shortRes = readShortField(p);
+    if (!shortRes) return null;
+    const shortVal = shortRes.shortVal;
+    p = shortRes.nextP;
 
     // 4. Packed group/order int
     if (p < 5 || !isInt(arr[p]) || (arr[p] as number) < 0) return null;
     const packedOrder = arr[p] as number;
     p -= 1;
 
-    // 5. Time field: inline [timeTypeIdx, hour, minute, second] OR back-ref (< 0) OR null (0)
-    let time = '';
-    let seconds = 0;
+    // 5. Time field (inline Time or GWT back-ref/null)
     if (p < 5) return null;
-    const timeTok = arr[p];
-    if (timeTypeIdx > 0 && timeTok === timeTypeIdx) {
-      if (p < 4) return null;
-      const hour = arr[p - 1];
-      const minute = arr[p - 2];
-      const second = arr[p - 3];
-      if (
-        !isInt(hour) ||
-        hour < 0 ||
-        hour > 23 ||
-        !isInt(minute) ||
-        minute < 0 ||
-        minute > 59 ||
-        !isInt(second) ||
-        second < 0 ||
-        second > 59
-      ) {
-        return null;
-      }
-      time = `${pad2(hour)}:${pad2(minute)}`;
-      seconds = second;
-      p -= 4;
-    } else if (isInt(timeTok) && timeTok <= 0) {
-      p -= 1;
-    } else {
-      return null;
-    }
+    const timeRes = readTimeField(p);
+    if (!timeRes) return null;
+    const { time, seconds } = timeRes;
+    p = timeRes.nextP;
 
     // 6. userId, quantity (grams/base), foodId, servingId (GWT base64 long string), measureId, translationId
     if (p < 5) return null;
@@ -1266,21 +1221,30 @@ export function computeNutrientGroupMatrix(params: {
   };
 }
 
+const NUTRIENT_QTY_FMT_0 = new Intl.NumberFormat('en-GB', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+});
+const NUTRIENT_QTY_FMT_1 = new Intl.NumberFormat('en-GB', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 1,
+});
+const NUTRIENT_QTY_FMT_2 = new Intl.NumberFormat('en-GB', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+});
+
 /** Formats a computed nutrient quantity cleanly for compact card tables. */
 export function formatNutrientQuantity(amount: number): string {
   if (!Number.isFinite(amount) || Math.abs(amount) < 0.005) return '0';
   if (amount < 1) {
     const rounded = Math.round(amount * 100) / 100;
-    return new Intl.NumberFormat('en-GB', {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 2,
-    }).format(rounded);
+    return NUTRIENT_QTY_FMT_2.format(rounded);
   }
   const rounded = Math.round(amount * 10) / 10;
-  return new Intl.NumberFormat('en-GB', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1,
-  }).format(rounded);
+  return Number.isInteger(rounded)
+    ? NUTRIENT_QTY_FMT_0.format(rounded)
+    : NUTRIENT_QTY_FMT_1.format(rounded);
 }
 
 /** Formats a % RDA value as a rounded integer percentage (or "—" when no RDA is configured). */

@@ -322,6 +322,7 @@ export class CronometerSidebarController {
   private nutrientCacheCount = 0;
   private dayLoadingIso: string | null = null;
   private dayBouncingIso: string | null = null;
+  private readonly dirtyCronometerPageDates = new Set<string>();
   private daySyncSeq = 0;
   private syncStatus: DaySyncQueueStatus = {
     state: 'idle',
@@ -1037,9 +1038,13 @@ export class CronometerSidebarController {
       const activeDay = parseDayMainTabId(this.activeMainTab);
       if (!activeDay) return null;
       const pageDate = this.deps.daySync.getCurrentPageDate();
-      if (pageDate && !isSameCalendarDate(pageDate, activeDay)) return null;
+      if (!pageDate || !isSameCalendarDate(pageDate, activeDay)) return null;
       const targetIso = toIsoDateKey(activeDay);
-      if (this.dayBouncingIso === targetIso || this.deps.syncQueue.hasPendingWork(targetIso)) {
+      if (
+        this.dayBouncingIso === targetIso ||
+        this.dirtyCronometerPageDates.has(targetIso) ||
+        this.deps.syncQueue.hasPendingWork(targetIso)
+      ) {
         return null;
       }
       const fresh = this.deps.daySync.readCurrentPageDay(activeDay);
@@ -1364,6 +1369,7 @@ export class CronometerSidebarController {
     this.cleanups.length = 0;
     for (const timerId of this.timers) window.clearTimeout(timerId);
     this.timers.clear();
+    this.dirtyCronometerPageDates.clear();
     this.deps.automator.dispose();
     this.deps.directClient.dispose();
     this.deps.workbenchShell.dispose();
@@ -1388,6 +1394,7 @@ export class CronometerSidebarController {
     this.deps.syncQueue.dispose();
     this.deps.foodNutrientCache.dispose();
     this.deps.dayEntriesCache.dispose();
+    this.deps.folderStore.dispose();
     this.deps.iconCatalog.dispose();
     this.deps.storage.dispose();
     this.deps.messageBus.dispose();
@@ -2258,6 +2265,28 @@ export class CronometerSidebarController {
     this.openMainTabs = next.openMainTabs;
     this.activeMainTab = next.activeMainTab;
     this.updatePinnedUI();
+    this.flushDirtyCronometerPageIfNeeded();
+  }
+
+  /**
+   * Lazily bounces Cronometer's live diary page only when the user actually switches
+   * back to the Cronometer Page tab on a date that was modified optimistically in Day View.
+   */
+  private flushDirtyCronometerPageIfNeeded(): void {
+    if (this.dirtyCronometerPageDates.size === 0) return;
+    const pageDate = this.deps.daySync.getCurrentPageDate();
+    if (!pageDate) return;
+    const pageIso = toIsoDateKey(pageDate);
+    if (!this.dirtyCronometerPageDates.has(pageIso)) return;
+    this.dirtyCronometerPageDates.delete(pageIso);
+    this.dayBouncingIso = pageIso;
+    void this.deps.directClient.triggerDateBounceRefresh().finally(() => {
+      this.schedule(() => {
+        if (this.dayBouncingIso === pageIso) {
+          this.dayBouncingIso = null;
+        }
+      }, 320);
+    });
   }
 
   private openDayTab(date: CalendarDate): Promise<void> {
@@ -2277,15 +2306,54 @@ export class CronometerSidebarController {
   ): Promise<void> {
     const iso = toIsoDateKey(date);
     const seq = ++this.daySyncSeq;
+
+    // If Cronometer's hidden page is still sitting on this date with unbounced DOM after
+    // optimistic Day View edits, avoid scraping stale rows: silently refresh via RPC on tab
+    // switch, or explicitly bounce first when the user clicked Refresh.
+    if (this.dirtyCronometerPageDates.has(iso)) {
+      const pageDate = this.deps.daySync.getCurrentPageDate();
+      if (pageDate && isSameCalendarDate(pageDate, date)) {
+        if (!options.forceFetchDayInfo && this.daySnapshots.has(iso)) {
+          void this.loadDayNutrients(date, { forceFetchDayInfo: false, silent: true });
+          return;
+        }
+        this.dirtyCronometerPageDates.delete(iso);
+        this.dayBouncingIso = iso;
+        try {
+          await this.deps.directClient.triggerDateBounceRefresh();
+          await new Promise((resolve) => window.setTimeout(resolve, 260));
+        } finally {
+          if (this.dayBouncingIso === iso) {
+            this.dayBouncingIso = null;
+          }
+        }
+        if (seq !== this.daySyncSeq) return;
+      }
+    }
+
     this.dayLoadingIso = iso;
     this.renderDayView();
 
     try {
       const snapshot = await this.deps.daySync.syncAndReadDay(date);
       if (seq !== this.daySyncSeq) return;
-      this.daySnapshots.set(iso, snapshot);
-      this.captureKnownDiaryGroups(snapshot.groups, false);
-      this.captureDetectedCalorieTarget(snapshot.calorieTargetKcal, false);
+      const existing = this.daySnapshots.get(iso);
+      if (snapshot.syncWarning) {
+        // Preserve previously loaded clean entries rather than wiping them on a transient mismatch
+        if (existing && !existing.syncWarning) {
+          this.daySnapshots.set(iso, {
+            ...existing,
+            syncWarning: snapshot.syncWarning,
+          });
+        } else {
+          this.daySnapshots.set(iso, snapshot);
+        }
+      } else {
+        this.dirtyCronometerPageDates.delete(iso);
+        this.daySnapshots.set(iso, snapshot);
+        this.captureKnownDiaryGroups(snapshot.groups, false);
+        this.captureDetectedCalorieTarget(snapshot.calorieTargetKcal, false);
+      }
     } catch (err) {
       if (seq !== this.daySyncSeq) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -2446,8 +2514,9 @@ export class CronometerSidebarController {
 
   /**
    * Coalesced background reconciliation executed once the `DaySyncQueue` drains:
-   * refreshes Cronometer's live diary silently (at most once per touched date) and
-   * reconciles authoritative servings, exercises, notes, and nutrients without flashing loading banners.
+   * silently fetches authoritative server IDs/completion via GWT-RPC `getDayInfo` and
+   * updates nutrients in place without bouncing Cronometer's hidden GWT DOM while in Day View.
+   * Any modified dates are marked dirty and lazily bounced if the user switches to Cronometer Page.
    */
   private async reconcileDatesAfterQueueDrain(touchedDates: CalendarDate[]): Promise<void> {
     const liveParts = parseYyyyMmDdParts(getCronometerPageDateStr());
@@ -2462,7 +2531,9 @@ export class CronometerSidebarController {
         liveParts.month === date.month &&
         liveParts.day === date.day;
 
-      if (onSamePageDate) {
+      if (onSamePageDate && this.activeMainTab === 'cronometer') {
+        // User is currently looking directly at Cronometer's own page, so refresh it now
+        this.dirtyCronometerPageDates.delete(iso);
         this.dayBouncingIso = iso;
         try {
           await this.deps.directClient.triggerDateBounceRefresh();
@@ -2472,6 +2543,9 @@ export class CronometerSidebarController {
             this.dayBouncingIso = null;
           }
         }
+      } else {
+        // Defer Cronometer page bounce until the user visits the Cronometer Page tab
+        this.dirtyCronometerPageDates.add(iso);
       }
 
       if (this.deps.syncQueue.hasPendingWork(iso)) continue;
@@ -2494,35 +2568,6 @@ export class CronometerSidebarController {
         }
       }
 
-      if (onSamePageDate) {
-        const freshDom = this.deps.daySync.readCurrentPageDay(date);
-        const currentSnap = this.daySnapshots.get(iso);
-        const expectedFoods = fetchedEntries
-          ? fetchedEntries.servings.length
-          : (currentSnap?.foodCount ?? 0);
-        const expectedExercises = fetchedEntries
-          ? fetchedEntries.exercises.length
-          : (currentSnap?.exerciseCount ?? 0);
-        const expectedBiometrics = fetchedEntries
-          ? fetchedEntries.biometrics.length
-          : (currentSnap?.biometricCount ?? 0);
-        const expectedNotes = fetchedEntries
-          ? fetchedEntries.notes.length
-          : (currentSnap?.noteCount ?? 0);
-        // Only adopt the scraped DOM snapshot if Cronometer finished rendering the expected foods, exercises, biometrics & notes
-        // (avoids clobbering optimistic state if GWT is still fetching metadata for a brand-new entry).
-        if (
-          (freshDom.foodCount >= expectedFoods || expectedFoods === 0) &&
-          (freshDom.exerciseCount >= expectedExercises || expectedExercises === 0) &&
-          ((freshDom.biometricCount ?? 0) >= expectedBiometrics || expectedBiometrics === 0) &&
-          (freshDom.noteCount >= expectedNotes || expectedNotes === 0)
-        ) {
-          this.daySnapshots.set(iso, freshDom);
-          this.captureKnownDiaryGroups(freshDom.groups, false);
-          this.captureDetectedCalorieTarget(freshDom.calorieTargetKcal, false);
-        }
-      }
-
       const activeDay = parseDayMainTabId(this.activeMainTab);
       const activeSheet = parseNutrientSheetMainTabId(this.activeMainTab);
       const isVisibleIso =
@@ -2530,7 +2575,7 @@ export class CronometerSidebarController {
         (activeSheet && activeSheet.isoDate === iso);
 
       if (isVisibleIso || this.daySnapshots.has(iso)) {
-        await this.loadDayNutrients(date, { forceFetchDayInfo: false });
+        await this.loadDayNutrients(date, { forceFetchDayInfo: false, silent: true });
       }
     }
   }
@@ -2714,7 +2759,7 @@ export class CronometerSidebarController {
 
   private async loadDayNutrients(
     date: CalendarDate,
-    options: { forceFetchDayInfo?: boolean } = {}
+    options: { forceFetchDayInfo?: boolean; silent?: boolean } = {}
   ): Promise<void> {
     return this.nutrientsCoordinator.loadDayNutrients(date, options);
   }
@@ -2729,7 +2774,9 @@ export class CronometerSidebarController {
       this.deps.calendarPanel.setSelectedDate(dayDate);
     }
     this.updatePinnedUI();
-    if (dayDate) {
+    if (tabId === 'cronometer') {
+      this.flushDirtyCronometerPageIfNeeded();
+    } else if (dayDate) {
       const needsFreshDayInfo = !this.daySnapshots.has(toIsoDateKey(dayDate));
       void this.syncAndLoadDayTab(dayDate, { forceFetchDayInfo: needsFreshDayInfo });
     } else if (sheetInfo && !this.dayNutrientProfiles.has(sheetInfo.isoDate)) {
@@ -2763,7 +2810,9 @@ export class CronometerSidebarController {
       this.deps.calendarPanel.setSelectedDate(nextDayDate);
     }
     this.updatePinnedUI();
-    if (nextDayDate) {
+    if (this.activeMainTab === 'cronometer') {
+      this.flushDirtyCronometerPageIfNeeded();
+    } else if (nextDayDate) {
       void this.syncAndLoadDayTab(nextDayDate);
     } else if (nextSheet && !this.dayNutrientProfiles.has(nextSheet.isoDate)) {
       void this.loadDayNutrients(nextSheet.date);

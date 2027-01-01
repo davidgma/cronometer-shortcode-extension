@@ -3,9 +3,6 @@
 <head>
   <meta charset="utf-8">
   <title>Cronometer Shortcode Extension</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
   <style>
     body {
       width: 420px;
@@ -13,7 +10,7 @@
       padding: 0;
       background-color: #0f172a;
       color: #f8fafc;
-      font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     header {
       background-color: #1e293b;
@@ -158,10 +155,68 @@
       text-overflow: ellipsis;
     }
     .shortcode-meta {
-      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 13px;
       color: #4caf50;
       font-weight: 600;
+    }
+    .shortcode-qty {
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .shortcode-actions {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
+    .shortcode-empty {
+      justify-content: center;
+      color: #94a3b8;
+      font-style: italic;
+    }
+    .intro-copy {
+      font-size: 12px;
+      color: #94a3b8;
+      margin-bottom: 14px;
+    }
+    .editor-card {
+      background-color: #1e293b;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+    }
+    .editor-heading {
+      margin: 0 0 10px 0;
+      font-size: 13px;
+      font-weight: 600;
+      color: #e2e8f0;
+    }
+    .code-field {
+      flex: 0 0 84px;
+    }
+    .code-input {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .editor-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .cancel-btn {
+      display: none;
+      background-color: #475569;
+      color: #ffffff;
+      border: none;
+      padding: 10px 12px;
+      border-radius: 6px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 13px;
+      flex: 1;
+    }
+    .save-btn {
+      flex: 2;
     }
     .edit-btn {
       background: none;
@@ -207,12 +262,16 @@
       border-top: 1px solid #334155;
       background-color: #0b1120;
     }
+    .footer-license {
+      margin-top: 4px;
+      color: #64748b;
+    }
   </style>
 </head>
 <body>
   <header>
     <h1><span>🍎</span> Shortcode Input Sidebar</h1>
-    <span id="popup-version" class="version-badge">v1.364</span>
+    <span id="popup-version" class="version-badge">v1.367</span>
   </header>
 
   <div class="container">
@@ -222,17 +281,17 @@
 
     <div id="popup-status" class="status-banner" role="status" aria-live="polite"></div>
 
-    <div style="font-size: 12px; color: #94a3b8; margin-bottom: 14px;">
+    <div class="intro-copy">
       Define shortcodes to trigger fast food entries on <strong>cronometer.com</strong>, or toggle the order writer on <strong>waitrose.com</strong> and <strong>ocado.com</strong>.
     </div>
 
-    <div style="background-color: #1e293b; padding: 12px; border-radius: 8px; border: 1px solid #334155;">
-      <h3 id="form-header" style="margin: 0 0 10px 0; font-size: 13px; font-weight: 600; color: #e2e8f0;">Register New Shortcode</h3>
+    <div class="editor-card">
+      <h3 id="form-header" class="editor-heading">Register New Shortcode</h3>
 
       <div class="inline-group">
-        <div class="form-group" style="flex: 0 0 84px;">
+        <div class="form-group code-field">
           <label for="code">Code</label>
-          <input type="text" id="code" placeholder="pb" style="font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;">
+          <input type="text" id="code" class="code-input" placeholder="pb">
         </div>
         <div class="form-group">
           <label for="foodName">Cronometer Food Query Name</label>
@@ -243,7 +302,7 @@
       <div class="inline-group">
         <div class="form-group">
           <label for="quantity">Default Qty</label>
-          <input type="number" id="quantity" value="1" step="any">
+          <input type="number" id="quantity" value="1" min="0.001" step="any">
         </div>
         <div class="form-group">
           <label for="unit">Default Unit</label>
@@ -251,9 +310,9 @@
         </div>
       </div>
 
-      <div style="display: flex; gap: 8px; margin-top: 10px;">
-        <button id="cancel-edit-btn" type="button" style="display: none; background-color: #475569; color: #ffffff; border: none; padding: 10px 12px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13px; flex: 1;">Cancel</button>
-        <button id="save-sc-btn" type="button" class="primary" style="flex: 2;">Save Shortcode</button>
+      <div class="editor-actions">
+        <button id="cancel-edit-btn" type="button" class="cancel-btn">Cancel</button>
+        <button id="save-sc-btn" type="button" class="primary save-btn">Save Shortcode</button>
       </div>
     </div>
 
@@ -264,7 +323,7 @@
 
   <div class="footer">
     <div>Supports <strong>cronometer.com</strong>, <strong>waitrose.com</strong>, and <strong>ocado.com</strong>.</div>
-    <div style="margin-top: 4px; color: #64748b;">GPL-3.0-or-later · © 2026 David Ma</div>
+    <div class="footer-license">GPL-3.0-or-later · © 2026 David Ma</div>
   </div>
 
   <script type="module" src="popup.js"></script>

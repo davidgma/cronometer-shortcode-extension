@@ -26,26 +26,37 @@ export function parseShortcodeCommands(
   const errors: string[] = [];
 
   for (const token of tokens) {
-    const codeMatch = token.match(/[a-z]+/i);
-    const numMatch = token.match(/[0-9.]+/);
-    const invalidChars = token.replace(/[a-z0-9.]/gi, '');
-
-    if (!codeMatch || invalidChars) {
+    // Allow either `<qty><code>` (e.g. "2e", "1.5b") or `<code><qty?>` (e.g. "pb", "e2.5")
+    const splitMatch = token.match(/^(?:([0-9.]+)([a-z]+)|([a-z]+)([0-9.]+)?)$/i);
+    if (!splitMatch) {
       errors.push(`Invalid command: '${token}'`);
       continue;
     }
 
-    const code = codeMatch[0].toLowerCase();
+    const code = (splitMatch[2] ?? splitMatch[3]).toLowerCase();
+    const rawQty = splitMatch[1] ?? splitMatch[4] ?? '';
+
     const sc = shortcodes[code];
     if (!sc) {
       errors.push(`Shortcode '${code}' not found.`);
       continue;
     }
 
-    const parsedQty = numMatch ? Number.parseFloat(numMatch[0]) : Number.NaN;
-    const quantity = Number.isFinite(parsedQty)
-      ? parsedQty
-      : (sc.defaultQuantity ?? sc.baseQuantity ?? 1);
+    let quantity: number;
+    if (rawQty) {
+      if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(rawQty)) {
+        errors.push(`Invalid quantity '${rawQty}' in command '${token}'.`);
+        continue;
+      }
+      const parsedQty = Number(rawQty);
+      if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
+        errors.push(`Quantity must be greater than zero in command '${token}'.`);
+        continue;
+      }
+      quantity = parsedQty;
+    } else {
+      quantity = sc.defaultQuantity ?? sc.baseQuantity ?? 1;
+    }
 
     commands.push({ code, quantity, data: sc });
   }

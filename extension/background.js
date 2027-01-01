@@ -110,10 +110,48 @@ function validateSafeUrl(rawUrl, options = {}) {
   }
   return parsed.toString();
 }
+var ALLOWED_RASTER_IMAGE_MIMES = /* @__PURE__ */ new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+  "image/bmp",
+  "image/x-icon",
+  "image/vnd.microsoft.icon"
+]);
+function sanitizeImageContentType(rawHeader) {
+  if (typeof rawHeader !== "string") return null;
+  const mediaType = rawHeader.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!ALLOWED_RASTER_IMAGE_MIMES.has(mediaType)) return null;
+  return mediaType === "image/jpg" ? "image/jpeg" : mediaType;
+}
+function resolveToggleActionForUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (host === "cronometer.com" || host.endsWith(".cronometer.com")) {
+    return "toggle_sidebar";
+  }
+  if (host === "waitrose.com" || host.endsWith(".waitrose.com")) {
+    return "toggle_waitrose_panel";
+  }
+  if (host === "ocado.com" || host.endsWith(".ocado.com")) {
+    return "toggle_ocado_panel";
+  }
+  return null;
+}
 
 // extension-src/shared/version.ts
 var APP_NAME = "Cronometer Shortcode Extension";
-var APP_VERSION = "1.364";
+var APP_VERSION = "1.367";
 var APP_AUTHOR = "David Ma";
 var APP_COPYRIGHT_YEAR = "2026";
 var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -161,6 +199,19 @@ var H2_NEGOTIATED_VERSION_STORAGE_KEY = "h2_bridge_negotiated_version";
 var CLOUD_DRIVE_PROVIDERS = ["pcloud", "gdrive", "dropbox"];
 function isCloudDriveProvider(value) {
   return value === "pcloud" || value === "gdrive" || value === "dropbox";
+}
+function uint8ToBase64(bytes) {
+  const chunkSize = 32768;
+  const parts = [];
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength));
+    let chunk = "";
+    for (let j = 0; j < slice.length; j += 1) {
+      chunk += String.fromCharCode(slice[j]);
+    }
+    parts.push(chunk);
+  }
+  return btoa(parts.join(""));
 }
 function isValidGoogleDriveFolderId(value) {
   if (typeof value !== "string") return false;
@@ -1019,6 +1070,10 @@ var ChromeMessageBus = class {
       return () => void 0;
     }
     const listener = (rawMessage, sender, sendResponse) => {
+      const senderId = sender && typeof sender === "object" && "id" in sender ? sender.id : void 0;
+      if (typeof runtime.id === "string" && runtime.id.length > 0 && typeof senderId === "string" && senderId !== runtime.id) {
+        return void 0;
+      }
       if (!isExtensionMessage(rawMessage)) return void 0;
       const outcome = handler(rawMessage, sender);
       if (outcome === void 0) return void 0;
@@ -1120,13 +1175,18 @@ var ChromeStorageRepository = class {
         storage.remove(keys, () => {
           const errMsg = runtime?.lastError?.message;
           if (errMsg) {
-            reject(new StorageError(errMsg, "remove"));
+            reject(
+              isContextInvalidatedMessage(errMsg) ? new ExtensionContextInvalidatedError(errMsg) : new StorageError(errMsg, "remove")
+            );
             return;
           }
           resolve();
         });
       } catch (err) {
-        reject(new StorageError(err instanceof Error ? err.message : String(err), "remove", err));
+        const msg = err instanceof Error ? err.message : String(err);
+        reject(
+          isContextInvalidatedMessage(msg) ? new ExtensionContextInvalidatedError(msg) : new StorageError(msg, "remove", err)
+        );
       }
     });
   }
@@ -1189,34 +1249,40 @@ var ChromeStorageRepository = class {
 };
 
 // extension-src/background/index.ts
-function arrayBufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 32768;
-  const parts = [];
-  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-    parts.push(String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength))));
+var FETCH_TIMEOUT_MS = 15e3;
+var MAX_PROXIED_IMAGE_BYTES = 15 * 1024 * 1024;
+async function fetchWithTimeout(url, init = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new NetworkError(`Request timed out after ${Math.round(timeoutMs / 1e3)}s.`, url);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
   }
-  return btoa(parts.join(""));
 }
-function resolveToggleActionForUrl(url) {
-  if (!url) return null;
-  if (url.includes("cronometer.com")) return "toggle_sidebar";
-  if (url.includes("waitrose.com")) return "toggle_waitrose_panel";
-  if (url.includes("ocado.com")) return "toggle_ocado_panel";
-  return null;
+function mergeDefaultsPreservingUser(defaults, stored) {
+  return { ...defaults, ...stored ?? {} };
 }
 var BackgroundServiceWorker = class {
   constructor(chromeApi, messageBus, storage, h2Bridge) {
     this.unsubscribeMessages = null;
+    this.onActionClickedListener = null;
+    this.onInstalledListener = null;
     this.chromeApi = chromeApi;
     this.messageBus = messageBus;
     this.storage = storage;
     this.h2Bridge = h2Bridge;
   }
   start() {
-    this.chromeApi?.action?.onClicked.addListener((tab) => {
+    this.onActionClickedListener = (tab) => {
       void this.handleToolbarClick(tab);
-    });
+    };
+    this.chromeApi?.action?.onClicked.addListener(this.onActionClickedListener);
     this.unsubscribeMessages = this.messageBus.onMessage((message) => {
       if (message.action === "fetch_image_blob") {
         return this.handleFetchImage(message.url);
@@ -1274,9 +1340,10 @@ var BackgroundServiceWorker = class {
       }
       return void 0;
     });
-    this.chromeApi?.runtime?.onInstalled.addListener(() => {
+    this.onInstalledListener = () => {
       void this.seedDefaultDataOnInstall();
-    });
+    };
+    this.chromeApi?.runtime?.onInstalled.addListener(this.onInstalledListener);
   }
   async handleToolbarClick(tab) {
     const action = resolveToggleActionForUrl(tab?.url);
@@ -1289,7 +1356,7 @@ var BackgroundServiceWorker = class {
   async handleFetchImage(rawUrl) {
     try {
       const safeUrl = validateSafeUrl(rawUrl, { allowlistHosts: true });
-      const response = await fetch(safeUrl);
+      const response = await fetchWithTimeout(safeUrl);
       if (!response.ok) {
         throw new NetworkError(
           `HTTP ${response.status} ${response.statusText}`,
@@ -1297,9 +1364,25 @@ var BackgroundServiceWorker = class {
           response.status
         );
       }
-      const contentType = response.headers.get("content-type") || "image/jpeg";
+      if (response.url) {
+        validateSafeUrl(response.url, { allowlistHosts: true });
+      }
+      const contentType = sanitizeImageContentType(response.headers.get("content-type"));
+      if (!contentType) {
+        throw new NetworkError(
+          `Unsupported image content-type "${response.headers.get("content-type") || "unknown"}".`,
+          safeUrl
+        );
+      }
+      const declaredLength = Number(response.headers.get("content-length"));
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_PROXIED_IMAGE_BYTES) {
+        throw new NetworkError("Image exceeds the 15 MB proxy size limit.", safeUrl);
+      }
       const buffer = await response.arrayBuffer();
-      const base64 = arrayBufferToBase64(buffer);
+      if (buffer.byteLength > MAX_PROXIED_IMAGE_BYTES) {
+        throw new NetworkError("Image exceeds the 15 MB proxy size limit.", safeUrl);
+      }
+      const base64 = uint8ToBase64(new Uint8Array(buffer));
       return {
         success: true,
         dataUrl: `data:${contentType};base64,${base64}`,
@@ -1314,7 +1397,7 @@ var BackgroundServiceWorker = class {
   async handleFetchLucideTags() {
     const url = "https://cdn.jsdelivr.net/npm/lucide-static@latest/tags.json";
     try {
-      const response = await fetch(url, { cache: "no-store" });
+      const response = await fetchWithTimeout(url, { cache: "no-store" });
       if (!response.ok) {
         throw new NetworkError(
           `HTTP ${response.status} ${response.statusText}`,
@@ -1348,7 +1431,7 @@ var BackgroundServiceWorker = class {
     }
     const url = `https://cdn.jsdelivr.net/npm/lucide-static@latest/icons/${name}.svg`;
     try {
-      const response = await fetch(url);
+      const response = await fetchWithTimeout(url);
       if (!response.ok) {
         throw new NetworkError(
           `HTTP ${response.status} ${response.statusText}`,
@@ -1508,7 +1591,7 @@ var BackgroundServiceWorker = class {
         tasks.push(
           this.fetchBundledJson("shortcodes.json").then(
             (defaults) => this.storage.set({
-              shortcodes: { ...stored.shortcodes ?? {}, ...defaults },
+              shortcodes: mergeDefaultsPreservingUser(defaults, stored.shortcodes),
               extension_version: APP_VERSION
             })
           )
@@ -1518,19 +1601,19 @@ var BackgroundServiceWorker = class {
         tasks.push(
           this.fetchBundledJson("mappings.json").then(
             (defaults) => this.storage.set({
-              mappings: { ...stored.mappings ?? {}, ...defaults }
+              mappings: mergeDefaultsPreservingUser(defaults, stored.mappings)
             })
           )
         );
       }
-      if (!stored.drinks || isNewVersion) {
+      if (!Array.isArray(stored.drinks)) {
         tasks.push(
           this.fetchBundledJson("drinks.json").then(
             (defaults) => this.storage.set({ drinks: defaults })
           )
         );
       }
-      if (!stored.endings || isNewVersion) {
+      if (!Array.isArray(stored.endings)) {
         tasks.push(
           this.fetchBundledJson("endings.json").then(
             (defaults) => this.storage.set({ endings: defaults })
@@ -1567,6 +1650,14 @@ var BackgroundServiceWorker = class {
     }
   }
   dispose() {
+    if (this.onActionClickedListener) {
+      this.chromeApi?.action?.onClicked.removeListener?.(this.onActionClickedListener);
+      this.onActionClickedListener = null;
+    }
+    if (this.onInstalledListener) {
+      this.chromeApi?.runtime?.onInstalled.removeListener?.(this.onInstalledListener);
+      this.onInstalledListener = null;
+    }
     this.unsubscribeMessages?.();
     this.unsubscribeMessages = null;
     this.h2Bridge.dispose();
@@ -1581,7 +1672,10 @@ function createBackgroundServices() {
   const h2Bridge = new H2ExtensionBridgeClient(chromeApi);
   return new BackgroundServiceWorker(chromeApi, messageBus, storage, h2Bridge);
 }
-createBackgroundServices().start();
+if (getChromeApi()?.runtime) {
+  createBackgroundServices().start();
+}
 export {
-  BackgroundServiceWorker
+  BackgroundServiceWorker,
+  mergeDefaultsPreservingUser
 };

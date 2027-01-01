@@ -84,41 +84,114 @@
   var LEGACY_SUMMARY_HANDLE_KEY = "summary_dir";
   var LEGACY_SUMMARY_PATH_KEY = "summary_path";
   var IndexedDbFolderStore = class {
+    constructor() {
+      this.dbPromise = null;
+      this.dbInstance = null;
+      this.legacyDbPromise = null;
+      this.legacyDbInstance = null;
+      this.disposed = false;
+    }
     openDb() {
-      return new Promise((resolve, reject) => {
-        const request = indexedDB.open(DB_NAME, DB_VERSION);
-        request.onupgradeneeded = (event) => {
-          const db = event.target.result;
-          if (!db.objectStoreNames.contains(HANDLES_STORE)) {
-            db.createObjectStore(HANDLES_STORE);
-          }
-          if (!db.objectStoreNames.contains(SETTINGS_STORE)) {
-            db.createObjectStore(SETTINGS_STORE);
-          }
-        };
-        request.onsuccess = (event) => resolve(event.target.result);
-        request.onerror = (event) => reject(
-          new StorageError(
-            "Failed to open IndexedDB handle store.",
-            "openDb",
-            event.target.error
-          )
-        );
+      if (this.disposed) {
+        return Promise.reject(new StorageError("Folder handle store has been disposed.", "openDb"));
+      }
+      if (this.dbInstance) return Promise.resolve(this.dbInstance);
+      if (this.dbPromise) return this.dbPromise;
+      this.dbPromise = new Promise((resolve, reject) => {
+        try {
+          const request = indexedDB.open(DB_NAME, DB_VERSION);
+          request.onupgradeneeded = (event) => {
+            const db = event.target.result;
+            if (!db.objectStoreNames.contains(HANDLES_STORE)) {
+              db.createObjectStore(HANDLES_STORE);
+            }
+            if (!db.objectStoreNames.contains(SETTINGS_STORE)) {
+              db.createObjectStore(SETTINGS_STORE);
+            }
+          };
+          request.onsuccess = (event) => {
+            const db = event.target.result;
+            if (this.disposed) {
+              db.close();
+              this.dbPromise = null;
+              reject(new StorageError("Folder handle store has been disposed.", "openDb"));
+              return;
+            }
+            db.onversionchange = () => {
+              db.close();
+              if (this.dbInstance === db) {
+                this.dbInstance = null;
+                this.dbPromise = null;
+              }
+            };
+            this.dbInstance = db;
+            resolve(db);
+          };
+          request.onerror = (event) => {
+            this.dbPromise = null;
+            reject(
+              new StorageError(
+                "Failed to open IndexedDB handle store.",
+                "openDb",
+                event.target.error
+              )
+            );
+          };
+        } catch (err) {
+          this.dbPromise = null;
+          reject(new StorageError("Failed to open IndexedDB handle store.", "openDb", err));
+        }
       });
+      return this.dbPromise;
     }
     /** Opens the original v1.3.0 CronometerSummaryFolderDB so existing saved folders stay intact. */
     openLegacySummaryDb() {
-      return new Promise((resolve, reject) => {
-        const request = indexedDB.open(LEGACY_SUMMARY_DB, 1);
-        request.onupgradeneeded = (event) => {
-          const db = event.target.result;
-          if (!db.objectStoreNames.contains(HANDLES_STORE)) {
-            db.createObjectStore(HANDLES_STORE);
-          }
-        };
-        request.onsuccess = (event) => resolve(event.target.result);
-        request.onerror = (event) => reject(event.target.error);
+      if (this.disposed) {
+        return Promise.reject(
+          new StorageError("Folder handle store has been disposed.", "openLegacySummaryDb")
+        );
+      }
+      if (this.legacyDbInstance) return Promise.resolve(this.legacyDbInstance);
+      if (this.legacyDbPromise) return this.legacyDbPromise;
+      this.legacyDbPromise = new Promise((resolve, reject) => {
+        try {
+          const request = indexedDB.open(LEGACY_SUMMARY_DB, 1);
+          request.onupgradeneeded = (event) => {
+            const db = event.target.result;
+            if (!db.objectStoreNames.contains(HANDLES_STORE)) {
+              db.createObjectStore(HANDLES_STORE);
+            }
+          };
+          request.onsuccess = (event) => {
+            const db = event.target.result;
+            if (this.disposed) {
+              db.close();
+              this.legacyDbPromise = null;
+              reject(
+                new StorageError("Folder handle store has been disposed.", "openLegacySummaryDb")
+              );
+              return;
+            }
+            db.onversionchange = () => {
+              db.close();
+              if (this.legacyDbInstance === db) {
+                this.legacyDbInstance = null;
+                this.legacyDbPromise = null;
+              }
+            };
+            this.legacyDbInstance = db;
+            resolve(db);
+          };
+          request.onerror = (event) => {
+            this.legacyDbPromise = null;
+            reject(event.target.error);
+          };
+        } catch (err) {
+          this.legacyDbPromise = null;
+          reject(err);
+        }
       });
+      return this.legacyDbPromise;
     }
     async getHandle(key) {
       try {
@@ -224,6 +297,15 @@
         await writable.close();
       }
     }
+    dispose() {
+      this.disposed = true;
+      this.dbInstance?.close();
+      this.dbInstance = null;
+      this.dbPromise = null;
+      this.legacyDbInstance?.close();
+      this.legacyDbInstance = null;
+      this.legacyDbPromise = null;
+    }
   };
 
   // extension-src/infrastructure/imageFetcher.ts
@@ -274,7 +356,7 @@
   };
 
   // extension-src/shared/version.ts
-  var APP_VERSION = "1.364";
+  var APP_VERSION = "1.367";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -422,6 +504,10 @@
         return () => void 0;
       }
       const listener = (rawMessage, sender, sendResponse) => {
+        const senderId = sender && typeof sender === "object" && "id" in sender ? sender.id : void 0;
+        if (typeof runtime.id === "string" && runtime.id.length > 0 && typeof senderId === "string" && senderId !== runtime.id) {
+          return void 0;
+        }
         if (!isExtensionMessage(rawMessage)) return void 0;
         const outcome = handler(rawMessage, sender);
         if (outcome === void 0) return void 0;
@@ -567,13 +653,18 @@
           storage.remove(keys, () => {
             const errMsg = runtime?.lastError?.message;
             if (errMsg) {
-              reject(new StorageError(errMsg, "remove"));
+              reject(
+                isContextInvalidatedMessage(errMsg) ? new ExtensionContextInvalidatedError(errMsg) : new StorageError(errMsg, "remove")
+              );
               return;
             }
             resolve();
           });
         } catch (err) {
-          reject(new StorageError(err instanceof Error ? err.message : String(err), "remove", err));
+          const msg = err instanceof Error ? err.message : String(err);
+          reject(
+            isContextInvalidatedMessage(msg) ? new ExtensionContextInvalidatedError(msg) : new StorageError(msg, "remove", err)
+          );
         }
       });
     }
@@ -1612,6 +1703,7 @@
       document.getElementById(this.config.layoutStyleId)?.remove();
       this.messageBus.dispose();
       this.storage.dispose();
+      this.folderStore.dispose();
     }
   };
 

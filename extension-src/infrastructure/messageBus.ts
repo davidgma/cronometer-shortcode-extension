@@ -325,6 +325,18 @@ export class ChromeMessageBus implements MessageBusPort {
       sender: unknown,
       sendResponse: (response?: unknown) => void
     ): boolean | void => {
+      const senderId =
+        sender && typeof sender === 'object' && 'id' in sender
+          ? (sender as { id?: unknown }).id
+          : undefined;
+      if (
+        typeof runtime.id === 'string' &&
+        runtime.id.length > 0 &&
+        typeof senderId === 'string' &&
+        senderId !== runtime.id
+      ) {
+        return undefined;
+      }
       if (!isExtensionMessage(rawMessage)) return undefined;
 
       const outcome = handler(rawMessage, sender);

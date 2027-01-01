@@ -14,6 +14,12 @@ export interface ChromeTab {
   url?: string;
 }
 
+export interface ChromeMessageSender {
+  id?: string;
+  url?: string;
+  tab?: ChromeTab;
+}
+
 export interface ChromeStorageChange {
   oldValue?: unknown;
   newValue?: unknown;
@@ -62,6 +68,7 @@ export interface ChromeRuntimeLike {
   };
   onInstalled: {
     addListener(listener: (details: { reason: string; previousVersion?: string }) => void): void;
+    removeListener?(listener: (details: { reason: string; previousVersion?: string }) => void): void;
   };
 }
 
@@ -93,6 +100,7 @@ export interface ChromeApiLike {
   action?: {
     onClicked: {
       addListener(listener: (tab: ChromeTab) => void): void;
+      removeListener?(listener: (tab: ChromeTab) => void): void;
     };
   };
 }

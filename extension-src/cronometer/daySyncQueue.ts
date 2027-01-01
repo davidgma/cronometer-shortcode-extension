@@ -103,13 +103,16 @@ export function rebuildDaySnapshotTotals(snapshot: DayDiarySnapshot): DayDiarySn
       continue;
     }
     foodCount += 1;
+    const isNegativeAdj = item.name.trim().toLowerCase().startsWith('negative adj');
     if (typeof item.calories === 'number' && Number.isFinite(item.calories)) {
-      totalCalories += item.calories;
+      totalCalories += isNegativeAdj ? -item.calories : item.calories;
     }
     if (typeof item.weight === 'number' && Number.isFinite(item.weight)) {
       const unit = (item.weightType || '').trim().toLowerCase();
-      if (unit === 'g' || unit === 'ml' || unit === 'grams' || unit === 'gram') {
-        totalWeightGrams += item.weight;
+      if (unit === 'g' || unit === 'ml' || unit === 'l' || unit === 'grams' || unit === 'gram') {
+        const multiplier = unit === 'l' ? 1000 : 1;
+        const delta = item.weight * multiplier;
+        totalWeightGrams += isNegativeAdj ? -delta : delta;
         hasGramEquivalentWeight = true;
       }
     }
@@ -130,6 +133,122 @@ export function rebuildDaySnapshotTotals(snapshot: DayDiarySnapshot): DayDiarySn
   };
 }
 
+/**
+ * Computes the insertion index at the end of `targetMealRaw` within `items`,
+ * or at the ordered slot defined by `snapshotGroups` when that group is currently empty.
+ */
+function findGroupEndInsertIndex<T>(
+  items: readonly T[],
+  getMeal: (item: T) => string,
+  snapshotGroups: readonly string[],
+  targetMealRaw: string
+): number {
+  const targetMeal = targetMealRaw.trim().toLowerCase();
+  if (!targetMeal) return items.length;
+
+  let lastMatchIdx = -1;
+  for (let i = 0; i < items.length; i++) {
+    if (getMeal(items[i]).trim().toLowerCase() === targetMeal) {
+      lastMatchIdx = i;
+    }
+  }
+  if (lastMatchIdx >= 0) {
+    return lastMatchIdx + 1;
+  }
+
+  if (snapshotGroups.length > 0) {
+    const targetGroupPos = snapshotGroups.findIndex(
+      (g) => g.trim().toLowerCase() === targetMeal
+    );
+    if (targetGroupPos >= 0) {
+      for (let i = 0; i < items.length; i++) {
+        const itemGroupPos = snapshotGroups.findIndex(
+          (g) => g.trim().toLowerCase() === getMeal(items[i]).trim().toLowerCase()
+        );
+        if (itemGroupPos > targetGroupPos) {
+          return i;
+        }
+      }
+    }
+  }
+
+  return items.length;
+}
+
+/** Appends a non-empty meal group label to `groups` if not already present (case-insensitive). */
+function appendGroupIfMissing(
+  snapshotGroups: readonly string[] | undefined,
+  mealRaw: string
+): string[] {
+  const nextGroups = [...(snapshotGroups ?? [])];
+  const trimmed = mealRaw.trim();
+  const targetMeal = trimmed.toLowerCase();
+  if (trimmed && !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)) {
+    nextGroups.push(trimmed);
+  }
+  return nextGroups;
+}
+
+/** Shared helper inserting a new optimistic diary row into its ordered meal group slot. */
+function insertOptimisticRow(
+  snapshot: DayDiarySnapshot,
+  newItem: DayFoodItem
+): DayDiarySnapshot {
+  const nextFoods = [...snapshot.foods];
+  const insertIdx = findGroupEndInsertIndex(
+    nextFoods,
+    (item) => item.meal,
+    snapshot.groups ?? [],
+    newItem.meal
+  );
+  nextFoods.splice(insertIdx, 0, newItem);
+
+  return rebuildDaySnapshotTotals({
+    ...snapshot,
+    groups: appendGroupIfMissing(snapshot.groups, newItem.meal),
+    foods: nextFoods,
+  });
+}
+
+/** Shared helper updating an optimistic diary row in place, relocating it by group order if its meal changed. */
+function updateOptimisticRow(
+  snapshot: DayDiarySnapshot,
+  rowIndex: number,
+  updatedItem: Partial<DayFoodItem>,
+  forcedKind?: DayFoodItem['kind']
+): DayDiarySnapshot {
+  const nextFoods = [...snapshot.foods];
+  let nextGroups = snapshot.groups;
+
+  if (rowIndex >= 0 && rowIndex < nextFoods.length) {
+    const prev = nextFoods[rowIndex];
+    const merged: DayFoodItem = forcedKind
+      ? { ...prev, ...updatedItem, kind: forcedKind }
+      : { ...prev, ...updatedItem };
+    const mealChanged = prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
+
+    if (!mealChanged) {
+      nextFoods[rowIndex] = merged;
+    } else {
+      nextFoods.splice(rowIndex, 1);
+      const insertIdx = findGroupEndInsertIndex(
+        nextFoods,
+        (item) => item.meal,
+        snapshot.groups ?? [],
+        merged.meal
+      );
+      nextFoods.splice(insertIdx, 0, merged);
+      nextGroups = appendGroupIfMissing(snapshot.groups, merged.meal);
+    }
+  }
+
+  return rebuildDaySnapshotTotals({
+    ...snapshot,
+    groups: nextGroups,
+    foods: nextFoods,
+  });
+}
+
 /** Inserts an optimistically added food item at the end of its target meal group in `snapshot.foods`. */
 export function applyOptimisticAddFood(
   snapshot: DayDiarySnapshot,
@@ -137,55 +256,8 @@ export function applyOptimisticAddFood(
   newItem: DayFoodItem,
   newServing: DayServingRef
 ): { snapshot: DayDiarySnapshot; servings: DayServingRef[] } {
-  const nextFoods = [...snapshot.foods];
-  const targetMeal = newItem.meal.trim().toLowerCase();
-
-  let insertIdx = nextFoods.length;
-  if (targetMeal) {
-    let lastMatchIdx = -1;
-    for (let i = 0; i < nextFoods.length; i++) {
-      if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-        lastMatchIdx = i;
-      }
-    }
-    const snapshotGroups = snapshot.groups ?? [];
-    if (lastMatchIdx >= 0) {
-      insertIdx = lastMatchIdx + 1;
-    } else if (snapshotGroups.length > 0) {
-      // Place before the first item belonging to a group that comes *after* targetMeal in snapshot.groups
-      const targetGroupPos = snapshotGroups.findIndex(
-        (g) => g.trim().toLowerCase() === targetMeal
-      );
-      if (targetGroupPos >= 0) {
-        for (let i = 0; i < nextFoods.length; i++) {
-          const itemGroupPos = snapshotGroups.findIndex(
-            (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-          );
-          if (itemGroupPos > targetGroupPos) {
-            insertIdx = i;
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  nextFoods.splice(insertIdx, 0, newItem);
-
-  const nextGroups = [...(snapshot.groups ?? [])];
-  if (
-    newItem.meal.trim() &&
-    !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)
-  ) {
-    nextGroups.push(newItem.meal.trim());
-  }
-
   return {
-    snapshot: rebuildDaySnapshotTotals({
-      ...snapshot,
-      groups: nextGroups,
-      foods: nextFoods,
-    }),
+    snapshot: insertOptimisticRow(snapshot, newItem),
     servings: [...servings, newServing],
   };
 }
@@ -201,41 +273,11 @@ export function applyOptimisticEditFood(
     updatedServing: Partial<DayServingRef>;
   }
 ): { snapshot: DayDiarySnapshot; servings: DayServingRef[] } {
-  const nextFoods = [...snapshot.foods];
-  if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
-    const prev = nextFoods[params.rowIndex];
-    const merged: DayFoodItem = { ...prev, ...params.updatedItem };
-    const mealChanged =
-      prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
-
-    if (!mealChanged) {
-      nextFoods[params.rowIndex] = merged;
-    } else {
-      nextFoods.splice(params.rowIndex, 1);
-      const targetMeal = merged.meal.trim().toLowerCase();
-      let insertIdx = nextFoods.length;
-      let lastMatchIdx = -1;
-      for (let i = 0; i < nextFoods.length; i++) {
-        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-          lastMatchIdx = i;
-        }
-      }
-      if (lastMatchIdx >= 0) {
-        insertIdx = lastMatchIdx + 1;
-      }
-      nextFoods.splice(insertIdx, 0, merged);
-    }
-  }
-
   const nextServings = servings.map((s) =>
     s.servingId === params.servingId ? { ...s, ...params.updatedServing } : s
   );
-
   return {
-    snapshot: rebuildDaySnapshotTotals({
-      ...snapshot,
-      foods: nextFoods,
-    }),
+    snapshot: updateOptimisticRow(snapshot, params.rowIndex, params.updatedItem),
     servings: nextServings,
   };
 }
@@ -267,54 +309,8 @@ export function applyOptimisticAddNote(
   newItem: DayFoodItem,
   newNote: DayNoteRef
 ): { snapshot: DayDiarySnapshot; notes: DayNoteRef[] } {
-  const nextFoods = [...snapshot.foods];
-  const targetMeal = newItem.meal.trim().toLowerCase();
-
-  let insertIdx = nextFoods.length;
-  if (targetMeal) {
-    let lastMatchIdx = -1;
-    for (let i = 0; i < nextFoods.length; i++) {
-      if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-        lastMatchIdx = i;
-      }
-    }
-    const snapshotGroups = snapshot.groups ?? [];
-    if (lastMatchIdx >= 0) {
-      insertIdx = lastMatchIdx + 1;
-    } else if (snapshotGroups.length > 0) {
-      const targetGroupPos = snapshotGroups.findIndex(
-        (g) => g.trim().toLowerCase() === targetMeal
-      );
-      if (targetGroupPos >= 0) {
-        for (let i = 0; i < nextFoods.length; i++) {
-          const itemGroupPos = snapshotGroups.findIndex(
-            (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-          );
-          if (itemGroupPos > targetGroupPos) {
-            insertIdx = i;
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  nextFoods.splice(insertIdx, 0, { ...newItem, kind: 'note' });
-
-  const nextGroups = [...(snapshot.groups ?? [])];
-  if (
-    newItem.meal.trim() &&
-    !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)
-  ) {
-    nextGroups.push(newItem.meal.trim());
-  }
-
   return {
-    snapshot: rebuildDaySnapshotTotals({
-      ...snapshot,
-      groups: nextGroups,
-      foods: nextFoods,
-    }),
+    snapshot: insertOptimisticRow(snapshot, { ...newItem, kind: 'note' }),
     notes: [...notes, newNote],
   };
 }
@@ -330,57 +326,11 @@ export function applyOptimisticEditNote(
     updatedNote: Partial<DayNoteRef>;
   }
 ): { snapshot: DayDiarySnapshot; notes: DayNoteRef[] } {
-  const nextFoods = [...snapshot.foods];
-  if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
-    const prev = nextFoods[params.rowIndex];
-    const merged: DayFoodItem = { ...prev, ...params.updatedItem, kind: 'note' };
-    const mealChanged =
-      prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
-
-    if (!mealChanged) {
-      nextFoods[params.rowIndex] = merged;
-    } else {
-      nextFoods.splice(params.rowIndex, 1);
-      const targetMeal = merged.meal.trim().toLowerCase();
-      let insertIdx = nextFoods.length;
-      let lastMatchIdx = -1;
-      for (let i = 0; i < nextFoods.length; i++) {
-        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-          lastMatchIdx = i;
-        }
-      }
-      if (lastMatchIdx >= 0) {
-        insertIdx = lastMatchIdx + 1;
-      } else {
-        const snapshotGroups = snapshot.groups ?? [];
-        const targetGroupPos = snapshotGroups.findIndex(
-          (g) => g.trim().toLowerCase() === targetMeal
-        );
-        if (targetGroupPos >= 0) {
-          for (let i = 0; i < nextFoods.length; i++) {
-            const itemGroupPos = snapshotGroups.findIndex(
-              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-            );
-            if (itemGroupPos > targetGroupPos) {
-              insertIdx = i;
-              break;
-            }
-          }
-        }
-      }
-      nextFoods.splice(insertIdx, 0, merged);
-    }
-  }
-
   const nextNotes = notes.map((n) =>
     n.entryId === params.entryId ? { ...n, ...params.updatedNote } : n
   );
-
   return {
-    snapshot: rebuildDaySnapshotTotals({
-      ...snapshot,
-      foods: nextFoods,
-    }),
+    snapshot: updateOptimisticRow(snapshot, params.rowIndex, params.updatedItem, 'note'),
     notes: nextNotes,
   };
 }
@@ -392,54 +342,8 @@ export function applyOptimisticAddExercise(
   newItem: DayFoodItem,
   newExercise: DayExerciseRef
 ): { snapshot: DayDiarySnapshot; exercises: DayExerciseRef[] } {
-  const nextFoods = [...snapshot.foods];
-  const targetMeal = newItem.meal.trim().toLowerCase();
-
-  let insertIdx = nextFoods.length;
-  if (targetMeal) {
-    let lastMatchIdx = -1;
-    for (let i = 0; i < nextFoods.length; i++) {
-      if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-        lastMatchIdx = i;
-      }
-    }
-    const snapshotGroups = snapshot.groups ?? [];
-    if (lastMatchIdx >= 0) {
-      insertIdx = lastMatchIdx + 1;
-    } else if (snapshotGroups.length > 0) {
-      const targetGroupPos = snapshotGroups.findIndex(
-        (g) => g.trim().toLowerCase() === targetMeal
-      );
-      if (targetGroupPos >= 0) {
-        for (let i = 0; i < nextFoods.length; i++) {
-          const itemGroupPos = snapshotGroups.findIndex(
-            (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-          );
-          if (itemGroupPos > targetGroupPos) {
-            insertIdx = i;
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  nextFoods.splice(insertIdx, 0, { ...newItem, kind: 'exercise' });
-
-  const nextGroups = [...(snapshot.groups ?? [])];
-  if (
-    newItem.meal.trim() &&
-    !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)
-  ) {
-    nextGroups.push(newItem.meal.trim());
-  }
-
   return {
-    snapshot: rebuildDaySnapshotTotals({
-      ...snapshot,
-      groups: nextGroups,
-      foods: nextFoods,
-    }),
+    snapshot: insertOptimisticRow(snapshot, { ...newItem, kind: 'exercise' }),
     exercises: [...exercises, newExercise],
   };
 }
@@ -455,57 +359,11 @@ export function applyOptimisticEditExercise(
     updatedExercise: Partial<DayExerciseRef>;
   }
 ): { snapshot: DayDiarySnapshot; exercises: DayExerciseRef[] } {
-  const nextFoods = [...snapshot.foods];
-  if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
-    const prev = nextFoods[params.rowIndex];
-    const merged: DayFoodItem = { ...prev, ...params.updatedItem, kind: 'exercise' };
-    const mealChanged =
-      prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
-
-    if (!mealChanged) {
-      nextFoods[params.rowIndex] = merged;
-    } else {
-      nextFoods.splice(params.rowIndex, 1);
-      const targetMeal = merged.meal.trim().toLowerCase();
-      let insertIdx = nextFoods.length;
-      let lastMatchIdx = -1;
-      for (let i = 0; i < nextFoods.length; i++) {
-        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-          lastMatchIdx = i;
-        }
-      }
-      if (lastMatchIdx >= 0) {
-        insertIdx = lastMatchIdx + 1;
-      } else {
-        const snapshotGroups = snapshot.groups ?? [];
-        const targetGroupPos = snapshotGroups.findIndex(
-          (g) => g.trim().toLowerCase() === targetMeal
-        );
-        if (targetGroupPos >= 0) {
-          for (let i = 0; i < nextFoods.length; i++) {
-            const itemGroupPos = snapshotGroups.findIndex(
-              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-            );
-            if (itemGroupPos > targetGroupPos) {
-              insertIdx = i;
-              break;
-            }
-          }
-        }
-      }
-      nextFoods.splice(insertIdx, 0, merged);
-    }
-  }
-
   const nextExercises = exercises.map((ex) =>
     ex.entryId === params.entryId ? { ...ex, ...params.updatedExercise } : ex
   );
-
   return {
-    snapshot: rebuildDaySnapshotTotals({
-      ...snapshot,
-      foods: nextFoods,
-    }),
+    snapshot: updateOptimisticRow(snapshot, params.rowIndex, params.updatedItem, 'exercise'),
     exercises: nextExercises,
   };
 }
@@ -517,54 +375,8 @@ export function applyOptimisticAddBiometric(
   newItem: DayFoodItem,
   newBiometric: DayBiometricRef
 ): { snapshot: DayDiarySnapshot; biometrics: DayBiometricRef[] } {
-  const nextFoods = [...snapshot.foods];
-  const targetMeal = newItem.meal.trim().toLowerCase();
-
-  let insertIdx = nextFoods.length;
-  if (targetMeal) {
-    let lastMatchIdx = -1;
-    for (let i = 0; i < nextFoods.length; i++) {
-      if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-        lastMatchIdx = i;
-      }
-    }
-    const snapshotGroups = snapshot.groups ?? [];
-    if (lastMatchIdx >= 0) {
-      insertIdx = lastMatchIdx + 1;
-    } else if (snapshotGroups.length > 0) {
-      const targetGroupPos = snapshotGroups.findIndex(
-        (g) => g.trim().toLowerCase() === targetMeal
-      );
-      if (targetGroupPos >= 0) {
-        for (let i = 0; i < nextFoods.length; i++) {
-          const itemGroupPos = snapshotGroups.findIndex(
-            (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-          );
-          if (itemGroupPos > targetGroupPos) {
-            insertIdx = i;
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  nextFoods.splice(insertIdx, 0, { ...newItem, kind: 'biometric' });
-
-  const nextGroups = [...(snapshot.groups ?? [])];
-  if (
-    newItem.meal.trim() &&
-    !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)
-  ) {
-    nextGroups.push(newItem.meal.trim());
-  }
-
   return {
-    snapshot: rebuildDaySnapshotTotals({
-      ...snapshot,
-      groups: nextGroups,
-      foods: nextFoods,
-    }),
+    snapshot: insertOptimisticRow(snapshot, { ...newItem, kind: 'biometric' }),
     biometrics: [...biometrics, newBiometric],
   };
 }
@@ -580,57 +392,11 @@ export function applyOptimisticEditBiometric(
     updatedBiometric: Partial<DayBiometricRef>;
   }
 ): { snapshot: DayDiarySnapshot; biometrics: DayBiometricRef[] } {
-  const nextFoods = [...snapshot.foods];
-  if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
-    const prev = nextFoods[params.rowIndex];
-    const merged: DayFoodItem = { ...prev, ...params.updatedItem, kind: 'biometric' };
-    const mealChanged =
-      prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
-
-    if (!mealChanged) {
-      nextFoods[params.rowIndex] = merged;
-    } else {
-      nextFoods.splice(params.rowIndex, 1);
-      const targetMeal = merged.meal.trim().toLowerCase();
-      let insertIdx = nextFoods.length;
-      let lastMatchIdx = -1;
-      for (let i = 0; i < nextFoods.length; i++) {
-        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-          lastMatchIdx = i;
-        }
-      }
-      if (lastMatchIdx >= 0) {
-        insertIdx = lastMatchIdx + 1;
-      } else {
-        const snapshotGroups = snapshot.groups ?? [];
-        const targetGroupPos = snapshotGroups.findIndex(
-          (g) => g.trim().toLowerCase() === targetMeal
-        );
-        if (targetGroupPos >= 0) {
-          for (let i = 0; i < nextFoods.length; i++) {
-            const itemGroupPos = snapshotGroups.findIndex(
-              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-            );
-            if (itemGroupPos > targetGroupPos) {
-              insertIdx = i;
-              break;
-            }
-          }
-        }
-      }
-      nextFoods.splice(insertIdx, 0, merged);
-    }
-  }
-
   const nextBiometrics = biometrics.map((bio) =>
     bio.entryId === params.entryId ? { ...bio, ...params.updatedBiometric } : bio
   );
-
   return {
-    snapshot: rebuildDaySnapshotTotals({
-      ...snapshot,
-      foods: nextFoods,
-    }),
+    snapshot: updateOptimisticRow(snapshot, params.rowIndex, params.updatedItem, 'biometric'),
     biometrics: nextBiometrics,
   };
 }
@@ -724,33 +490,12 @@ export function applyOptimisticMoveOrReorderFoods(
       insertPos = params.position === 'before' ? anchorPos : anchorPos + 1;
     }
   } else {
-    // Insert at the end of targetGroupLabel (or ordered position in snapshot.groups)
-    const targetMealLower = params.targetGroupLabel.trim().toLowerCase();
-    let lastInGroup = -1;
-    for (let i = 0; i < remaining.length; i++) {
-      if (remaining[i].item.meal.trim().toLowerCase() === targetMealLower) {
-        lastInGroup = i;
-      }
-    }
-    const snapshotGroups = snapshot.groups ?? [];
-    if (lastInGroup >= 0) {
-      insertPos = lastInGroup + 1;
-    } else if (targetMealLower && snapshotGroups.length > 0) {
-      const targetGroupPos = snapshotGroups.findIndex(
-        (g) => g.trim().toLowerCase() === targetMealLower
-      );
-      if (targetGroupPos >= 0) {
-        for (let i = 0; i < remaining.length; i++) {
-          const itemGroupPos = snapshotGroups.findIndex(
-            (g) => g.trim().toLowerCase() === remaining[i].item.meal.trim().toLowerCase()
-          );
-          if (itemGroupPos > targetGroupPos) {
-            insertPos = i;
-            break;
-          }
-        }
-      }
-    }
+    insertPos = findGroupEndInsertIndex(
+      remaining,
+      (entry) => entry.item.meal,
+      snapshot.groups ?? [],
+      params.targetGroupLabel
+    );
   }
 
   const nextFoods: DayFoodItem[] = [
@@ -1005,17 +750,21 @@ export class DaySyncQueue implements DaySyncQueuePort {
       }
       this.touchedIsoDates.clear();
 
-      if (!hadError && datesToReconcile.length > 0 && this.callbacks.onIdleReconcile) {
-        this.emitStatus({
-          state: 'syncing',
-          pendingCount: 1,
-          activeLabel: 'Finalizing sync with Cronometer…',
-          lastError: null,
-        });
+      // Always reconcile touched dates — even after an error — so succeeded mutations
+      // sync and failed optimistic state self-heals from Cronometer's authoritative state.
+      if (datesToReconcile.length > 0 && this.callbacks.onIdleReconcile) {
+        if (!hadError) {
+          this.emitStatus({
+            state: 'syncing',
+            pendingCount: 1,
+            activeLabel: 'Finalizing sync with Cronometer…',
+            lastError: null,
+          });
+        }
         try {
           await this.callbacks.onIdleReconcile(datesToReconcile);
-        } catch {
-          // Non-fatal background reconcile; optimistic state already matches server writes
+        } catch (reconcileErr) {
+          console.warn('[Cronometer Shortcode] Background reconcile failed:', reconcileErr);
         }
       }
     } finally {

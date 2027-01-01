@@ -1015,11 +1015,16 @@
       this.memory = /* @__PURE__ */ new Map();
       this.dbPromise = null;
       this.openDbInstance = null;
+      this.disposed = false;
     }
     get hasIndexedDb() {
-      return typeof indexedDB !== "undefined" && indexedDB !== null;
+      return !this.disposed && typeof indexedDB !== "undefined" && indexedDB !== null;
     }
     openDb() {
+      if (this.disposed) {
+        return Promise.reject(new StorageError("Day entries cache has been disposed."));
+      }
+      if (this.openDbInstance) return Promise.resolve(this.openDbInstance);
       if (this.dbPromise) return this.dbPromise;
       this.dbPromise = new Promise((resolve, reject) => {
         try {
@@ -1031,8 +1036,22 @@
             }
           };
           req.onsuccess = () => {
-            this.openDbInstance = req.result;
-            resolve(req.result);
+            const db = req.result;
+            if (this.disposed) {
+              db.close();
+              this.dbPromise = null;
+              reject(new StorageError("Day entries cache has been disposed."));
+              return;
+            }
+            db.onversionchange = () => {
+              db.close();
+              if (this.openDbInstance === db) {
+                this.openDbInstance = null;
+                this.dbPromise = null;
+              }
+            };
+            this.openDbInstance = db;
+            resolve(db);
           };
           req.onerror = () => {
             this.dbPromise = null;
@@ -1091,6 +1110,7 @@
       return result;
     }
     async putMany(records) {
+      if (this.disposed) return;
       const valid = records.filter((rec) => isValidCachedDayRecord(rec));
       if (valid.length === 0) return;
       for (const rec of valid) {
@@ -1233,6 +1253,7 @@
       }
     }
     dispose() {
+      this.disposed = true;
       this.openDbInstance?.close();
       this.openDbInstance = null;
       this.dbPromise = null;
@@ -1263,41 +1284,114 @@
   var LEGACY_SUMMARY_HANDLE_KEY = "summary_dir";
   var LEGACY_SUMMARY_PATH_KEY = "summary_path";
   var IndexedDbFolderStore = class {
+    constructor() {
+      this.dbPromise = null;
+      this.dbInstance = null;
+      this.legacyDbPromise = null;
+      this.legacyDbInstance = null;
+      this.disposed = false;
+    }
     openDb() {
-      return new Promise((resolve, reject) => {
-        const request = indexedDB.open(DB_NAME2, DB_VERSION2);
-        request.onupgradeneeded = (event) => {
-          const db = event.target.result;
-          if (!db.objectStoreNames.contains(HANDLES_STORE)) {
-            db.createObjectStore(HANDLES_STORE);
-          }
-          if (!db.objectStoreNames.contains(SETTINGS_STORE)) {
-            db.createObjectStore(SETTINGS_STORE);
-          }
-        };
-        request.onsuccess = (event) => resolve(event.target.result);
-        request.onerror = (event) => reject(
-          new StorageError(
-            "Failed to open IndexedDB handle store.",
-            "openDb",
-            event.target.error
-          )
-        );
+      if (this.disposed) {
+        return Promise.reject(new StorageError("Folder handle store has been disposed.", "openDb"));
+      }
+      if (this.dbInstance) return Promise.resolve(this.dbInstance);
+      if (this.dbPromise) return this.dbPromise;
+      this.dbPromise = new Promise((resolve, reject) => {
+        try {
+          const request = indexedDB.open(DB_NAME2, DB_VERSION2);
+          request.onupgradeneeded = (event) => {
+            const db = event.target.result;
+            if (!db.objectStoreNames.contains(HANDLES_STORE)) {
+              db.createObjectStore(HANDLES_STORE);
+            }
+            if (!db.objectStoreNames.contains(SETTINGS_STORE)) {
+              db.createObjectStore(SETTINGS_STORE);
+            }
+          };
+          request.onsuccess = (event) => {
+            const db = event.target.result;
+            if (this.disposed) {
+              db.close();
+              this.dbPromise = null;
+              reject(new StorageError("Folder handle store has been disposed.", "openDb"));
+              return;
+            }
+            db.onversionchange = () => {
+              db.close();
+              if (this.dbInstance === db) {
+                this.dbInstance = null;
+                this.dbPromise = null;
+              }
+            };
+            this.dbInstance = db;
+            resolve(db);
+          };
+          request.onerror = (event) => {
+            this.dbPromise = null;
+            reject(
+              new StorageError(
+                "Failed to open IndexedDB handle store.",
+                "openDb",
+                event.target.error
+              )
+            );
+          };
+        } catch (err) {
+          this.dbPromise = null;
+          reject(new StorageError("Failed to open IndexedDB handle store.", "openDb", err));
+        }
       });
+      return this.dbPromise;
     }
     /** Opens the original v1.3.0 CronometerSummaryFolderDB so existing saved folders stay intact. */
     openLegacySummaryDb() {
-      return new Promise((resolve, reject) => {
-        const request = indexedDB.open(LEGACY_SUMMARY_DB, 1);
-        request.onupgradeneeded = (event) => {
-          const db = event.target.result;
-          if (!db.objectStoreNames.contains(HANDLES_STORE)) {
-            db.createObjectStore(HANDLES_STORE);
-          }
-        };
-        request.onsuccess = (event) => resolve(event.target.result);
-        request.onerror = (event) => reject(event.target.error);
+      if (this.disposed) {
+        return Promise.reject(
+          new StorageError("Folder handle store has been disposed.", "openLegacySummaryDb")
+        );
+      }
+      if (this.legacyDbInstance) return Promise.resolve(this.legacyDbInstance);
+      if (this.legacyDbPromise) return this.legacyDbPromise;
+      this.legacyDbPromise = new Promise((resolve, reject) => {
+        try {
+          const request = indexedDB.open(LEGACY_SUMMARY_DB, 1);
+          request.onupgradeneeded = (event) => {
+            const db = event.target.result;
+            if (!db.objectStoreNames.contains(HANDLES_STORE)) {
+              db.createObjectStore(HANDLES_STORE);
+            }
+          };
+          request.onsuccess = (event) => {
+            const db = event.target.result;
+            if (this.disposed) {
+              db.close();
+              this.legacyDbPromise = null;
+              reject(
+                new StorageError("Folder handle store has been disposed.", "openLegacySummaryDb")
+              );
+              return;
+            }
+            db.onversionchange = () => {
+              db.close();
+              if (this.legacyDbInstance === db) {
+                this.legacyDbInstance = null;
+                this.legacyDbPromise = null;
+              }
+            };
+            this.legacyDbInstance = db;
+            resolve(db);
+          };
+          request.onerror = (event) => {
+            this.legacyDbPromise = null;
+            reject(event.target.error);
+          };
+        } catch (err) {
+          this.legacyDbPromise = null;
+          reject(err);
+        }
       });
+      return this.legacyDbPromise;
     }
     async getHandle(key) {
       try {
@@ -1402,6 +1496,15 @@
       } finally {
         await writable.close();
       }
+    }
+    dispose() {
+      this.disposed = true;
+      this.dbInstance?.close();
+      this.dbInstance = null;
+      this.dbPromise = null;
+      this.legacyDbInstance?.close();
+      this.legacyDbInstance = null;
+      this.legacyDbPromise = null;
     }
   };
 
@@ -1604,7 +1707,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.364";
+  var APP_VERSION = "1.367";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -1887,6 +1990,10 @@
         return () => void 0;
       }
       const listener = (rawMessage, sender, sendResponse) => {
+        const senderId = sender && typeof sender === "object" && "id" in sender ? sender.id : void 0;
+        if (typeof runtime.id === "string" && runtime.id.length > 0 && typeof senderId === "string" && senderId !== runtime.id) {
+          return void 0;
+        }
         if (!isExtensionMessage(rawMessage)) return void 0;
         const outcome = handler(rawMessage, sender);
         if (outcome === void 0) return void 0;
@@ -2014,13 +2121,18 @@
           storage.remove(keys, () => {
             const errMsg = runtime?.lastError?.message;
             if (errMsg) {
-              reject(new StorageError(errMsg, "remove"));
+              reject(
+                isContextInvalidatedMessage(errMsg) ? new ExtensionContextInvalidatedError(errMsg) : new StorageError(errMsg, "remove")
+              );
               return;
             }
             resolve();
           });
         } catch (err) {
-          reject(new StorageError(err instanceof Error ? err.message : String(err), "remove", err));
+          const msg = err instanceof Error ? err.message : String(err);
+          reject(
+            isContextInvalidatedMessage(msg) ? new ExtensionContextInvalidatedError(msg) : new StorageError(msg, "remove", err)
+          );
         }
       });
     }
@@ -2686,6 +2798,91 @@
   function escapeGwtRpcString(raw) {
     return String(raw).replace(/\\/g, "\\\\").replace(/\|/g, "\\!");
   }
+  function assertValidRpcAuthToken(authToken) {
+    if (!/^[0-9a-f]{24,64}$/i.test(authToken)) {
+      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
+    }
+  }
+  function assertValidRpcUserId(userId) {
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new ValidationError("Invalid Cronometer userId.", "userId");
+    }
+  }
+  function assertValidRpcDate(day, month, year) {
+    if (!Number.isInteger(day) || day < 1 || day > 31 || !Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(year) || year < 2e3 || year > 2199) {
+      throw new ValidationError("Invalid Cronometer diary date.", "date");
+    }
+  }
+  function assertValidRpcEntryId(entryId, fieldName, options) {
+    const minLength = options?.minLength ?? 2;
+    const cleanId = String(entryId ?? "").trim();
+    const label = options?.label ?? fieldName;
+    if (!cleanId || cleanId.length < minLength || cleanId.length > 32 || options?.disallowPlaceholderA && cleanId === "A" || !/^[A-Za-z0-9_$+-]+$/.test(cleanId)) {
+      throw new ValidationError(`Invalid or missing Cronometer ${label}.`, fieldName);
+    }
+    return cleanId;
+  }
+  function createGwtRpcStackReader(rawResponse) {
+    if (typeof rawResponse !== "string" || !rawResponse.trim()) return null;
+    let jsonSlice = rawResponse.trim();
+    if (jsonSlice.startsWith("//OK")) {
+      jsonSlice = jsonSlice.slice(4).trim();
+    }
+    if (!jsonSlice.startsWith("[")) return null;
+    let arr;
+    try {
+      arr = JSON.parse(jsonSlice);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(arr) || arr.length < 4) return null;
+    const stringTable = arr[arr.length - 3];
+    if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === "string")) {
+      return null;
+    }
+    const data = arr.slice(0, arr.length - 3);
+    let pos = data.length - 1;
+    const refs = [];
+    const read = () => pos >= 0 ? data[pos--] : void 0;
+    const readNum = () => {
+      const v = read();
+      return typeof v === "number" && Number.isFinite(v) ? v : 0;
+    };
+    const readNullableStr = () => {
+      const idx = read();
+      if (typeof idx === "number" && Number.isInteger(idx) && idx >= 1 && idx <= stringTable.length) {
+        return stringTable[idx - 1];
+      }
+      return null;
+    };
+    const readStr = () => readNullableStr() ?? "";
+    const track = (obj) => {
+      refs.push(obj);
+      return obj;
+    };
+    const readTypedObject = (deserialize) => {
+      const tok = read();
+      if (tok === 0 || tok === void 0) return null;
+      if (typeof tok === "number" && tok < 0) {
+        return refs[-tok - 1] ?? null;
+      }
+      if (typeof tok !== "number" || !Number.isInteger(tok) || tok < 1 || tok > stringTable.length) {
+        throw new Error("Invalid GWT-RPC type token");
+      }
+      const type = stringTable[tok - 1];
+      return deserialize(type, () => readTypedObject(deserialize));
+    };
+    return {
+      stringTable,
+      hasMore: () => pos >= 0,
+      read,
+      readNum,
+      readStr,
+      readNullableStr,
+      track,
+      readTypedObject
+    };
+  }
   function parseGwtRpcContextFromBody(body) {
     if (typeof body !== "string" || !body.startsWith("7|0|")) return {};
     const parts = body.split("|");
@@ -2762,15 +2959,9 @@
     return result;
   }
   function buildGetDayInfoPayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
-    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3 || params.year > 2199) {
-      throw new ValidationError("Invalid Cronometer diary date.", "date");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
+    assertValidRpcDate(params.day, params.month, params.year);
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const dayType = params.dayType || DEFAULT_DAY_TYPE;
@@ -2803,15 +2994,9 @@
     return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
   }
   function buildSetDayCompletePayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
-    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3 || params.year > 2199) {
-      throw new ValidationError("Invalid Cronometer diary date.", "date");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
+    assertValidRpcDate(params.day, params.month, params.year);
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const dayType = params.dayType || DEFAULT_DAY_TYPE;
@@ -2972,12 +3157,8 @@
     return defaultMeasureId ?? pool[0]?.id ?? null;
   }
   function buildUpdateDiaryPayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
     if (!Number.isInteger(params.foodId) || params.foodId <= 0) {
       throw new ValidationError("Invalid Cronometer foodId.", "foodId");
     }
@@ -2987,9 +3168,7 @@
     if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
       throw new ValidationError("Quantity must be a positive finite number.", "quantity");
     }
-    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3) {
-      throw new ValidationError("Invalid Cronometer diary date.", "date");
-    }
+    assertValidRpcDate(params.day, params.month, params.year);
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const addEntryChangeType = params.addEntryChangeType || DEFAULT_ADD_ENTRY_CHANGE_TYPE;
@@ -3054,16 +3233,9 @@
     return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
   }
   function buildEditServingPayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
-    const cleanServingId = String(params.servingId ?? "").trim();
-    if (!cleanServingId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanServingId)) {
-      throw new ValidationError("Invalid or missing Cronometer servingId.", "servingId");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
+    const cleanServingId = assertValidRpcEntryId(params.servingId, "servingId");
     if (!Number.isInteger(params.foodId) || params.foodId <= 0) {
       throw new ValidationError("Invalid Cronometer foodId.", "foodId");
     }
@@ -3073,9 +3245,7 @@
     if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
       throw new ValidationError("Quantity must be a positive finite number.", "quantity");
     }
-    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3 || params.year > 2199) {
-      throw new ValidationError("Invalid Cronometer diary date.", "date");
-    }
+    assertValidRpcDate(params.day, params.month, params.year);
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const servingType = params.servingType || DEFAULT_SERVING_TYPE;
@@ -3153,16 +3323,9 @@
     return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
   }
   function buildRemoveServingPayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
-    const cleanServingId = String(params.servingId ?? "").trim();
-    if (!cleanServingId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanServingId)) {
-      throw new ValidationError("Invalid or missing Cronometer servingId.", "servingId");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
+    const cleanServingId = assertValidRpcEntryId(params.servingId, "servingId");
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const stringTable = [
@@ -3193,15 +3356,9 @@
 
   // extension-src/cronometer/rpc/ordersRpc.ts
   function buildUpdateOrdersPayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
-    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3) {
-      throw new ValidationError("Invalid Cronometer diary date.", "date");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
+    assertValidRpcDate(params.day, params.month, params.year);
     if (!Array.isArray(params.entries) || params.entries.length === 0) {
       throw new ValidationError("updateOrders requires at least one entry.", "entries");
     }
@@ -3262,17 +3419,21 @@
         dataTail.push(0);
       }
     };
+    const appendShortTokens = (shortVal) => {
+      if (typeof shortVal === "number" && Number.isInteger(shortVal)) {
+        dataTail.push(intern(shortType), shortVal);
+      } else {
+        dataTail.push(0);
+      }
+    };
     for (const entry of params.entries) {
       const packedOrder = packGroupOrder(entry.group, entry.order);
-      const safeShort = typeof entry.shortVal === "number" && Number.isInteger(entry.shortVal) ? entry.shortVal : 0;
       if (entry.kind === "serving") {
-        const cleanId = String(entry.servingId ?? "").trim();
-        if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-          throw new ValidationError("Invalid Cronometer servingId in updateOrders.", "servingId");
-        }
+        const cleanId = assertValidRpcEntryId(entry.servingId, "servingId", {
+          label: "servingId in updateOrders"
+        });
         const servingIdx = intern(servingType);
         const dayIdx = intern(dayType);
-        const shortIdx = intern(shortType);
         const safeFlag1 = typeof entry.flag1 === "number" && Number.isInteger(entry.flag1) && entry.flag1 >= 0 ? entry.flag1 : 1;
         const safeFlag2 = typeof entry.flag2 === "number" && Number.isInteger(entry.flag2) && entry.flag2 >= 0 ? entry.flag2 : 1;
         const safeTranslationId = typeof entry.translationId === "number" && Number.isInteger(entry.translationId) && entry.translationId > 0 ? entry.translationId : 0;
@@ -3283,11 +3444,10 @@
           params.month,
           params.year,
           safeFlag1,
-          safeFlag2,
-          shortIdx,
-          safeShort,
-          packedOrder
+          safeFlag2
         );
+        appendShortTokens(entry.shortVal);
+        dataTail.push(packedOrder);
         appendTimeTokens(entry.hour, entry.minute, entry.second);
         dataTail.push(
           params.userId,
@@ -3298,14 +3458,12 @@
           safeTranslationId
         );
       } else if (entry.kind === "exercise") {
-        const cleanId = String(entry.entryId ?? "").trim();
-        if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-          throw new ValidationError("Invalid Cronometer exercise entryId in updateOrders.", "entryId");
-        }
+        const cleanId = assertValidRpcEntryId(entry.entryId, "entryId", {
+          label: "exercise entryId in updateOrders"
+        });
         const exerciseIdx = intern(exerciseType);
         const dayIdx = intern(dayType);
         const nameIdx = intern(entry.name);
-        const shortIdx = intern(shortType);
         const sourceIdx = entry.source !== null ? intern(entry.source) : 0;
         dataTail.push(
           exerciseIdx,
@@ -3321,24 +3479,20 @@
           entry.field7,
           entry.field8,
           entry.minutes,
-          nameIdx,
-          shortIdx,
-          safeShort,
-          packedOrder,
-          sourceIdx
+          nameIdx
         );
+        appendShortTokens(entry.shortVal);
+        dataTail.push(packedOrder, sourceIdx);
         appendTimeTokens(entry.hour, entry.minute, entry.second);
         dataTail.push(params.userId, entry.weight);
       } else if (entry.kind === "biometric") {
-        const cleanId = String(entry.entryId ?? "").trim();
-        if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-          throw new ValidationError("Invalid Cronometer biometric entryId in updateOrders.", "entryId");
-        }
+        const cleanId = assertValidRpcEntryId(entry.entryId, "entryId", {
+          label: "biometric entryId in updateOrders"
+        });
         const bioIdx = intern(biometricType);
         const dayIdx = intern(dayType);
         const externalIdIdx = typeof entry.externalId === "string" && entry.externalId.length > 0 ? intern(entry.externalId) : 0;
         const metaIdx = typeof entry.meta === "string" && entry.meta.length > 0 ? intern(entry.meta) : 0;
-        const shortIdx = intern(shortType);
         const hasExtraIntObj = typeof entry.extraIntObj === "number" && Number.isInteger(entry.extraIntObj);
         const intIdx = hasExtraIntObj ? intern(DEFAULT_INTEGER_TYPE) : 0;
         const sourceIdx = typeof entry.source === "string" && entry.source.length > 0 ? intern(entry.source) : 0;
@@ -3354,13 +3508,10 @@
           externalIdIdx,
           cleanId,
           metaIdx,
-          entry.metricId,
-          shortIdx,
-          safeShort,
-          packedOrder,
-          safeField9,
-          safeField10
+          entry.metricId
         );
+        appendShortTokens(entry.shortVal);
+        dataTail.push(packedOrder, safeField9, safeField10);
         if (hasExtraIntObj) {
           dataTail.push(intIdx, entry.extraIntObj);
         } else {
@@ -3370,14 +3521,12 @@
         appendTimeTokens(entry.hour, entry.minute, entry.second);
         dataTail.push(entry.unitId, params.userId);
       } else {
-        const cleanId = String(entry.entryId ?? "").trim();
-        if (!cleanId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-          throw new ValidationError("Invalid Cronometer note entryId in updateOrders.", "entryId");
-        }
+        const cleanId = assertValidRpcEntryId(entry.entryId, "entryId", {
+          label: "note entryId in updateOrders"
+        });
         const noteIdx = intern(noteType);
         const dayIdx = intern(dayType);
         const metadataIdx = entry.metadata !== null ? intern(entry.metadata) : 0;
-        const shortIdx = intern(shortType);
         const textIdx = intern(entry.text);
         dataTail.push(
           noteIdx,
@@ -3386,12 +3535,10 @@
           params.month,
           params.year,
           cleanId,
-          metadataIdx,
-          shortIdx,
-          safeShort,
-          packedOrder,
-          textIdx
+          metadataIdx
         );
+        appendShortTokens(entry.shortVal);
+        dataTail.push(packedOrder, textIdx);
         appendTimeTokens(entry.hour, entry.minute, entry.second);
         dataTail.push(params.userId);
       }
@@ -3402,12 +3549,8 @@
 
   // extension-src/cronometer/rpc/noteRpc.ts
   function buildGenerateAuthTokenPayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const authScopeType = params.authScopeType || DEFAULT_AUTH_SCOPE_TYPE;
@@ -3447,16 +3590,12 @@
     return match ? match[1] : null;
   }
   function buildRemoveNotePayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
-    const cleanNoteId = String(params.noteEntryId ?? "").trim();
-    if (!cleanNoteId || !/^[A-Za-z0-9_$+-]{1,32}$/.test(cleanNoteId)) {
-      throw new ValidationError("Invalid or missing Cronometer noteId.", "noteEntryId");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
+    const cleanNoteId = assertValidRpcEntryId(params.noteEntryId, "noteEntryId", {
+      minLength: 1,
+      label: "noteId"
+    });
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const stringTable = [
@@ -3626,9 +3765,7 @@
     return Math.round(raw * 1e6) / 1e6;
   }
   function buildGetAllActivitiesPayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
+    assertValidRpcAuthToken(params.authToken);
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const stringTable = [
@@ -3643,74 +3780,31 @@
     return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
   }
   function parseGetAllActivitiesResponse(rawResponse) {
-    if (typeof rawResponse !== "string" || !rawResponse.trim()) return null;
-    let jsonSlice = rawResponse.trim();
-    if (jsonSlice.startsWith("//OK")) {
-      jsonSlice = jsonSlice.slice(4).trim();
-    }
-    if (!jsonSlice.startsWith("[")) return null;
-    let arr;
-    try {
-      arr = JSON.parse(jsonSlice);
-    } catch {
-      return null;
-    }
-    if (!Array.isArray(arr) || arr.length < 4) return null;
-    const stringTable = arr[arr.length - 3];
-    if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === "string")) {
-      return null;
-    }
-    const data = arr.slice(0, arr.length - 3);
-    let pos = data.length - 1;
-    const read = () => pos >= 0 ? data[pos--] : void 0;
-    const readNum = () => {
-      const v = read();
-      return typeof v === "number" && Number.isFinite(v) ? v : 0;
-    };
-    const readStr = () => {
-      const idx = read();
-      if (typeof idx === "number" && Number.isInteger(idx) && idx >= 1 && idx <= stringTable.length) {
-        return stringTable[idx - 1];
-      }
-      return "";
-    };
-    const refs = [];
-    const track = (obj) => {
-      refs.push(obj);
-      return obj;
-    };
-    const readObject = () => {
-      const tok = read();
-      if (tok === 0 || tok === void 0) return null;
-      if (typeof tok === "number" && tok < 0) {
-        return refs[-tok - 1] ?? null;
-      }
-      if (typeof tok !== "number" || !Number.isInteger(tok) || tok < 1 || tok > stringTable.length) {
-        throw new Error("Invalid GWT-RPC type token");
-      }
-      const type = stringTable[tok - 1];
+    const reader = createGwtRpcStackReader(rawResponse);
+    if (!reader) return null;
+    const deserialize = (type, readObject) => {
       if (type.startsWith("com.cronometer.shared.activity.Activities/")) {
-        const obj = track({});
+        const obj = reader.track({});
         obj.groups = readObject();
         obj.activitiesById = readObject();
         obj.specsByActivityId = readObject();
         obj.categoriesById = readObject();
-        obj.activitiesByCategoryId = pos >= 0 ? readObject() : null;
-        obj.activitiesByGroupId = pos >= 0 ? readObject() : null;
-        obj.groupsById = pos >= 0 ? readObject() : null;
+        obj.activitiesByCategoryId = reader.hasMore() ? readObject() : null;
+        obj.activitiesByGroupId = reader.hasMore() ? readObject() : null;
+        obj.groupsById = reader.hasMore() ? readObject() : null;
         return obj;
       }
       if (type.startsWith("java.util.ArrayList/")) {
-        const list = track([]);
-        const size = Math.max(0, Math.trunc(readNum()));
+        const list = reader.track([]);
+        const size = Math.max(0, Math.trunc(reader.readNum()));
         for (let i = 0; i < size; i++) {
           list.push(readObject());
         }
         return list;
       }
       if (type.startsWith("java.util.HashMap/")) {
-        const map = track([]);
-        const size = Math.max(0, Math.trunc(readNum()));
+        const map = reader.track([]);
+        const size = Math.max(0, Math.trunc(reader.readNum()));
         for (let i = 0; i < size; i++) {
           const k = readObject();
           const v = readObject();
@@ -3719,58 +3813,58 @@
         return map;
       }
       if (type.startsWith("java.lang.Integer/")) {
-        return track(Math.trunc(readNum()));
+        return reader.track(Math.trunc(reader.readNum()));
       }
       if (type.startsWith("com.cronometer.shared.activity.ActivityGroup/")) {
-        const obj = track({});
-        obj.id = Math.trunc(readNum());
-        obj.image = readStr();
-        obj.name = readStr();
+        const obj = reader.track({});
+        obj.id = Math.trunc(reader.readNum());
+        obj.image = reader.readStr();
+        obj.name = reader.readStr();
         return obj;
       }
       if (type.startsWith("com.cronometer.shared.activity.Activity/")) {
-        const obj = track({});
-        obj.calories = readNum();
-        obj.description = readStr();
-        obj.keywords = readStr();
-        obj.id = Math.trunc(readNum());
-        obj.image = readStr();
-        obj.met = readNum();
-        obj.name = readStr();
-        obj.notes = readStr();
-        obj.source = readStr();
+        const obj = reader.track({});
+        obj.calories = reader.readNum();
+        obj.description = reader.readStr();
+        obj.keywords = reader.readStr();
+        obj.id = Math.trunc(reader.readNum());
+        obj.image = reader.readStr();
+        obj.met = reader.readNum();
+        obj.name = reader.readStr();
+        obj.notes = reader.readStr();
+        obj.source = reader.readStr();
         return obj;
       }
       if (type.startsWith("com.cronometer.shared.activity.ActivitySpec/")) {
-        const obj = track({});
-        obj.met = readNum();
-        obj.activityId = Math.trunc(readNum());
-        obj.id = Math.trunc(readNum());
+        const obj = reader.track({});
+        obj.met = reader.readNum();
+        obj.activityId = Math.trunc(reader.readNum());
+        obj.id = Math.trunc(reader.readNum());
         obj.intensity = readObject();
         return obj;
       }
       if (type.startsWith("com.cronometer.shared.activity.ActivityIntensity/")) {
-        const obj = track({});
+        const obj = reader.track({});
         obj.typeEnum = readObject();
         return obj;
       }
       if (type.startsWith(
         "com.cronometer.shared.activity.ActivityIntensity$ActivityIntensityTypeEnum/"
       )) {
-        return track(Math.trunc(readNum()));
+        return reader.track(Math.trunc(reader.readNum()));
       }
       if (type.startsWith("com.cronometer.shared.activity.ActivityCategory/")) {
-        const obj = track({});
-        obj.id = Math.trunc(readNum());
-        obj.image = readStr();
-        obj.name = readStr();
+        const obj = reader.track({});
+        obj.id = Math.trunc(reader.readNum());
+        obj.image = reader.readStr();
+        obj.name = reader.readStr();
         return obj;
       }
       throw new Error(`Unsupported GWT-RPC activity type: ${type}`);
     };
     let root = null;
     try {
-      const parsed = readObject();
+      const parsed = reader.readTypedObject(deserialize);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
       root = parsed;
     } catch {
@@ -3886,12 +3980,8 @@
     return { groups, activities, activitiesById };
   }
   function buildExerciseMutationPayload(rpcMethod, params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
     if (!Number.isInteger(params.activityId) || params.activityId <= 0) {
       throw new ValidationError("Invalid Cronometer activityId.", "activityId");
     }
@@ -3911,16 +4001,13 @@
     if (!cleanName) {
       throw new ValidationError("Exercise name cannot be empty.", "name");
     }
-    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3 || params.year > 2199) {
-      throw new ValidationError("Invalid Cronometer diary date.", "date");
-    }
+    assertValidRpcDate(params.day, params.month, params.year);
     let wireEntryId = "A";
     if (rpcMethod === "editExercise") {
-      const cleanId = String(params.entryId ?? "").trim();
-      if (!cleanId || cleanId === "A" || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-        throw new ValidationError("Invalid or missing Cronometer exercise entryId.", "entryId");
-      }
-      wireEntryId = cleanId;
+      wireEntryId = assertValidRpcEntryId(params.entryId, "entryId", {
+        disallowPlaceholderA: true,
+        label: "exercise entryId"
+      });
     }
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
@@ -4014,16 +4101,12 @@
     return parseAddEntryIdResponse(responseText);
   }
   function buildRemoveExercisePayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
-    const cleanExerciseId = String(params.exerciseEntryId ?? "").trim();
-    if (!cleanExerciseId || !/^[A-Za-z0-9_$+-]{1,32}$/.test(cleanExerciseId)) {
-      throw new ValidationError("Invalid or missing Cronometer exerciseId.", "exerciseEntryId");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
+    const cleanExerciseId = assertValidRpcEntryId(params.exerciseEntryId, "exerciseEntryId", {
+      minLength: 1,
+      label: "exerciseId"
+    });
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const stringTable = [
@@ -4065,12 +4148,8 @@
     return BIOMETRIC_UNIT_DISPLAY_OVERRIDES[trimmed] ?? trimmed;
   }
   function buildGetMetricForestPayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const stringTable = [
@@ -4086,61 +4165,18 @@
     return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
   }
   function parseGetMetricForestResponse(rawResponse) {
-    if (typeof rawResponse !== "string" || !rawResponse.trim()) return null;
-    let jsonSlice = rawResponse.trim();
-    if (jsonSlice.startsWith("//OK")) {
-      jsonSlice = jsonSlice.slice(4).trim();
-    }
-    if (!jsonSlice.startsWith("[")) return null;
-    let arr;
-    try {
-      arr = JSON.parse(jsonSlice);
-    } catch {
-      return null;
-    }
-    if (!Array.isArray(arr) || arr.length < 4) return null;
-    const stringTable = arr[arr.length - 3];
-    if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === "string")) {
-      return null;
-    }
-    const data = arr.slice(0, arr.length - 3);
-    let pos = data.length - 1;
-    const read = () => pos >= 0 ? data[pos--] : void 0;
-    const readNum = () => {
-      const v = read();
-      return typeof v === "number" && Number.isFinite(v) ? v : 0;
-    };
-    const readStr = () => {
-      const idx = read();
-      if (typeof idx === "number" && Number.isInteger(idx) && idx >= 1 && idx <= stringTable.length) {
-        return stringTable[idx - 1];
-      }
-      return "";
-    };
-    const refs = [];
-    const track = (obj) => {
-      refs.push(obj);
-      return obj;
-    };
-    const readObject = () => {
-      const tok = read();
-      if (tok === 0 || tok === void 0) return null;
-      if (typeof tok === "number" && tok < 0) {
-        return refs[-tok - 1] ?? null;
-      }
-      if (typeof tok !== "number" || !Number.isInteger(tok) || tok < 1 || tok > stringTable.length) {
-        throw new Error("Invalid GWT-RPC metric forest type token");
-      }
-      const type = stringTable[tok - 1];
+    const reader = createGwtRpcStackReader(rawResponse);
+    if (!reader) return null;
+    const deserialize = (type, readObject) => {
       if (type.startsWith("com.cronometer.shared.metrics.MetricForest/")) {
-        const obj = track({});
+        const obj = reader.track({});
         obj.categoriesById = readObject();
         obj.metricsByCategoryId = readObject();
         return obj;
       }
       if (type.startsWith("java.util.HashMap/")) {
-        const map = track([]);
-        const size = Math.max(0, Math.trunc(readNum()));
+        const map = reader.track([]);
+        const size = Math.max(0, Math.trunc(reader.readNum()));
         for (let i = 0; i < size; i++) {
           const k = readObject();
           const v = readObject();
@@ -4149,54 +4185,54 @@
         return map;
       }
       if (type.startsWith("java.util.ArrayList/")) {
-        const list = track([]);
-        const size = Math.max(0, Math.trunc(readNum()));
+        const list = reader.track([]);
+        const size = Math.max(0, Math.trunc(reader.readNum()));
         for (let i = 0; i < size; i++) {
           list.push(readObject());
         }
         return list;
       }
       if (type.startsWith("java.lang.Integer/")) {
-        return track(Math.trunc(readNum()));
+        return reader.track(Math.trunc(reader.readNum()));
       }
       if (type.startsWith("com.cronometer.shared.metrics.MetricCategory/")) {
-        const obj = track({});
-        obj.id = Math.trunc(readNum());
-        obj.icon = readStr();
-        obj.name = readStr();
+        const obj = reader.track({});
+        obj.id = Math.trunc(reader.readNum());
+        obj.icon = reader.readStr();
+        obj.name = reader.readStr();
         return obj;
       }
       if (type.startsWith("com.cronometer.shared.metrics.Metric/")) {
-        const obj = track({});
-        obj.isDuration = Math.trunc(readNum()) !== 0;
-        obj.id = Math.trunc(readNum());
-        obj.icon = readStr();
-        obj.field4 = readNum();
-        obj.name = readStr();
+        const obj = reader.track({});
+        obj.isDuration = Math.trunc(reader.readNum()) !== 0;
+        obj.id = Math.trunc(reader.readNum());
+        obj.icon = reader.readStr();
+        obj.field4 = reader.readNum();
+        obj.name = reader.readStr();
         obj.units = readObject();
-        obj.userId = Math.trunc(readNum());
+        obj.userId = Math.trunc(reader.readNum());
         return obj;
       }
       if (type.startsWith("[Lcom.cronometer.shared.entries.models.Unit;/")) {
-        const unitArr = track([]);
-        const size = Math.max(0, Math.trunc(readNum()));
+        const unitArr = reader.track([]);
+        const size = Math.max(0, Math.trunc(reader.readNum()));
         for (let i = 0; i < size; i++) {
           unitArr.push(readObject());
         }
         return unitArr;
       }
       if (type.startsWith("com.cronometer.shared.entries.models.Unit/")) {
-        const obj = track({});
-        obj.conversionFactor = readNum();
-        obj.unitId = Math.trunc(readNum());
-        obj.name = readStr();
+        const obj = reader.track({});
+        obj.conversionFactor = reader.readNum();
+        obj.unitId = Math.trunc(reader.readNum());
+        obj.name = reader.readStr();
         return obj;
       }
       throw new Error(`Unsupported GWT-RPC metric forest type: ${type}`);
     };
     let root = null;
     try {
-      const parsed = readObject();
+      const parsed = reader.readTypedObject(deserialize);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
       root = parsed;
     } catch {
@@ -4276,12 +4312,8 @@
     return { categories, metrics, metricsById };
   }
   function buildGetRecentBiometricsPayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const stringTable = [
@@ -4297,108 +4329,63 @@
     return `7|0|${stringTable.length}|${stringTable.join("|")}|${dataTail.join("|")}|`;
   }
   function parseGetRecentBiometricsResponse(rawResponse) {
-    if (typeof rawResponse !== "string" || !rawResponse.trim()) return [];
-    let jsonSlice = rawResponse.trim();
-    if (jsonSlice.startsWith("//OK")) {
-      jsonSlice = jsonSlice.slice(4).trim();
-    }
-    if (!jsonSlice.startsWith("[")) return [];
-    let arr;
-    try {
-      arr = JSON.parse(jsonSlice);
-    } catch {
-      return [];
-    }
-    if (!Array.isArray(arr) || arr.length < 4) return [];
-    const stringTable = arr[arr.length - 3];
-    if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === "string")) {
-      return [];
-    }
-    const data = arr.slice(0, arr.length - 3);
-    let pos = data.length - 1;
-    const read = () => pos >= 0 ? data[pos--] : void 0;
-    const readNum = () => {
-      const v = read();
-      return typeof v === "number" && Number.isFinite(v) ? v : 0;
-    };
-    const readStr = () => {
-      const idx = read();
-      if (typeof idx === "number" && Number.isInteger(idx) && idx >= 1 && idx <= stringTable.length) {
-        return stringTable[idx - 1];
-      }
-      return null;
-    };
-    const refs = [];
-    const track = (obj) => {
-      refs.push(obj);
-      return obj;
-    };
+    const reader = createGwtRpcStackReader(rawResponse);
+    if (!reader) return [];
     const pad22 = (n) => String(Math.max(0, Math.trunc(n))).padStart(2, "0");
-    const readObject = () => {
-      const tok = read();
-      if (tok === 0 || tok === void 0) return null;
-      if (typeof tok === "number" && tok < 0) {
-        return refs[-tok - 1] ?? null;
-      }
-      if (typeof tok !== "number" || !Number.isInteger(tok) || tok < 1 || tok > stringTable.length) {
-        throw new Error("Invalid GWT-RPC recent biometric type token");
-      }
-      const type = stringTable[tok - 1];
+    const deserialize = (type, readObject) => {
       if (type.startsWith("java.util.ArrayList/")) {
-        const list = track([]);
-        const size = Math.max(0, Math.trunc(readNum()));
+        const list = reader.track([]);
+        const size = Math.max(0, Math.trunc(reader.readNum()));
         for (let i = 0; i < size; i++) {
           list.push(readObject());
         }
         return list;
       }
       if (type.startsWith("com.cronometer.shared.biometrics.Biometric/")) {
-        const obj = track({});
-        obj.amount = readNum();
+        const obj = reader.track({});
+        obj.amount = reader.readNum();
         obj.day = readObject();
-        obj.externalId = readStr();
-        const rawEntryId = read();
+        obj.externalId = reader.readNullableStr();
+        const rawEntryId = reader.read();
         obj.entryId = typeof rawEntryId === "string" ? rawEntryId : "";
-        obj.meta = readStr();
-        obj.metricId = Math.trunc(readNum());
+        obj.meta = reader.readNullableStr();
+        obj.metricId = Math.trunc(reader.readNum());
         obj.offset = readObject();
-        obj.packedOrder = Math.trunc(readNum());
-        obj.field9 = readNum();
-        obj.field10 = readNum();
+        obj.packedOrder = Math.trunc(reader.readNum());
+        obj.field9 = reader.readNum();
+        obj.field10 = reader.readNum();
         obj.extraIntObj = readObject();
-        obj.source = readStr();
+        obj.source = reader.readNullableStr();
         obj.time = readObject();
-        obj.unitId = Math.trunc(readNum());
-        obj.userId = Math.trunc(readNum());
+        obj.unitId = Math.trunc(reader.readNum());
+        obj.userId = Math.trunc(reader.readNum());
         return obj;
       }
       if (type.startsWith("com.cronometer.shared.entries.models.Day/")) {
-        const obj = track({
-          day: Math.trunc(readNum()),
-          month: Math.trunc(readNum()),
-          year: Math.trunc(readNum())
+        return reader.track({
+          day: Math.trunc(reader.readNum()),
+          month: Math.trunc(reader.readNum()),
+          year: Math.trunc(reader.readNum())
         });
-        return obj;
       }
       if (type.startsWith("com.cronometer.shared.entries.models.Time/")) {
-        const obj = track({
-          hour: Math.trunc(readNum()),
-          minute: Math.trunc(readNum()),
-          second: Math.trunc(readNum())
+        return reader.track({
+          hour: Math.trunc(reader.readNum()),
+          minute: Math.trunc(reader.readNum()),
+          second: Math.trunc(reader.readNum())
         });
-        return obj;
       }
       if (type.startsWith("java.lang.Short/")) {
-        return track(Math.trunc(readNum()));
+        return reader.track(Math.trunc(reader.readNum()));
       }
       if (type.startsWith("java.lang.Integer/")) {
-        return track(Math.trunc(readNum()));
+        return reader.track(Math.trunc(reader.readNum()));
       }
       throw new Error(`Unsupported GWT-RPC recent biometric type: ${type}`);
     };
     let rawList;
     try {
-      rawList = readObject();
+      rawList = reader.readTypedObject(deserialize);
     } catch {
       return [];
     }
@@ -4434,12 +4421,8 @@
     return entries;
   }
   function buildBiometricMutationPayload(rpcMethod, params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
     if (!Number.isInteger(params.metricId) || params.metricId <= 0) {
       throw new ValidationError("Invalid Cronometer metricId.", "metricId");
     }
@@ -4449,16 +4432,13 @@
     if (!Number.isFinite(params.amount)) {
       throw new ValidationError("Biometric value must be a finite number.", "amount");
     }
-    if (!Number.isInteger(params.day) || params.day < 1 || params.day > 31 || !Number.isInteger(params.month) || params.month < 1 || params.month > 12 || !Number.isInteger(params.year) || params.year < 2e3 || params.year > 2199) {
-      throw new ValidationError("Invalid Cronometer diary date.", "date");
-    }
+    assertValidRpcDate(params.day, params.month, params.year);
     let wireEntryId = "A";
     if (rpcMethod === "editBiometric") {
-      const cleanId = String(params.entryId ?? "").trim();
-      if (!cleanId || cleanId === "A" || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-        throw new ValidationError("Invalid or missing Cronometer biometric entryId.", "entryId");
-      }
-      wireEntryId = cleanId;
+      wireEntryId = assertValidRpcEntryId(params.entryId, "entryId", {
+        disallowPlaceholderA: true,
+        label: "biometric entryId"
+      });
     }
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
@@ -4550,16 +4530,12 @@
     return parseAddEntryIdResponse(responseText);
   }
   function buildRemoveMeasurementPayload(params) {
-    if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-      throw new ValidationError("Invalid or missing Cronometer session authToken.", "authToken");
-    }
-    if (!Number.isInteger(params.userId) || params.userId <= 0) {
-      throw new ValidationError("Invalid Cronometer userId.", "userId");
-    }
-    const cleanId = String(params.biometricEntryId ?? "").trim();
-    if (!cleanId || !/^[A-Za-z0-9_$+-]{1,32}$/.test(cleanId)) {
-      throw new ValidationError("Invalid or missing Cronometer biometric entryId.", "biometricEntryId");
-    }
+    assertValidRpcAuthToken(params.authToken);
+    assertValidRpcUserId(params.userId);
+    const cleanId = assertValidRpcEntryId(params.biometricEntryId, "biometricEntryId", {
+      minLength: 1,
+      label: "biometric entryId"
+    });
     const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
     const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
     const stringTable = [
@@ -4608,6 +4584,24 @@
   var MAX_RECENT_CAPTURES = 60;
   var MAX_PREVIEW_LEN = 4e3;
   var SENSITIVE_HEADER_KEYS = /* @__PURE__ */ new Set(["authorization", "cookie", "set-cookie", "x-api-key"]);
+  var CRONOMETER_HOST_RE = /(^|\.)cronometer\.com$/i;
+  function isSafeCronometerHttpsUrl(raw) {
+    if (typeof raw !== "string") return false;
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === "https:" && !parsed.username && !parsed.password && CRONOMETER_HOST_RE.test(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
+  function sanitizeCronometerUrl(raw, fallback) {
+    if (typeof raw !== "string") return fallback;
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    return isSafeCronometerHttpsUrl(trimmed) ? trimmed : fallback;
+  }
   function createDefaultApiProfiles() {
     return {
       version: 1,
@@ -4667,16 +4661,40 @@
       foodSearch: obj.foodSearch && typeof obj.foodSearch === "object" ? {
         ...defaults.foodSearch,
         ...obj.foodSearch,
+        urlTemplate: sanitizeCronometerUrl(
+          obj.foodSearch.urlTemplate,
+          defaults.foodSearch.urlTemplate
+        ),
         staticParams: obj.foodSearch.staticParams && typeof obj.foodSearch.staticParams === "object" ? { ...obj.foodSearch.staticParams } : defaults.foodSearch.staticParams,
         responseKeys: Array.isArray(obj.foodSearch.responseKeys) ? obj.foodSearch.responseKeys.filter((k) => typeof k === "string") : defaults.foodSearch.responseKeys
       } : defaults.foodSearch,
       foodData: obj.foodData && typeof obj.foodData === "object" ? {
         ...defaults.foodData,
         ...obj.foodData,
+        urlTemplate: sanitizeCronometerUrl(
+          obj.foodData.urlTemplate,
+          defaults.foodData.urlTemplate
+        ),
         responseKeys: Array.isArray(obj.foodData.responseKeys) ? obj.foodData.responseKeys.filter((k) => typeof k === "string") : defaults.foodData.responseKeys
       } : defaults.foodData,
-      addServing: obj.addServing && typeof obj.addServing === "object" ? { ...defaults.addServing, ...obj.addServing } : defaults.addServing,
-      dayData: obj.dayData && typeof obj.dayData === "object" ? { ...defaults.dayData, ...obj.dayData } : defaults.dayData,
+      addServing: obj.addServing && typeof obj.addServing === "object" ? {
+        ...defaults.addServing,
+        ...obj.addServing,
+        rpcUrl: sanitizeCronometerUrl(obj.addServing.rpcUrl, defaults.addServing.rpcUrl),
+        moduleBase: sanitizeCronometerUrl(
+          obj.addServing.moduleBase,
+          defaults.addServing.moduleBase
+        )
+      } : defaults.addServing,
+      dayData: obj.dayData && typeof obj.dayData === "object" ? {
+        ...defaults.dayData,
+        ...obj.dayData,
+        rpcUrl: sanitizeCronometerUrl(obj.dayData.rpcUrl, defaults.dayData.rpcUrl),
+        moduleBase: sanitizeCronometerUrl(
+          obj.dayData.moduleBase,
+          defaults.dayData.moduleBase
+        )
+      } : defaults.dayData,
       exercise: obj.exercise && typeof obj.exercise === "object" ? {
         ...defaults.exercise,
         ...obj.exercise,
@@ -4869,7 +4887,10 @@
       summary = `Captured Exercise trace (${rpcMethod ? `RPC ${rpcMethod}` : endpoint})`;
     } else if (classified === "foodSearch") {
       const parsedUrl = new URL(rawTrace.url, "https://cronometer.com");
-      const urlTemplate = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/user\/\d+\//i, "/user/{userId}/")}`;
+      const urlTemplate = sanitizeCronometerUrl(
+        `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/user\/\d+\//i, "/user/{userId}/")}`,
+        current.foodSearch.urlTemplate
+      );
       const staticParams = {};
       let queryParam = current.foodSearch.queryParam || "query";
       for (const [key, value] of parsedUrl.searchParams.entries()) {
@@ -4893,7 +4914,10 @@
       summary = `Updated Food Search profile (${urlTemplate})`;
     } else if (classified === "foodData") {
       const parsedUrl = new URL(rawTrace.url, "https://cronometer.com");
-      const urlTemplate = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/food\/\d+\/?$/i, "/food/{foodId}")}`;
+      const urlTemplate = sanitizeCronometerUrl(
+        `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/food\/\d+\/?$/i, "/food/{foodId}")}`,
+        current.foodData.urlTemplate
+      );
       const keys = inspectJsonKeys(rawTrace.responsePreview);
       next.foodData = {
         urlTemplate,
@@ -4908,9 +4932,13 @@
       const parsedCtx = parseGwtRpcContextFromBody(rawTrace.requestBody);
       const perm = readHeaderCaseInsensitive(rawTrace.requestHeaders, "x-gwt-permutation");
       const modBase = readHeaderCaseInsensitive(rawTrace.requestHeaders, "x-gwt-module-base") || parsedCtx.moduleBase;
+      const resolvedRpcUrl = new URL(rawTrace.url, "https://cronometer.com");
       next.addServing = {
-        rpcUrl: rawTrace.url.split("?")[0],
-        moduleBase: modBase || current.addServing.moduleBase,
+        rpcUrl: sanitizeCronometerUrl(
+          `${resolvedRpcUrl.origin}${resolvedRpcUrl.pathname}`,
+          current.addServing.rpcUrl
+        ),
+        moduleBase: sanitizeCronometerUrl(modBase, current.addServing.moduleBase),
         gwtStrongName: parsedCtx.gwtStrongName || current.addServing.gwtStrongName,
         gwtPermutation: perm || current.addServing.gwtPermutation,
         rpcMethod: rpcMethod || current.addServing.rpcMethod,
@@ -4927,9 +4955,13 @@
       const parsedCtx = rawTrace.requestBody ? parseGwtRpcContextFromBody(rawTrace.requestBody) : {};
       const perm = readHeaderCaseInsensitive(rawTrace.requestHeaders, "x-gwt-permutation");
       const modBase = readHeaderCaseInsensitive(rawTrace.requestHeaders, "x-gwt-module-base") || parsedCtx.moduleBase;
+      const resolvedRpcUrl = new URL(rawTrace.url, "https://cronometer.com");
       next.dayData = {
-        rpcUrl: rawTrace.url.split("?")[0],
-        moduleBase: modBase || current.dayData.moduleBase,
+        rpcUrl: sanitizeCronometerUrl(
+          `${resolvedRpcUrl.origin}${resolvedRpcUrl.pathname}`,
+          current.dayData.rpcUrl
+        ),
+        moduleBase: sanitizeCronometerUrl(modBase, current.dayData.moduleBase),
         gwtStrongName: parsedCtx.gwtStrongName || current.dayData.gwtStrongName,
         gwtPermutation: perm || current.dayData.gwtPermutation,
         rpcMethod: rpcMethod || current.dayData.rpcMethod,
@@ -4947,7 +4979,11 @@
     };
   }
   function buildFoodSearchUrl(profile, userId, query) {
-    const base = profile.urlTemplate.replace("{userId}", encodeURIComponent(String(userId)));
+    const safeTemplate = sanitizeCronometerUrl(
+      profile.urlTemplate,
+      createDefaultApiProfiles().foodSearch.urlTemplate
+    );
+    const base = safeTemplate.replace("{userId}", encodeURIComponent(String(userId)));
     const url = new URL(base);
     url.searchParams.set(profile.queryParam || "query", query);
     for (const [k, v] of Object.entries(profile.staticParams || {})) {
@@ -4956,7 +4992,11 @@
     return url.toString();
   }
   function buildFoodDataUrl(profile, foodId) {
-    return profile.urlTemplate.replace("{foodId}", encodeURIComponent(String(foodId)));
+    const safeTemplate = sanitizeCronometerUrl(
+      profile.urlTemplate,
+      createDefaultApiProfiles().foodData.urlTemplate
+    );
+    return safeTemplate.replace("{foodId}", encodeURIComponent(String(foodId)));
   }
 
   // extension-src/cronometer/nutrientCatalog.ts
@@ -5117,8 +5157,15 @@
     }
     return entry.apiId;
   }
+  var EMPTY_NUTRIENT_GROUP_ENTRIES = [];
+  var NUTRIENTS_BY_GROUP = new Map(
+    NUTRIENT_GROUPS.map((g) => [
+      g.id,
+      NUTRIENT_CATALOG.filter((entry) => entry.group === g.id)
+    ])
+  );
   function getNutrientsByGroup(group) {
-    return NUTRIENT_CATALOG.filter((entry) => entry.group === group);
+    return NUTRIENTS_BY_GROUP.get(group) ?? EMPTY_NUTRIENT_GROUP_ENTRIES;
   }
   function getNutrientCatalogEntry(key) {
     return CATALOG_BY_KEY.get(key);
@@ -5492,22 +5539,9 @@
       if (arr[p] !== servingTypeIdx) return null;
       p -= 1;
       if (p < 8) return null;
-      const dayTok = arr[p];
-      if (dayTypeIdx > 0 && dayTok === dayTypeIdx) {
-        if (p < 4) return null;
-        const d = arr[p - 1];
-        const m = arr[p - 2];
-        const y = arr[p - 3];
-        if (!isValidDayParts(d, m, y)) return null;
-        if (dayInfoDate && (dayInfoDate.day !== d || dayInfoDate.month !== m || dayInfoDate.year !== y)) {
-          return null;
-        }
-        p -= 4;
-      } else if (isInt(dayTok) && dayTok <= 0) {
-        p -= 1;
-      } else {
-        return null;
-      }
+      const afterDay = readDayField(p);
+      if (afterDay === null) return null;
+      p = afterDay;
       if (p < 8) return null;
       const flag1 = arr[p];
       const flag2 = arr[p - 1];
@@ -5516,40 +5550,18 @@
       }
       p -= 2;
       if (p < 6) return null;
-      let shortVal = null;
-      const shortTok = arr[p];
-      if (shortTypeIdx > 0 && shortTok === shortTypeIdx) {
-        if (p < 2 || !isInt(arr[p - 1])) return null;
-        shortVal = arr[p - 1];
-        p -= 2;
-      } else if (isInt(shortTok) && shortTok <= 0) {
-        p -= 1;
-      } else {
-        return null;
-      }
+      const shortRes = readShortField(p);
+      if (!shortRes) return null;
+      const shortVal = shortRes.shortVal;
+      p = shortRes.nextP;
       if (p < 5 || !isInt(arr[p]) || arr[p] < 0) return null;
       const packedOrder = arr[p];
       p -= 1;
-      let time = "";
-      let seconds = 0;
       if (p < 5) return null;
-      const timeTok = arr[p];
-      if (timeTypeIdx > 0 && timeTok === timeTypeIdx) {
-        if (p < 4) return null;
-        const hour = arr[p - 1];
-        const minute = arr[p - 2];
-        const second = arr[p - 3];
-        if (!isInt(hour) || hour < 0 || hour > 23 || !isInt(minute) || minute < 0 || minute > 59 || !isInt(second) || second < 0 || second > 59) {
-          return null;
-        }
-        time = `${pad2(hour)}:${pad2(minute)}`;
-        seconds = second;
-        p -= 4;
-      } else if (isInt(timeTok) && timeTok <= 0) {
-        p -= 1;
-      } else {
-        return null;
-      }
+      const timeRes = readTimeField(p);
+      if (!timeRes) return null;
+      const { time, seconds } = timeRes;
+      p = timeRes.nextP;
       if (p < 5) return null;
       const userId = arr[p];
       const quantity = arr[p - 1];
@@ -6163,20 +6175,26 @@
       missingFoodIds
     };
   }
+  var NUTRIENT_QTY_FMT_0 = new Intl.NumberFormat("en-GB", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0
+  });
+  var NUTRIENT_QTY_FMT_1 = new Intl.NumberFormat("en-GB", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 1
+  });
+  var NUTRIENT_QTY_FMT_2 = new Intl.NumberFormat("en-GB", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2
+  });
   function formatNutrientQuantity(amount) {
     if (!Number.isFinite(amount) || Math.abs(amount) < 5e-3) return "0";
     if (amount < 1) {
       const rounded2 = Math.round(amount * 100) / 100;
-      return new Intl.NumberFormat("en-GB", {
-        minimumFractionDigits: 0,
-        maximumFractionDigits: 2
-      }).format(rounded2);
+      return NUTRIENT_QTY_FMT_2.format(rounded2);
     }
     const rounded = Math.round(amount * 10) / 10;
-    return new Intl.NumberFormat("en-GB", {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1
-    }).format(rounded);
+    return Number.isInteger(rounded) ? NUTRIENT_QTY_FMT_0.format(rounded) : NUTRIENT_QTY_FMT_1.format(rounded);
   }
   function formatNutrientPercent(percentRda) {
     if (percentRda === null || !Number.isFinite(percentRda)) return "\u2014";
@@ -6405,8 +6423,9 @@
     if (meridiem === "am" && hh === 12) hh = 0;
     return `${hh}:${mm}`;
   }
-  function matchSelectedFoodRowsToServings(allItems, selectedIndices, servings, profilesById) {
-    if (selectedIndices.size === 0 || servings.length === 0) return [];
+  function matchFoodRowsToServingMap(allItems, servings, profilesById) {
+    const matchedByFoodRowIdx = /* @__PURE__ */ new Map();
+    if (allItems.length === 0 || servings.length === 0) return matchedByFoodRowIdx;
     const foodEntries = [];
     for (let i = 0; i < allItems.length; i += 1) {
       const item = allItems[i];
@@ -6418,20 +6437,22 @@
         normTime: normalizeMatchTime(item.time)
       });
     }
-    if (foodEntries.length === 0) return [];
+    if (foodEntries.length === 0) return matchedByFoodRowIdx;
     const orderedServings = [...servings].sort((a, b) => a.group - b.group || a.order - b.order);
+    const servingNormNames = orderedServings.map(
+      (s) => normalizeMatchText(profilesById.get(s.foodId)?.name ?? "")
+    );
+    const servingNormTimes = orderedServings.map((s) => normalizeMatchTime(s.time));
     const usedServingIndices = /* @__PURE__ */ new Set();
-    const matchedByFoodRowIdx = /* @__PURE__ */ new Map();
-    const getServingNormName = (s) => normalizeMatchText(profilesById.get(s.foodId)?.name ?? "");
     for (const entry of foodEntries) {
       let bestIdx = -1;
       let bestWeightDiff = Number.POSITIVE_INFINITY;
       for (let si = 0; si < orderedServings.length; si += 1) {
         if (usedServingIndices.has(si)) continue;
-        const s = orderedServings[si];
-        const sName = getServingNormName(s);
+        const sName = servingNormNames[si];
         if (!sName || sName !== entry.normName) continue;
-        if (entry.normTime && normalizeMatchTime(s.time) !== entry.normTime) continue;
+        if (entry.normTime && servingNormTimes[si] !== entry.normTime) continue;
+        const s = orderedServings[si];
         const weightDiff = entry.item.weight !== null && entry.item.weightType.trim().toLowerCase() === "g" ? Math.abs(s.quantity - entry.item.weight) : 0;
         if (weightDiff < bestWeightDiff) {
           bestWeightDiff = weightDiff;
@@ -6449,9 +6470,9 @@
       let bestWeightDiff = Number.POSITIVE_INFINITY;
       for (let si = 0; si < orderedServings.length; si += 1) {
         if (usedServingIndices.has(si)) continue;
-        const s = orderedServings[si];
-        const sName = getServingNormName(s);
+        const sName = servingNormNames[si];
         if (!sName || sName !== entry.normName) continue;
+        const s = orderedServings[si];
         const weightDiff = entry.item.weight !== null && entry.item.weightType.trim().toLowerCase() === "g" ? Math.abs(s.quantity - entry.item.weight) : 0;
         if (weightDiff < bestWeightDiff) {
           bestWeightDiff = weightDiff;
@@ -6470,10 +6491,15 @@
         matchedByFoodRowIdx.set(remainingEntries[i].idx, remainingServings[i]);
       }
     }
+    return matchedByFoodRowIdx;
+  }
+  function matchSelectedFoodRowsToServings(allItems, selectedIndices, servings, profilesById) {
+    if (selectedIndices.size === 0 || servings.length === 0) return [];
+    const matchedByFoodRowIdx = matchFoodRowsToServingMap(allItems, servings, profilesById);
     const result = [];
-    for (const entry of foodEntries) {
-      if (!selectedIndices.has(entry.idx)) continue;
-      const matched = matchedByFoodRowIdx.get(entry.idx);
+    for (let i = 0; i < allItems.length; i += 1) {
+      if (!selectedIndices.has(i)) continue;
+      const matched = matchedByFoodRowIdx.get(i);
       if (matched) result.push(matched);
     }
     return result;
@@ -6735,24 +6761,14 @@
     if (uniqueIndices.length === 0) return matched;
     const foodIndices = uniqueIndices.filter((i) => (params.foods[i]?.kind ?? "food") === "food");
     if (foodIndices.length > 0 && params.servings.length > 0) {
-      const matchedServings = matchSelectedFoodRowsToServings(
+      const servingByRowIdx = matchFoodRowsToServingMap(
         params.foods,
-        new Set(foodIndices),
         params.servings,
         params.profilesById
       );
-      const usedServingIds = /* @__PURE__ */ new Set();
       for (const rowIdx of foodIndices) {
-        const available = params.servings.filter((s) => !usedServingIds.has(s.servingId));
-        const single = matchSelectedFoodRowsToServings(
-          params.foods,
-          /* @__PURE__ */ new Set([rowIdx]),
-          available,
-          params.profilesById
-        );
-        const chosen = single[0] ?? matchedServings.find((s) => !usedServingIds.has(s.servingId));
+        const chosen = servingByRowIdx.get(rowIdx);
         if (chosen?.servingId) {
-          usedServingIds.add(chosen.servingId);
           matched.set(rowIdx, {
             kind: "food",
             key: `food:${chosen.servingId}`,
@@ -7040,13 +7056,16 @@
         continue;
       }
       foodCount += 1;
+      const isNegativeAdj = item.name.trim().toLowerCase().startsWith("negative adj");
       if (typeof item.calories === "number" && Number.isFinite(item.calories)) {
-        totalCalories += item.calories;
+        totalCalories += isNegativeAdj ? -item.calories : item.calories;
       }
       if (typeof item.weight === "number" && Number.isFinite(item.weight)) {
         const unit = (item.weightType || "").trim().toLowerCase();
-        if (unit === "g" || unit === "ml" || unit === "grams" || unit === "gram") {
-          totalWeightGrams += item.weight;
+        if (unit === "g" || unit === "ml" || unit === "l" || unit === "grams" || unit === "gram") {
+          const multiplier = unit === "l" ? 1e3 : 1;
+          const delta = item.weight * multiplier;
+          totalWeightGrams += isNegativeAdj ? -delta : delta;
           hasGramEquivalentWeight = true;
         }
       }
@@ -7065,371 +7084,143 @@
       syncedAtIso: (/* @__PURE__ */ new Date()).toISOString()
     };
   }
-  function applyOptimisticAddFood(snapshot, servings, newItem, newServing) {
-    const nextFoods = [...snapshot.foods];
-    const targetMeal = newItem.meal.trim().toLowerCase();
-    let insertIdx = nextFoods.length;
-    if (targetMeal) {
-      let lastMatchIdx = -1;
-      for (let i = 0; i < nextFoods.length; i++) {
-        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-          lastMatchIdx = i;
-        }
+  function findGroupEndInsertIndex(items, getMeal, snapshotGroups, targetMealRaw) {
+    const targetMeal = targetMealRaw.trim().toLowerCase();
+    if (!targetMeal) return items.length;
+    let lastMatchIdx = -1;
+    for (let i = 0; i < items.length; i++) {
+      if (getMeal(items[i]).trim().toLowerCase() === targetMeal) {
+        lastMatchIdx = i;
       }
-      const snapshotGroups = snapshot.groups ?? [];
-      if (lastMatchIdx >= 0) {
-        insertIdx = lastMatchIdx + 1;
-      } else if (snapshotGroups.length > 0) {
-        const targetGroupPos = snapshotGroups.findIndex(
-          (g) => g.trim().toLowerCase() === targetMeal
-        );
-        if (targetGroupPos >= 0) {
-          for (let i = 0; i < nextFoods.length; i++) {
-            const itemGroupPos = snapshotGroups.findIndex(
-              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-            );
-            if (itemGroupPos > targetGroupPos) {
-              insertIdx = i;
-              break;
-            }
+    }
+    if (lastMatchIdx >= 0) {
+      return lastMatchIdx + 1;
+    }
+    if (snapshotGroups.length > 0) {
+      const targetGroupPos = snapshotGroups.findIndex(
+        (g) => g.trim().toLowerCase() === targetMeal
+      );
+      if (targetGroupPos >= 0) {
+        for (let i = 0; i < items.length; i++) {
+          const itemGroupPos = snapshotGroups.findIndex(
+            (g) => g.trim().toLowerCase() === getMeal(items[i]).trim().toLowerCase()
+          );
+          if (itemGroupPos > targetGroupPos) {
+            return i;
           }
         }
       }
     }
-    nextFoods.splice(insertIdx, 0, newItem);
-    const nextGroups = [...snapshot.groups ?? []];
-    if (newItem.meal.trim() && !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)) {
-      nextGroups.push(newItem.meal.trim());
+    return items.length;
+  }
+  function appendGroupIfMissing(snapshotGroups, mealRaw) {
+    const nextGroups = [...snapshotGroups ?? []];
+    const trimmed = mealRaw.trim();
+    const targetMeal = trimmed.toLowerCase();
+    if (trimmed && !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)) {
+      nextGroups.push(trimmed);
     }
+    return nextGroups;
+  }
+  function insertOptimisticRow(snapshot, newItem) {
+    const nextFoods = [...snapshot.foods];
+    const insertIdx = findGroupEndInsertIndex(
+      nextFoods,
+      (item) => item.meal,
+      snapshot.groups ?? [],
+      newItem.meal
+    );
+    nextFoods.splice(insertIdx, 0, newItem);
+    return rebuildDaySnapshotTotals({
+      ...snapshot,
+      groups: appendGroupIfMissing(snapshot.groups, newItem.meal),
+      foods: nextFoods
+    });
+  }
+  function updateOptimisticRow(snapshot, rowIndex, updatedItem, forcedKind) {
+    const nextFoods = [...snapshot.foods];
+    let nextGroups = snapshot.groups;
+    if (rowIndex >= 0 && rowIndex < nextFoods.length) {
+      const prev = nextFoods[rowIndex];
+      const merged = forcedKind ? { ...prev, ...updatedItem, kind: forcedKind } : { ...prev, ...updatedItem };
+      const mealChanged = prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
+      if (!mealChanged) {
+        nextFoods[rowIndex] = merged;
+      } else {
+        nextFoods.splice(rowIndex, 1);
+        const insertIdx = findGroupEndInsertIndex(
+          nextFoods,
+          (item) => item.meal,
+          snapshot.groups ?? [],
+          merged.meal
+        );
+        nextFoods.splice(insertIdx, 0, merged);
+        nextGroups = appendGroupIfMissing(snapshot.groups, merged.meal);
+      }
+    }
+    return rebuildDaySnapshotTotals({
+      ...snapshot,
+      groups: nextGroups,
+      foods: nextFoods
+    });
+  }
+  function applyOptimisticAddFood(snapshot, servings, newItem, newServing) {
     return {
-      snapshot: rebuildDaySnapshotTotals({
-        ...snapshot,
-        groups: nextGroups,
-        foods: nextFoods
-      }),
+      snapshot: insertOptimisticRow(snapshot, newItem),
       servings: [...servings, newServing]
     };
   }
   function applyOptimisticEditFood(snapshot, servings, params) {
-    const nextFoods = [...snapshot.foods];
-    if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
-      const prev = nextFoods[params.rowIndex];
-      const merged = { ...prev, ...params.updatedItem };
-      const mealChanged = prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
-      if (!mealChanged) {
-        nextFoods[params.rowIndex] = merged;
-      } else {
-        nextFoods.splice(params.rowIndex, 1);
-        const targetMeal = merged.meal.trim().toLowerCase();
-        let insertIdx = nextFoods.length;
-        let lastMatchIdx = -1;
-        for (let i = 0; i < nextFoods.length; i++) {
-          if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-            lastMatchIdx = i;
-          }
-        }
-        if (lastMatchIdx >= 0) {
-          insertIdx = lastMatchIdx + 1;
-        }
-        nextFoods.splice(insertIdx, 0, merged);
-      }
-    }
     const nextServings = servings.map(
       (s) => s.servingId === params.servingId ? { ...s, ...params.updatedServing } : s
     );
     return {
-      snapshot: rebuildDaySnapshotTotals({
-        ...snapshot,
-        foods: nextFoods
-      }),
+      snapshot: updateOptimisticRow(snapshot, params.rowIndex, params.updatedItem),
       servings: nextServings
     };
   }
   function applyOptimisticAddNote(snapshot, notes, newItem, newNote) {
-    const nextFoods = [...snapshot.foods];
-    const targetMeal = newItem.meal.trim().toLowerCase();
-    let insertIdx = nextFoods.length;
-    if (targetMeal) {
-      let lastMatchIdx = -1;
-      for (let i = 0; i < nextFoods.length; i++) {
-        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-          lastMatchIdx = i;
-        }
-      }
-      const snapshotGroups = snapshot.groups ?? [];
-      if (lastMatchIdx >= 0) {
-        insertIdx = lastMatchIdx + 1;
-      } else if (snapshotGroups.length > 0) {
-        const targetGroupPos = snapshotGroups.findIndex(
-          (g) => g.trim().toLowerCase() === targetMeal
-        );
-        if (targetGroupPos >= 0) {
-          for (let i = 0; i < nextFoods.length; i++) {
-            const itemGroupPos = snapshotGroups.findIndex(
-              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-            );
-            if (itemGroupPos > targetGroupPos) {
-              insertIdx = i;
-              break;
-            }
-          }
-        }
-      }
-    }
-    nextFoods.splice(insertIdx, 0, { ...newItem, kind: "note" });
-    const nextGroups = [...snapshot.groups ?? []];
-    if (newItem.meal.trim() && !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)) {
-      nextGroups.push(newItem.meal.trim());
-    }
     return {
-      snapshot: rebuildDaySnapshotTotals({
-        ...snapshot,
-        groups: nextGroups,
-        foods: nextFoods
-      }),
+      snapshot: insertOptimisticRow(snapshot, { ...newItem, kind: "note" }),
       notes: [...notes, newNote]
     };
   }
   function applyOptimisticEditNote(snapshot, notes, params) {
-    const nextFoods = [...snapshot.foods];
-    if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
-      const prev = nextFoods[params.rowIndex];
-      const merged = { ...prev, ...params.updatedItem, kind: "note" };
-      const mealChanged = prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
-      if (!mealChanged) {
-        nextFoods[params.rowIndex] = merged;
-      } else {
-        nextFoods.splice(params.rowIndex, 1);
-        const targetMeal = merged.meal.trim().toLowerCase();
-        let insertIdx = nextFoods.length;
-        let lastMatchIdx = -1;
-        for (let i = 0; i < nextFoods.length; i++) {
-          if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-            lastMatchIdx = i;
-          }
-        }
-        if (lastMatchIdx >= 0) {
-          insertIdx = lastMatchIdx + 1;
-        } else {
-          const snapshotGroups = snapshot.groups ?? [];
-          const targetGroupPos = snapshotGroups.findIndex(
-            (g) => g.trim().toLowerCase() === targetMeal
-          );
-          if (targetGroupPos >= 0) {
-            for (let i = 0; i < nextFoods.length; i++) {
-              const itemGroupPos = snapshotGroups.findIndex(
-                (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-              );
-              if (itemGroupPos > targetGroupPos) {
-                insertIdx = i;
-                break;
-              }
-            }
-          }
-        }
-        nextFoods.splice(insertIdx, 0, merged);
-      }
-    }
     const nextNotes = notes.map(
       (n) => n.entryId === params.entryId ? { ...n, ...params.updatedNote } : n
     );
     return {
-      snapshot: rebuildDaySnapshotTotals({
-        ...snapshot,
-        foods: nextFoods
-      }),
+      snapshot: updateOptimisticRow(snapshot, params.rowIndex, params.updatedItem, "note"),
       notes: nextNotes
     };
   }
   function applyOptimisticAddExercise(snapshot, exercises, newItem, newExercise) {
-    const nextFoods = [...snapshot.foods];
-    const targetMeal = newItem.meal.trim().toLowerCase();
-    let insertIdx = nextFoods.length;
-    if (targetMeal) {
-      let lastMatchIdx = -1;
-      for (let i = 0; i < nextFoods.length; i++) {
-        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-          lastMatchIdx = i;
-        }
-      }
-      const snapshotGroups = snapshot.groups ?? [];
-      if (lastMatchIdx >= 0) {
-        insertIdx = lastMatchIdx + 1;
-      } else if (snapshotGroups.length > 0) {
-        const targetGroupPos = snapshotGroups.findIndex(
-          (g) => g.trim().toLowerCase() === targetMeal
-        );
-        if (targetGroupPos >= 0) {
-          for (let i = 0; i < nextFoods.length; i++) {
-            const itemGroupPos = snapshotGroups.findIndex(
-              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-            );
-            if (itemGroupPos > targetGroupPos) {
-              insertIdx = i;
-              break;
-            }
-          }
-        }
-      }
-    }
-    nextFoods.splice(insertIdx, 0, { ...newItem, kind: "exercise" });
-    const nextGroups = [...snapshot.groups ?? []];
-    if (newItem.meal.trim() && !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)) {
-      nextGroups.push(newItem.meal.trim());
-    }
     return {
-      snapshot: rebuildDaySnapshotTotals({
-        ...snapshot,
-        groups: nextGroups,
-        foods: nextFoods
-      }),
+      snapshot: insertOptimisticRow(snapshot, { ...newItem, kind: "exercise" }),
       exercises: [...exercises, newExercise]
     };
   }
   function applyOptimisticEditExercise(snapshot, exercises, params) {
-    const nextFoods = [...snapshot.foods];
-    if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
-      const prev = nextFoods[params.rowIndex];
-      const merged = { ...prev, ...params.updatedItem, kind: "exercise" };
-      const mealChanged = prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
-      if (!mealChanged) {
-        nextFoods[params.rowIndex] = merged;
-      } else {
-        nextFoods.splice(params.rowIndex, 1);
-        const targetMeal = merged.meal.trim().toLowerCase();
-        let insertIdx = nextFoods.length;
-        let lastMatchIdx = -1;
-        for (let i = 0; i < nextFoods.length; i++) {
-          if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-            lastMatchIdx = i;
-          }
-        }
-        if (lastMatchIdx >= 0) {
-          insertIdx = lastMatchIdx + 1;
-        } else {
-          const snapshotGroups = snapshot.groups ?? [];
-          const targetGroupPos = snapshotGroups.findIndex(
-            (g) => g.trim().toLowerCase() === targetMeal
-          );
-          if (targetGroupPos >= 0) {
-            for (let i = 0; i < nextFoods.length; i++) {
-              const itemGroupPos = snapshotGroups.findIndex(
-                (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-              );
-              if (itemGroupPos > targetGroupPos) {
-                insertIdx = i;
-                break;
-              }
-            }
-          }
-        }
-        nextFoods.splice(insertIdx, 0, merged);
-      }
-    }
     const nextExercises = exercises.map(
       (ex) => ex.entryId === params.entryId ? { ...ex, ...params.updatedExercise } : ex
     );
     return {
-      snapshot: rebuildDaySnapshotTotals({
-        ...snapshot,
-        foods: nextFoods
-      }),
+      snapshot: updateOptimisticRow(snapshot, params.rowIndex, params.updatedItem, "exercise"),
       exercises: nextExercises
     };
   }
   function applyOptimisticAddBiometric(snapshot, biometrics, newItem, newBiometric) {
-    const nextFoods = [...snapshot.foods];
-    const targetMeal = newItem.meal.trim().toLowerCase();
-    let insertIdx = nextFoods.length;
-    if (targetMeal) {
-      let lastMatchIdx = -1;
-      for (let i = 0; i < nextFoods.length; i++) {
-        if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-          lastMatchIdx = i;
-        }
-      }
-      const snapshotGroups = snapshot.groups ?? [];
-      if (lastMatchIdx >= 0) {
-        insertIdx = lastMatchIdx + 1;
-      } else if (snapshotGroups.length > 0) {
-        const targetGroupPos = snapshotGroups.findIndex(
-          (g) => g.trim().toLowerCase() === targetMeal
-        );
-        if (targetGroupPos >= 0) {
-          for (let i = 0; i < nextFoods.length; i++) {
-            const itemGroupPos = snapshotGroups.findIndex(
-              (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-            );
-            if (itemGroupPos > targetGroupPos) {
-              insertIdx = i;
-              break;
-            }
-          }
-        }
-      }
-    }
-    nextFoods.splice(insertIdx, 0, { ...newItem, kind: "biometric" });
-    const nextGroups = [...snapshot.groups ?? []];
-    if (newItem.meal.trim() && !nextGroups.some((g) => g.trim().toLowerCase() === targetMeal)) {
-      nextGroups.push(newItem.meal.trim());
-    }
     return {
-      snapshot: rebuildDaySnapshotTotals({
-        ...snapshot,
-        groups: nextGroups,
-        foods: nextFoods
-      }),
+      snapshot: insertOptimisticRow(snapshot, { ...newItem, kind: "biometric" }),
       biometrics: [...biometrics, newBiometric]
     };
   }
   function applyOptimisticEditBiometric(snapshot, biometrics, params) {
-    const nextFoods = [...snapshot.foods];
-    if (params.rowIndex >= 0 && params.rowIndex < nextFoods.length) {
-      const prev = nextFoods[params.rowIndex];
-      const merged = { ...prev, ...params.updatedItem, kind: "biometric" };
-      const mealChanged = prev.meal.trim().toLowerCase() !== merged.meal.trim().toLowerCase();
-      if (!mealChanged) {
-        nextFoods[params.rowIndex] = merged;
-      } else {
-        nextFoods.splice(params.rowIndex, 1);
-        const targetMeal = merged.meal.trim().toLowerCase();
-        let insertIdx = nextFoods.length;
-        let lastMatchIdx = -1;
-        for (let i = 0; i < nextFoods.length; i++) {
-          if (nextFoods[i].meal.trim().toLowerCase() === targetMeal) {
-            lastMatchIdx = i;
-          }
-        }
-        if (lastMatchIdx >= 0) {
-          insertIdx = lastMatchIdx + 1;
-        } else {
-          const snapshotGroups = snapshot.groups ?? [];
-          const targetGroupPos = snapshotGroups.findIndex(
-            (g) => g.trim().toLowerCase() === targetMeal
-          );
-          if (targetGroupPos >= 0) {
-            for (let i = 0; i < nextFoods.length; i++) {
-              const itemGroupPos = snapshotGroups.findIndex(
-                (g) => g.trim().toLowerCase() === nextFoods[i].meal.trim().toLowerCase()
-              );
-              if (itemGroupPos > targetGroupPos) {
-                insertIdx = i;
-                break;
-              }
-            }
-          }
-        }
-        nextFoods.splice(insertIdx, 0, merged);
-      }
-    }
     const nextBiometrics = biometrics.map(
       (bio) => bio.entryId === params.entryId ? { ...bio, ...params.updatedBiometric } : bio
     );
     return {
-      snapshot: rebuildDaySnapshotTotals({
-        ...snapshot,
-        foods: nextFoods
-      }),
+      snapshot: updateOptimisticRow(snapshot, params.rowIndex, params.updatedItem, "biometric"),
       biometrics: nextBiometrics
     };
   }
@@ -7483,32 +7274,12 @@
         insertPos = params.position === "before" ? anchorPos : anchorPos + 1;
       }
     } else {
-      const targetMealLower = params.targetGroupLabel.trim().toLowerCase();
-      let lastInGroup = -1;
-      for (let i = 0; i < remaining.length; i++) {
-        if (remaining[i].item.meal.trim().toLowerCase() === targetMealLower) {
-          lastInGroup = i;
-        }
-      }
-      const snapshotGroups = snapshot.groups ?? [];
-      if (lastInGroup >= 0) {
-        insertPos = lastInGroup + 1;
-      } else if (targetMealLower && snapshotGroups.length > 0) {
-        const targetGroupPos = snapshotGroups.findIndex(
-          (g) => g.trim().toLowerCase() === targetMealLower
-        );
-        if (targetGroupPos >= 0) {
-          for (let i = 0; i < remaining.length; i++) {
-            const itemGroupPos = snapshotGroups.findIndex(
-              (g) => g.trim().toLowerCase() === remaining[i].item.meal.trim().toLowerCase()
-            );
-            if (itemGroupPos > targetGroupPos) {
-              insertPos = i;
-              break;
-            }
-          }
-        }
-      }
+      insertPos = findGroupEndInsertIndex(
+        remaining,
+        (entry) => entry.item.meal,
+        snapshot.groups ?? [],
+        params.targetGroupLabel
+      );
     }
     const nextFoods = [
       ...remaining.slice(0, insertPos).map((r) => r.item),
@@ -7692,16 +7463,19 @@
           if (parsed) datesToReconcile.push(parsed);
         }
         this.touchedIsoDates.clear();
-        if (!hadError && datesToReconcile.length > 0 && this.callbacks.onIdleReconcile) {
-          this.emitStatus({
-            state: "syncing",
-            pendingCount: 1,
-            activeLabel: "Finalizing sync with Cronometer\u2026",
-            lastError: null
-          });
+        if (datesToReconcile.length > 0 && this.callbacks.onIdleReconcile) {
+          if (!hadError) {
+            this.emitStatus({
+              state: "syncing",
+              pendingCount: 1,
+              activeLabel: "Finalizing sync with Cronometer\u2026",
+              lastError: null
+            });
+          }
           try {
             await this.callbacks.onIdleReconcile(datesToReconcile);
-          } catch {
+          } catch (reconcileErr) {
+            console.warn("[Cronometer Shortcode] Background reconcile failed:", reconcileErr);
           }
         }
       } finally {
@@ -7855,6 +7629,11 @@
       yesterday.setDate(yesterday.getDate() - 1);
       return formatYyyymmdd(yesterday);
     }
+    if (lower.includes("tomorrow")) {
+      const tomorrow = new Date(now);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      return formatYyyymmdd(tomorrow);
+    }
     const match = trimmed.match(/([A-Za-z]+)\s+(\d{1,2})|(\d{1,2})\s+([A-Za-z]+)/);
     if (match) {
       const monthStr = (match[1] ?? match[4] ?? "").toLowerCase();
@@ -7869,16 +7648,18 @@
     }
     return formatYyyymmdd(now);
   }
+  var EXTENSION_UI_CONTAINER_SELECTOR = '#cronometer-sc-sidebar, #cronometer-sc-toggle, #cronometer-wb-root, [id^="cronometer-sc-"], [id^="cronometer-wb-"]';
   function getCronometerPageDateStr(doc = document, now = /* @__PURE__ */ new Date()) {
     const dateEl = doc.querySelector(
       ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date"
     );
     let rawDateText = dateEl?.textContent?.trim() ?? "";
     if (!rawDateText) {
-      const candidates = Array.from(doc.querySelectorAll("div, button, span, a"));
+      const candidates = Array.from(doc.querySelectorAll('[class*="date"]'));
       const fallbackEl = candidates.find((el) => {
+        if (el.closest(EXTENSION_UI_CONTAINER_SELECTOR)) return false;
         const txt = el.textContent?.trim() ?? "";
-        return typeof el.className === "string" && el.className.includes("date") && txt.length < 20;
+        return txt.length > 0 && txt.length < 30;
       });
       if (fallbackEl?.textContent) {
         rawDateText = fallbackEl.textContent.trim();
@@ -8083,6 +7864,37 @@
       groupedFoodCount: finalFoods.length
     };
   }
+  var UNSAFE_URL_ATTRS = /* @__PURE__ */ new Set(["href", "src", "xlink:href", "action", "formaction"]);
+  var UNSAFE_URI_SCHEME_RE = /^\s*(?:javascript|vbscript|data\s*:\s*text\/html)/i;
+  function sanitizeInlineCssText(css) {
+    return String(css || "").replace(/<\/style/gi, "<\\/style");
+  }
+  function buildSafeStylesheetLinkTag(href) {
+    if (typeof href !== "string" || !href.trim()) return null;
+    try {
+      const parsed = new URL(href.trim());
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+        return null;
+      }
+      const escaped = parsed.toString().replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      return `<link rel="stylesheet" href="${escaped}">`;
+    } catch {
+      return null;
+    }
+  }
+  function stripUnsafeDomAttributes(root) {
+    const nodes = [root, ...Array.from(root.querySelectorAll("*"))];
+    for (const el of nodes) {
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (name.startsWith("on")) {
+          el.removeAttribute(attr.name);
+        } else if (UNSAFE_URL_ATTRS.has(name) && UNSAFE_URI_SCHEME_RE.test(attr.value)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+  }
   var CronometerDetailExporter = class {
     constructor(folderStore) {
       this.folderStore = folderStore;
@@ -8106,7 +7918,7 @@
       await new Promise((resolve) => window.setTimeout(resolve, 150));
       try {
         const clone = document.documentElement.cloneNode(true);
-        clone.querySelectorAll("script, iframe").forEach((el) => el.remove());
+        clone.querySelectorAll('script, iframe, object, embed, base, meta[http-equiv="refresh"]').forEach((el) => el.remove());
         const removeSelectors = [
           ".calendar-sidebar",
           "[class*='calendar-sidebar']",
@@ -8116,9 +7928,13 @@
           "#cronometer-sc-sidebar",
           "#cronometer-sc-toggle",
           "[id^='cronometer-sc-']",
-          "[class*='cronometer-sc-']"
+          "[class*='cronometer-sc-']",
+          "#cronometer-wb-root",
+          "[id^='cronometer-wb-']",
+          "[class*='cronometer-wb-']"
         ];
         clone.querySelectorAll(removeSelectors.join(", ")).forEach((el) => el.remove());
+        stripUnsafeDomAttributes(clone);
         clone.querySelectorAll("body > div, div").forEach((div) => {
           const htmlDiv = div;
           if (htmlDiv.style && (htmlDiv.style.position === "fixed" || htmlDiv.style.zIndex === "1000000")) {
@@ -8183,11 +7999,14 @@
           try {
             if (sheet.cssRules) {
               const rules = Array.from(sheet.cssRules).map((r) => r.cssText).join("\n");
-              stylesChunks.push(`<style>${rules}</style>`);
+              stylesChunks.push(`<style>${sanitizeInlineCssText(rules)}</style>`);
             }
           } catch {
             if (sheet.href) {
-              stylesChunks.push(`<link rel="stylesheet" href="${sheet.href}">`);
+              const linkTag = buildSafeStylesheetLinkTag(sheet.href);
+              if (linkTag) {
+                stylesChunks.push(linkTag);
+              }
             }
           }
         }
@@ -8211,6 +8030,10 @@ ${clone.outerHTML}`;
   // extension-src/cronometer/directApiClient.ts
   var SNIFFER_SOURCE = "cronometer-sc-sniffer";
   var EXT_SOURCE = "cronometer-sc-ext";
+  var DEFAULT_RPC_URL = "https://cronometer.com/cronometer/app";
+  var DEFAULT_FETCH_TIMEOUT_MS = 2e4;
+  var MAX_SEARCH_CACHE_ENTRIES = 200;
+  var MAX_FOOD_DETAILS_CACHE_ENTRIES = 500;
   function resolveTargetGroupAndOrder(rows, context = {}) {
     let detectedGroup = null;
     const countsByGroup = /* @__PURE__ */ new Map();
@@ -8303,9 +8126,16 @@ ${clone.outerHTML}`;
   }
   function getMeasureGramsPerUnit(measure) {
     if (!measure) return 1;
+    const name = (measure.name || "").trim().toLowerCase();
+    if (name === "g" || name === "gram" || name === "grams") {
+      return 1;
+    }
     const weight = typeof measure.value === "number" && Number.isFinite(measure.value) && measure.value > 0 ? measure.value : 0;
     if (weight <= 0) return 1;
     const divisor = typeof measure.amount === "number" && Number.isFinite(measure.amount) && measure.amount > 0 ? measure.amount : 1;
+    if (divisor === 1 && weight >= 10 && (name === "ml" || name === "milliliter" || name === "milliliters" || name === "millilitre" || name === "millilitres")) {
+      return weight / 100;
+    }
     return weight / divisor;
   }
   function computeFoodServingGrams(measure, quantity) {
@@ -8460,8 +8290,13 @@ ${clone.outerHTML}`;
       this.profiles = createDefaultApiProfiles();
       this.searchCache = /* @__PURE__ */ new Map();
       this.foodDetailsCache = /* @__PURE__ */ new Map();
+      this.foodDetailsInFlight = /* @__PURE__ */ new Map();
       this.exerciseCatalogCache = null;
+      this.exerciseCatalogInFlight = null;
       this.biometricCatalogCache = null;
+      this.biometricCatalogInFlight = null;
+      this.disposeAbortController = new AbortController();
+      this.profileEpoch = 0;
       this.disposed = false;
       this.handleWindowMessage = (event) => {
         if (this.disposed) return;
@@ -8483,15 +8318,159 @@ ${clone.outerHTML}`;
       } catch {
       }
     }
+    getLruValue(cache, key) {
+      const val = cache.get(key);
+      if (val === void 0) return void 0;
+      cache.delete(key);
+      cache.set(key, val);
+      return val;
+    }
+    setLruValue(cache, key, value, maxEntries) {
+      if (cache.has(key)) {
+        cache.delete(key);
+      }
+      cache.set(key, value);
+      while (cache.size > maxEntries) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey === void 0) break;
+        cache.delete(oldestKey);
+      }
+    }
+    async fetchWithTimeout(url, init, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      const controller = new AbortController();
+      let timedOut = false;
+      const onDisposeAbort = () => {
+        controller.abort();
+      };
+      if (this.disposeAbortController.signal.aborted) {
+        controller.abort();
+      } else {
+        this.disposeAbortController.signal.addEventListener("abort", onDisposeAbort, { once: true });
+      }
+      const timerId = globalThis.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+      try {
+        return await fetch(url, { ...init, signal: controller.signal });
+      } catch (err) {
+        if (timedOut) {
+          throw new NetworkError(`Cronometer request timed out after ${timeoutMs}ms.`, url);
+        }
+        throw err;
+      } finally {
+        globalThis.clearTimeout(timerId);
+        this.disposeAbortController.signal.removeEventListener("abort", onDisposeAbort);
+      }
+    }
+    isAbortError(err) {
+      return this.disposed || err instanceof Error && (err.name === "AbortError" || err.message.includes("aborted"));
+    }
+    async resolveSessionContext(requireUserId = true) {
+      if (this.disposed) return null;
+      if (!this.hasSessionContext()) {
+        this.requestContextFromSniffer();
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 60));
+      }
+      if (this.disposed) return null;
+      const userId = this.context.userId ?? 0;
+      const authToken = this.context.authToken;
+      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
+      if (!authToken || !gwtPermutation || requireUserId && !userId) {
+        return null;
+      }
+      const addProfile = this.profiles.addServing;
+      const rpcUrl = sanitizeCronometerUrl(addProfile.rpcUrl, DEFAULT_RPC_URL);
+      const moduleBase = sanitizeCronometerUrl(
+        this.context.moduleBase || addProfile.moduleBase,
+        CRONOMETER_MODULE_BASE
+      );
+      const gwtStrongName = this.context.gwtStrongName || addProfile.gwtStrongName;
+      return {
+        userId,
+        authToken,
+        gwtPermutation,
+        rpcUrl,
+        moduleBase,
+        gwtStrongName
+      };
+    }
+    async requireSessionContext(hint) {
+      if (this.disposed) {
+        throw new ValidationError("Direct API client has been disposed.");
+      }
+      const session = await this.resolveSessionContext(true);
+      if (!session) {
+        throw new ValidationError(
+          hint ?? "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
+        );
+      }
+      return session;
+    }
+    async postGwtRpc(session, rpcBody, methodName) {
+      const response = await this.fetchWithTimeout(session.rpcUrl, {
+        method: "POST",
+        mode: "cors",
+        credentials: "include",
+        headers: {
+          accept: "*/*",
+          "content-type": "text/x-gwt-rpc; charset=UTF-8",
+          "x-gwt-module-base": session.moduleBase,
+          "x-gwt-permutation": session.gwtPermutation
+        },
+        body: rpcBody
+      });
+      const responseText = await response.text();
+      if (!response.ok || !responseText.startsWith("//OK")) {
+        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
+        throw new NetworkError(
+          `Cronometer ${methodName} failed (${response.status}): ${preview || "Unexpected RPC response"}`,
+          session.rpcUrl,
+          response.status
+        );
+      }
+      return responseText;
+    }
+    async postGwtRpcSoft(session, rpcBody, methodName) {
+      try {
+        const response = await this.fetchWithTimeout(session.rpcUrl, {
+          method: "POST",
+          mode: "cors",
+          credentials: "include",
+          headers: {
+            accept: "*/*",
+            "content-type": "text/x-gwt-rpc; charset=UTF-8",
+            "x-gwt-module-base": session.moduleBase,
+            "x-gwt-permutation": session.gwtPermutation
+          },
+          body: rpcBody
+        });
+        if (!response.ok) return null;
+        const responseText = await response.text();
+        return responseText.startsWith("//OK") ? responseText : null;
+      } catch (err) {
+        if (!this.isAbortError(err)) {
+          console.warn(`[CronometerDirectApiClient] ${methodName} request failed:`, err);
+        }
+        return null;
+      }
+    }
     getContext() {
       return { ...this.context };
     }
     setApiProfiles(profiles) {
       this.profiles = profiles;
+      this.profileEpoch += 1;
       this.searchCache.clear();
       this.foodDetailsCache.clear();
+      this.foodDetailsInFlight.clear();
       this.exerciseCatalogCache = null;
+      this.exerciseCatalogInFlight = null;
       this.biometricCatalogCache = null;
+      this.biometricCatalogInFlight = null;
     }
     getApiProfiles() {
       return this.profiles;
@@ -8501,26 +8480,13 @@ ${clone.outerHTML}`;
       return Boolean(this.context.userId && this.context.authToken && permutation);
     }
     async resolveShortcodeFoodSelection(foodData, callbacks) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
+      const session = await this.requireSessionContext();
       const query = foodData.foodName.trim();
       if (!query) {
         throw new ValidationError("Food name query cannot be empty.", "foodName");
       }
       callbacks?.onStep(`Direct search: '${query}'...`);
-      const hit = await this.findFoodHit(userId, query);
+      const hit = await this.findFoodHit(session.userId, query);
       if (!hit) {
         throw new ValidationError(`No Cronometer food or recipe matched '${query}'.`, "foodName");
       }
@@ -8545,13 +8511,7 @@ ${clone.outerHTML}`;
     }
     async logFoodItem(foodData, quantity, callbacks, orderOffset = 0, targetOverride) {
       const resolved = await this.resolveShortcodeFoodSelection(foodData, callbacks);
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
+      const session = await this.requireSessionContext();
       const { hit, measure, measureId, translationId } = resolved;
       const { day, month, year } = targetOverride ? targetOverride.date : parseYyyyMmDdParts(getCronometerPageDateStr());
       const now = /* @__PURE__ */ new Date();
@@ -8560,11 +8520,9 @@ ${clone.outerHTML}`;
       void orderOffset;
       const baseGrams = computeFoodServingGrams(measure, quantity);
       const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
       const rpcBody = buildUpdateDiaryPayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         foodId: hit.id,
         measureId,
         quantity: baseGrams,
@@ -8577,35 +8535,15 @@ ${clone.outerHTML}`;
         group,
         order,
         translationId,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName,
         addEntryChangeType: this.context.addEntryChangeType || addProfile.addEntryChangeType,
         servingType: this.context.servingType || addProfile.servingType,
         dayType: this.context.dayType || addProfile.dayType,
         timeType: this.context.timeType || addProfile.timeType
       });
       callbacks.onStep(`Sending Direct updateDiary (${quantity} ${foodData.unit})...`);
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
-        throw new NetworkError(
-          `Cronometer updateDiary failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
-        );
-      }
+      await this.postGwtRpc(session, rpcBody, "updateDiary");
       this.context = {
         ...this.context,
         lastGroup: group,
@@ -8617,6 +8555,7 @@ ${clone.outerHTML}`;
         foodId: hit.id,
         measureId,
         quantity,
+        baseGrams,
         group,
         order
       };
@@ -8633,7 +8572,7 @@ ${clone.outerHTML}`;
       if (!trimmed) return [];
       if (!this.context.userId) {
         this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 60));
       }
       const userId = this.context.userId;
       if (!userId) {
@@ -8649,38 +8588,56 @@ ${clone.outerHTML}`;
     }
     /**
      * Fetches `/api/v3/food/{foodId}` once and returns measures, defaultMeasureId,
-     * and extracted per-100 nutrient profile (cached in memory for repeat views).
+     * and extracted per-100 nutrient profile (cached with bounded LRU eviction and
+     * in-flight request deduplication).
      */
     async fetchFoodDetailBundle(foodId) {
       if (this.disposed || !Number.isInteger(foodId) || foodId <= 0) return null;
-      const cached = this.foodDetailsCache.get(foodId);
+      const cached = this.getLruValue(this.foodDetailsCache, foodId);
       if (cached) return cached;
+      const pending = this.foodDetailsInFlight.get(foodId);
+      if (pending) return pending;
+      const epoch = this.profileEpoch;
       const url = buildFoodDataUrl(this.profiles.foodData, foodId);
-      try {
-        const response = await fetch(url, {
-          method: this.profiles.foodData.method || "GET",
-          mode: "cors",
-          credentials: "include",
-          headers: { accept: "application/json, */*" }
-        });
-        if (!response.ok) return null;
-        const parsed = await response.json();
-        const measures = Array.isArray(parsed.measures) ? parsed.measures.filter(
-          (m) => Boolean(m && typeof m === "object") && typeof m.id === "number" && typeof m.name === "string"
-        ) : [];
-        const nutrientProfile = extractFoodNutrientProfile(parsed);
-        const bundle = {
-          foodId,
-          name: typeof parsed.name === "string" ? parsed.name.trim() : nutrientProfile?.name ?? "",
-          defaultMeasureId: typeof parsed.defaultMeasureId === "number" ? parsed.defaultMeasureId : void 0,
-          measures,
-          nutrientProfile
-        };
-        this.foodDetailsCache.set(foodId, bundle);
-        return bundle;
-      } catch {
-        return null;
-      }
+      let task = null;
+      task = (async () => {
+        try {
+          const response = await this.fetchWithTimeout(url, {
+            method: this.profiles.foodData.method || "GET",
+            mode: "cors",
+            credentials: "include",
+            headers: { accept: "application/json, */*" }
+          });
+          if (!response.ok) return null;
+          const parsed = await response.json();
+          const measures = Array.isArray(parsed.measures) ? parsed.measures.filter(
+            (m) => Boolean(m && typeof m === "object") && typeof m.id === "number" && typeof m.name === "string"
+          ) : [];
+          const nutrientProfile = extractFoodNutrientProfile(parsed);
+          const bundle = {
+            foodId,
+            name: typeof parsed.name === "string" ? parsed.name.trim() : nutrientProfile?.name ?? "",
+            defaultMeasureId: typeof parsed.defaultMeasureId === "number" ? parsed.defaultMeasureId : void 0,
+            measures,
+            nutrientProfile
+          };
+          if (!this.disposed && this.profileEpoch === epoch) {
+            this.setLruValue(this.foodDetailsCache, foodId, bundle, MAX_FOOD_DETAILS_CACHE_ENTRIES);
+          }
+          return bundle;
+        } catch (err) {
+          if (!this.isAbortError(err)) {
+            console.warn(`[CronometerDirectApiClient] fetchFoodDetailBundle(${foodId}) failed:`, err);
+          }
+          return null;
+        } finally {
+          if (this.foodDetailsInFlight.get(foodId) === task) {
+            this.foodDetailsInFlight.delete(foodId);
+          }
+        }
+      })();
+      this.foodDetailsInFlight.set(foodId, task);
+      return task;
     }
     /**
      * Logs a specific food serving directly to `params.date` via Cronometer's
@@ -8688,20 +8645,7 @@ ${clone.outerHTML}`;
      * Cronometer's normalized base grams (`Serving.grams`).
      */
     async addFoodServing(params) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
+      const session = await this.requireSessionContext();
       if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
         throw new ValidationError("Quantity must be a positive number.", "quantity");
       }
@@ -8710,11 +8654,9 @@ ${clone.outerHTML}`;
         throw new ValidationError("Calculated serving amount must be positive.", "quantity");
       }
       const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
       const rpcBody = buildUpdateDiaryPayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         foodId: params.foodId,
         measureId: params.measureId,
         quantity: baseGrams,
@@ -8727,34 +8669,14 @@ ${clone.outerHTML}`;
         group: params.group,
         order: params.order,
         translationId: params.translationId ?? 0,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName,
         addEntryChangeType: this.context.addEntryChangeType || addProfile.addEntryChangeType,
         servingType: this.context.servingType || addProfile.servingType,
         dayType: this.context.dayType || addProfile.dayType,
         timeType: this.context.timeType || addProfile.timeType
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
-        throw new NetworkError(
-          `Cronometer updateDiary failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
-        );
-      }
+      await this.postGwtRpc(session, rpcBody, "updateDiary");
       this.context = {
         ...this.context,
         lastGroup: params.group,
@@ -8764,7 +8686,8 @@ ${clone.outerHTML}`;
         foodName: params.foodName,
         foodId: params.foodId,
         measureId: params.measureId,
-        quantity: baseGrams,
+        quantity: params.quantity,
+        baseGrams,
         group: params.group,
         order: params.order
       };
@@ -8775,20 +8698,7 @@ ${clone.outerHTML}`;
      * quantity, unit/measure, meal group, order, and time.
      */
     async editFoodServing(params) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
+      const session = await this.requireSessionContext();
       if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
         throw new ValidationError("Quantity must be a positive number.", "quantity");
       }
@@ -8797,11 +8707,9 @@ ${clone.outerHTML}`;
         throw new ValidationError("Calculated serving amount must be positive.", "quantity");
       }
       const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
       const rpcBody = buildEditServingPayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         servingId: params.servingId,
         foodId: params.foodId,
         measureId: params.measureId,
@@ -8818,39 +8726,20 @@ ${clone.outerHTML}`;
         shortVal: params.shortVal,
         flag1: params.flag1,
         flag2: params.flag2,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName,
         servingType: this.context.servingType || addProfile.servingType,
         dayType: this.context.dayType || addProfile.dayType,
         timeType: this.context.timeType || addProfile.timeType,
         shortType: this.context.shortType
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
-        throw new NetworkError(
-          `Cronometer editServing failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
-        );
-      }
+      await this.postGwtRpc(session, rpcBody, "editServing");
       return {
         foodName: params.foodName,
         foodId: params.foodId,
         measureId: params.measureId,
-        quantity: baseGrams,
+        quantity: params.quantity,
+        baseGrams,
         group: params.group,
         order: params.order
       };
@@ -8859,102 +8748,37 @@ ${clone.outerHTML}`;
      * Deletes an existing diary food serving via Cronometer's GWT-RPC `removeServing`.
      */
     async removeFoodServing(servingId) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
-      const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const session = await this.requireSessionContext();
       const rpcBody = buildRemoveServingPayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         servingId,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
-        throw new NetworkError(
-          `Cronometer removeServing failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
-        );
-      }
+      await this.postGwtRpc(session, rpcBody, "removeServing");
     }
     /**
      * Mints a short-lived authorization nonce via GWT-RPC `generateAuthorizationToken`
      * required by Cronometer's `/photoupload` diary-note endpoint.
      */
     async generateAuthToken(expirySeconds = 500, scopeOrdinal = 5) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
-      const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const session = await this.requireSessionContext();
       const rpcBody = buildGenerateAuthTokenPayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         expirySeconds,
         scopeOrdinal,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      const nonce = response.ok ? parseGenerateAuthTokenResponse(responseText) : null;
+      const responseText = await this.postGwtRpc(session, rpcBody, "generateAuthorizationToken");
+      const nonce = parseGenerateAuthTokenResponse(responseText);
       if (!nonce) {
         const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
         throw new NetworkError(
-          `Cronometer generateAuthorizationToken failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
+          `Cronometer generateAuthorizationToken failed: ${preview || "Unexpected RPC response"}`,
+          session.rpcUrl
         );
       }
       return nonce;
@@ -8994,7 +8818,7 @@ ${clone.outerHTML}`;
       }
       formData.append("photofile", new Blob([], { type: "application/octet-stream" }), "");
       const uploadUrl = "https://cronometer.com/photoupload";
-      const response = await fetch(uploadUrl, {
+      const response = await this.fetchWithTimeout(uploadUrl, {
         method: "POST",
         mode: "cors",
         credentials: "include",
@@ -9024,98 +8848,50 @@ ${clone.outerHTML}`;
      * Deletes an existing diary note via Cronometer's GWT-RPC `removeNote`.
      */
     async removeDiaryNote(entryId) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
-      const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const session = await this.requireSessionContext();
       const rpcBody = buildRemoveNotePayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         noteEntryId: entryId,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
-        throw new NetworkError(
-          `Cronometer removeNote failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
-        );
-      }
+      await this.postGwtRpc(session, rpcBody, "removeNote");
     }
     /**
      * Fetches and caches Cronometer's full exercise activity catalog via GWT-RPC
-     * `getAllActivities(authToken)` (groups, 211 activities, keywords, and MET specs).
+     * `getAllActivities(authToken)` (deduplicating concurrent calls).
      */
     async fetchExerciseCatalog() {
       if (this.disposed) return null;
       if (this.exerciseCatalogCache) return this.exerciseCatalogCache;
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!authToken || !gwtPermutation) return null;
-      const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-      try {
-        const rpcBody = buildGetAllActivitiesPayload({
-          authToken,
-          moduleBase,
-          gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
-        });
-        const response = await fetch(rpcUrl, {
-          method: "POST",
-          mode: "cors",
-          credentials: "include",
-          headers: {
-            accept: "*/*",
-            "content-type": "text/x-gwt-rpc; charset=UTF-8",
-            "x-gwt-module-base": moduleBase,
-            "x-gwt-permutation": gwtPermutation
-          },
-          body: rpcBody
-        });
-        if (!response.ok) return null;
-        const responseText = await response.text();
-        if (!responseText.startsWith("//OK")) return null;
-        const parsed = parseGetAllActivitiesResponse(responseText);
-        if (parsed) {
-          this.exerciseCatalogCache = parsed;
+      if (this.exerciseCatalogInFlight) return this.exerciseCatalogInFlight;
+      const epoch = this.profileEpoch;
+      let task = null;
+      task = (async () => {
+        try {
+          const session = await this.resolveSessionContext(false);
+          if (!session) return null;
+          const rpcBody = buildGetAllActivitiesPayload({
+            authToken: session.authToken,
+            moduleBase: session.moduleBase,
+            gwtStrongName: session.gwtStrongName
+          });
+          const responseText = await this.postGwtRpcSoft(session, rpcBody, "getAllActivities");
+          if (!responseText) return null;
+          const parsed = parseGetAllActivitiesResponse(responseText);
+          if (parsed && !this.disposed && this.profileEpoch === epoch) {
+            this.exerciseCatalogCache = parsed;
+          }
+          return parsed;
+        } finally {
+          if (this.exerciseCatalogInFlight === task) {
+            this.exerciseCatalogInFlight = null;
+          }
         }
-        return parsed;
-      } catch {
-        return null;
-      }
+      })();
+      this.exerciseCatalogInFlight = task;
+      return task;
     }
     /**
      * Fetches the user's recently logged exercises from
@@ -9125,13 +8901,13 @@ ${clone.outerHTML}`;
       if (this.disposed) return [];
       if (!this.context.userId) {
         this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 60));
       }
       const userId = this.context.userId;
       if (!userId) return [];
       const url = `https://cronometer.com/api/v3/user/${userId}/recent-exercises`;
       try {
-        const response = await fetch(url, {
+        const response = await this.fetchWithTimeout(url, {
           method: "GET",
           mode: "cors",
           credentials: "include",
@@ -9169,7 +8945,10 @@ ${clone.outerHTML}`;
           });
         }
         return items;
-      } catch {
+      } catch (err) {
+        if (!this.isAbortError(err)) {
+          console.warn("[CronometerDirectApiClient] fetchRecentExercises failed:", err);
+        }
         return [];
       }
     }
@@ -9178,26 +8957,11 @@ ${clone.outerHTML}`;
      * the authoritative GWT base-64 `entryId` returned immediately in `//OK["<id>",...]`.
      */
     async addExercise(params) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
+      const session = await this.requireSessionContext();
       const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
       const rpcBody = buildAddExercisePayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         activityId: params.activityId,
         activitySpecId: params.activitySpecId,
         calorieOverride: params.calorieOverride,
@@ -9217,33 +8981,20 @@ ${clone.outerHTML}`;
         shortVal: params.shortVal ?? null,
         field7: params.field7 ?? 0,
         field8: params.field8 ?? 0,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName,
         exerciseType: this.context.exerciseType,
         dayType: this.context.dayType || addProfile.dayType,
         timeType: this.context.timeType || addProfile.timeType,
         shortType: this.context.shortType
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      const entryId = response.ok ? parseAddExerciseResponse(responseText) : null;
+      const responseText = await this.postGwtRpc(session, rpcBody, "addExercise");
+      const entryId = parseAddExerciseResponse(responseText);
       if (!entryId) {
         const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
         throw new NetworkError(
-          `Cronometer addExercise failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
+          `Cronometer addExercise failed: ${preview || "Unexpected RPC response"}`,
+          session.rpcUrl
         );
       }
       return {
@@ -9263,26 +9014,11 @@ ${clone.outerHTML}`;
      * Updates an existing diary exercise via Cronometer's GWT-RPC `editExercise`.
      */
     async editExercise(params) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
+      const session = await this.requireSessionContext();
       const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
       const rpcBody = buildEditExercisePayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         entryId: params.entryId,
         activityId: params.activityId,
         activitySpecId: params.activitySpecId,
@@ -9303,201 +9039,91 @@ ${clone.outerHTML}`;
         shortVal: params.shortVal ?? null,
         field7: params.field7 ?? 0,
         field8: params.field8 ?? 0,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName,
         exerciseType: this.context.exerciseType,
         dayType: this.context.dayType || addProfile.dayType,
         timeType: this.context.timeType || addProfile.timeType,
         shortType: this.context.shortType
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
-        throw new NetworkError(
-          `Cronometer editExercise failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
-        );
-      }
+      await this.postGwtRpc(session, rpcBody, "editExercise");
     }
     /**
      * Deletes an existing diary exercise via Cronometer's GWT-RPC `removeExercise`.
      */
     async removeExercise(entryId) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
-      const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const session = await this.requireSessionContext();
       const rpcBody = buildRemoveExercisePayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         exerciseEntryId: entryId,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
-        throw new NetworkError(
-          `Cronometer removeExercise failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
-        );
-      }
+      await this.postGwtRpc(session, rpcBody, "removeExercise");
     }
     /**
      * Fetches and caches Cronometer's biometric metric forest via GWT-RPC
-     * `getMetricForest(authToken, userId)` (categories, metrics, and measurement units).
+     * `getMetricForest(authToken, userId)` (deduplicating concurrent calls).
      */
     async fetchBiometricCatalog() {
       if (this.disposed) return null;
       if (this.biometricCatalogCache) return this.biometricCatalogCache;
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) return null;
-      const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-      try {
-        const rpcBody = buildGetMetricForestPayload({
-          authToken,
-          userId,
-          moduleBase,
-          gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
-        });
-        const response = await fetch(rpcUrl, {
-          method: "POST",
-          mode: "cors",
-          credentials: "include",
-          headers: {
-            accept: "*/*",
-            "content-type": "text/x-gwt-rpc; charset=UTF-8",
-            "x-gwt-module-base": moduleBase,
-            "x-gwt-permutation": gwtPermutation
-          },
-          body: rpcBody
-        });
-        if (!response.ok) return null;
-        const responseText = await response.text();
-        if (!responseText.startsWith("//OK")) return null;
-        const parsed = parseGetMetricForestResponse(responseText);
-        if (parsed) {
-          this.biometricCatalogCache = parsed;
+      if (this.biometricCatalogInFlight) return this.biometricCatalogInFlight;
+      const epoch = this.profileEpoch;
+      let task = null;
+      task = (async () => {
+        try {
+          const session = await this.resolveSessionContext(true);
+          if (!session) return null;
+          const rpcBody = buildGetMetricForestPayload({
+            authToken: session.authToken,
+            userId: session.userId,
+            moduleBase: session.moduleBase,
+            gwtStrongName: session.gwtStrongName
+          });
+          const responseText = await this.postGwtRpcSoft(session, rpcBody, "getMetricForest");
+          if (!responseText) return null;
+          const parsed = parseGetMetricForestResponse(responseText);
+          if (parsed && !this.disposed && this.profileEpoch === epoch) {
+            this.biometricCatalogCache = parsed;
+          }
+          return parsed;
+        } finally {
+          if (this.biometricCatalogInFlight === task) {
+            this.biometricCatalogInFlight = null;
+          }
         }
-        return parsed;
-      } catch {
-        return null;
-      }
+      })();
+      this.biometricCatalogInFlight = task;
+      return task;
     }
     /**
      * Fetches the user's recently logged biometrics via GWT-RPC
      * `getRecentBiometrics(authToken, userId)`.
      */
     async fetchRecentBiometrics() {
-      if (this.disposed) return [];
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) return [];
-      const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-      try {
-        const rpcBody = buildGetRecentBiometricsPayload({
-          authToken,
-          userId,
-          moduleBase,
-          gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
-        });
-        const response = await fetch(rpcUrl, {
-          method: "POST",
-          mode: "cors",
-          credentials: "include",
-          headers: {
-            accept: "*/*",
-            "content-type": "text/x-gwt-rpc; charset=UTF-8",
-            "x-gwt-module-base": moduleBase,
-            "x-gwt-permutation": gwtPermutation
-          },
-          body: rpcBody
-        });
-        if (!response.ok) return [];
-        const responseText = await response.text();
-        if (!responseText.startsWith("//OK")) return [];
-        return parseGetRecentBiometricsResponse(responseText);
-      } catch {
-        return [];
-      }
+      const session = await this.resolveSessionContext(true);
+      if (!session) return [];
+      const rpcBody = buildGetRecentBiometricsPayload({
+        authToken: session.authToken,
+        userId: session.userId,
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName
+      });
+      const responseText = await this.postGwtRpcSoft(session, rpcBody, "getRecentBiometrics");
+      return responseText ? parseGetRecentBiometricsResponse(responseText) : [];
     }
     /**
      * Logs a new diary biometric via Cronometer's GWT-RPC `addBiometric` and returns
      * the authoritative GWT base-64 `entryId` returned in `//OK["<id>",[],0,7]`.
      */
     async addBiometric(params) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
+      const session = await this.requireSessionContext();
       const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
       const rpcBody = buildAddBiometricPayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         metricId: params.metricId,
         unitId: params.unitId,
         amount: params.amount,
@@ -9516,33 +9142,20 @@ ${clone.outerHTML}`;
         extraIntObj: params.extraIntObj ?? null,
         field9: params.field9 ?? 0,
         field10: params.field10 ?? 0,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName,
         biometricType: this.context.biometricType,
         dayType: this.context.dayType || addProfile.dayType,
         timeType: this.context.timeType || addProfile.timeType,
         shortType: this.context.shortType
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      const entryId = response.ok ? parseAddBiometricResponse(responseText) : null;
+      const responseText = await this.postGwtRpc(session, rpcBody, "addBiometric");
+      const entryId = parseAddBiometricResponse(responseText);
       if (!entryId) {
         const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
         throw new NetworkError(
-          `Cronometer addBiometric failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
+          `Cronometer addBiometric failed: ${preview || "Unexpected RPC response"}`,
+          session.rpcUrl
         );
       }
       return {
@@ -9558,26 +9171,11 @@ ${clone.outerHTML}`;
      * Updates an existing diary biometric via Cronometer's GWT-RPC `editBiometric`.
      */
     async editBiometric(params) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
+      const session = await this.requireSessionContext();
       const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
       const rpcBody = buildEditBiometricPayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         entryId: params.entryId,
         metricId: params.metricId,
         unitId: params.unitId,
@@ -9597,84 +9195,28 @@ ${clone.outerHTML}`;
         extraIntObj: params.extraIntObj ?? null,
         field9: params.field9 ?? 0,
         field10: params.field10 ?? 0,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName,
         biometricType: this.context.biometricType,
         dayType: this.context.dayType || addProfile.dayType,
         timeType: this.context.timeType || addProfile.timeType,
         shortType: this.context.shortType
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
-        throw new NetworkError(
-          `Cronometer editBiometric failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
-        );
-      }
+      await this.postGwtRpc(session, rpcBody, "editBiometric");
     }
     /**
      * Deletes an existing diary biometric via Cronometer's GWT-RPC `removeMeasurement`.
      */
     async removeMeasurement(entryId) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
-      const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
+      const session = await this.requireSessionContext();
       const rpcBody = buildRemoveMeasurementPayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         biometricEntryId: entryId,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
-        throw new NetworkError(
-          `Cronometer removeMeasurement failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
-        );
-      }
+      await this.postGwtRpc(session, rpcBody, "removeMeasurement");
     }
     /**
      * Atomically updates the meal group and order of any mix of Serving, Exercise,
@@ -9685,29 +9227,17 @@ ${clone.outerHTML}`;
         throw new ValidationError("Direct API client has been disposed.");
       }
       if (entries.length === 0) return;
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or log one item normally."
-        );
-      }
+      const session = await this.requireSessionContext();
       const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
       const rpcBody = buildUpdateOrdersPayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         day: date.day,
         month: date.month,
         year: date.year,
         entries,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName,
         servingType: this.context.servingType || addProfile.servingType,
         exerciseType: this.context.exerciseType,
         biometricType: this.context.biometricType,
@@ -9716,27 +9246,7 @@ ${clone.outerHTML}`;
         timeType: this.context.timeType || addProfile.timeType,
         shortType: this.context.shortType
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        const preview = responseText.slice(0, 140).replace(/\s+/g, " ");
-        throw new NetworkError(
-          `Cronometer updateOrders failed (${response.status}): ${preview || "Unexpected RPC response"}`,
-          rpcUrl,
-          response.status
-        );
-      }
+      await this.postGwtRpc(session, rpcBody, "updateOrders");
     }
     /**
      * Fetches `/api/v3/food/{foodId}` and extracts a compact per-100 nutrient profile
@@ -9752,49 +9262,21 @@ ${clone.outerHTML}`;
      * captured session token and permutation, returning parsed servings, exercises, and notes.
      */
     async fetchDayInfoEntries(date) {
-      if (this.disposed) return null;
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        return null;
-      }
+      const session = await this.resolveSessionContext(true);
+      if (!session) return null;
       const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
-      try {
-        const rpcBody = buildGetDayInfoPayload({
-          authToken,
-          userId,
-          day: date.day,
-          month: date.month,
-          year: date.year,
-          moduleBase,
-          gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
-          dayType: this.context.dayType || addProfile.dayType
-        });
-        const response = await fetch(rpcUrl, {
-          method: "POST",
-          mode: "cors",
-          credentials: "include",
-          headers: {
-            accept: "*/*",
-            "content-type": "text/x-gwt-rpc; charset=UTF-8",
-            "x-gwt-module-base": moduleBase,
-            "x-gwt-permutation": gwtPermutation
-          },
-          body: rpcBody
-        });
-        if (!response.ok) return null;
-        const responseText = await response.text();
-        if (!responseText.startsWith("//OK")) return null;
-        return parseGetDayInfoResponse(responseText);
-      } catch {
-        return null;
-      }
+      const rpcBody = buildGetDayInfoPayload({
+        authToken: session.authToken,
+        userId: session.userId,
+        day: date.day,
+        month: date.month,
+        year: date.year,
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName,
+        dayType: this.context.dayType || addProfile.dayType
+      });
+      const responseText = await this.postGwtRpcSoft(session, rpcBody, "getDayInfo");
+      return responseText ? parseGetDayInfoResponse(responseText) : null;
     }
     /**
      * Convenience wrapper returning only the parsed `DayServingRef[]` from `getDayInfo`.
@@ -9808,52 +9290,22 @@ ${clone.outerHTML}`;
      * returning the server-confirmed completion flag from the `DayInfo` response.
      */
     async setDayComplete(date, complete) {
-      if (this.disposed) {
-        throw new ValidationError("Direct API client has been disposed.");
-      }
-      if (!this.hasSessionContext()) {
-        this.requestContextFromSniffer();
-        await new Promise((resolve) => window.setTimeout(resolve, 60));
-      }
-      const { userId, authToken } = this.context;
-      const gwtPermutation = this.context.gwtPermutation || this.profiles.addServing.gwtPermutation;
-      if (!userId || !authToken || !gwtPermutation) {
-        throw new ValidationError(
-          "Direct API session context not captured yet. Reload the Cronometer page once or open a day normally."
-        );
-      }
+      const session = await this.requireSessionContext(
+        "Direct API session context not captured yet. Reload the Cronometer page once or open a day normally."
+      );
       const addProfile = this.profiles.addServing;
-      const rpcUrl = addProfile.rpcUrl || "https://cronometer.com/cronometer/app";
-      const moduleBase = this.context.moduleBase || addProfile.moduleBase || CRONOMETER_MODULE_BASE;
       const rpcBody = buildSetDayCompletePayload({
-        authToken,
-        userId,
+        authToken: session.authToken,
+        userId: session.userId,
         day: date.day,
         month: date.month,
         year: date.year,
         complete,
-        moduleBase,
-        gwtStrongName: this.context.gwtStrongName || addProfile.gwtStrongName,
+        moduleBase: session.moduleBase,
+        gwtStrongName: session.gwtStrongName,
         dayType: this.context.dayType || addProfile.dayType
       });
-      const response = await fetch(rpcUrl, {
-        method: "POST",
-        mode: "cors",
-        credentials: "include",
-        headers: {
-          accept: "*/*",
-          "content-type": "text/x-gwt-rpc; charset=UTF-8",
-          "x-gwt-module-base": moduleBase,
-          "x-gwt-permutation": gwtPermutation
-        },
-        body: rpcBody
-      });
-      const responseText = await response.text();
-      if (!response.ok || !responseText.startsWith("//OK")) {
-        throw new ValidationError(
-          `Cronometer rejected setDayComplete (${response.status}): ${responseText.slice(0, 180)}`
-        );
-      }
+      const responseText = await this.postGwtRpc(session, rpcBody, "setDayComplete");
       const parsed = parseGetDayInfoResponse(responseText);
       return typeof parsed.isComplete === "boolean" ? parsed.isComplete : complete;
     }
@@ -9866,7 +9318,7 @@ ${clone.outerHTML}`;
         }
       } : this.profiles.foodSearch;
       const searchUrl = buildFoodSearchUrl(profile, userId, query);
-      const response = await fetch(searchUrl, {
+      const response = await this.fetchWithTimeout(searchUrl, {
         method: this.profiles.foodSearch.method || "GET",
         mode: "cors",
         credentials: "include",
@@ -9889,12 +9341,13 @@ ${clone.outerHTML}`;
     }
     async findFoodHit(userId, query) {
       const cacheKey = `${userId}:${query.toLowerCase()}`;
-      const cached = this.searchCache.get(cacheKey);
+      const cached = this.getLruValue(this.searchCache, cacheKey);
       if (cached) return cached;
+      const epoch = this.profileEpoch;
       const hits = await this.fetchFoodSearchHits(userId, query);
       const best = selectBestFoodSearchResult(hits, query);
-      if (best) {
-        this.searchCache.set(cacheKey, best);
+      if (best && !this.disposed && this.profileEpoch === epoch) {
+        this.setLruValue(this.searchCache, cacheKey, best, MAX_SEARCH_CACHE_ENTRIES);
       }
       return best;
     }
@@ -9960,11 +9413,15 @@ ${clone.outerHTML}`;
     }
     dispose() {
       this.disposed = true;
+      this.disposeAbortController.abort();
       window.removeEventListener("message", this.handleWindowMessage);
       this.searchCache.clear();
       this.foodDetailsCache.clear();
+      this.foodDetailsInFlight.clear();
       this.exerciseCatalogCache = null;
+      this.exerciseCatalogInFlight = null;
       this.biometricCatalogCache = null;
+      this.biometricCatalogInFlight = null;
     }
   };
 
@@ -10263,16 +9720,29 @@ ${clone.outerHTML}`;
     const rand = Math.random().toString(36).slice(2, 8);
     return `rule-${Date.now().toString(36)}-${rand}`;
   }
+  var COMPILED_ICON_RULE_CACHE = /* @__PURE__ */ new WeakMap();
+  function getCompiledRuleRegex(rule) {
+    const cached = COMPILED_ICON_RULE_CACHE.get(rule);
+    if (cached && cached.pattern === rule.pattern) {
+      return cached.regex;
+    }
+    let regex = null;
+    try {
+      regex = new RegExp(rule.pattern, "i");
+    } catch {
+      regex = null;
+    }
+    COMPILED_ICON_RULE_CACHE.set(rule, { pattern: rule.pattern, regex });
+    return regex;
+  }
   function resolveEntryIcon(entry, config) {
     for (const rule of config.rules) {
       if (rule.target !== "any" && rule.target !== entry.kind) {
         continue;
       }
-      try {
-        if (new RegExp(rule.pattern, "i").test(entry.name)) {
-          return rule.icon;
-        }
-      } catch {
+      const regex = getCompiledRuleRegex(rule);
+      if (regex && regex.test(entry.name)) {
+        return rule.icon;
       }
     }
     return config.defaults[entry.kind];
@@ -15675,6 +15145,23 @@ ${clone.outerHTML}`;
       font-size: 11.5px;
     }
 
+    .sc-dv-btn-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      flex-shrink: 0;
+    }
+
+    .sc-dv-btn-icon svg {
+      width: 14px;
+      height: 14px;
+      display: block;
+      pointer-events: none;
+    }
+
     .sc-dv-btn-primary {
       background-color: #2563eb;
       border-color: #2563eb;
@@ -15809,6 +15296,67 @@ ${clone.outerHTML}`;
 
     .sc-dv-filter-input:focus {
       border-color: var(--dv-blue);
+    }
+
+    /* Fixed single-line Diary toolbar prevents vertical reflow and scroll jumps on row selection */
+    .sc-dv-diary-toolbar {
+      flex-wrap: nowrap;
+      height: 38px;
+      min-height: 38px;
+      padding: 0 12px;
+      gap: 8px;
+      box-sizing: border-box;
+      overflow: hidden;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-section-heading {
+      min-width: 0;
+      flex: 1 1 auto;
+      flex-wrap: nowrap;
+      white-space: nowrap;
+      overflow: hidden;
+      gap: 6px;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-count-hint {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-selection-slot {
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-selection-bar {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: nowrap;
+      gap: 4px;
+      margin-left: 2px;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-selection-badge {
+      white-space: nowrap;
+      padding: 1px 6px;
+      font-size: 11px;
+      line-height: 1.4;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-toolbar-controls {
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+      gap: 5px;
+    }
+
+    .sc-dv-diary-toolbar .sc-dv-filter-input {
+      width: 148px;
+      min-width: 84px;
+      height: 26px;
+      padding: 2px 8px;
     }
 
     .sc-dv-banner {
@@ -18965,7 +18513,7 @@ ${clone.outerHTML}`;
 
   // extension-src/cronometer/dayView.ts
   var DAY_VIEW_STYLE_ID = "cronometer-sc-dayview-style";
-  var CronometerDayView = class {
+  var CronometerDayView = class _CronometerDayView {
     constructor() {
       this.callbacks = null;
       this.containerEl = null;
@@ -18997,7 +18545,26 @@ ${clone.outerHTML}`;
       this.restoreScrollRafId = null;
       this.mountedShellIso = null;
       this.lastBannersHtml = "";
+      this.lastSelectionToolbarHtml = "";
+      this.lastTableHtml = "";
+      this.lastSummaryHtml = "";
+      this.lastNutrientsHtml = "";
       this.draggedRowIndices = null;
+    }
+    static {
+      this.ICON_CLOCK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>';
+    }
+    static {
+      this.ICON_CLEAR_SEL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    }
+    static {
+      this.ICON_COPY_DAY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    }
+    static {
+      this.ICON_TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
+    }
+    static {
+      this.ICON_RESET_COLS_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg>';
     }
     mount(callbacks) {
       this.callbacks = callbacks;
@@ -19215,18 +18782,25 @@ ${clone.outerHTML}`;
       if (cmd === "all") {
         this.selectedGroupByIso.delete(isoDate);
         this.selectionByIso.set(isoDate, selectAllRows(visibleIds));
-        this.rerenderSelectionDependentSections();
+        this.rerenderSelectionDependentSections({ preserveTableDom: true, skipScrollRestore: true });
       } else if (cmd === "none") {
         this.selectedGroupByIso.delete(isoDate);
         this.selectionByIso.set(isoDate, createEmptyRowSelection());
-        this.rerenderSelectionDependentSections();
+        this.rerenderSelectionDependentSections({ preserveTableDom: true, skipScrollRestore: true });
       } else if (cmd === "invert") {
         this.selectedGroupByIso.delete(isoDate);
         this.selectionByIso.set(isoDate, invertRowSelection(current, visibleIds));
-        this.rerenderSelectionDependentSections();
+        this.rerenderSelectionDependentSections({ preserveTableDom: true, skipScrollRestore: true });
       } else if (cmd === "byPattern") {
         this.openPatternModal();
       }
+    }
+    resetCachedSectionHtml() {
+      this.lastBannersHtml = "";
+      this.lastSelectionToolbarHtml = "";
+      this.lastTableHtml = "";
+      this.lastSummaryHtml = "";
+      this.lastNutrientsHtml = "";
     }
     clearTabState(isoDate) {
       this.scrollPositions.delete(isoDate);
@@ -19234,7 +18808,7 @@ ${clone.outerHTML}`;
       this.selectedGroupByIso.delete(isoDate);
       if (this.mountedShellIso === isoDate) {
         this.mountedShellIso = null;
-        this.lastBannersHtml = "";
+        this.resetCachedSectionHtml();
       }
       if (this.activeIsoDate === isoDate) {
         this.activeIsoDate = null;
@@ -19249,7 +18823,7 @@ ${clone.outerHTML}`;
       this.selectedGroupByIso.clear();
       this.activeIsoDate = null;
       this.mountedShellIso = null;
-      this.lastBannersHtml = "";
+      this.resetCachedSectionHtml();
       this.closePatternModal();
       this.closeContextMenu();
       this.notifySelectionChange(0, false, 0, false, 0);
@@ -19276,7 +18850,7 @@ ${clone.outerHTML}`;
       this.lastState = null;
       this.activeIsoDate = null;
       this.mountedShellIso = null;
-      this.lastBannersHtml = "";
+      this.resetCachedSectionHtml();
       this.lastReportedSelectionCount = -1;
       this.lastReportedSingleFoodSelected = false;
       this.lastReportedSelectedFoodCount = -1;
@@ -19501,22 +19075,25 @@ ${clone.outerHTML}`;
       const count = selection.selectedIds.size;
       if (count === 0) return "";
       const isComplete = Boolean(state.isComplete);
+      const timestampTitle = isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : "Add timestamp for selected items\u2026";
       return `
       <span class="sc-dv-selection-bar">
-        <span class="sc-dv-selection-badge">${count} of ${snapshot.foods.length} selected</span>
+        <span class="sc-dv-selection-badge" title="${count} of ${snapshot.foods.length} selected">${count}/${snapshot.foods.length}</span>
         <button
           type="button"
-          class="sc-dv-btn sc-dv-btn-sm"
+          class="sc-dv-btn sc-dv-btn-icon"
           data-dv-action="add-timestamp"
-          title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : "Choose or enter a timestamp for selected items"}"
+          title="${timestampTitle}"
+          aria-label="${timestampTitle}"
           ${isComplete ? "disabled" : ""}
-        >Add timestamp\u2026</button>
+        >${_CronometerDayView.ICON_CLOCK_SVG}</button>
         <button
           type="button"
-          class="sc-dv-btn sc-dv-btn-sm"
+          class="sc-dv-btn sc-dv-btn-icon"
           data-dv-action="clear-selection"
           title="Clear row selection (Esc)"
-        >Clear</button>
+          aria-label="Clear row selection"
+        >${_CronometerDayView.ICON_CLEAR_SEL_SVG}</button>
       </span>
     `;
     }
@@ -19596,34 +19173,47 @@ ${clone.outerHTML}`;
           });
         }
         const countHint = this.containerEl.querySelector("[data-dv-count-hint]");
-        if (countHint) countHint.textContent = this.formatCountHint(snapshot);
+        if (countHint) {
+          const nextCountHint = this.formatCountHint(snapshot);
+          if (countHint.textContent !== nextCountHint) {
+            countHint.textContent = nextCountHint;
+          }
+        }
+        const nextSelectionToolbarHtml = this.buildSelectionToolbarHtml(state);
         const selectionToolbar = this.containerEl.querySelector(
           "[data-dv-selection-toolbar]"
         );
-        if (selectionToolbar) {
-          selectionToolbar.innerHTML = this.buildSelectionToolbarHtml(state);
+        if (selectionToolbar && nextSelectionToolbarHtml !== this.lastSelectionToolbarHtml) {
+          selectionToolbar.innerHTML = nextSelectionToolbarHtml;
+          this.lastSelectionToolbarHtml = nextSelectionToolbarHtml;
           this.bindSelectionToolbarEvents();
         }
+        const nextTableHtml = this.buildFoodsTableHtml(state, scope);
         const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
-        if (tableWrap) {
+        if (tableWrap && nextTableHtml !== this.lastTableHtml) {
           const prevLeft = tableWrap.scrollLeft;
-          tableWrap.innerHTML = this.buildFoodsTableHtml(state, scope);
+          tableWrap.innerHTML = nextTableHtml;
+          this.lastTableHtml = nextTableHtml;
           this.bindTableEvents();
           const savedLeft = this.scrollPositions.get(isoDate)?.tableScrollLeft ?? prevLeft;
           tableWrap.scrollLeft = savedLeft;
         }
+        const nextSummaryHtml = this.buildSummarySectionHtml(state, scope);
         const summaryWrap = this.containerEl.querySelector("[data-dv-summary-wrap]");
-        if (summaryWrap) {
-          summaryWrap.innerHTML = this.buildSummarySectionHtml(state, scope);
+        if (summaryWrap && nextSummaryHtml !== this.lastSummaryHtml) {
+          summaryWrap.innerHTML = nextSummaryHtml;
+          this.lastSummaryHtml = nextSummaryHtml;
         }
+        const nextNutrientsHtml = buildDayViewNutrientsSectionHtml(
+          scope.nutrientsState,
+          Boolean(snapshot && snapshot.foodCount > 0),
+          nutrientColumnCount,
+          scope.selectionLabel
+        );
         const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
-        if (nutrientsWrap) {
-          nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
-            scope.nutrientsState,
-            Boolean(snapshot && snapshot.foodCount > 0),
-            nutrientColumnCount,
-            scope.selectionLabel
-          );
+        if (nutrientsWrap && nextNutrientsHtml !== this.lastNutrientsHtml) {
+          nutrientsWrap.innerHTML = nextNutrientsHtml;
+          this.lastNutrientsHtml = nextNutrientsHtml;
           this.bindNutrientEvents(isoDate);
         }
         const saved = this.scrollPositions.get(isoDate);
@@ -19643,7 +19233,23 @@ ${clone.outerHTML}`;
       }
       this.clearActiveResize();
       this.mountedShellIso = isoDate;
+      const initialSelectionToolbarHtml = this.buildSelectionToolbarHtml(state);
+      const initialTableHtml = this.buildFoodsTableHtml(state, scope);
+      const initialSummaryHtml = this.buildSummarySectionHtml(state, scope);
+      const initialNutrientsHtml = buildDayViewNutrientsSectionHtml(
+        scope.nutrientsState,
+        Boolean(snapshot && snapshot.foodCount > 0),
+        nutrientColumnCount,
+        scope.selectionLabel
+      );
       this.lastBannersHtml = bannersHtml;
+      this.lastSelectionToolbarHtml = initialSelectionToolbarHtml;
+      this.lastTableHtml = initialTableHtml;
+      this.lastSummaryHtml = initialSummaryHtml;
+      this.lastNutrientsHtml = initialNutrientsHtml;
+      const copyDayTitle = `Copy all items on ${escapeHtml(formatShortDisplayDate(date))} to clipboard`;
+      const clearDayTitle = isComplete ? "Day is marked complete \u2014 mark incomplete to clear" : `Clear all items on ${escapeHtml(formatShortDisplayDate(date))} (asks for confirmation)`;
+      const resetWidthsTitle = "Reset all column widths to defaults";
       this.containerEl.innerHTML = `
       <header class="sc-dv-header">
         <div>
@@ -19670,60 +19276,58 @@ ${clone.outerHTML}`;
         <div data-dv-banners style="display: contents;">${bannersHtml}</div>
 
         <section class="sc-dv-section" aria-label="Diary">
-          <div class="sc-dv-toolbar">
+          <div class="sc-dv-toolbar sc-dv-diary-toolbar">
             <div class="sc-dv-section-heading">
               <span>Diary</span>
               <span class="sc-dv-count-hint" data-dv-count-hint>${escapeHtml(this.formatCountHint(snapshot))}</span>
-              <span data-dv-selection-toolbar>${this.buildSelectionToolbarHtml(state)}</span>
+              <span class="sc-dv-selection-slot" data-dv-selection-toolbar>${initialSelectionToolbarHtml}</span>
             </div>
             <div class="sc-dv-toolbar-controls">
               <button
                 type="button"
-                class="sc-dv-btn sc-dv-btn-sm"
+                class="sc-dv-btn sc-dv-btn-icon"
                 data-dv-action="copy-day"
-                title="Copy all items on ${escapeHtml(formatShortDisplayDate(date))} to clipboard"
+                title="${copyDayTitle}"
+                aria-label="Copy Day"
                 ${totalEntryCount === 0 ? "disabled" : ""}
-              >Copy Day</button>
+              >${_CronometerDayView.ICON_COPY_DAY_SVG}</button>
               <button
                 type="button"
-                class="sc-dv-btn sc-dv-btn-sm sc-dv-btn-danger"
+                class="sc-dv-btn sc-dv-btn-icon sc-dv-btn-danger"
                 data-dv-action="clear-day"
-                title="${isComplete ? "Day is marked complete \u2014 mark incomplete to clear" : `Clear all items on ${escapeHtml(formatShortDisplayDate(date))} (asks for confirmation)`}"
+                title="${clearDayTitle}"
+                aria-label="Clear Day"
                 ${totalEntryCount === 0 || isComplete ? "disabled" : ""}
-              >Clear Day</button>
+              >${_CronometerDayView.ICON_TRASH_SVG}</button>
               <button
                 type="button"
-                class="sc-dv-btn sc-dv-btn-sm"
+                class="sc-dv-btn sc-dv-btn-icon"
                 data-dv-action="reset-widths"
-                title="Reset all column widths to defaults"
+                title="${resetWidthsTitle}"
+                aria-label="${resetWidthsTitle}"
                 ${isDefaultWidths ? "disabled" : ""}
-              >Reset widths</button>
+              >${_CronometerDayView.ICON_RESET_COLS_SVG}</button>
               <input
                 type="text"
                 class="sc-dv-filter-input"
                 data-dv-filter
-                placeholder="Filter diary\u2026"
+                placeholder="Filter\u2026"
                 aria-label="Filter diary"
                 value="${escapeHtml(this.filterQuery)}"
               />
             </div>
           </div>
           <div class="sc-dv-table-wrap" data-dv-table-wrap>
-            ${this.buildFoodsTableHtml(state, scope)}
+            ${initialTableHtml}
           </div>
         </section>
 
         <div data-dv-summary-wrap>
-          ${this.buildSummarySectionHtml(state, scope)}
+          ${initialSummaryHtml}
         </div>
 
         <div data-dv-nutrients-wrap>
-          ${buildDayViewNutrientsSectionHtml(
-        scope.nutrientsState,
-        Boolean(snapshot && snapshot.foodCount > 0),
-        nutrientColumnCount,
-        scope.selectionLabel
-      )}
+          ${initialNutrientsHtml}
         </div>
       </div>
     `;
@@ -19939,6 +19543,41 @@ ${clone.outerHTML}`;
           bodyChunks.push(this.buildFoodRowHtml(entry, state, selection));
         }
       }
+      const footerInnerHtml = this.buildTableFooterInnerHtml(state, scope, indexedRows);
+      const colgroupHtml = DAY_VIEW_COLUMN_KEYS.map(
+        (key) => `<col data-dv-col="${key}" style="width: ${state.columnWidths[key]}px;" />`
+      ).join("");
+      const totalColsWidth = computeTotalTableWidth(state.columnWidths);
+      return `
+      <table class="sc-dv-table" data-dv-table style="min-width: ${totalColsWidth}px;">
+        <colgroup>
+          ${colgroupHtml}
+          <col class="sc-dv-col-filler" />
+        </colgroup>
+        <thead>
+          <tr>
+            ${this.buildSortHeader("time", DAY_VIEW_COLUMN_BOUNDS.time.label)}
+            ${this.buildSortHeader("name", DAY_VIEW_COLUMN_BOUNDS.name.label)}
+            ${this.buildSortHeader("weight", DAY_VIEW_COLUMN_BOUNDS.weight.label, true)}
+            ${this.buildPlainHeader("weightType", DAY_VIEW_COLUMN_BOUNDS.weightType.label)}
+            ${this.buildSortHeader("calories", DAY_VIEW_COLUMN_BOUNDS.calories.label, true)}
+            ${this.buildPlainHeader("calorieType", DAY_VIEW_COLUMN_BOUNDS.calorieType.label)}
+            <th class="sc-dv-filler-cell" aria-hidden="true"></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${bodyChunks.join("")}
+        </tbody>
+        <tfoot data-dv-tfoot>
+          ${footerInnerHtml}
+        </tfoot>
+      </table>
+    `;
+    }
+    buildTableFooterInnerHtml(state, scope, indexedRows) {
+      const snapshot = state.snapshot;
+      if (!snapshot) return "";
+      const isFiltered = this.filterQuery.trim().length > 0;
       const footerItems = scope.active ? scope.selectedItems : indexedRows.map((entry) => entry.item);
       const visibleSummary = computeDayViewSummary({
         items: footerItems,
@@ -19967,42 +19606,16 @@ ${clone.outerHTML}`;
             <td class="sc-dv-filler-cell"></td>
           </tr>
         ` : "";
-      const colgroupHtml = DAY_VIEW_COLUMN_KEYS.map(
-        (key) => `<col data-dv-col="${key}" style="width: ${state.columnWidths[key]}px;" />`
-      ).join("");
-      const totalColsWidth = computeTotalTableWidth(state.columnWidths);
       return `
-      <table class="sc-dv-table" data-dv-table style="min-width: ${totalColsWidth}px;">
-        <colgroup>
-          ${colgroupHtml}
-          <col class="sc-dv-col-filler" />
-        </colgroup>
-        <thead>
-          <tr>
-            ${this.buildSortHeader("time", DAY_VIEW_COLUMN_BOUNDS.time.label)}
-            ${this.buildSortHeader("name", DAY_VIEW_COLUMN_BOUNDS.name.label)}
-            ${this.buildSortHeader("weight", DAY_VIEW_COLUMN_BOUNDS.weight.label, true)}
-            ${this.buildPlainHeader("weightType", DAY_VIEW_COLUMN_BOUNDS.weightType.label)}
-            ${this.buildSortHeader("calories", DAY_VIEW_COLUMN_BOUNDS.calories.label, true)}
-            ${this.buildPlainHeader("calorieType", DAY_VIEW_COLUMN_BOUNDS.calorieType.label)}
-            <th class="sc-dv-filler-cell" aria-hidden="true"></th>
-          </tr>
-        </thead>
-        <tbody>
-          ${bodyChunks.join("")}
-        </tbody>
-        <tfoot>
-          <tr${visibleSummary.exerciseCount > 0 ? ' class="sc-dv-foot-sub"' : ""}>
-            <td colspan="2">${escapeHtml(foodRowLabel)}</td>
-            <td class="sc-dv-col-num">${visibleSummary.hasGramEquivalentWeight ? escapeHtml(formatCompactMetric(visibleSummary.weightEaten)) : "\u2014"}</td>
-            <td class="sc-dv-col-unit">${visibleSummary.hasGramEquivalentWeight ? "g" : ""}</td>
-            <td class="sc-dv-col-num">${escapeHtml(formatCompactMetric(visibleSummary.caloriesEaten))}</td>
-            <td class="sc-dv-col-unit">${escapeHtml(visibleSummary.calorieType)}</td>
-            <td class="sc-dv-filler-cell"></td>
-          </tr>
-          ${exerciseFooterHtml}
-        </tfoot>
-      </table>
+      <tr${visibleSummary.exerciseCount > 0 ? ' class="sc-dv-foot-sub"' : ""}>
+        <td colspan="2">${escapeHtml(foodRowLabel)}</td>
+        <td class="sc-dv-col-num">${visibleSummary.hasGramEquivalentWeight ? escapeHtml(formatCompactMetric(visibleSummary.weightEaten)) : "\u2014"}</td>
+        <td class="sc-dv-col-unit">${visibleSummary.hasGramEquivalentWeight ? "g" : ""}</td>
+        <td class="sc-dv-col-num">${escapeHtml(formatCompactMetric(visibleSummary.caloriesEaten))}</td>
+        <td class="sc-dv-col-unit">${escapeHtml(visibleSummary.calorieType)}</td>
+        <td class="sc-dv-filler-cell"></td>
+      </tr>
+      ${exerciseFooterHtml}
     `;
     }
     buildSummarySectionHtml(state, scope = this.resolveSelectionScope(state)) {
@@ -20346,7 +19959,7 @@ ${clone.outerHTML}`;
           this.containerEl?.focus({ preventScroll: true });
           this.selectedGroupByIso.delete(this.activeIsoDate);
           this.selectionByIso.set(this.activeIsoDate, next);
-          this.rerenderSelectionDependentSections();
+          this.rerenderSelectionDependentSections({ preserveTableDom: true, skipScrollRestore: true });
         });
         rowEl.addEventListener("dblclick", (ev) => {
           if (ev.button !== 0 || !this.lastState?.snapshot || !this.activeIsoDate || this.lastState.isComplete) {
@@ -20474,7 +20087,7 @@ ${clone.outerHTML}`;
             if (!ev.shiftKey) {
               this.selectionByIso.set(this.activeIsoDate, createEmptyRowSelection());
             }
-            this.rerenderSelectionDependentSections();
+            this.rerenderSelectionDependentSections({ preserveTableDom: true, skipScrollRestore: true });
             return;
           }
           this.selectedGroupByIso.delete(this.activeIsoDate);
@@ -20483,7 +20096,7 @@ ${clone.outerHTML}`;
             shiftKey: ev.shiftKey
           });
           this.selectionByIso.set(this.activeIsoDate, next);
-          this.rerenderSelectionDependentSections();
+          this.rerenderSelectionDependentSections({ preserveTableDom: true, skipScrollRestore: true });
         });
         groupEl.addEventListener("contextmenu", (ev) => {
           const highlighted = typeof window !== "undefined" ? window.getSelection()?.toString().trim() : "";
@@ -20741,7 +20354,7 @@ ${clone.outerHTML}`;
           shiftKey: ev.shiftKey
         });
         this.selectionByIso.set(this.activeIsoDate, next);
-        this.rerenderSelectionDependentSections({ skipScrollRestore: true });
+        this.rerenderSelectionDependentSections({ preserveTableDom: true, skipScrollRestore: true });
         if (next.cursorId && this.containerEl) {
           const cursorRow = this.containerEl.querySelector(
             `tr[data-dv-row-id="${CSS.escape(next.cursorId)}"]`
@@ -20833,7 +20446,7 @@ ${clone.outerHTML}`;
         const { nextState } = selectRowsByPattern(current, visibleItems, pattern, { additive });
         this.selectionByIso.set(isoDate, nextState);
         this.closePatternModal();
-        this.rerenderSelectionDependentSections();
+        this.rerenderSelectionDependentSections({ preserveTableDom: true, skipScrollRestore: true });
       };
       inputEl?.addEventListener("input", updatePreview);
       inputEl?.addEventListener("keydown", (ev) => {
@@ -21188,38 +20801,93 @@ ${clone.outerHTML}`;
         this.contextMenuEl = null;
       }
     }
+    /**
+     * Updates row/group selection CSS classes and table footer totals directly on the
+     * existing `<table>` DOM so clicks never tear down `<tr>` nodes mid-double-click or
+     * cause browser scroll jumps.
+     */
+    syncTableSelectionInPlace(state, scope) {
+      if (!this.containerEl || !state.snapshot || !this.activeIsoDate) return false;
+      const tableEl = this.containerEl.querySelector(
+        "[data-dv-table-wrap] table[data-dv-table]"
+      );
+      if (!tableEl) return false;
+      const selection = this.getSelectionState(this.activeIsoDate, state.snapshot);
+      const selectedEmptyGroup = this.selectedGroupByIso.get(this.activeIsoDate) ?? null;
+      for (const rowEl of Array.from(tableEl.querySelectorAll("tr[data-dv-row-id]"))) {
+        const rowId = rowEl.dataset.dvRowId ?? "";
+        const isSelected = selection.selectedIds.has(rowId);
+        const isCursor = selection.cursorId === rowId && selection.selectedIds.size > 0;
+        rowEl.classList.toggle("is-selected", isSelected);
+        rowEl.classList.toggle("is-cursor", isCursor);
+        rowEl.setAttribute("aria-selected", isSelected ? "true" : "false");
+      }
+      for (const groupEl of Array.from(
+        tableEl.querySelectorAll("tr[data-dv-group-row]")
+      )) {
+        const mealName = (groupEl.dataset.dvGroupRow || "").trim().toLowerCase();
+        const rawIds = groupEl.dataset.dvGroupIds || "";
+        const groupRowIds = rawIds ? rawIds.split(",").filter(Boolean) : [];
+        const isGroupSelected = groupRowIds.length > 0 ? groupRowIds.every((rowId) => selection.selectedIds.has(rowId)) : Boolean(selectedEmptyGroup && selectedEmptyGroup.toLowerCase() === mealName);
+        groupEl.classList.toggle("is-group-selected", isGroupSelected);
+      }
+      const tfootEl = tableEl.querySelector("tfoot[data-dv-tfoot]");
+      if (tfootEl) {
+        const indexedRows = this.getVisibleIndexedItems(state.snapshot);
+        const nextFooterHtml = this.buildTableFooterInnerHtml(state, scope, indexedRows);
+        if (tfootEl.innerHTML !== nextFooterHtml) {
+          tfootEl.innerHTML = nextFooterHtml;
+        }
+      }
+      this.lastTableHtml = this.buildFoodsTableHtml(state, scope);
+      return true;
+    }
     rerenderSelectionDependentSections(options = {}) {
       if (!this.containerEl || !this.lastState) return;
-      this.captureCurrentScroll();
-      this.clearActiveResize();
+      if (!options.preserveTableDom) {
+        this.captureCurrentScroll();
+        this.clearActiveResize();
+      }
       this.closeContextMenu();
       const state = this.lastState;
       const scope = this.resolveSelectionScope(state);
+      const nextSelectionToolbarHtml = this.buildSelectionToolbarHtml(state);
       const selectionToolbar = this.containerEl.querySelector(
         "[data-dv-selection-toolbar]"
       );
-      if (selectionToolbar) {
-        selectionToolbar.innerHTML = this.buildSelectionToolbarHtml(state);
+      if (selectionToolbar && nextSelectionToolbarHtml !== this.lastSelectionToolbarHtml) {
+        selectionToolbar.innerHTML = nextSelectionToolbarHtml;
+        this.lastSelectionToolbarHtml = nextSelectionToolbarHtml;
         this.bindSelectionToolbarEvents();
       }
-      const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
-      if (tableWrap) {
-        tableWrap.innerHTML = this.buildFoodsTableHtml(state, scope);
-        this.bindTableEvents();
-        if (this.activeIsoDate) {
-          const saved = this.scrollPositions.get(this.activeIsoDate);
-          if (saved) {
-            tableWrap.scrollLeft = saved.tableScrollLeft;
+      const patchedInPlace = options.preserveTableDom ? this.syncTableSelectionInPlace(state, scope) : false;
+      if (!patchedInPlace) {
+        const nextTableHtml = this.buildFoodsTableHtml(state, scope);
+        const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
+        if (tableWrap && nextTableHtml !== this.lastTableHtml) {
+          tableWrap.innerHTML = nextTableHtml;
+          this.lastTableHtml = nextTableHtml;
+          this.bindTableEvents();
+          if (this.activeIsoDate) {
+            const saved = this.scrollPositions.get(this.activeIsoDate);
+            if (saved) {
+              tableWrap.scrollLeft = saved.tableScrollLeft;
+            }
           }
         }
       }
       const countHint = this.containerEl.querySelector("[data-dv-count-hint]");
       if (countHint) {
-        countHint.textContent = this.formatCountHint(state.snapshot);
+        const nextCountHint = this.formatCountHint(state.snapshot);
+        if (countHint.textContent !== nextCountHint) {
+          countHint.textContent = nextCountHint;
+        }
       }
+      const nextSummaryHtml = this.buildSummarySectionHtml(state, scope);
       const summaryWrap = this.containerEl.querySelector("[data-dv-summary-wrap]");
-      if (summaryWrap) {
-        summaryWrap.innerHTML = this.buildSummarySectionHtml(state, scope);
+      if (summaryWrap && nextSummaryHtml !== this.lastSummaryHtml) {
+        summaryWrap.innerHTML = nextSummaryHtml;
+        this.lastSummaryHtml = nextSummaryHtml;
       }
       const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
       if (nutrientsWrap && this.activeIsoDate) {
@@ -21229,15 +20897,19 @@ ${clone.outerHTML}`;
           groupsCount
         );
         this.lastNutrientColumnCount = cols;
-        nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
+        const nextNutrientsHtml = buildDayViewNutrientsSectionHtml(
           scope.nutrientsState,
           Boolean(state.snapshot && state.snapshot.foodCount > 0),
           cols,
           scope.selectionLabel
         );
-        this.bindNutrientEvents(this.activeIsoDate);
+        if (nextNutrientsHtml !== this.lastNutrientsHtml) {
+          nutrientsWrap.innerHTML = nextNutrientsHtml;
+          this.lastNutrientsHtml = nextNutrientsHtml;
+          this.bindNutrientEvents(this.activeIsoDate);
+        }
       }
-      if (this.activeIsoDate && !options.skipScrollRestore) {
+      if (this.activeIsoDate && !options.skipScrollRestore && !options.preserveTableDom) {
         this.restoreScroll(this.activeIsoDate);
       }
       this.notifySelectionChange(
@@ -21251,7 +20923,7 @@ ${clone.outerHTML}`;
       );
     }
     rerenderTableOnly() {
-      this.rerenderSelectionDependentSections();
+      this.rerenderSelectionDependentSections({ preserveTableDom: false });
     }
     getAvailableNutrientsWidth(state) {
       const measured = this.containerEl?.clientWidth ?? 0;
@@ -25470,13 +25142,16 @@ ${clone.outerHTML}`;
       this.dayNutrientsSeq.set(iso, seq);
       const dayNutrientsMap = this.host.getDayNutrientsMap();
       const existing = dayNutrientsMap.get(iso);
+      const suppressLoadingFlash = Boolean(options.silent && existing?.computation);
       let servings = options.forceFetchDayInfo ? null : this.deps.daySync.getCapturedServings(iso);
       if (servings === null) {
-        dayNutrientsMap.set(iso, {
-          loading: true,
-          computation: existing?.computation ?? null
-        });
-        this.host.renderDayView();
+        if (!suppressLoadingFlash) {
+          dayNutrientsMap.set(iso, {
+            loading: true,
+            computation: existing?.computation ?? null
+          });
+          this.host.renderDayView();
+        }
         const fetched = await this.deps.directClient.fetchDayInfoEntries(date);
         if (this.dayNutrientsSeq.get(iso) !== seq) return;
         if (fetched !== null) {
@@ -25514,12 +25189,14 @@ ${clone.outerHTML}`;
         if (this.dayNutrientsSeq.get(iso) !== seq) return;
         const missingIds = uniqueFoodIds.filter((id) => !profiles.has(id));
         if (missingIds.length > 0) {
-          dayNutrientsMap.set(iso, {
-            loading: true,
-            fetchingCount: missingIds.length,
-            computation: existing?.computation ?? null
-          });
-          this.host.renderDayView();
+          if (!suppressLoadingFlash) {
+            dayNutrientsMap.set(iso, {
+              loading: true,
+              fetchingCount: missingIds.length,
+              computation: existing?.computation ?? null
+            });
+            this.host.renderDayView();
+          }
           const newlyFetched = [];
           const concurrency = Math.min(6, missingIds.length);
           let cursor = 0;
@@ -26321,21 +25998,33 @@ ${clone.outerHTML}`;
     const commands = [];
     const errors = [];
     for (const token of tokens) {
-      const codeMatch = token.match(/[a-z]+/i);
-      const numMatch = token.match(/[0-9.]+/);
-      const invalidChars = token.replace(/[a-z0-9.]/gi, "");
-      if (!codeMatch || invalidChars) {
+      const splitMatch = token.match(/^(?:([0-9.]+)([a-z]+)|([a-z]+)([0-9.]+)?)$/i);
+      if (!splitMatch) {
         errors.push(`Invalid command: '${token}'`);
         continue;
       }
-      const code = codeMatch[0].toLowerCase();
+      const code = (splitMatch[2] ?? splitMatch[3]).toLowerCase();
+      const rawQty = splitMatch[1] ?? splitMatch[4] ?? "";
       const sc = shortcodes[code];
       if (!sc) {
         errors.push(`Shortcode '${code}' not found.`);
         continue;
       }
-      const parsedQty = numMatch ? Number.parseFloat(numMatch[0]) : Number.NaN;
-      const quantity = Number.isFinite(parsedQty) ? parsedQty : sc.defaultQuantity ?? sc.baseQuantity ?? 1;
+      let quantity;
+      if (rawQty) {
+        if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(rawQty)) {
+          errors.push(`Invalid quantity '${rawQty}' in command '${token}'.`);
+          continue;
+        }
+        const parsedQty = Number(rawQty);
+        if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
+          errors.push(`Quantity must be greater than zero in command '${token}'.`);
+          continue;
+        }
+        quantity = parsedQty;
+      } else {
+        quantity = sc.defaultQuantity ?? sc.baseQuantity ?? 1;
+      }
       commands.push({ code, quantity, data: sc });
     }
     return { commands, errors };
@@ -26996,6 +26685,7 @@ ${clone.outerHTML}`;
       this.nutrientCacheCount = 0;
       this.dayLoadingIso = null;
       this.dayBouncingIso = null;
+      this.dirtyCronometerPageDates = /* @__PURE__ */ new Set();
       this.daySyncSeq = 0;
       this.syncStatus = {
         state: "idle",
@@ -27650,9 +27340,9 @@ ${clone.outerHTML}`;
         const activeDay = parseDayMainTabId(this.activeMainTab);
         if (!activeDay) return null;
         const pageDate = this.deps.daySync.getCurrentPageDate();
-        if (pageDate && !isSameCalendarDate(pageDate, activeDay)) return null;
+        if (!pageDate || !isSameCalendarDate(pageDate, activeDay)) return null;
         const targetIso = toIsoDateKey(activeDay);
-        if (this.dayBouncingIso === targetIso || this.deps.syncQueue.hasPendingWork(targetIso)) {
+        if (this.dayBouncingIso === targetIso || this.dirtyCronometerPageDates.has(targetIso) || this.deps.syncQueue.hasPendingWork(targetIso)) {
           return null;
         }
         const fresh = this.deps.daySync.readCurrentPageDay(activeDay);
@@ -27935,6 +27625,7 @@ ${clone.outerHTML}`;
       this.cleanups.length = 0;
       for (const timerId of this.timers) window.clearTimeout(timerId);
       this.timers.clear();
+      this.dirtyCronometerPageDates.clear();
       this.deps.automator.dispose();
       this.deps.directClient.dispose();
       this.deps.workbenchShell.dispose();
@@ -27959,6 +27650,7 @@ ${clone.outerHTML}`;
       this.deps.syncQueue.dispose();
       this.deps.foodNutrientCache.dispose();
       this.deps.dayEntriesCache.dispose();
+      this.deps.folderStore.dispose();
       this.deps.iconCatalog.dispose();
       this.deps.storage.dispose();
       this.deps.messageBus.dispose();
@@ -28618,6 +28310,27 @@ ${clone.outerHTML}`;
       this.openMainTabs = next.openMainTabs;
       this.activeMainTab = next.activeMainTab;
       this.updatePinnedUI();
+      this.flushDirtyCronometerPageIfNeeded();
+    }
+    /**
+     * Lazily bounces Cronometer's live diary page only when the user actually switches
+     * back to the Cronometer Page tab on a date that was modified optimistically in Day View.
+     */
+    flushDirtyCronometerPageIfNeeded() {
+      if (this.dirtyCronometerPageDates.size === 0) return;
+      const pageDate = this.deps.daySync.getCurrentPageDate();
+      if (!pageDate) return;
+      const pageIso = toIsoDateKey(pageDate);
+      if (!this.dirtyCronometerPageDates.has(pageIso)) return;
+      this.dirtyCronometerPageDates.delete(pageIso);
+      this.dayBouncingIso = pageIso;
+      void this.deps.directClient.triggerDateBounceRefresh().finally(() => {
+        this.schedule(() => {
+          if (this.dayBouncingIso === pageIso) {
+            this.dayBouncingIso = null;
+          }
+        }, 320);
+      });
     }
     openDayTab(date) {
       this.ensureWorkbenchView();
@@ -28632,14 +28345,47 @@ ${clone.outerHTML}`;
     async syncAndLoadDayTab(date, options = {}) {
       const iso = toIsoDateKey(date);
       const seq = ++this.daySyncSeq;
+      if (this.dirtyCronometerPageDates.has(iso)) {
+        const pageDate = this.deps.daySync.getCurrentPageDate();
+        if (pageDate && isSameCalendarDate(pageDate, date)) {
+          if (!options.forceFetchDayInfo && this.daySnapshots.has(iso)) {
+            void this.loadDayNutrients(date, { forceFetchDayInfo: false, silent: true });
+            return;
+          }
+          this.dirtyCronometerPageDates.delete(iso);
+          this.dayBouncingIso = iso;
+          try {
+            await this.deps.directClient.triggerDateBounceRefresh();
+            await new Promise((resolve) => window.setTimeout(resolve, 260));
+          } finally {
+            if (this.dayBouncingIso === iso) {
+              this.dayBouncingIso = null;
+            }
+          }
+          if (seq !== this.daySyncSeq) return;
+        }
+      }
       this.dayLoadingIso = iso;
       this.renderDayView();
       try {
         const snapshot = await this.deps.daySync.syncAndReadDay(date);
         if (seq !== this.daySyncSeq) return;
-        this.daySnapshots.set(iso, snapshot);
-        this.captureKnownDiaryGroups(snapshot.groups, false);
-        this.captureDetectedCalorieTarget(snapshot.calorieTargetKcal, false);
+        const existing = this.daySnapshots.get(iso);
+        if (snapshot.syncWarning) {
+          if (existing && !existing.syncWarning) {
+            this.daySnapshots.set(iso, {
+              ...existing,
+              syncWarning: snapshot.syncWarning
+            });
+          } else {
+            this.daySnapshots.set(iso, snapshot);
+          }
+        } else {
+          this.dirtyCronometerPageDates.delete(iso);
+          this.daySnapshots.set(iso, snapshot);
+          this.captureKnownDiaryGroups(snapshot.groups, false);
+          this.captureDetectedCalorieTarget(snapshot.calorieTargetKcal, false);
+        }
       } catch (err) {
         if (seq !== this.daySyncSeq) return;
         const message = err instanceof Error ? err.message : String(err);
@@ -28775,8 +28521,9 @@ ${clone.outerHTML}`;
     }
     /**
      * Coalesced background reconciliation executed once the `DaySyncQueue` drains:
-     * refreshes Cronometer's live diary silently (at most once per touched date) and
-     * reconciles authoritative servings, exercises, notes, and nutrients without flashing loading banners.
+     * silently fetches authoritative server IDs/completion via GWT-RPC `getDayInfo` and
+     * updates nutrients in place without bouncing Cronometer's hidden GWT DOM while in Day View.
+     * Any modified dates are marked dirty and lazily bounced if the user switches to Cronometer Page.
      */
     async reconcileDatesAfterQueueDrain(touchedDates) {
       const liveParts = parseYyyyMmDdParts(getCronometerPageDateStr());
@@ -28785,7 +28532,8 @@ ${clone.outerHTML}`;
         void this.trendsCoordinator.invalidateCachedDay(iso);
         if (this.deps.syncQueue.hasPendingWork(iso)) continue;
         const onSamePageDate = liveParts.year === date.year && liveParts.month === date.month && liveParts.day === date.day;
-        if (onSamePageDate) {
+        if (onSamePageDate && this.activeMainTab === "cronometer") {
+          this.dirtyCronometerPageDates.delete(iso);
           this.dayBouncingIso = iso;
           try {
             await this.deps.directClient.triggerDateBounceRefresh();
@@ -28795,6 +28543,8 @@ ${clone.outerHTML}`;
               this.dayBouncingIso = null;
             }
           }
+        } else {
+          this.dirtyCronometerPageDates.add(iso);
         }
         if (this.deps.syncQueue.hasPendingWork(iso)) continue;
         const fetchedEntries = await this.deps.directClient.fetchDayInfoEntries(date);
@@ -28814,24 +28564,11 @@ ${clone.outerHTML}`;
             this.lastKnownWeightLbs = weightSample.weight;
           }
         }
-        if (onSamePageDate) {
-          const freshDom = this.deps.daySync.readCurrentPageDay(date);
-          const currentSnap = this.daySnapshots.get(iso);
-          const expectedFoods = fetchedEntries ? fetchedEntries.servings.length : currentSnap?.foodCount ?? 0;
-          const expectedExercises = fetchedEntries ? fetchedEntries.exercises.length : currentSnap?.exerciseCount ?? 0;
-          const expectedBiometrics = fetchedEntries ? fetchedEntries.biometrics.length : currentSnap?.biometricCount ?? 0;
-          const expectedNotes = fetchedEntries ? fetchedEntries.notes.length : currentSnap?.noteCount ?? 0;
-          if ((freshDom.foodCount >= expectedFoods || expectedFoods === 0) && (freshDom.exerciseCount >= expectedExercises || expectedExercises === 0) && ((freshDom.biometricCount ?? 0) >= expectedBiometrics || expectedBiometrics === 0) && (freshDom.noteCount >= expectedNotes || expectedNotes === 0)) {
-            this.daySnapshots.set(iso, freshDom);
-            this.captureKnownDiaryGroups(freshDom.groups, false);
-            this.captureDetectedCalorieTarget(freshDom.calorieTargetKcal, false);
-          }
-        }
         const activeDay = parseDayMainTabId(this.activeMainTab);
         const activeSheet = parseNutrientSheetMainTabId(this.activeMainTab);
         const isVisibleIso = activeDay && toIsoDateKey(activeDay) === iso || activeSheet && activeSheet.isoDate === iso;
         if (isVisibleIso || this.daySnapshots.has(iso)) {
-          await this.loadDayNutrients(date, { forceFetchDayInfo: false });
+          await this.loadDayNutrients(date, { forceFetchDayInfo: false, silent: true });
         }
       }
     }
@@ -28961,7 +28698,9 @@ ${clone.outerHTML}`;
         this.deps.calendarPanel.setSelectedDate(dayDate);
       }
       this.updatePinnedUI();
-      if (dayDate) {
+      if (tabId === "cronometer") {
+        this.flushDirtyCronometerPageIfNeeded();
+      } else if (dayDate) {
         const needsFreshDayInfo = !this.daySnapshots.has(toIsoDateKey(dayDate));
         void this.syncAndLoadDayTab(dayDate, { forceFetchDayInfo: needsFreshDayInfo });
       } else if (sheetInfo && !this.dayNutrientProfiles.has(sheetInfo.isoDate)) {
@@ -28994,7 +28733,9 @@ ${clone.outerHTML}`;
         this.deps.calendarPanel.setSelectedDate(nextDayDate);
       }
       this.updatePinnedUI();
-      if (nextDayDate) {
+      if (this.activeMainTab === "cronometer") {
+        this.flushDirtyCronometerPageIfNeeded();
+      } else if (nextDayDate) {
         void this.syncAndLoadDayTab(nextDayDate);
       } else if (nextSheet && !this.dayNutrientProfiles.has(nextSheet.isoDate)) {
         void this.loadDayNutrients(nextSheet.date);
@@ -30097,11 +29838,14 @@ ${clone.outerHTML}`;
   function formatMeasureOptionLabel(measure) {
     const name = measure.name.trim() || "serving";
     const lower = name.toLowerCase();
-    if (lower === "g" || lower === "gram" || lower === "grams" || lower === "ml") {
+    if (lower === "g" || lower === "gram" || lower === "grams") {
+      return name;
+    }
+    const perUnit = getMeasureGramsPerUnit(measure);
+    if ((lower === "ml" || lower === "milliliter" || lower === "milliliters" || lower === "millilitre" || lower === "millilitres") && Math.abs(perUnit - 1) < 1e-3) {
       return name;
     }
     if (typeof measure.value === "number" && Number.isFinite(measure.value) && measure.value > 0) {
-      const perUnit = getMeasureGramsPerUnit(measure);
       return `${name} (${formatCompactMetric(perUnit)} g)`;
     }
     return name;
@@ -33357,6 +33101,31 @@ ${clone.outerHTML}`;
       syncWarning
     };
   }
+  function createMismatchedDaySnapshot(targetDate, syncWarning, doc) {
+    const macros = doc ? scrapeMacroTargets(doc) : void 0;
+    const calorieTargetKcal = doc ? scrapeDiaryCalorieTarget(doc) : null;
+    return {
+      isoDate: toIsoDateKey(targetDate),
+      date: { ...targetDate },
+      groups: [],
+      foods: [],
+      notes: [],
+      foodCount: 0,
+      exerciseCount: 0,
+      biometricCount: 0,
+      noteCount: 0,
+      totalWeightGrams: 0,
+      hasGramEquivalentWeight: false,
+      totalCalories: 0,
+      exerciseCalories: 0,
+      netCalories: 0,
+      calorieType: "kcal",
+      calorieTargetKcal,
+      macros,
+      syncedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
+      syncWarning
+    };
+  }
   function findDayCellInDatePicker(pickerRoot, day) {
     const targetText = String(day);
     const candidates = Array.from(
@@ -33558,8 +33327,8 @@ ${clone.outerHTML}`;
         const parsed = parseCronometerDateToCalendarDate(raw);
         if (parsed) return parsed;
       }
-      const fallback = Array.from(document.querySelectorAll("div, button, span, a")).find(
-        (el) => typeof el.className === "string" && el.className.includes("date") && (el.textContent?.trim().length ?? 0) > 0 && (el.textContent?.trim().length ?? 0) < 28
+      const fallback = Array.from(document.querySelectorAll('[class*="date"]')).find(
+        (el) => !isNodeInsideExtensionUi(el) && (el.textContent?.trim().length ?? 0) > 0 && (el.textContent?.trim().length ?? 0) < 28
       );
       if (fallback?.textContent) {
         return parseCronometerDateToCalendarDate(fallback.textContent.trim());
@@ -33606,18 +33375,18 @@ ${clone.outerHTML}`;
             }
           }
           if (!picker) {
-            return scrapeCronometerDaySnapshot(
+            return createMismatchedDaySnapshot(
               targetDate,
-              document,
-              "Could not find Cronometer\u2019s Diary date picker on this page. Switch to the Cronometer Diary view and click Refresh."
+              "Could not find Cronometer\u2019s Diary date picker on this page. Switch to the Cronometer Diary view and click Refresh.",
+              document
             );
           }
           const navigated = await this.navigateDatePickerToDate(picker, targetDate);
           if (!navigated) {
-            return scrapeCronometerDaySnapshot(
+            return createMismatchedDaySnapshot(
               targetDate,
-              document,
-              "Could not select the requested date in Cronometer\u2019s calendar widget. Switch to the Cronometer Page tab to check the date."
+              "Could not select the requested date in Cronometer\u2019s calendar widget. Switch to the Cronometer Page tab to check the date.",
+              document
             );
           }
           clickedNavigation = true;
@@ -33632,8 +33401,11 @@ ${clone.outerHTML}`;
         }
       }
       const afterDate = this.getCurrentPageDate();
-      const warning = afterDate && !isSameCalendarDate(afterDate, targetDate) ? `Cronometer currently displays ${toIsoDateKey(afterDate)} instead of ${toIsoDateKey(targetDate)}. Click Refresh to retry.` : void 0;
-      return scrapeCronometerDaySnapshot(targetDate, document, warning);
+      if (!afterDate || !isSameCalendarDate(afterDate, targetDate)) {
+        const warning = afterDate ? `Cronometer currently displays ${toIsoDateKey(afterDate)} instead of ${toIsoDateKey(targetDate)}. Click Refresh to retry.` : `Could not verify Cronometer\u2019s displayed date for ${toIsoDateKey(targetDate)}. Click Refresh to retry.`;
+        return createMismatchedDaySnapshot(targetDate, warning, document);
+      }
+      return scrapeCronometerDaySnapshot(targetDate, document, void 0);
     }
     /**
      * Dismisses any still-open GWT DatePicker PopupPanel and blurs GWT focus traps
@@ -33793,31 +33565,64 @@ ${clone.outerHTML}`;
     }
     async navigateDatePickerToDate(picker, targetDate) {
       const targetYm = { year: targetDate.year, month: targetDate.month };
-      for (let pass = 0; pass < 3; pass++) {
+      for (let pass = 0; pass < 4; pass++) {
         if (this.disposed) return false;
         const displayed = this.readPickerMonth(picker);
         if (!displayed) break;
         if (displayed.year === targetYm.year && displayed.month === targetYm.month) {
           break;
         }
-        const { yearClicks, monthClicks } = computeMonthNavSteps(displayed, targetYm);
-        const maxYearSteps = Math.min(Math.abs(yearClicks), 15);
-        const yearSelector = yearClicks > 0 ? ".datePickerNextYearButton" : ".datePickerPreviousYearButton";
-        for (let i = 0; i < maxYearSteps; i++) {
-          const btn = picker.querySelector(yearSelector) ?? document.querySelector(yearSelector);
-          if (!btn) break;
-          triggerGwtClick(btn);
-          await delay(35);
+        const { yearClicks } = computeMonthNavSteps(displayed, targetYm);
+        if (yearClicks !== 0) {
+          const yearSelect = Array.from(picker.querySelectorAll("select")).find(
+            (sel) => Array.from(sel.options).some((opt) => opt.value === String(targetYm.year) || opt.text.trim() === String(targetYm.year))
+          );
+          if (yearSelect) {
+            const matchingOpt = Array.from(yearSelect.options).find(
+              (opt) => opt.value === String(targetYm.year) || opt.text.trim() === String(targetYm.year)
+            );
+            if (matchingOpt) {
+              yearSelect.value = matchingOpt.value;
+              yearSelect.dispatchEvent(new Event("change", { bubbles: true }));
+              await delay(45);
+            }
+          } else {
+            const maxYearSteps = Math.min(Math.abs(yearClicks), 15);
+            const yearSelector = yearClicks > 0 ? ".datePickerNextYearButton" : ".datePickerPreviousYearButton";
+            for (let i = 0; i < maxYearSteps; i++) {
+              const btn = picker.querySelector(yearSelector) ?? document.querySelector(yearSelector);
+              if (!btn || !isElementRendered(btn)) break;
+              const beforeStep = this.readPickerMonth(picker);
+              triggerGwtClick(btn);
+              await delay(35);
+              const afterStep = this.readPickerMonth(picker);
+              if (beforeStep && afterStep && beforeStep.year === afterStep.year && beforeStep.month === afterStep.month) {
+                break;
+              }
+            }
+          }
         }
-        const maxMonthSteps = Math.min(Math.abs(monthClicks), 12);
-        const monthSelector = monthClicks > 0 ? ".datePickerNextButton" : ".datePickerPreviousButton";
-        for (let i = 0; i < maxMonthSteps; i++) {
-          const btn = picker.querySelector(monthSelector) ?? document.querySelector(monthSelector);
-          if (!btn) break;
-          triggerGwtClick(btn);
-          await delay(35);
+        const afterYear = this.readPickerMonth(picker) ?? displayed;
+        const remainingMonths = (targetYm.year - afterYear.year) * 12 + (targetYm.month - afterYear.month);
+        if (remainingMonths !== 0) {
+          const maxMonthSteps = Math.min(Math.abs(remainingMonths), 36);
+          const monthSelector = remainingMonths > 0 ? ".datePickerNextButton" : ".datePickerPreviousButton";
+          for (let i = 0; i < maxMonthSteps; i++) {
+            const btn = picker.querySelector(monthSelector) ?? document.querySelector(monthSelector);
+            if (!btn || !isElementRendered(btn)) break;
+            triggerGwtClick(btn);
+            await delay(30);
+            const current = this.readPickerMonth(picker);
+            if (current && current.year === targetYm.year && current.month === targetYm.month) {
+              break;
+            }
+          }
         }
         await delay(45);
+      }
+      const finalDisplayed = this.readPickerMonth(picker);
+      if (!finalDisplayed || finalDisplayed.year !== targetYm.year || finalDisplayed.month !== targetYm.month) {
+        return false;
       }
       const dayCell = findDayCellInDatePicker(picker, targetDate.day);
       if (!dayCell) return false;
@@ -33898,6 +33703,23 @@ ${clone.outerHTML}`;
       return !this.inFlightDayInfoDate || isSameCalendarDate(this.inFlightDayInfoDate, targetDate);
     }
     async waitForDiaryLoad(targetDate, beforeFoodSignature, startedAt) {
+      let cancelled = false;
+      let rpcTimeoutId = null;
+      let rpcHandler = null;
+      const cleanupRace = () => {
+        cancelled = true;
+        if (rpcTimeoutId !== null) {
+          window.clearTimeout(rpcTimeoutId);
+          rpcTimeoutId = null;
+        }
+        if (rpcHandler) {
+          const idx = this.dayInfoWaiters.indexOf(rpcHandler);
+          if (idx !== -1) {
+            this.dayInfoWaiters.splice(idx, 1);
+          }
+          rpcHandler = null;
+        }
+      };
       const rpcPromise = new Promise((resolve) => {
         if (this.lastDayInfoLoadedAt >= startedAt) {
           if (!this.lastDayInfoDate || isSameCalendarDate(this.lastDayInfoDate, targetDate)) {
@@ -33905,21 +33727,33 @@ ${clone.outerHTML}`;
             return;
           }
         }
-        const timeout = window.setTimeout(() => resolve("timeout"), 4500);
-        const handler = (loadedDate) => {
+        rpcTimeoutId = window.setTimeout(() => {
+          rpcTimeoutId = null;
+          if (!cancelled) {
+            resolve("timeout");
+          }
+        }, 4500);
+        rpcHandler = (loadedDate) => {
+          if (cancelled) return;
           if (loadedDate && !isSameCalendarDate(loadedDate, targetDate)) {
-            this.dayInfoWaiters.push(handler);
+            if (rpcHandler) {
+              this.dayInfoWaiters.push(rpcHandler);
+            }
             return;
           }
-          window.clearTimeout(timeout);
+          if (rpcTimeoutId !== null) {
+            window.clearTimeout(rpcTimeoutId);
+            rpcTimeoutId = null;
+          }
+          rpcHandler = null;
           resolve("rpc");
         };
-        this.dayInfoWaiters.push(handler);
+        this.dayInfoWaiters.push(rpcHandler);
       });
       const domPollPromise = (async () => {
         const deadline = Date.now() + 4200;
         let dateMatchedAt = null;
-        while (Date.now() < deadline && !this.disposed) {
+        while (Date.now() < deadline && !this.disposed && !cancelled) {
           const pageDate = this.getCurrentPageDate();
           const dateMatchesTarget = Boolean(pageDate && isSameCalendarDate(pageDate, targetDate));
           if (dateMatchesTarget && dateMatchedAt === null) {
@@ -33942,7 +33776,12 @@ ${clone.outerHTML}`;
         }
         return "dom-timeout";
       })();
-      const winner = await Promise.race([rpcPromise, domPollPromise]);
+      let winner;
+      try {
+        winner = await Promise.race([rpcPromise, domPollPromise]);
+      } finally {
+        cleanupRace();
+      }
       if (!this.disposed) {
         if (winner === "rpc") {
           await this.waitForGwtDiarySettle(beforeFoodSignature, 180, 950);
@@ -34044,6 +33883,7 @@ ${clone.outerHTML}`;
       this.extraCdnCount = 0;
       this.emojiEntries = [];
       this.listeners = /* @__PURE__ */ new Set();
+      this.disposed = false;
       this.storage = storage;
       this.messageBus = messageBus;
     }
@@ -34071,7 +33911,7 @@ ${clone.outerHTML}`;
       return this.bundledSvgMap.get(name) ?? this.cdnSvgMap.get(name) ?? BUILTIN_LUCIDE_INNER_SVGS[name] ?? null;
     }
     async ensureLucideLoaded() {
-      if (this.lucideLoaded) return;
+      if (this.disposed || this.lucideLoaded) return;
       if (this.lucideLoadPromise) return this.lucideLoadPromise;
       this.lucideError = null;
       this.lucideLoadPromise = (async () => {
@@ -34082,6 +33922,7 @@ ${clone.outerHTML}`;
               LUCIDE_CDN_CACHE_KEY
             ])
           ]);
+          if (this.disposed) return;
           if (!bundledFile || !Array.isArray(bundledFile.icons) || bundledFile.icons.length === 0) {
             throw new Error("Bundled data/lucide-catalog.json is missing or empty.");
           }
@@ -34124,6 +33965,7 @@ ${clone.outerHTML}`;
           this.lucideError = null;
           this.emitChange();
         } catch (err) {
+          if (this.disposed) return;
           const message = err instanceof Error ? err.message : String(err);
           this.lucideError = `Could not load bundled Lucide catalog (${message}).`;
           console.warn("[IconCatalog] Failed to load bundled Lucide catalog:", err);
@@ -34135,7 +33977,7 @@ ${clone.outerHTML}`;
       return this.lucideLoadPromise;
     }
     async ensureEmojiLoaded() {
-      if (this.emojiLoaded) return;
+      if (this.disposed || this.emojiLoaded) return;
       if (this.emojiLoadPromise) return this.emojiLoadPromise;
       this.emojiError = null;
       this.emojiLoadPromise = (async () => {
@@ -34143,6 +33985,7 @@ ${clone.outerHTML}`;
           const bundledFile = await this.fetchBundledAsset(
             "data/emoji-catalog.json"
           );
+          if (this.disposed) return;
           if (!bundledFile || !Array.isArray(bundledFile.emojis) || bundledFile.emojis.length === 0) {
             throw new Error("Bundled data/emoji-catalog.json is missing or empty.");
           }
@@ -34165,6 +34008,7 @@ ${clone.outerHTML}`;
           this.emojiError = null;
           this.emitChange();
         } catch (err) {
+          if (this.disposed) return;
           const message = err instanceof Error ? err.message : String(err);
           this.emojiError = `Could not load bundled emoji catalog (${message}).`;
           console.warn("[IconCatalog] Failed to load bundled emoji catalog:", err);
@@ -34176,11 +34020,12 @@ ${clone.outerHTML}`;
       return this.emojiLoadPromise;
     }
     async ensureLucideSvg(name) {
-      if (!isValidLucideIconName(name)) return null;
+      if (this.disposed || !isValidLucideIconName(name)) return null;
       const immediate = this.getLucideInnerSvg(name);
       if (immediate) return immediate;
       if (!this.lucideLoaded) {
         await this.ensureLucideLoaded();
+        if (this.disposed) return null;
         const afterLoad = this.getLucideInnerSvg(name);
         if (afterLoad) return afterLoad;
       }
@@ -34192,14 +34037,18 @@ ${clone.outerHTML}`;
             action: "fetch_lucide_svg",
             name
           });
+          if (this.disposed) return null;
           const safeInner = res?.success ? sanitizeLucideInnerSvg(res.innerSvg) : null;
           if (!safeInner) return null;
           this.cdnSvgMap.set(name, safeInner);
           await this.persistCdnCache();
+          if (this.disposed) return safeInner;
           this.emitChange();
           return safeInner;
         } catch (err) {
-          console.warn(`[IconCatalog] Failed to fetch Lucide SVG "${name}" from CDN:`, err);
+          if (!this.disposed) {
+            console.warn(`[IconCatalog] Failed to fetch Lucide SVG "${name}" from CDN:`, err);
+          }
           return null;
         } finally {
           this.pendingSvgFetches.delete(name);
@@ -34209,13 +34058,22 @@ ${clone.outerHTML}`;
       return req;
     }
     async refreshLucideFromCdn() {
+      if (this.disposed) {
+        throw new Error("Icon catalog service has been disposed.");
+      }
       await this.ensureLucideLoaded();
+      if (this.disposed) {
+        throw new Error("Icon catalog service has been disposed.");
+      }
       this.refreshingCdn = true;
       this.emitChange();
       try {
         const res = await this.messageBus.sendRuntimeMessage({
           action: "fetch_lucide_tags"
         });
+        if (this.disposed) {
+          throw new Error("Icon catalog service has been disposed.");
+        }
         if (!res?.success || !res.tags) {
           throw new Error(res?.error || "Could not fetch latest Lucide tags from jsDelivr.");
         }
@@ -34230,7 +34088,9 @@ ${clone.outerHTML}`;
         };
       } finally {
         this.refreshingCdn = false;
-        this.emitChange();
+        if (!this.disposed) {
+          this.emitChange();
+        }
       }
     }
     searchLucide(query, limit = 120) {
@@ -34240,6 +34100,7 @@ ${clone.outerHTML}`;
       return filterEmojiEntries(this.emojiEntries, query, limit);
     }
     dispose() {
+      this.disposed = true;
       this.listeners.clear();
       this.pendingSvgFetches.clear();
     }
@@ -34298,8 +34159,13 @@ ${clone.outerHTML}`;
       return await response.json();
     }
     emitChange() {
-      for (const listener of this.listeners) {
-        listener();
+      if (this.disposed) return;
+      for (const listener of Array.from(this.listeners)) {
+        try {
+          listener();
+        } catch (err) {
+          console.warn("[IconCatalog] Listener error:", err);
+        }
       }
     }
   };
@@ -34418,7 +34284,8 @@ ${clone.outerHTML}`;
     return (cleaned || "Nutrients").slice(0, 31);
   }
   function sanitizeTsvCell(raw) {
-    return raw.replace(/[\t\r\n]+/g, " ").trim();
+    const cleaned = raw.replace(/[\t\r\n]+/g, " ").trim();
+    return /^[=+\-@]/.test(cleaned) ? `'${cleaned}` : cleaned;
   }
   function roundNum(value, decimals = 4) {
     if (!Number.isFinite(value)) return 0;
@@ -40705,7 +40572,8 @@ ${clone.outerHTML}`;
     return (cleaned || "Trends").slice(0, 31);
   }
   function sanitizeTsvCell2(raw) {
-    return raw.replace(/[\t\r\n]+/g, " ").trim();
+    const cleaned = raw.replace(/[\t\r\n]+/g, " ").trim();
+    return /^[=+\-@]/.test(cleaned) ? `'${cleaned}` : cleaned;
   }
   function roundNum2(value, decimals = 2) {
     if (!Number.isFinite(value)) return 0;

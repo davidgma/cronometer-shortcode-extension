@@ -208,6 +208,7 @@ export class IconCatalogService implements IconCatalogServicePort {
 
   private emojiEntries: EmojiCatalogEntry[] = [];
   private readonly listeners = new Set<() => void>();
+  private disposed = false;
 
   constructor(storage: StorageRepositoryPort, messageBus: MessageBusPort) {
     this.storage = storage;
@@ -246,7 +247,7 @@ export class IconCatalogService implements IconCatalogServicePort {
   }
 
   public async ensureLucideLoaded(): Promise<void> {
-    if (this.lucideLoaded) return;
+    if (this.disposed || this.lucideLoaded) return;
     if (this.lucideLoadPromise) return this.lucideLoadPromise;
 
     this.lucideError = null;
@@ -258,6 +259,7 @@ export class IconCatalogService implements IconCatalogServicePort {
             LUCIDE_CDN_CACHE_KEY,
           ]),
         ]);
+        if (this.disposed) return;
 
         if (!bundledFile || !Array.isArray(bundledFile.icons) || bundledFile.icons.length === 0) {
           throw new Error('Bundled data/lucide-catalog.json is missing or empty.');
@@ -305,6 +307,7 @@ export class IconCatalogService implements IconCatalogServicePort {
         this.lucideError = null;
         this.emitChange();
       } catch (err) {
+        if (this.disposed) return;
         const message = err instanceof Error ? err.message : String(err);
         this.lucideError = `Could not load bundled Lucide catalog (${message}).`;
         console.warn('[IconCatalog] Failed to load bundled Lucide catalog:', err);
@@ -318,7 +321,7 @@ export class IconCatalogService implements IconCatalogServicePort {
   }
 
   public async ensureEmojiLoaded(): Promise<void> {
-    if (this.emojiLoaded) return;
+    if (this.disposed || this.emojiLoaded) return;
     if (this.emojiLoadPromise) return this.emojiLoadPromise;
 
     this.emojiError = null;
@@ -327,6 +330,7 @@ export class IconCatalogService implements IconCatalogServicePort {
         const bundledFile = await this.fetchBundledAsset<RawEmojiCatalogFile>(
           'data/emoji-catalog.json'
         );
+        if (this.disposed) return;
         if (!bundledFile || !Array.isArray(bundledFile.emojis) || bundledFile.emojis.length === 0) {
           throw new Error('Bundled data/emoji-catalog.json is missing or empty.');
         }
@@ -349,6 +353,7 @@ export class IconCatalogService implements IconCatalogServicePort {
         this.emojiError = null;
         this.emitChange();
       } catch (err) {
+        if (this.disposed) return;
         const message = err instanceof Error ? err.message : String(err);
         this.emojiError = `Could not load bundled emoji catalog (${message}).`;
         console.warn('[IconCatalog] Failed to load bundled emoji catalog:', err);
@@ -362,12 +367,13 @@ export class IconCatalogService implements IconCatalogServicePort {
   }
 
   public async ensureLucideSvg(name: string): Promise<string | null> {
-    if (!isValidLucideIconName(name)) return null;
+    if (this.disposed || !isValidLucideIconName(name)) return null;
     const immediate = this.getLucideInnerSvg(name);
     if (immediate) return immediate;
 
     if (!this.lucideLoaded) {
       await this.ensureLucideLoaded();
+      if (this.disposed) return null;
       const afterLoad = this.getLucideInnerSvg(name);
       if (afterLoad) return afterLoad;
     }
@@ -381,14 +387,18 @@ export class IconCatalogService implements IconCatalogServicePort {
           action: 'fetch_lucide_svg',
           name,
         });
+        if (this.disposed) return null;
         const safeInner = res?.success ? sanitizeLucideInnerSvg(res.innerSvg) : null;
         if (!safeInner) return null;
         this.cdnSvgMap.set(name, safeInner);
         await this.persistCdnCache();
+        if (this.disposed) return safeInner;
         this.emitChange();
         return safeInner;
       } catch (err) {
-        console.warn(`[IconCatalog] Failed to fetch Lucide SVG "${name}" from CDN:`, err);
+        if (!this.disposed) {
+          console.warn(`[IconCatalog] Failed to fetch Lucide SVG "${name}" from CDN:`, err);
+        }
         return null;
       } finally {
         this.pendingSvgFetches.delete(name);
@@ -404,13 +414,22 @@ export class IconCatalogService implements IconCatalogServicePort {
     addedCount: number;
     fetchedAt: string;
   }> {
+    if (this.disposed) {
+      throw new Error('Icon catalog service has been disposed.');
+    }
     await this.ensureLucideLoaded();
+    if (this.disposed) {
+      throw new Error('Icon catalog service has been disposed.');
+    }
     this.refreshingCdn = true;
     this.emitChange();
     try {
       const res = await this.messageBus.sendRuntimeMessage<FetchLucideTagsResponse>({
         action: 'fetch_lucide_tags',
       });
+      if (this.disposed) {
+        throw new Error('Icon catalog service has been disposed.');
+      }
       if (!res?.success || !res.tags) {
         throw new Error(res?.error || 'Could not fetch latest Lucide tags from jsDelivr.');
       }
@@ -426,7 +445,9 @@ export class IconCatalogService implements IconCatalogServicePort {
       };
     } finally {
       this.refreshingCdn = false;
-      this.emitChange();
+      if (!this.disposed) {
+        this.emitChange();
+      }
     }
   }
 
@@ -445,6 +466,7 @@ export class IconCatalogService implements IconCatalogServicePort {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.listeners.clear();
     this.pendingSvgFetches.clear();
   }
@@ -509,8 +531,13 @@ export class IconCatalogService implements IconCatalogServicePort {
   }
 
   private emitChange(): void {
-    for (const listener of this.listeners) {
-      listener();
+    if (this.disposed) return;
+    for (const listener of Array.from(this.listeners)) {
+      try {
+        listener();
+      } catch (err) {
+        console.warn('[IconCatalog] Listener error:', err);
+      }
     }
   }
 }

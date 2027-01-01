@@ -79,7 +79,8 @@ function sanitizeSheetTabName(raw: string): string {
 }
 
 function sanitizeTsvCell(raw: string): string {
-  return raw.replace(/[\t\r\n]+/g, ' ').trim();
+  const cleaned = raw.replace(/[\t\r\n]+/g, ' ').trim();
+  return /^[=+\-@]/.test(cleaned) ? `'${cleaned}` : cleaned;
 }
 
 function roundNum(value: number, decimals = 4): number {

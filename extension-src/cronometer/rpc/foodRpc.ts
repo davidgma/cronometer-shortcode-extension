@@ -11,6 +11,10 @@
 
 import { ValidationError } from '../../shared/errors.ts';
 import {
+  assertValidRpcAuthToken,
+  assertValidRpcDate,
+  assertValidRpcEntryId,
+  assertValidRpcUserId,
   CRONOMETER_MODULE_BASE,
   CRONOMETER_RPC_SERVICE,
   DEFAULT_ADD_ENTRY_CHANGE_TYPE,
@@ -202,12 +206,8 @@ export function selectBestMeasureId(
  * Validates all numeric and token boundaries to prevent malformed RPC requests.
  */
 export function buildUpdateDiaryPayload(params: UpdateDiaryEntryParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
   if (!Number.isInteger(params.foodId) || params.foodId <= 0) {
     throw new ValidationError('Invalid Cronometer foodId.', 'foodId');
   }
@@ -217,18 +217,7 @@ export function buildUpdateDiaryPayload(params: UpdateDiaryEntryParams): string 
   if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
     throw new ValidationError('Quantity must be a positive finite number.', 'quantity');
   }
-  if (
-    !Number.isInteger(params.day) ||
-    params.day < 1 ||
-    params.day > 31 ||
-    !Number.isInteger(params.month) ||
-    params.month < 1 ||
-    params.month > 12 ||
-    !Number.isInteger(params.year) ||
-    params.year < 2000
-  ) {
-    throw new ValidationError('Invalid Cronometer diary date.', 'date');
-  }
+  assertValidRpcDate(params.day, params.month, params.year);
 
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
@@ -308,16 +297,9 @@ export function buildUpdateDiaryPayload(params: UpdateDiaryEntryParams): string 
  * `CronometerService.editServing(String authToken, Serving serving, int userId)` wire contract.
  */
 export function buildEditServingPayload(params: EditServingParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
-  const cleanServingId = String(params.servingId ?? '').trim();
-  if (!cleanServingId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanServingId)) {
-    throw new ValidationError('Invalid or missing Cronometer servingId.', 'servingId');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
+  const cleanServingId = assertValidRpcEntryId(params.servingId, 'servingId');
   if (!Number.isInteger(params.foodId) || params.foodId <= 0) {
     throw new ValidationError('Invalid Cronometer foodId.', 'foodId');
   }
@@ -327,19 +309,7 @@ export function buildEditServingPayload(params: EditServingParams): string {
   if (!Number.isFinite(params.quantity) || params.quantity <= 0) {
     throw new ValidationError('Quantity must be a positive finite number.', 'quantity');
   }
-  if (
-    !Number.isInteger(params.day) ||
-    params.day < 1 ||
-    params.day > 31 ||
-    !Number.isInteger(params.month) ||
-    params.month < 1 ||
-    params.month > 12 ||
-    !Number.isInteger(params.year) ||
-    params.year < 2000 ||
-    params.year > 2199
-  ) {
-    throw new ValidationError('Invalid Cronometer diary date.', 'date');
-  }
+  assertValidRpcDate(params.day, params.month, params.year);
 
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
@@ -449,16 +419,9 @@ export function buildEditServingPayload(params: EditServingParams): string {
  * `CronometerService.removeServing(String authToken, long servingId, int userId)` wire contract.
  */
 export function buildRemoveServingPayload(params: RemoveServingParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
-  const cleanServingId = String(params.servingId ?? '').trim();
-  if (!cleanServingId || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanServingId)) {
-    throw new ValidationError('Invalid or missing Cronometer servingId.', 'servingId');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
+  const cleanServingId = assertValidRpcEntryId(params.servingId, 'servingId');
 
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;

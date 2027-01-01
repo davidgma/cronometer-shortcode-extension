@@ -289,7 +289,7 @@ export class NutrientsCoordinator {
    */
   public async loadDayNutrients(
     date: CalendarDate,
-    options: { forceFetchDayInfo?: boolean } = {}
+    options: { forceFetchDayInfo?: boolean; silent?: boolean } = {}
   ): Promise<void> {
     const iso = toIsoDateKey(date);
     const seq = (this.dayNutrientsSeq.get(iso) ?? 0) + 1;
@@ -297,16 +297,19 @@ export class NutrientsCoordinator {
 
     const dayNutrientsMap = this.host.getDayNutrientsMap();
     const existing = dayNutrientsMap.get(iso);
+    const suppressLoadingFlash = Boolean(options.silent && existing?.computation);
     let servings = options.forceFetchDayInfo
       ? null
       : this.deps.daySync.getCapturedServings(iso);
 
     if (servings === null) {
-      dayNutrientsMap.set(iso, {
-        loading: true,
-        computation: existing?.computation ?? null,
-      });
-      this.host.renderDayView();
+      if (!suppressLoadingFlash) {
+        dayNutrientsMap.set(iso, {
+          loading: true,
+          computation: existing?.computation ?? null,
+        });
+        this.host.renderDayView();
+      }
 
       const fetched = await this.deps.directClient.fetchDayInfoEntries(date);
       if (this.dayNutrientsSeq.get(iso) !== seq) return;
@@ -350,12 +353,14 @@ export class NutrientsCoordinator {
 
       const missingIds = uniqueFoodIds.filter((id) => !profiles.has(id));
       if (missingIds.length > 0) {
-        dayNutrientsMap.set(iso, {
-          loading: true,
-          fetchingCount: missingIds.length,
-          computation: existing?.computation ?? null,
-        });
-        this.host.renderDayView();
+        if (!suppressLoadingFlash) {
+          dayNutrientsMap.set(iso, {
+            loading: true,
+            fetchingCount: missingIds.length,
+            computation: existing?.computation ?? null,
+          });
+          this.host.renderDayView();
+        }
 
         const newlyFetched: CachedFoodNutrientProfile[] = [];
         const concurrency = Math.min(6, missingIds.length);

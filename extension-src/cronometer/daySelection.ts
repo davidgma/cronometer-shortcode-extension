@@ -349,17 +349,16 @@ function normalizeMatchTime(raw: string): string {
 }
 
 /**
- * Deterministically aligns selected Day View `DayFoodItem` rows (scraped from Cronometer's
- * DOM) with captured `getDayInfo` RPC `DayServingRef` entries so selection-scoped nutrient
- * and macronutrient totals match the exact selected servings.
+ * Deterministically aligns all food `DayFoodItem` rows (by index in `allItems`)
+ * with captured `getDayInfo` RPC `DayServingRef` entries in a single pass.
  */
-export function matchSelectedFoodRowsToServings(
+export function matchFoodRowsToServingMap(
   allItems: readonly DayFoodItem[],
-  selectedIndices: ReadonlySet<number>,
   servings: readonly DayServingRef[],
   profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>
-): DayServingRef[] {
-  if (selectedIndices.size === 0 || servings.length === 0) return [];
+): Map<number, DayServingRef> {
+  const matchedByFoodRowIdx = new Map<number, DayServingRef>();
+  if (allItems.length === 0 || servings.length === 0) return matchedByFoodRowIdx;
 
   const foodEntries: Array<{ idx: number; item: DayFoodItem; normName: string; normTime: string }> = [];
   for (let i = 0; i < allItems.length; i += 1) {
@@ -372,14 +371,14 @@ export function matchSelectedFoodRowsToServings(
       normTime: normalizeMatchTime(item.time),
     });
   }
-  if (foodEntries.length === 0) return [];
+  if (foodEntries.length === 0) return matchedByFoodRowIdx;
 
   const orderedServings = [...servings].sort((a, b) => a.group - b.group || a.order - b.order);
+  const servingNormNames = orderedServings.map((s) =>
+    normalizeMatchText(profilesById.get(s.foodId)?.name ?? '')
+  );
+  const servingNormTimes = orderedServings.map((s) => normalizeMatchTime(s.time));
   const usedServingIndices = new Set<number>();
-  const matchedByFoodRowIdx = new Map<number, DayServingRef>();
-
-  const getServingNormName = (s: DayServingRef): string =>
-    normalizeMatchText(profilesById.get(s.foodId)?.name ?? '');
 
   // Pass 1: exact normalized food name + normalized time match (closest gram weight tie-breaker)
   for (const entry of foodEntries) {
@@ -387,11 +386,11 @@ export function matchSelectedFoodRowsToServings(
     let bestWeightDiff = Number.POSITIVE_INFINITY;
     for (let si = 0; si < orderedServings.length; si += 1) {
       if (usedServingIndices.has(si)) continue;
-      const s = orderedServings[si];
-      const sName = getServingNormName(s);
+      const sName = servingNormNames[si];
       if (!sName || sName !== entry.normName) continue;
-      if (entry.normTime && normalizeMatchTime(s.time) !== entry.normTime) continue;
+      if (entry.normTime && servingNormTimes[si] !== entry.normTime) continue;
 
+      const s = orderedServings[si];
       const weightDiff =
         entry.item.weight !== null && entry.item.weightType.trim().toLowerCase() === 'g'
           ? Math.abs(s.quantity - entry.item.weight)
@@ -414,10 +413,10 @@ export function matchSelectedFoodRowsToServings(
     let bestWeightDiff = Number.POSITIVE_INFINITY;
     for (let si = 0; si < orderedServings.length; si += 1) {
       if (usedServingIndices.has(si)) continue;
-      const s = orderedServings[si];
-      const sName = getServingNormName(s);
+      const sName = servingNormNames[si];
       if (!sName || sName !== entry.normName) continue;
 
+      const s = orderedServings[si];
       const weightDiff =
         entry.item.weight !== null && entry.item.weightType.trim().toLowerCase() === 'g'
           ? Math.abs(s.quantity - entry.item.weight)
@@ -442,10 +441,27 @@ export function matchSelectedFoodRowsToServings(
     }
   }
 
+  return matchedByFoodRowIdx;
+}
+
+/**
+ * Deterministically aligns selected Day View `DayFoodItem` rows (scraped from Cronometer's
+ * DOM) with captured `getDayInfo` RPC `DayServingRef` entries so selection-scoped nutrient
+ * and macronutrient totals match the exact selected servings.
+ */
+export function matchSelectedFoodRowsToServings(
+  allItems: readonly DayFoodItem[],
+  selectedIndices: ReadonlySet<number>,
+  servings: readonly DayServingRef[],
+  profilesById: ReadonlyMap<number, CachedFoodNutrientProfile>
+): DayServingRef[] {
+  if (selectedIndices.size === 0 || servings.length === 0) return [];
+  const matchedByFoodRowIdx = matchFoodRowsToServingMap(allItems, servings, profilesById);
+
   const result: DayServingRef[] = [];
-  for (const entry of foodEntries) {
-    if (!selectedIndices.has(entry.idx)) continue;
-    const matched = matchedByFoodRowIdx.get(entry.idx);
+  for (let i = 0; i < allItems.length; i += 1) {
+    if (!selectedIndices.has(i)) continue;
+    const matched = matchedByFoodRowIdx.get(i);
     if (matched) result.push(matched);
   }
   return result;

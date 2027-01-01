@@ -68,6 +68,11 @@ export function parseCronometerDateText(rawDateText: string, now: Date = new Dat
     yesterday.setDate(yesterday.getDate() - 1);
     return formatYyyymmdd(yesterday);
   }
+  if (lower.includes('tomorrow')) {
+    const tomorrow = new Date(now);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    return formatYyyymmdd(tomorrow);
+  }
 
   const match = trimmed.match(/([A-Za-z]+)\s+(\d{1,2})|(\d{1,2})\s+([A-Za-z]+)/);
   if (match) {
@@ -85,6 +90,9 @@ export function parseCronometerDateText(rawDateText: string, now: Date = new Dat
   return formatYyyymmdd(now);
 }
 
+const EXTENSION_UI_CONTAINER_SELECTOR =
+  '#cronometer-sc-sidebar, #cronometer-sc-toggle, #cronometer-wb-root, [id^="cronometer-sc-"], [id^="cronometer-wb-"]';
+
 /** Reads the active diary date from the Cronometer DOM header. */
 export function getCronometerPageDateStr(doc: Document = document, now: Date = new Date()): string {
   const dateEl = doc.querySelector(
@@ -93,10 +101,11 @@ export function getCronometerPageDateStr(doc: Document = document, now: Date = n
   let rawDateText = dateEl?.textContent?.trim() ?? '';
 
   if (!rawDateText) {
-    const candidates = Array.from(doc.querySelectorAll('div, button, span, a'));
+    const candidates = Array.from(doc.querySelectorAll('[class*="date"]'));
     const fallbackEl = candidates.find((el) => {
+      if (el.closest(EXTENSION_UI_CONTAINER_SELECTOR)) return false;
       const txt = el.textContent?.trim() ?? '';
-      return typeof el.className === 'string' && el.className.includes('date') && txt.length < 20;
+      return txt.length > 0 && txt.length < 30;
     });
     if (fallbackEl?.textContent) {
       rawDateText = fallbackEl.textContent.trim();
@@ -394,6 +403,49 @@ export interface DetailExportHooks {
   restoreOverlayAfterCapture(): void;
 }
 
+const UNSAFE_URL_ATTRS = new Set(['href', 'src', 'xlink:href', 'action', 'formaction']);
+const UNSAFE_URI_SCHEME_RE = /^\s*(?:javascript|vbscript|data\s*:\s*text\/html)/i;
+
+/** Escapes closing `</style` sequences so inlined CSS rules cannot break out of a `<style>` tag. */
+export function sanitizeInlineCssText(css: string): string {
+  return String(css || '').replace(/<\/style/gi, '<\\/style');
+}
+
+/** Validates an external stylesheet href (HTTPS only) and returns an escaped `<link>` tag or null. */
+export function buildSafeStylesheetLinkTag(href: string): string | null {
+  if (typeof href !== 'string' || !href.trim()) return null;
+  try {
+    const parsed = new URL(href.trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return null;
+    }
+    const escaped = parsed
+      .toString()
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    return `<link rel="stylesheet" href="${escaped}">`;
+  } catch {
+    return null;
+  }
+}
+
+/** Removes inline `on*` event handlers and unsafe `javascript:`/`vbscript:`/`data:text/html` URL attributes. */
+export function stripUnsafeDomAttributes(root: Element): void {
+  const nodes: Element[] = [root, ...Array.from(root.querySelectorAll('*'))];
+  for (const el of nodes) {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith('on')) {
+        el.removeAttribute(attr.name);
+      } else if (UNSAFE_URL_ATTRS.has(name) && UNSAFE_URI_SCHEME_RE.test(attr.value)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+}
+
 /**
  * Handles writing `${dateStr} summary.txt` and `${dateStr} detail.html` (or PDF print)
  * to the user's selected local directory via FolderHandleStorePort.
@@ -435,7 +487,9 @@ export class CronometerDetailExporter {
     try {
       const clone = document.documentElement.cloneNode(true) as HTMLElement;
 
-      clone.querySelectorAll('script, iframe').forEach((el) => el.remove());
+      clone
+        .querySelectorAll('script, iframe, object, embed, base, meta[http-equiv="refresh"]')
+        .forEach((el) => el.remove());
 
       const removeSelectors = [
         '.calendar-sidebar',
@@ -447,8 +501,12 @@ export class CronometerDetailExporter {
         '#cronometer-sc-toggle',
         "[id^='cronometer-sc-']",
         "[class*='cronometer-sc-']",
+        '#cronometer-wb-root',
+        "[id^='cronometer-wb-']",
+        "[class*='cronometer-wb-']",
       ];
       clone.querySelectorAll(removeSelectors.join(', ')).forEach((el) => el.remove());
+      stripUnsafeDomAttributes(clone);
 
       // Strip transient toast elements without touching legitimate diary containers
       clone.querySelectorAll('body > div, div').forEach((div) => {
@@ -534,12 +592,15 @@ export class CronometerDetailExporter {
             const rules = Array.from(sheet.cssRules)
               .map((r) => r.cssText)
               .join('\n');
-            stylesChunks.push(`<style>${rules}</style>`);
+            stylesChunks.push(`<style>${sanitizeInlineCssText(rules)}</style>`);
           }
         } catch {
-          // Cross-origin stylesheets throw SecurityError on cssRules access; preserve via link
+          // Cross-origin stylesheets throw SecurityError on cssRules access; preserve safe HTTPS link
           if (sheet.href) {
-            stylesChunks.push(`<link rel="stylesheet" href="${sheet.href}">`);
+            const linkTag = buildSafeStylesheetLinkTag(sheet.href);
+            if (linkTag) {
+              stylesChunks.push(linkTag);
+            }
           }
         }
       }

@@ -39,13 +39,18 @@
 import { ChromeApiLike, ChromeTab, getChromeApi } from '../shared/chromeEnv.ts';
 import { H2BridgeError, NetworkError } from '../shared/errors.ts';
 import { mergeUniqueExclusions } from '../shared/exclusions.ts';
-import { validateSafeUrl } from '../shared/validation.ts';
+import {
+  resolveToggleActionForUrl,
+  sanitizeImageContentType,
+  validateSafeUrl,
+} from '../shared/validation.ts';
 import { APP_VERSION } from '../shared/version.ts';
 import {
   CloudDriveProvider,
   H2BridgeClientPort,
   H2ExtensionBridgeClient,
   H2SaveBinaryFileOptions,
+  uint8ToBase64,
   validateGoogleSheetsUrl,
 } from '../infrastructure/h2BridgeClient.ts';
 import {
@@ -65,31 +70,44 @@ import {
   H2BridgeStatusResponse,
   MessageBusPort,
   OpenTabUrlResponse,
-  TogglePanelAction,
 } from '../infrastructure/messageBus.ts';
 import {
   ChromeStorageRepository,
   StorageRepositoryPort,
 } from '../infrastructure/storageRepository.ts';
 
-/** Encodes a binary ArrayBuffer to base64 in 32 KB chunks to avoid call-stack limits. */
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  const parts: string[] = [];
-  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-    parts.push(String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength))));
+const FETCH_TIMEOUT_MS = 15_000;
+const MAX_PROXIED_IMAGE_BYTES = 15 * 1024 * 1024;
+
+/** Wraps `fetch()` with an AbortController timeout so background worker requests never hang indefinitely. */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new NetworkError(`Request timed out after ${Math.round(timeoutMs / 1000)}s.`, url);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
   }
-  return btoa(parts.join(''));
 }
 
-/** Determines which content-script toggle action matches a tab URL. */
-function resolveToggleActionForUrl(url: string | undefined): TogglePanelAction | null {
-  if (!url) return null;
-  if (url.includes('cronometer.com')) return 'toggle_sidebar';
-  if (url.includes('waitrose.com')) return 'toggle_waitrose_panel';
-  if (url.includes('ocado.com')) return 'toggle_ocado_panel';
-  return null;
+/**
+ * Merges bundled default dictionary entries underneath stored user entries so
+ * user edits to existing keys always win while brand-new built-in keys are added.
+ */
+export function mergeDefaultsPreservingUser<T>(
+  defaults: Readonly<Record<string, T>>,
+  stored: Readonly<Record<string, T>> | undefined
+): Record<string, T> {
+  return { ...defaults, ...(stored ?? {}) };
 }
 
 /**
@@ -102,6 +120,10 @@ export class BackgroundServiceWorker {
   private readonly storage: StorageRepositoryPort;
   private readonly h2Bridge: H2BridgeClientPort;
   private unsubscribeMessages: (() => void) | null = null;
+  private onActionClickedListener: ((tab: ChromeTab) => void) | null = null;
+  private onInstalledListener:
+    | ((details: { reason: string; previousVersion?: string }) => void)
+    | null = null;
 
   constructor(
     chromeApi: ChromeApiLike | null,
@@ -117,9 +139,10 @@ export class BackgroundServiceWorker {
 
   public start(): void {
     // 1. Toolbar icon click routing
-    this.chromeApi?.action?.onClicked.addListener((tab: ChromeTab) => {
+    this.onActionClickedListener = (tab: ChromeTab) => {
       void this.handleToolbarClick(tab);
-    });
+    };
+    this.chromeApi?.action?.onClicked.addListener(this.onActionClickedListener);
 
     // 2. Cross-origin image fetch proxy + Clockie H2 Cloud Bridge v1.7 relay
     this.unsubscribeMessages = this.messageBus.onMessage((message) => {
@@ -181,9 +204,10 @@ export class BackgroundServiceWorker {
     });
 
     // 3. Initial config seeding & one-time exclusions unification on install/update
-    this.chromeApi?.runtime?.onInstalled.addListener(() => {
+    this.onInstalledListener = () => {
       void this.seedDefaultDataOnInstall();
-    });
+    };
+    this.chromeApi?.runtime?.onInstalled.addListener(this.onInstalledListener);
   }
 
   private async handleToolbarClick(tab: ChromeTab): Promise<void> {
@@ -198,7 +222,7 @@ export class BackgroundServiceWorker {
   private async handleFetchImage(rawUrl: string): Promise<FetchImageResponse> {
     try {
       const safeUrl = validateSafeUrl(rawUrl, { allowlistHosts: true });
-      const response = await fetch(safeUrl);
+      const response = await fetchWithTimeout(safeUrl);
       if (!response.ok) {
         throw new NetworkError(
           `HTTP ${response.status} ${response.statusText}`,
@@ -206,9 +230,26 @@ export class BackgroundServiceWorker {
           response.status
         );
       }
-      const contentType = response.headers.get('content-type') || 'image/jpeg';
+      // Re-validate final URL after any HTTP redirects against the same host allowlist
+      if (response.url) {
+        validateSafeUrl(response.url, { allowlistHosts: true });
+      }
+      const contentType = sanitizeImageContentType(response.headers.get('content-type'));
+      if (!contentType) {
+        throw new NetworkError(
+          `Unsupported image content-type "${response.headers.get('content-type') || 'unknown'}".`,
+          safeUrl
+        );
+      }
+      const declaredLength = Number(response.headers.get('content-length'));
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_PROXIED_IMAGE_BYTES) {
+        throw new NetworkError('Image exceeds the 15 MB proxy size limit.', safeUrl);
+      }
       const buffer = await response.arrayBuffer();
-      const base64 = arrayBufferToBase64(buffer);
+      if (buffer.byteLength > MAX_PROXIED_IMAGE_BYTES) {
+        throw new NetworkError('Image exceeds the 15 MB proxy size limit.', safeUrl);
+      }
+      const base64 = uint8ToBase64(new Uint8Array(buffer));
       return {
         success: true,
         dataUrl: `data:${contentType};base64,${base64}`,
@@ -224,7 +265,7 @@ export class BackgroundServiceWorker {
   private async handleFetchLucideTags(): Promise<FetchLucideTagsResponse> {
     const url = 'https://cdn.jsdelivr.net/npm/lucide-static@latest/tags.json';
     try {
-      const response = await fetch(url, { cache: 'no-store' });
+      const response = await fetchWithTimeout(url, { cache: 'no-store' });
       if (!response.ok) {
         throw new NetworkError(
           `HTTP ${response.status} ${response.statusText}`,
@@ -261,7 +302,7 @@ export class BackgroundServiceWorker {
     }
     const url = `https://cdn.jsdelivr.net/npm/lucide-static@latest/icons/${name}.svg`;
     try {
-      const response = await fetch(url);
+      const response = await fetchWithTimeout(url);
       if (!response.ok) {
         throw new NetworkError(
           `HTTP ${response.status} ${response.statusText}`,
@@ -469,7 +510,7 @@ export class BackgroundServiceWorker {
         tasks.push(
           this.fetchBundledJson<Record<string, unknown>>('shortcodes.json').then((defaults) =>
             this.storage.set({
-              shortcodes: { ...(stored.shortcodes ?? {}), ...defaults },
+              shortcodes: mergeDefaultsPreservingUser(defaults, stored.shortcodes),
               extension_version: APP_VERSION,
             })
           )
@@ -480,13 +521,13 @@ export class BackgroundServiceWorker {
         tasks.push(
           this.fetchBundledJson<Record<string, string>>('mappings.json').then((defaults) =>
             this.storage.set({
-              mappings: { ...(stored.mappings ?? {}), ...defaults },
+              mappings: mergeDefaultsPreservingUser(defaults, stored.mappings),
             })
           )
         );
       }
 
-      if (!stored.drinks || isNewVersion) {
+      if (!Array.isArray(stored.drinks)) {
         tasks.push(
           this.fetchBundledJson<string[]>('drinks.json').then((defaults) =>
             this.storage.set({ drinks: defaults })
@@ -494,7 +535,7 @@ export class BackgroundServiceWorker {
         );
       }
 
-      if (!stored.endings || isNewVersion) {
+      if (!Array.isArray(stored.endings)) {
         tasks.push(
           this.fetchBundledJson<string[]>('endings.json').then((defaults) =>
             this.storage.set({ endings: defaults })
@@ -541,6 +582,14 @@ export class BackgroundServiceWorker {
   }
 
   public dispose(): void {
+    if (this.onActionClickedListener) {
+      this.chromeApi?.action?.onClicked.removeListener?.(this.onActionClickedListener);
+      this.onActionClickedListener = null;
+    }
+    if (this.onInstalledListener) {
+      this.chromeApi?.runtime?.onInstalled.removeListener?.(this.onInstalledListener);
+      this.onInstalledListener = null;
+    }
     this.unsubscribeMessages?.();
     this.unsubscribeMessages = null;
     this.h2Bridge.dispose();
@@ -558,4 +607,6 @@ function createBackgroundServices(): BackgroundServiceWorker {
   return new BackgroundServiceWorker(chromeApi, messageBus, storage, h2Bridge);
 }
 
-createBackgroundServices().start();
+if (getChromeApi()?.runtime) {
+  createBackgroundServices().start();
+}

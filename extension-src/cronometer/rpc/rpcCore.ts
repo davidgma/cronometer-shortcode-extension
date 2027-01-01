@@ -82,6 +82,146 @@ export function escapeGwtRpcString(raw: string): string {
   return String(raw).replace(/\\/g, '\\\\').replace(/\|/g, '\\!');
 }
 
+/** Validates a Cronometer 24–64 character hex session authToken. */
+export function assertValidRpcAuthToken(authToken: string): void {
+  if (!/^[0-9a-f]{24,64}$/i.test(authToken)) {
+    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
+  }
+}
+
+/** Validates a positive integer Cronometer userId. */
+export function assertValidRpcUserId(userId: number): void {
+  if (!Number.isInteger(userId) || userId <= 0) {
+    throw new ValidationError('Invalid Cronometer userId.', 'userId');
+  }
+}
+
+/** Validates calendar day/month/year parts within Cronometer's supported range (2000–2199). */
+export function assertValidRpcDate(day: number, month: number, year: number): void {
+  if (
+    !Number.isInteger(day) ||
+    day < 1 ||
+    day > 31 ||
+    !Number.isInteger(month) ||
+    month < 1 ||
+    month > 12 ||
+    !Number.isInteger(year) ||
+    year < 2000 ||
+    year > 2199
+  ) {
+    throw new ValidationError('Invalid Cronometer diary date.', 'date');
+  }
+}
+
+/** Validates and trims a GWT base-64 long entryId/servingId token. */
+export function assertValidRpcEntryId(
+  entryId: string | undefined,
+  fieldName: string,
+  options?: { minLength?: number; disallowPlaceholderA?: boolean; label?: string }
+): string {
+  const minLength = options?.minLength ?? 2;
+  const cleanId = String(entryId ?? '').trim();
+  const label = options?.label ?? fieldName;
+  if (
+    !cleanId ||
+    cleanId.length < minLength ||
+    cleanId.length > 32 ||
+    (options?.disallowPlaceholderA && cleanId === 'A') ||
+    !/^[A-Za-z0-9_$+-]+$/.test(cleanId)
+  ) {
+    throw new ValidationError(`Invalid or missing Cronometer ${label}.`, fieldName);
+  }
+  return cleanId;
+}
+
+/** Reusable reverse-stack reader for GWT-RPC v7 `//OK[...]` response arrays. */
+export interface GwtRpcStackReader {
+  readonly stringTable: readonly string[];
+  hasMore(): boolean;
+  read(): unknown;
+  readNum(): number;
+  readStr(): string;
+  readNullableStr(): string | null;
+  track<T>(obj: T): T;
+  readTypedObject(
+    deserialize: (type: string, readChild: () => unknown) => unknown
+  ): unknown;
+}
+
+/**
+ * Parses a GWT-RPC v7 `//OK[...]` response envelope and returns a stateful
+ * reverse-stack reader with automatic object back-reference resolution.
+ */
+export function createGwtRpcStackReader(rawResponse: string): GwtRpcStackReader | null {
+  if (typeof rawResponse !== 'string' || !rawResponse.trim()) return null;
+  let jsonSlice = rawResponse.trim();
+  if (jsonSlice.startsWith('//OK')) {
+    jsonSlice = jsonSlice.slice(4).trim();
+  }
+  if (!jsonSlice.startsWith('[')) return null;
+
+  let arr: unknown;
+  try {
+    arr = JSON.parse(jsonSlice);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(arr) || arr.length < 4) return null;
+
+  const stringTable = arr[arr.length - 3];
+  if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === 'string')) {
+    return null;
+  }
+
+  const data = arr.slice(0, arr.length - 3);
+  let pos = data.length - 1;
+  const refs: unknown[] = [];
+
+  const read = (): unknown => (pos >= 0 ? data[pos--] : undefined);
+  const readNum = (): number => {
+    const v = read();
+    return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+  };
+  const readNullableStr = (): string | null => {
+    const idx = read();
+    if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 1 && idx <= stringTable.length) {
+      return stringTable[idx - 1];
+    }
+    return null;
+  };
+  const readStr = (): string => readNullableStr() ?? '';
+  const track = <T>(obj: T): T => {
+    refs.push(obj);
+    return obj;
+  };
+
+  const readTypedObject = (
+    deserialize: (type: string, readChild: () => unknown) => unknown
+  ): unknown => {
+    const tok = read();
+    if (tok === 0 || tok === undefined) return null;
+    if (typeof tok === 'number' && tok < 0) {
+      return refs[-tok - 1] ?? null;
+    }
+    if (typeof tok !== 'number' || !Number.isInteger(tok) || tok < 1 || tok > stringTable.length) {
+      throw new Error('Invalid GWT-RPC type token');
+    }
+    const type = stringTable[tok - 1];
+    return deserialize(type, () => readTypedObject(deserialize));
+  };
+
+  return {
+    stringTable,
+    hasMore: () => pos >= 0,
+    read,
+    readNum,
+    readStr,
+    readNullableStr,
+    track,
+    readTypedObject,
+  };
+}
+
 /** Extracts a Cronometer user ID from `/api/v3/user/{userId}/...` URLs. */
 export function extractUserIdFromApiUrl(url: string): number | undefined {
   const match = String(url || '').match(/\/api\/v\d+\/user\/(\d+)(?:\/|\?|$)/i);
@@ -192,25 +332,9 @@ export function parseGwtRpcContextFromBody(body: string): Partial<RpcSessionCont
  * serves a day from GWT's in-memory cache without issuing a network request.
  */
 export function buildGetDayInfoPayload(params: GetDayInfoParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
-  if (
-    !Number.isInteger(params.day) ||
-    params.day < 1 ||
-    params.day > 31 ||
-    !Number.isInteger(params.month) ||
-    params.month < 1 ||
-    params.month > 12 ||
-    !Number.isInteger(params.year) ||
-    params.year < 2000 ||
-    params.year > 2199
-  ) {
-    throw new ValidationError('Invalid Cronometer diary date.', 'date');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
+  assertValidRpcDate(params.day, params.month, params.year);
 
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
@@ -253,25 +377,9 @@ export function buildGetDayInfoPayload(params: GetDayInfoParams): string {
  * wire contract.
  */
 export function buildSetDayCompletePayload(params: SetDayCompleteParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
-  if (
-    !Number.isInteger(params.day) ||
-    params.day < 1 ||
-    params.day > 31 ||
-    !Number.isInteger(params.month) ||
-    params.month < 1 ||
-    params.month > 12 ||
-    !Number.isInteger(params.year) ||
-    params.year < 2000 ||
-    params.year > 2199
-  ) {
-    throw new ValidationError('Invalid Cronometer diary date.', 'date');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
+  assertValidRpcDate(params.day, params.month, params.year);
 
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;

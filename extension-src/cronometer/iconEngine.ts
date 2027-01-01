@@ -426,6 +426,27 @@ export function createIconRuleId(): string {
   return `rule-${Date.now().toString(36)}-${rand}`;
 }
 
+const COMPILED_ICON_RULE_CACHE = new WeakMap<
+  EntryIconRule,
+  { pattern: string; regex: RegExp | null }
+>();
+
+/** Returns a cached case-insensitive RegExp for `rule`, or `null` if the pattern is invalid. */
+function getCompiledRuleRegex(rule: EntryIconRule): RegExp | null {
+  const cached = COMPILED_ICON_RULE_CACHE.get(rule);
+  if (cached && cached.pattern === rule.pattern) {
+    return cached.regex;
+  }
+  let regex: RegExp | null = null;
+  try {
+    regex = new RegExp(rule.pattern, 'i');
+  } catch {
+    regex = null;
+  }
+  COMPILED_ICON_RULE_CACHE.set(rule, { pattern: rule.pattern, regex });
+  return regex;
+}
+
 /**
  * Resolves the effective icon for a single diary entry using two-layer priority:
  * Layer 2 (first matching specific regex rule in list order) -> Layer 1 (entry-type default).
@@ -438,12 +459,9 @@ export function resolveEntryIcon(
     if (rule.target !== 'any' && rule.target !== entry.kind) {
       continue;
     }
-    try {
-      if (new RegExp(rule.pattern, 'i').test(entry.name)) {
-        return rule.icon;
-      }
-    } catch {
-      // Skip malformed patterns safely without breaking table rendering
+    const regex = getCompiledRuleRegex(rule);
+    if (regex && regex.test(entry.name)) {
+      return rule.icon;
     }
   }
   return config.defaults[entry.kind];

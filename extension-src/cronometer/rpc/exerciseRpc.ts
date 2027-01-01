@@ -11,6 +11,11 @@
 
 import { ValidationError } from '../../shared/errors.ts';
 import {
+  assertValidRpcAuthToken,
+  assertValidRpcDate,
+  assertValidRpcEntryId,
+  assertValidRpcUserId,
+  createGwtRpcStackReader,
   CRONOMETER_MODULE_BASE,
   CRONOMETER_RPC_SERVICE,
   DEFAULT_DAY_TYPE,
@@ -128,9 +133,7 @@ export interface GetAllActivitiesParams {
  * Cronometer's full exercise activity catalog (groups, categories, activities, and MET specs).
  */
 export function buildGetAllActivitiesPayload(params: GetAllActivitiesParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
+  assertValidRpcAuthToken(params.authToken);
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;
 
@@ -151,80 +154,32 @@ export function buildGetAllActivitiesPayload(params: GetAllActivitiesParams): st
  * into structured groups, activities, keywords, categories, and MET-bearing intensity specs.
  */
 export function parseGetAllActivitiesResponse(rawResponse: string): ExerciseCatalogData | null {
-  if (typeof rawResponse !== 'string' || !rawResponse.trim()) return null;
-  let jsonSlice = rawResponse.trim();
-  if (jsonSlice.startsWith('//OK')) {
-    jsonSlice = jsonSlice.slice(4).trim();
-  }
-  if (!jsonSlice.startsWith('[')) return null;
+  const reader = createGwtRpcStackReader(rawResponse);
+  if (!reader) return null;
 
-  let arr: unknown;
-  try {
-    arr = JSON.parse(jsonSlice);
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(arr) || arr.length < 4) return null;
-
-  const stringTable = arr[arr.length - 3];
-  if (!Array.isArray(stringTable) || !stringTable.every((s) => typeof s === 'string')) {
-    return null;
-  }
-
-  const data = arr.slice(0, arr.length - 3);
-  let pos = data.length - 1;
-  const read = (): unknown => (pos >= 0 ? data[pos--] : undefined);
-  const readNum = (): number => {
-    const v = read();
-    return typeof v === 'number' && Number.isFinite(v) ? v : 0;
-  };
-  const readStr = (): string => {
-    const idx = read();
-    if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 1 && idx <= stringTable.length) {
-      return stringTable[idx - 1];
-    }
-    return '';
-  };
-
-  const refs: unknown[] = [];
-  const track = <T>(obj: T): T => {
-    refs.push(obj);
-    return obj;
-  };
-
-  const readObject = (): unknown => {
-    const tok = read();
-    if (tok === 0 || tok === undefined) return null;
-    if (typeof tok === 'number' && tok < 0) {
-      return refs[-tok - 1] ?? null;
-    }
-    if (typeof tok !== 'number' || !Number.isInteger(tok) || tok < 1 || tok > stringTable.length) {
-      throw new Error('Invalid GWT-RPC type token');
-    }
-    const type = stringTable[tok - 1];
-
+  const deserialize = (type: string, readObject: () => unknown): unknown => {
     if (type.startsWith('com.cronometer.shared.activity.Activities/')) {
-      const obj: Record<string, unknown> = track({});
+      const obj: Record<string, unknown> = reader.track({});
       obj.groups = readObject();
       obj.activitiesById = readObject();
       obj.specsByActivityId = readObject();
       obj.categoriesById = readObject();
-      obj.activitiesByCategoryId = pos >= 0 ? readObject() : null;
-      obj.activitiesByGroupId = pos >= 0 ? readObject() : null;
-      obj.groupsById = pos >= 0 ? readObject() : null;
+      obj.activitiesByCategoryId = reader.hasMore() ? readObject() : null;
+      obj.activitiesByGroupId = reader.hasMore() ? readObject() : null;
+      obj.groupsById = reader.hasMore() ? readObject() : null;
       return obj;
     }
     if (type.startsWith('java.util.ArrayList/')) {
-      const list: unknown[] = track([]);
-      const size = Math.max(0, Math.trunc(readNum()));
+      const list: unknown[] = reader.track([]);
+      const size = Math.max(0, Math.trunc(reader.readNum()));
       for (let i = 0; i < size; i++) {
         list.push(readObject());
       }
       return list;
     }
     if (type.startsWith('java.util.HashMap/')) {
-      const map: Array<[unknown, unknown]> = track([]);
-      const size = Math.max(0, Math.trunc(readNum()));
+      const map: Array<[unknown, unknown]> = reader.track([]);
+      const size = Math.max(0, Math.trunc(reader.readNum()));
       for (let i = 0; i < size; i++) {
         const k = readObject();
         const v = readObject();
@@ -233,38 +188,38 @@ export function parseGetAllActivitiesResponse(rawResponse: string): ExerciseCata
       return map;
     }
     if (type.startsWith('java.lang.Integer/')) {
-      return track(Math.trunc(readNum()));
+      return reader.track(Math.trunc(reader.readNum()));
     }
     if (type.startsWith('com.cronometer.shared.activity.ActivityGroup/')) {
-      const obj: Record<string, unknown> = track({});
-      obj.id = Math.trunc(readNum());
-      obj.image = readStr();
-      obj.name = readStr();
+      const obj: Record<string, unknown> = reader.track({});
+      obj.id = Math.trunc(reader.readNum());
+      obj.image = reader.readStr();
+      obj.name = reader.readStr();
       return obj;
     }
     if (type.startsWith('com.cronometer.shared.activity.Activity/')) {
-      const obj: Record<string, unknown> = track({});
-      obj.calories = readNum();
-      obj.description = readStr();
-      obj.keywords = readStr();
-      obj.id = Math.trunc(readNum());
-      obj.image = readStr();
-      obj.met = readNum();
-      obj.name = readStr();
-      obj.notes = readStr();
-      obj.source = readStr();
+      const obj: Record<string, unknown> = reader.track({});
+      obj.calories = reader.readNum();
+      obj.description = reader.readStr();
+      obj.keywords = reader.readStr();
+      obj.id = Math.trunc(reader.readNum());
+      obj.image = reader.readStr();
+      obj.met = reader.readNum();
+      obj.name = reader.readStr();
+      obj.notes = reader.readStr();
+      obj.source = reader.readStr();
       return obj;
     }
     if (type.startsWith('com.cronometer.shared.activity.ActivitySpec/')) {
-      const obj: Record<string, unknown> = track({});
-      obj.met = readNum();
-      obj.activityId = Math.trunc(readNum());
-      obj.id = Math.trunc(readNum());
+      const obj: Record<string, unknown> = reader.track({});
+      obj.met = reader.readNum();
+      obj.activityId = Math.trunc(reader.readNum());
+      obj.id = Math.trunc(reader.readNum());
       obj.intensity = readObject();
       return obj;
     }
     if (type.startsWith('com.cronometer.shared.activity.ActivityIntensity/')) {
-      const obj: Record<string, unknown> = track({});
+      const obj: Record<string, unknown> = reader.track({});
       obj.typeEnum = readObject();
       return obj;
     }
@@ -273,13 +228,13 @@ export function parseGetAllActivitiesResponse(rawResponse: string): ExerciseCata
         'com.cronometer.shared.activity.ActivityIntensity$ActivityIntensityTypeEnum/'
       )
     ) {
-      return track(Math.trunc(readNum()));
+      return reader.track(Math.trunc(reader.readNum()));
     }
     if (type.startsWith('com.cronometer.shared.activity.ActivityCategory/')) {
-      const obj: Record<string, unknown> = track({});
-      obj.id = Math.trunc(readNum());
-      obj.image = readStr();
-      obj.name = readStr();
+      const obj: Record<string, unknown> = reader.track({});
+      obj.id = Math.trunc(reader.readNum());
+      obj.image = reader.readStr();
+      obj.name = reader.readStr();
       return obj;
     }
     throw new Error(`Unsupported GWT-RPC activity type: ${type}`);
@@ -287,7 +242,7 @@ export function parseGetAllActivitiesResponse(rawResponse: string): ExerciseCata
 
   let root: Record<string, unknown> | null = null;
   try {
-    const parsed = readObject();
+    const parsed = reader.readTypedObject(deserialize);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     root = parsed as Record<string, unknown>;
   } catch {
@@ -452,12 +407,8 @@ function buildExerciseMutationPayload(
   rpcMethod: 'addExercise' | 'editExercise',
   params: MutateExerciseParams
 ): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
   if (!Number.isInteger(params.activityId) || params.activityId <= 0) {
     throw new ValidationError('Invalid Cronometer activityId.', 'activityId');
   }
@@ -477,27 +428,14 @@ function buildExerciseMutationPayload(
   if (!cleanName) {
     throw new ValidationError('Exercise name cannot be empty.', 'name');
   }
-  if (
-    !Number.isInteger(params.day) ||
-    params.day < 1 ||
-    params.day > 31 ||
-    !Number.isInteger(params.month) ||
-    params.month < 1 ||
-    params.month > 12 ||
-    !Number.isInteger(params.year) ||
-    params.year < 2000 ||
-    params.year > 2199
-  ) {
-    throw new ValidationError('Invalid Cronometer diary date.', 'date');
-  }
+  assertValidRpcDate(params.day, params.month, params.year);
 
   let wireEntryId = 'A';
   if (rpcMethod === 'editExercise') {
-    const cleanId = String(params.entryId ?? '').trim();
-    if (!cleanId || cleanId === 'A' || !/^[A-Za-z0-9_$+-]{2,32}$/.test(cleanId)) {
-      throw new ValidationError('Invalid or missing Cronometer exercise entryId.', 'entryId');
-    }
-    wireEntryId = cleanId;
+    wireEntryId = assertValidRpcEntryId(params.entryId, 'entryId', {
+      disallowPlaceholderA: true,
+      label: 'exercise entryId',
+    });
   }
 
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
@@ -638,16 +576,12 @@ export interface RemoveExerciseParams {
  * `CronometerService.removeExercise(String authToken, long exerciseId, int userId)` wire contract.
  */
 export function buildRemoveExercisePayload(params: RemoveExerciseParams): string {
-  if (!/^[0-9a-f]{24,64}$/i.test(params.authToken)) {
-    throw new ValidationError('Invalid or missing Cronometer session authToken.', 'authToken');
-  }
-  if (!Number.isInteger(params.userId) || params.userId <= 0) {
-    throw new ValidationError('Invalid Cronometer userId.', 'userId');
-  }
-  const cleanExerciseId = String(params.exerciseEntryId ?? '').trim();
-  if (!cleanExerciseId || !/^[A-Za-z0-9_$+-]{1,32}$/.test(cleanExerciseId)) {
-    throw new ValidationError('Invalid or missing Cronometer exerciseId.', 'exerciseEntryId');
-  }
+  assertValidRpcAuthToken(params.authToken);
+  assertValidRpcUserId(params.userId);
+  const cleanExerciseId = assertValidRpcEntryId(params.exerciseEntryId, 'exerciseEntryId', {
+    minLength: 1,
+    label: 'exerciseId',
+  });
 
   const moduleBase = params.moduleBase || CRONOMETER_MODULE_BASE;
   const gwtStrongName = params.gwtStrongName || DEFAULT_GWT_STRONG_NAME;

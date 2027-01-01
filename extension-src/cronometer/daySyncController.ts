@@ -621,6 +621,41 @@ export function scrapeCronometerDaySnapshot(
   };
 }
 
+/**
+ * Builds an empty `DayDiarySnapshot` carrying a `syncWarning` when Cronometer's
+ * visible page date does not match `targetDate`, preventing another day's rows
+ * from contaminating the requested tab.
+ */
+export function createMismatchedDaySnapshot(
+  targetDate: CalendarDate,
+  syncWarning: string,
+  doc?: Document
+): DayDiarySnapshot {
+  const macros = doc ? scrapeMacroTargets(doc) : undefined;
+  const calorieTargetKcal = doc ? scrapeDiaryCalorieTarget(doc) : null;
+  return {
+    isoDate: toIsoDateKey(targetDate),
+    date: { ...targetDate },
+    groups: [],
+    foods: [],
+    notes: [],
+    foodCount: 0,
+    exerciseCount: 0,
+    biometricCount: 0,
+    noteCount: 0,
+    totalWeightGrams: 0,
+    hasGramEquivalentWeight: false,
+    totalCalories: 0,
+    exerciseCalories: 0,
+    netCalories: 0,
+    calorieType: 'kcal',
+    calorieTargetKcal,
+    macros,
+    syncedAtIso: new Date().toISOString(),
+    syncWarning,
+  };
+}
+
 /** Finds an active (non-filler) day cell matching `day` inside a GWT DatePicker root. */
 export function findDayCellInDatePicker(pickerRoot: ParentNode, day: number): HTMLElement | null {
   const targetText = String(day);
@@ -881,10 +916,9 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
       if (parsed) return parsed;
     }
 
-    const fallback = Array.from(document.querySelectorAll<HTMLElement>('div, button, span, a')).find(
+    const fallback = Array.from(document.querySelectorAll<HTMLElement>('[class*="date"]')).find(
       (el) =>
-        typeof el.className === 'string' &&
-        el.className.includes('date') &&
+        !isNodeInsideExtensionUi(el) &&
         (el.textContent?.trim().length ?? 0) > 0 &&
         (el.textContent?.trim().length ?? 0) < 28
     );
@@ -942,19 +976,19 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
         }
 
         if (!picker) {
-          return scrapeCronometerDaySnapshot(
+          return createMismatchedDaySnapshot(
             targetDate,
-            document,
-            'Could not find Cronometer’s Diary date picker on this page. Switch to the Cronometer Diary view and click Refresh.'
+            'Could not find Cronometer’s Diary date picker on this page. Switch to the Cronometer Diary view and click Refresh.',
+            document
           );
         }
 
         const navigated = await this.navigateDatePickerToDate(picker, targetDate);
         if (!navigated) {
-          return scrapeCronometerDaySnapshot(
+          return createMismatchedDaySnapshot(
             targetDate,
-            document,
-            'Could not select the requested date in Cronometer’s calendar widget. Switch to the Cronometer Page tab to check the date.'
+            'Could not select the requested date in Cronometer’s calendar widget. Switch to the Cronometer Page tab to check the date.',
+            document
           );
         }
         clickedNavigation = true;
@@ -972,12 +1006,14 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
     }
 
     const afterDate = this.getCurrentPageDate();
-    const warning =
-      afterDate && !isSameCalendarDate(afterDate, targetDate)
+    if (!afterDate || !isSameCalendarDate(afterDate, targetDate)) {
+      const warning = afterDate
         ? `Cronometer currently displays ${toIsoDateKey(afterDate)} instead of ${toIsoDateKey(targetDate)}. Click Refresh to retry.`
-        : undefined;
+        : `Could not verify Cronometer’s displayed date for ${toIsoDateKey(targetDate)}. Click Refresh to retry.`;
+      return createMismatchedDaySnapshot(targetDate, warning, document);
+    }
 
-    return scrapeCronometerDaySnapshot(targetDate, document, warning);
+    return scrapeCronometerDaySnapshot(targetDate, document, undefined);
   }
 
   /**
@@ -1181,8 +1217,9 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
   ): Promise<boolean> {
     const targetYm = { year: targetDate.year, month: targetDate.month };
 
-    // Up to 3 passes (initial minimal plan + small correction pass if GWT coalesced any click)
-    for (let pass = 0; pass < 3; pass++) {
+    // Up to 4 passes: use year controls when available and effective, otherwise fall back
+    // to month arrows so multi-year jumps work even when GWT omits year buttons.
+    for (let pass = 0; pass < 4; pass++) {
       if (this.disposed) return false;
       const displayed = this.readPickerMonth(picker);
       if (!displayed) break;
@@ -1190,34 +1227,84 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
         break;
       }
 
-      const { yearClicks, monthClicks } = computeMonthNavSteps(displayed, targetYm);
-      const maxYearSteps = Math.min(Math.abs(yearClicks), 15);
-      const yearSelector =
-        yearClicks > 0 ? '.datePickerNextYearButton' : '.datePickerPreviousYearButton';
+      const { yearClicks } = computeMonthNavSteps(displayed, targetYm);
+      if (yearClicks !== 0) {
+        // Support a native <select> year dropdown if present inside the picker
+        const yearSelect = Array.from(picker.querySelectorAll<HTMLSelectElement>('select')).find(
+          (sel) => Array.from(sel.options).some((opt) => opt.value === String(targetYm.year) || opt.text.trim() === String(targetYm.year))
+        );
+        if (yearSelect) {
+          const matchingOpt = Array.from(yearSelect.options).find(
+            (opt) => opt.value === String(targetYm.year) || opt.text.trim() === String(targetYm.year)
+          );
+          if (matchingOpt) {
+            yearSelect.value = matchingOpt.value;
+            yearSelect.dispatchEvent(new Event('change', { bubbles: true }));
+            await delay(45);
+          }
+        } else {
+          const maxYearSteps = Math.min(Math.abs(yearClicks), 15);
+          const yearSelector =
+            yearClicks > 0 ? '.datePickerNextYearButton' : '.datePickerPreviousYearButton';
 
-      for (let i = 0; i < maxYearSteps; i++) {
-        const btn =
-          picker.querySelector<HTMLElement>(yearSelector) ??
-          document.querySelector<HTMLElement>(yearSelector);
-        if (!btn) break;
-        triggerGwtClick(btn);
-        await delay(35);
+          for (let i = 0; i < maxYearSteps; i++) {
+            const btn =
+              picker.querySelector<HTMLElement>(yearSelector) ??
+              document.querySelector<HTMLElement>(yearSelector);
+            if (!btn || !isElementRendered(btn)) break;
+            const beforeStep = this.readPickerMonth(picker);
+            triggerGwtClick(btn);
+            await delay(35);
+            const afterStep = this.readPickerMonth(picker);
+            // Stop using year buttons immediately if clicking did not advance the year
+            if (
+              beforeStep &&
+              afterStep &&
+              beforeStep.year === afterStep.year &&
+              beforeStep.month === afterStep.month
+            ) {
+              break;
+            }
+          }
+        }
       }
 
-      const maxMonthSteps = Math.min(Math.abs(monthClicks), 12);
-      const monthSelector =
-        monthClicks > 0 ? '.datePickerNextButton' : '.datePickerPreviousButton';
+      // Compute remaining total month delta after any year-button/dropdown movement so
+      // pickers without year buttons smoothly step across years via month arrows.
+      const afterYear = this.readPickerMonth(picker) ?? displayed;
+      const remainingMonths =
+        (targetYm.year - afterYear.year) * 12 + (targetYm.month - afterYear.month);
 
-      for (let i = 0; i < maxMonthSteps; i++) {
-        const btn =
-          picker.querySelector<HTMLElement>(monthSelector) ??
-          document.querySelector<HTMLElement>(monthSelector);
-        if (!btn) break;
-        triggerGwtClick(btn);
-        await delay(35);
+      if (remainingMonths !== 0) {
+        const maxMonthSteps = Math.min(Math.abs(remainingMonths), 36);
+        const monthSelector =
+          remainingMonths > 0 ? '.datePickerNextButton' : '.datePickerPreviousButton';
+
+        for (let i = 0; i < maxMonthSteps; i++) {
+          const btn =
+            picker.querySelector<HTMLElement>(monthSelector) ??
+            document.querySelector<HTMLElement>(monthSelector);
+          if (!btn || !isElementRendered(btn)) break;
+          triggerGwtClick(btn);
+          await delay(30);
+          const current = this.readPickerMonth(picker);
+          if (current && current.year === targetYm.year && current.month === targetYm.month) {
+            break;
+          }
+        }
       }
 
       await delay(45);
+    }
+
+    // Never click a day cell unless the picker is confirmed to be on the exact target year & month
+    const finalDisplayed = this.readPickerMonth(picker);
+    if (
+      !finalDisplayed ||
+      finalDisplayed.year !== targetYm.year ||
+      finalDisplayed.month !== targetYm.month
+    ) {
+      return false;
     }
 
     const dayCell = findDayCellInDatePicker(picker, targetDate.day);
@@ -1321,6 +1408,25 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
     beforeFoodSignature: string,
     startedAt: number
   ): Promise<void> {
+    let cancelled = false;
+    let rpcTimeoutId: number | null = null;
+    let rpcHandler: ((loadedDate: CalendarDate | null) => void) | null = null;
+
+    const cleanupRace = (): void => {
+      cancelled = true;
+      if (rpcTimeoutId !== null) {
+        window.clearTimeout(rpcTimeoutId);
+        rpcTimeoutId = null;
+      }
+      if (rpcHandler) {
+        const idx = this.dayInfoWaiters.indexOf(rpcHandler);
+        if (idx !== -1) {
+          this.dayInfoWaiters.splice(idx, 1);
+        }
+        rpcHandler = null;
+      }
+    };
+
     const rpcPromise = new Promise<'rpc' | 'timeout'>((resolve) => {
       if (this.lastDayInfoLoadedAt >= startedAt) {
         if (!this.lastDayInfoDate || isSameCalendarDate(this.lastDayInfoDate, targetDate)) {
@@ -1328,22 +1434,34 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
           return;
         }
       }
-      const timeout = window.setTimeout(() => resolve('timeout'), 4500);
-      const handler = (loadedDate: CalendarDate | null): void => {
+      rpcTimeoutId = window.setTimeout(() => {
+        rpcTimeoutId = null;
+        if (!cancelled) {
+          resolve('timeout');
+        }
+      }, 4500);
+      rpcHandler = (loadedDate: CalendarDate | null): void => {
+        if (cancelled) return;
         if (loadedDate && !isSameCalendarDate(loadedDate, targetDate)) {
-          this.dayInfoWaiters.push(handler);
+          if (rpcHandler) {
+            this.dayInfoWaiters.push(rpcHandler);
+          }
           return;
         }
-        window.clearTimeout(timeout);
+        if (rpcTimeoutId !== null) {
+          window.clearTimeout(rpcTimeoutId);
+          rpcTimeoutId = null;
+        }
+        rpcHandler = null;
         resolve('rpc');
       };
-      this.dayInfoWaiters.push(handler);
+      this.dayInfoWaiters.push(rpcHandler);
     });
 
     const domPollPromise = (async (): Promise<'dom-cached' | 'dom-timeout'> => {
       const deadline = Date.now() + 4200;
       let dateMatchedAt: number | null = null;
-      while (Date.now() < deadline && !this.disposed) {
+      while (Date.now() < deadline && !this.disposed && !cancelled) {
         const pageDate = this.getCurrentPageDate();
         const dateMatchesTarget = Boolean(pageDate && isSameCalendarDate(pageDate, targetDate));
         if (dateMatchesTarget && dateMatchedAt === null) {
@@ -1370,7 +1488,13 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
       return 'dom-timeout';
     })();
 
-    const winner = await Promise.race([rpcPromise, domPollPromise]);
+    let winner: 'rpc' | 'timeout' | 'dom-cached' | 'dom-timeout';
+    try {
+      winner = await Promise.race([rpcPromise, domPollPromise]);
+    } finally {
+      cleanupRace();
+    }
+
     if (!this.disposed) {
       if (winner === 'rpc') {
         await this.waitForGwtDiarySettle(beforeFoodSignature, 180, 950);

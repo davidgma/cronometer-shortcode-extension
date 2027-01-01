@@ -30,6 +30,7 @@ export interface FolderHandleStorePort {
     fileName: string,
     content: Blob | string | ArrayBuffer | Uint8Array
   ): Promise<void>;
+  dispose(): void;
 }
 
 const DB_NAME = 'CronometerCompanionDB';
@@ -42,43 +43,118 @@ const LEGACY_SUMMARY_HANDLE_KEY = 'summary_dir';
 const LEGACY_SUMMARY_PATH_KEY = 'summary_path';
 
 export class IndexedDbFolderStore implements FolderHandleStorePort {
+  private dbPromise: Promise<IDBDatabase> | null = null;
+  private dbInstance: IDBDatabase | null = null;
+  private legacyDbPromise: Promise<IDBDatabase> | null = null;
+  private legacyDbInstance: IDBDatabase | null = null;
+  private disposed = false;
+
   private openDb(): Promise<IDBDatabase> {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, DB_VERSION);
-      request.onupgradeneeded = (event) => {
-        const db = (event.target as IDBOpenDBRequest).result;
-        if (!db.objectStoreNames.contains(HANDLES_STORE)) {
-          db.createObjectStore(HANDLES_STORE);
-        }
-        if (!db.objectStoreNames.contains(SETTINGS_STORE)) {
-          db.createObjectStore(SETTINGS_STORE);
-        }
-      };
-      request.onsuccess = (event) => resolve((event.target as IDBOpenDBRequest).result);
-      request.onerror = (event) =>
-        reject(
-          new StorageError(
-            'Failed to open IndexedDB handle store.',
-            'openDb',
-            (event.target as IDBOpenDBRequest).error
-          )
-        );
+    if (this.disposed) {
+      return Promise.reject(new StorageError('Folder handle store has been disposed.', 'openDb'));
+    }
+    if (this.dbInstance) return Promise.resolve(this.dbInstance);
+    if (this.dbPromise) return this.dbPromise;
+
+    this.dbPromise = new Promise((resolve, reject) => {
+      try {
+        const request = indexedDB.open(DB_NAME, DB_VERSION);
+        request.onupgradeneeded = (event) => {
+          const db = (event.target as IDBOpenDBRequest).result;
+          if (!db.objectStoreNames.contains(HANDLES_STORE)) {
+            db.createObjectStore(HANDLES_STORE);
+          }
+          if (!db.objectStoreNames.contains(SETTINGS_STORE)) {
+            db.createObjectStore(SETTINGS_STORE);
+          }
+        };
+        request.onsuccess = (event) => {
+          const db = (event.target as IDBOpenDBRequest).result;
+          if (this.disposed) {
+            db.close();
+            this.dbPromise = null;
+            reject(new StorageError('Folder handle store has been disposed.', 'openDb'));
+            return;
+          }
+          db.onversionchange = () => {
+            db.close();
+            if (this.dbInstance === db) {
+              this.dbInstance = null;
+              this.dbPromise = null;
+            }
+          };
+          this.dbInstance = db;
+          resolve(db);
+        };
+        request.onerror = (event) => {
+          this.dbPromise = null;
+          reject(
+            new StorageError(
+              'Failed to open IndexedDB handle store.',
+              'openDb',
+              (event.target as IDBOpenDBRequest).error
+            )
+          );
+        };
+      } catch (err) {
+        this.dbPromise = null;
+        reject(new StorageError('Failed to open IndexedDB handle store.', 'openDb', err));
+      }
     });
+
+    return this.dbPromise;
   }
 
   /** Opens the original v1.3.0 CronometerSummaryFolderDB so existing saved folders stay intact. */
   private openLegacySummaryDb(): Promise<IDBDatabase> {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(LEGACY_SUMMARY_DB, 1);
-      request.onupgradeneeded = (event) => {
-        const db = (event.target as IDBOpenDBRequest).result;
-        if (!db.objectStoreNames.contains(HANDLES_STORE)) {
-          db.createObjectStore(HANDLES_STORE);
-        }
-      };
-      request.onsuccess = (event) => resolve((event.target as IDBOpenDBRequest).result);
-      request.onerror = (event) => reject((event.target as IDBOpenDBRequest).error);
+    if (this.disposed) {
+      return Promise.reject(
+        new StorageError('Folder handle store has been disposed.', 'openLegacySummaryDb')
+      );
+    }
+    if (this.legacyDbInstance) return Promise.resolve(this.legacyDbInstance);
+    if (this.legacyDbPromise) return this.legacyDbPromise;
+
+    this.legacyDbPromise = new Promise((resolve, reject) => {
+      try {
+        const request = indexedDB.open(LEGACY_SUMMARY_DB, 1);
+        request.onupgradeneeded = (event) => {
+          const db = (event.target as IDBOpenDBRequest).result;
+          if (!db.objectStoreNames.contains(HANDLES_STORE)) {
+            db.createObjectStore(HANDLES_STORE);
+          }
+        };
+        request.onsuccess = (event) => {
+          const db = (event.target as IDBOpenDBRequest).result;
+          if (this.disposed) {
+            db.close();
+            this.legacyDbPromise = null;
+            reject(
+              new StorageError('Folder handle store has been disposed.', 'openLegacySummaryDb')
+            );
+            return;
+          }
+          db.onversionchange = () => {
+            db.close();
+            if (this.legacyDbInstance === db) {
+              this.legacyDbInstance = null;
+              this.legacyDbPromise = null;
+            }
+          };
+          this.legacyDbInstance = db;
+          resolve(db);
+        };
+        request.onerror = (event) => {
+          this.legacyDbPromise = null;
+          reject((event.target as IDBOpenDBRequest).error);
+        };
+      } catch (err) {
+        this.legacyDbPromise = null;
+        reject(err);
+      }
     });
+
+    return this.legacyDbPromise;
   }
 
   public async getHandle(key: string): Promise<DirectoryHandleLike | null> {
@@ -206,5 +282,15 @@ export class IndexedDbFolderStore implements FolderHandleStorePort {
     } finally {
       await writable.close();
     }
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.dbInstance?.close();
+    this.dbInstance = null;
+    this.dbPromise = null;
+    this.legacyDbInstance?.close();
+    this.legacyDbInstance = null;
+    this.legacyDbPromise = null;
   }
 }
