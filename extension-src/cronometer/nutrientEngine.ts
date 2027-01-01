@@ -753,8 +753,8 @@ export function parseGetDayInfoResponse(rawResponse: string): ParsedDayInfoRespo
 }
 
 /**
- * Extracts a compact, cacheable `CachedFoodNutrientProfile` from Cronometer's
- * `/api/v3/food/{foodId}` JSON payload.
+ * Extracts a compact, cacheable `CachedFoodNutrientProfile` (including serving
+ * measures when present) from Cronometer's `/api/v3/food/{foodId}` JSON payload.
  */
 export function extractFoodNutrientProfile(
   rawFoodJson: unknown,
@@ -781,10 +781,33 @@ export function extractFoodNutrientProfile(
     }
   }
 
+  const measures: NonNullable<CachedFoodNutrientProfile['measures']> = [];
+  if (Array.isArray(obj.measures)) {
+    for (const rawMeasure of obj.measures) {
+      if (!rawMeasure || typeof rawMeasure !== 'object' || Array.isArray(rawMeasure)) continue;
+      const m = rawMeasure as Record<string, unknown>;
+      const id = typeof m.id === 'number' ? Math.trunc(m.id) : NaN;
+      const mName = typeof m.name === 'string' ? m.name.trim() : '';
+      if (!Number.isInteger(id) || id < 0 || !mName) continue;
+      const entry: NonNullable<CachedFoodNutrientProfile['measures']>[number] = { id, name: mName };
+      if (typeof m.value === 'number' && Number.isFinite(m.value)) {
+        entry.value = m.value;
+      }
+      if (typeof m.amount === 'number' && Number.isFinite(m.amount)) {
+        entry.amount = m.amount;
+      }
+      if (typeof m.hidden === 'boolean') {
+        entry.hidden = m.hidden;
+      }
+      measures.push(entry);
+    }
+  }
+
   return {
     foodId,
     name,
     nutrients,
+    ...(Array.isArray(obj.measures) ? { measures } : {}),
     cachedAt: nowMs,
   };
 }

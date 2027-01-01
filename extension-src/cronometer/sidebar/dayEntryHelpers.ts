@@ -91,7 +91,8 @@ export function buildDayMealGroupOptionsWithDom(
   snapshot: DayDiarySnapshot | null,
   servings: Parameters<typeof buildDayMealGroupOptions>[1],
   knownDiaryGroups: readonly string[],
-  captureKnownDiaryGroups: (groups: string[], persist: boolean) => void
+  captureKnownDiaryGroups: (groups: string[], persist: boolean) => void,
+  groupBaseOffset?: 0 | 1 | null
 ): DayMealGroupOption[] {
   const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
   const isSamePageDate =
@@ -100,7 +101,13 @@ export function buildDayMealGroupOptionsWithDom(
     pageParts.day === date.day;
   const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
   captureKnownDiaryGroups(domGroupNames, false);
-  return buildDayMealGroupOptions(snapshot, servings, domGroupNames, knownDiaryGroups);
+  return buildDayMealGroupOptions(
+    snapshot,
+    servings,
+    domGroupNames,
+    knownDiaryGroups,
+    groupBaseOffset
+  );
 }
 
 /**

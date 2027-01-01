@@ -612,6 +612,60 @@ function deduplicateGroupNames(names: readonly string[] | undefined): string[] {
 }
 
 /**
+ * Determines whether Cronometer's numeric `group` indices map directly to
+ * `orderedGroupNames` (`0` -> `orderedGroupNames[0]`, returning `0`) or whether
+ * Cronometer has a hidden `Uncategorized` group at index `0` (`1` -> `orderedGroupNames[0]`,
+ * returning `1`). Always defaults to `0` unless explicit DOM alignment, an out-of-range
+ * max group index, or a previously verified account offset indicates `1`.
+ */
+export function detectDiaryGroupBaseOffset(
+  orderedGroupNames: readonly string[],
+  snapshot: DayDiarySnapshot | null,
+  entryGroups: readonly number[],
+  storedOffset?: 0 | 1 | null
+): 0 | 1 {
+  const cleanNames = deduplicateGroupNames(orderedGroupNames);
+  if (cleanNames.length === 0) return 0;
+  if (cleanNames[0].toLowerCase() === 'uncategorized') return 0;
+
+  const hasUnheadedFood = (snapshot?.foods ?? []).some((item) => !item.meal.trim());
+  if (hasUnheadedFood) return 1;
+
+  const validGroups = entryGroups.filter((g) => Number.isInteger(g) && g >= 0);
+  if (validGroups.length > 0) {
+    let minGroup = validGroups[0];
+    let maxGroup = validGroups[0];
+    for (const g of validGroups) {
+      if (g < minGroup) minGroup = g;
+      if (g > maxGroup) maxGroup = g;
+    }
+
+    if (snapshot && snapshot.foods.length > 0) {
+      const populatedMeals = new Set(
+        snapshot.foods
+          .filter((item) => item.meal.trim().length > 0)
+          .map((item) => item.meal.trim().toLowerCase())
+      );
+      const firstPopulatedPos = cleanNames.findIndex((name) =>
+        populatedMeals.has(name.toLowerCase())
+      );
+      if (firstPopulatedPos >= 0) {
+        if (minGroup === firstPopulatedPos + 1) return 1;
+        if (minGroup === firstPopulatedPos) return 0;
+      }
+    }
+
+    // Under 0-based indexing, valid group indices are 0..cleanNames.length-1.
+    // Seeing maxGroup === cleanNames.length with no group 0 entries proves 1-based offset.
+    if (minGroup >= 1 && maxGroup === cleanNames.length) {
+      return 1;
+    }
+  }
+
+  return storedOffset === 1 ? 1 : 0;
+}
+
+/**
  * Builds selectable 0-based Cronometer meal group options (with next item order)
  * from live DOM group headers, Day View snapshot groups/meals, cached account
  * fallback groups, and `getDayInfo` servings.
@@ -620,7 +674,8 @@ export function buildDayMealGroupOptions(
   snapshot: DayDiarySnapshot | null,
   servings: readonly DayServingRef[],
   domGroupNames: readonly string[] = [],
-  fallbackGroupNames: readonly string[] = []
+  fallbackGroupNames: readonly string[] = [],
+  groupBaseOffset?: 0 | 1 | null
 ): DayMealGroupOption[] {
   const maxOrderByGroup = new Map<number, number>();
   for (const serving of servings) {
@@ -644,29 +699,16 @@ export function buildDayMealGroupOptions(
   if (orderedGroupNames.length > 0) {
     const firstIsUncategorized = orderedGroupNames[0].toLowerCase() === 'uncategorized';
     const hasUnheadedFood = (snapshot?.foods ?? []).some((item) => !item.meal.trim());
-    let baseOffset = 0;
+    const servingGroups = servings.map((s) => s.group);
+    const baseOffset = detectDiaryGroupBaseOffset(
+      orderedGroupNames,
+      snapshot,
+      servingGroups,
+      groupBaseOffset
+    );
 
-    if (!firstIsUncategorized) {
-      if (hasUnheadedFood) {
-        baseOffset = 1;
-        labelByIndex.set(0, 'Uncategorized');
-      } else if (servings.length > 0) {
-        const servingGroups = Array.from(new Set(servings.map((s) => s.group))).sort(
-          (a, b) => a - b
-        );
-        const minServingGroup = servingGroups[0];
-        const populatedMeals = new Set(
-          (snapshot?.foods ?? [])
-            .filter((item) => (item.kind ?? 'food') === 'food' && item.meal.trim())
-            .map((item) => item.meal.trim().toLowerCase())
-        );
-        const firstPopulatedPos = orderedGroupNames.findIndex((name) =>
-          populatedMeals.has(name.toLowerCase())
-        );
-        if (firstPopulatedPos >= 0 && minServingGroup === firstPopulatedPos + 1) {
-          baseOffset = 1;
-        }
-      }
+    if (!firstIsUncategorized && baseOffset === 1 && hasUnheadedFood) {
+      labelByIndex.set(0, 'Uncategorized');
     }
 
     for (let i = 0; i < orderedGroupNames.length; i += 1) {

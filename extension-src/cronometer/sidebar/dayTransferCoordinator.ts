@@ -103,6 +103,7 @@ export interface DayTransferDeps {
 export interface DayTransferHost {
   getTheme(): ThemeMode;
   getKnownDiaryGroups(): string[];
+  getKnownDiaryGroupOffset?(): 0 | 1 | null;
   getDaySnapshot(isoDate: string): DayDiarySnapshot | undefined;
   isDayComplete?(isoDate: string): boolean;
   getDayNutrientProfiles(): Map<string, Map<number, CachedFoodNutrientProfile>>;
@@ -209,7 +210,8 @@ export class DayTransferCoordinator {
       snapshot,
       servings,
       this.host.getKnownDiaryGroups(),
-      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+      this.host.getKnownDiaryGroupOffset?.()
     );
     const matchedMap = matchDayRowsToOrderedEntries({
       foods: snapshot.foods,
@@ -831,7 +833,9 @@ export class DayTransferCoordinator {
     const mealGroups = buildDayMealGroupOptions(
       workingSnapshot,
       workingServings,
-      this.host.getKnownDiaryGroups()
+      this.host.getKnownDiaryGroups(),
+      [],
+      this.host.getKnownDiaryGroupOffset?.()
     );
     const explicitGroup = resolveMealGroupOptionByName(mealGroups, targetGroupName);
 
@@ -2058,7 +2062,9 @@ export class DayTransferCoordinator {
     const mealGroups = buildDayMealGroupOptions(
       snapshot,
       servings,
-      this.host.getKnownDiaryGroups()
+      this.host.getKnownDiaryGroups(),
+      [],
+      this.host.getKnownDiaryGroupOffset?.()
     );
     const targetGroupOpt = resolveMealGroupOptionByName(mealGroups, targetGroupName);
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Cronometer Shortcode Extension",
-  "version": "1.3.6.8",
+  "version": "1.3.7.0",
   "description": "Quickly input foods into Cronometer.com using keyboard shortcodes, and save local order HTML/JPGs on Waitrose.com and Ocado.com.",
   "author": "David Ma",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlvEOoQnzdxfsnr/qGJe2nyUG7IdQfvBs+2irC6OFNgd/8ZTYELgf8nqm6suFpLYKY5qdF9MKeOh/jnG9taMrNK4UYYXx0d0YylgZfoI3uFaXAkggmIcTG/oIy2zS+y1dCw3ktob/MlkoPQJ6lmNprctf9RnQtU58ZrJqtPZlHoQIEI/XU1kZZMeyx5motNw1i4UXc0pm9p6+kZdNmXGenBV0TAXo2IoOs7h9AuDv3T6NpxscC+YcbyINTQd8r1Yy/GwhWFNtc7dc7o7rW7RumsOAPPVDZuQxXFF62sNujoiGhvEUJVcaXlNyZZPpyk6+3jL4lA7IuMUxwf8jFIdSUwIDAQAB",
@@ -103,5 +103,5 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "version_name": "1.368"
+  "version_name": "1.370"
 }

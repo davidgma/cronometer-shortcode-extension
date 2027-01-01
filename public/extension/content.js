@@ -1512,6 +1512,29 @@
   var DB_NAME3 = "CronometerFoodNutrientCacheDB";
   var DB_VERSION3 = 1;
   var STORE_NAME2 = "foods";
+  function normalizeCachedMeasures(rawMeasures) {
+    if (!Array.isArray(rawMeasures)) return void 0;
+    const measures = [];
+    for (const raw of rawMeasures) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const m = raw;
+      const id = typeof m.id === "number" ? Math.trunc(m.id) : NaN;
+      const name = typeof m.name === "string" ? m.name.trim() : "";
+      if (!Number.isInteger(id) || id < 0 || !name) continue;
+      const normalized = { id, name };
+      if (typeof m.value === "number" && Number.isFinite(m.value)) {
+        normalized.value = m.value;
+      }
+      if (typeof m.amount === "number" && Number.isFinite(m.amount)) {
+        normalized.amount = m.amount;
+      }
+      if (typeof m.hidden === "boolean") {
+        normalized.hidden = m.hidden;
+      }
+      measures.push(normalized);
+    }
+    return measures;
+  }
   function normalizeCachedProfile(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const obj = raw;
@@ -1530,7 +1553,8 @@
         nutrients[id] = v;
       }
     }
-    return { foodId, name, nutrients, cachedAt };
+    const measures = normalizeCachedMeasures(obj.measures);
+    return measures !== void 0 ? { foodId, name, nutrients, measures, cachedAt } : { foodId, name, nutrients, cachedAt };
   }
   var IndexedDbFoodNutrientCache = class {
     constructor() {
@@ -1707,7 +1731,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.368";
+  var APP_VERSION = "1.370";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -5842,10 +5866,32 @@
         }
       }
     }
+    const measures = [];
+    if (Array.isArray(obj.measures)) {
+      for (const rawMeasure of obj.measures) {
+        if (!rawMeasure || typeof rawMeasure !== "object" || Array.isArray(rawMeasure)) continue;
+        const m = rawMeasure;
+        const id = typeof m.id === "number" ? Math.trunc(m.id) : NaN;
+        const mName = typeof m.name === "string" ? m.name.trim() : "";
+        if (!Number.isInteger(id) || id < 0 || !mName) continue;
+        const entry = { id, name: mName };
+        if (typeof m.value === "number" && Number.isFinite(m.value)) {
+          entry.value = m.value;
+        }
+        if (typeof m.amount === "number" && Number.isFinite(m.amount)) {
+          entry.amount = m.amount;
+        }
+        if (typeof m.hidden === "boolean") {
+          entry.hidden = m.hidden;
+        }
+        measures.push(entry);
+      }
+    }
     return {
       foodId,
       name,
       nutrients,
+      ...Array.isArray(obj.measures) ? { measures } : {},
       cachedAt: nowMs
     };
   }
@@ -8215,7 +8261,39 @@ ${clone.outerHTML}`;
     }
     return result;
   }
-  function buildDayMealGroupOptions(snapshot, servings, domGroupNames = [], fallbackGroupNames = []) {
+  function detectDiaryGroupBaseOffset(orderedGroupNames, snapshot, entryGroups, storedOffset) {
+    const cleanNames = deduplicateGroupNames(orderedGroupNames);
+    if (cleanNames.length === 0) return 0;
+    if (cleanNames[0].toLowerCase() === "uncategorized") return 0;
+    const hasUnheadedFood = (snapshot?.foods ?? []).some((item) => !item.meal.trim());
+    if (hasUnheadedFood) return 1;
+    const validGroups = entryGroups.filter((g) => Number.isInteger(g) && g >= 0);
+    if (validGroups.length > 0) {
+      let minGroup = validGroups[0];
+      let maxGroup = validGroups[0];
+      for (const g of validGroups) {
+        if (g < minGroup) minGroup = g;
+        if (g > maxGroup) maxGroup = g;
+      }
+      if (snapshot && snapshot.foods.length > 0) {
+        const populatedMeals = new Set(
+          snapshot.foods.filter((item) => item.meal.trim().length > 0).map((item) => item.meal.trim().toLowerCase())
+        );
+        const firstPopulatedPos = cleanNames.findIndex(
+          (name) => populatedMeals.has(name.toLowerCase())
+        );
+        if (firstPopulatedPos >= 0) {
+          if (minGroup === firstPopulatedPos + 1) return 1;
+          if (minGroup === firstPopulatedPos) return 0;
+        }
+      }
+      if (minGroup >= 1 && maxGroup === cleanNames.length) {
+        return 1;
+      }
+    }
+    return storedOffset === 1 ? 1 : 0;
+  }
+  function buildDayMealGroupOptions(snapshot, servings, domGroupNames = [], fallbackGroupNames = [], groupBaseOffset) {
     const maxOrderByGroup = /* @__PURE__ */ new Map();
     for (const serving of servings) {
       const prev = maxOrderByGroup.get(serving.group) ?? 0;
@@ -8231,26 +8309,15 @@ ${clone.outerHTML}`;
     if (orderedGroupNames.length > 0) {
       const firstIsUncategorized = orderedGroupNames[0].toLowerCase() === "uncategorized";
       const hasUnheadedFood = (snapshot?.foods ?? []).some((item) => !item.meal.trim());
-      let baseOffset = 0;
-      if (!firstIsUncategorized) {
-        if (hasUnheadedFood) {
-          baseOffset = 1;
-          labelByIndex.set(0, "Uncategorized");
-        } else if (servings.length > 0) {
-          const servingGroups = Array.from(new Set(servings.map((s) => s.group))).sort(
-            (a, b) => a - b
-          );
-          const minServingGroup = servingGroups[0];
-          const populatedMeals = new Set(
-            (snapshot?.foods ?? []).filter((item) => (item.kind ?? "food") === "food" && item.meal.trim()).map((item) => item.meal.trim().toLowerCase())
-          );
-          const firstPopulatedPos = orderedGroupNames.findIndex(
-            (name) => populatedMeals.has(name.toLowerCase())
-          );
-          if (firstPopulatedPos >= 0 && minServingGroup === firstPopulatedPos + 1) {
-            baseOffset = 1;
-          }
-        }
+      const servingGroups = servings.map((s) => s.group);
+      const baseOffset = detectDiaryGroupBaseOffset(
+        orderedGroupNames,
+        snapshot,
+        servingGroups,
+        groupBaseOffset
+      );
+      if (!firstIsUncategorized && baseOffset === 1 && hasUnheadedFood) {
+        labelByIndex.set(0, "Uncategorized");
       }
       for (let i = 0; i < orderedGroupNames.length; i += 1) {
         labelByIndex.set(i + baseOffset, orderedGroupNames[i]);
@@ -9424,6 +9491,217 @@ ${clone.outerHTML}`;
       this.biometricCatalogInFlight = null;
     }
   };
+
+  // extension-src/cronometer/daySnapshotBuilder.ts
+  var EMPTY_MACROS = {
+    fatPercent: "0%",
+    carbsPercent: "0%",
+    proteinPercent: "0%",
+    saturatedFat: "0g"
+  };
+  var KJ_PER_KCAL2 = 4.184;
+  function normalizeGroupNames(names) {
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const raw of names ?? []) {
+      const label = String(raw || "").replace(/\s+/g, " ").trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(label);
+    }
+    return out;
+  }
+  function resolveDiaryGroupLabelByIndex(groupIndex, knownGroups = [], baseOffset = 0) {
+    const cleanGroups = normalizeGroupNames(knownGroups);
+    const safeIndex = Number.isInteger(groupIndex) && groupIndex >= 0 ? groupIndex : 0;
+    if (cleanGroups.length === 0) {
+      return safeIndex === 0 ? "" : `Group ${safeIndex + 1}`;
+    }
+    const firstIsUncategorized = cleanGroups[0].toLowerCase() === "uncategorized";
+    if (firstIsUncategorized || baseOffset === 0) {
+      if (safeIndex < cleanGroups.length) {
+        return cleanGroups[safeIndex];
+      }
+      return `Group ${safeIndex + 1}`;
+    }
+    if (safeIndex === 0) {
+      return "Uncategorized";
+    }
+    if (safeIndex - 1 < cleanGroups.length) {
+      return cleanGroups[safeIndex - 1];
+    }
+    return `Group ${safeIndex + 1}`;
+  }
+  function findFoodIdsNeedingProfileOrMeasures(servings, profilesById) {
+    const needed = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const serving of servings) {
+      const foodId = serving.foodId;
+      if (!Number.isInteger(foodId) || foodId <= 0 || seen.has(foodId)) continue;
+      const profile = profilesById.get(foodId);
+      if (!profile || !Array.isArray(profile.measures)) {
+        seen.add(foodId);
+        needed.push(foodId);
+      }
+    }
+    return needed;
+  }
+  function resolveServingDisplayAmount(serving, measures) {
+    const baseGrams = Number.isFinite(serving.quantity) ? Math.max(0, serving.quantity) : 0;
+    const matchedMeasure = serving.measureId > 0 && Array.isArray(measures) ? measures.find((m) => m.id === serving.measureId) : void 0;
+    if (matchedMeasure) {
+      const displayQty = computeDisplayQuantityFromBaseGrams(matchedMeasure, baseGrams);
+      return {
+        weight: displayQty,
+        weightType: matchedMeasure.name
+      };
+    }
+    return {
+      weight: Math.round(baseGrams * 100) / 100,
+      weightType: "g"
+    };
+  }
+  function buildDaySnapshotFromRpc(params) {
+    const {
+      date,
+      dayInfo,
+      profilesById,
+      biometricCatalog = null,
+      calorieTargetKcal = null
+    } = params;
+    const calorieUnit = params.defaultCalorieUnit === "kJ" ? "kJ" : "kcal";
+    const cleanKnownGroups = normalizeGroupNames(params.knownDiaryGroups);
+    const orderedEntries = buildDayOrderedEntryRefs(
+      dayInfo.servings,
+      dayInfo.exercises,
+      dayInfo.notes,
+      dayInfo.biometrics
+    ).sort((a, b) => a.group - b.group || a.order - b.order);
+    const effectiveBaseOffset = detectDiaryGroupBaseOffset(
+      cleanKnownGroups,
+      null,
+      orderedEntries.map((entry) => entry.group),
+      params.groupBaseOffset
+    );
+    const foods = [];
+    const notes = [];
+    const seenNotes = /* @__PURE__ */ new Set();
+    const extraGroupLabels = [];
+    const seenExtraGroups = new Set(cleanKnownGroups.map((g) => g.toLowerCase()));
+    let hasUncategorizedEntry = false;
+    for (const entry of orderedEntries) {
+      const meal = resolveDiaryGroupLabelByIndex(entry.group, cleanKnownGroups, effectiveBaseOffset);
+      if (meal) {
+        const key = meal.toLowerCase();
+        if (key === "uncategorized") {
+          hasUncategorizedEntry = true;
+        } else if (!seenExtraGroups.has(key)) {
+          seenExtraGroups.add(key);
+          extraGroupLabels.push(meal);
+        }
+      }
+      if (entry.kind === "food") {
+        const serving = entry.serving;
+        const profile = profilesById.get(serving.foodId);
+        const name = profile?.name?.trim() || `Food #${serving.foodId}`;
+        const { weight, weightType } = resolveServingDisplayAmount(serving, profile?.measures);
+        const absBaseGrams = Number.isFinite(serving.quantity) ? Math.abs(serving.quantity) : 0;
+        const preview = profile ? computeFoodServingPreview(profile, null, absBaseGrams) : null;
+        const rawEnergy = preview ? calorieUnit === "kJ" ? preview.calories * KJ_PER_KCAL2 : preview.calories : 0;
+        const calories = Math.round(rawEnergy * 10) / 10;
+        foods.push({
+          kind: "food",
+          meal,
+          time: serving.time || "",
+          name,
+          weight,
+          weightType,
+          calories,
+          calorieType: calorieUnit
+        });
+        continue;
+      }
+      if (entry.kind === "exercise") {
+        const ex = entry.exercise;
+        const rawEnergy = Number.isFinite(ex.calories) ? calorieUnit === "kJ" ? Math.abs(ex.calories) * KJ_PER_KCAL2 : Math.abs(ex.calories) : 0;
+        const burnedCalories = rawEnergy === 0 ? 0 : -Math.round(rawEnergy * 10) / 10;
+        const hasMinutes = Number.isFinite(ex.minutes) && ex.minutes > 0;
+        foods.push({
+          kind: "exercise",
+          meal,
+          time: ex.time || "",
+          name: ex.name?.trim() || "Exercise",
+          weight: hasMinutes ? Math.round(ex.minutes * 100) / 100 : null,
+          weightType: hasMinutes ? "min" : "",
+          calories: burnedCalories,
+          calorieType: calorieUnit
+        });
+        continue;
+      }
+      if (entry.kind === "biometric") {
+        const bio = entry.biometric;
+        const metric = biometricCatalog?.metricsById[bio.metricId];
+        const unit = metric?.units.find((u) => u.unitId === bio.unitId);
+        const name = metric?.name?.trim() || `Biometric #${bio.metricId}`;
+        const unitLabel = normalizeBiometricUnitLabel(unit?.name ?? "");
+        foods.push({
+          kind: "biometric",
+          meal,
+          time: bio.time || "",
+          name,
+          weight: Number.isFinite(bio.amount) ? bio.amount : null,
+          weightType: unitLabel,
+          calories: null,
+          calorieType: ""
+        });
+        continue;
+      }
+      const noteText = entry.note.text.trim();
+      if (noteText && !seenNotes.has(noteText)) {
+        seenNotes.add(noteText);
+        notes.push(noteText);
+      }
+      foods.push({
+        kind: "note",
+        meal,
+        time: entry.note.time || "",
+        name: noteText || "(Empty note)",
+        weight: null,
+        weightType: "",
+        calories: null,
+        calorieType: ""
+      });
+    }
+    const groups = [...cleanKnownGroups, ...extraGroupLabels];
+    if (effectiveBaseOffset === 1 && hasUncategorizedEntry && groups.length > 0 && !groups.some((g) => g.toLowerCase() === "uncategorized")) {
+      groups.unshift("Uncategorized");
+    }
+    const macros = computeMacrosFromServings(dayInfo.servings, profilesById) ?? EMPTY_MACROS;
+    const baseSnapshot = {
+      isoDate: toIsoDateKey(date),
+      date: { ...date },
+      groups,
+      foods,
+      notes,
+      foodCount: 0,
+      exerciseCount: 0,
+      biometricCount: 0,
+      noteCount: 0,
+      totalWeightGrams: 0,
+      hasGramEquivalentWeight: false,
+      totalCalories: 0,
+      exerciseCalories: 0,
+      netCalories: 0,
+      calorieType: calorieUnit,
+      calorieTargetKcal,
+      macros,
+      isComplete: typeof dayInfo.isComplete === "boolean" ? dayInfo.isComplete : void 0,
+      syncedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    return rebuildDaySnapshotTotals(baseSnapshot);
+  }
 
   // extension-src/cronometer/iconEngine.ts
   var LUCIDE_COLOR_PRESETS = [
@@ -21082,12 +21360,18 @@ ${clone.outerHTML}`;
     }
     return map;
   }
-  function buildDayMealGroupOptionsWithDom(date, snapshot, servings, knownDiaryGroups, captureKnownDiaryGroups) {
+  function buildDayMealGroupOptionsWithDom(date, snapshot, servings, knownDiaryGroups, captureKnownDiaryGroups, groupBaseOffset) {
     const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
     const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
     const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
     captureKnownDiaryGroups(domGroupNames, false);
-    return buildDayMealGroupOptions(snapshot, servings, domGroupNames, knownDiaryGroups);
+    return buildDayMealGroupOptions(
+      snapshot,
+      servings,
+      domGroupNames,
+      knownDiaryGroups,
+      groupBaseOffset
+    );
   }
   function resolveDefaultAddGroupIndex(mealGroups, explicitGroupName, selectedGroupName, lastGroup) {
     const findGroupIndexByName = (name) => {
@@ -21299,7 +21583,8 @@ ${clone.outerHTML}`;
         snapshot,
         servings,
         this.host.getKnownDiaryGroups(),
-        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+        this.host.getKnownDiaryGroupOffset?.()
       );
       const effectiveTarget = this.host.resolveEffectiveCalorieTarget(snapshot);
       const defaultGroupIndex = resolveDefaultAddGroupIndex(
@@ -21448,7 +21733,8 @@ ${clone.outerHTML}`;
         snapshot,
         servings,
         this.host.getKnownDiaryGroups(),
-        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+        this.host.getKnownDiaryGroupOffset?.()
       );
       const effectiveTarget = this.host.resolveEffectiveCalorieTarget(snapshot);
       const loadedProfiles = /* @__PURE__ */ new Map();
@@ -21557,7 +21843,8 @@ ${clone.outerHTML}`;
         snapshot,
         servings,
         this.host.getKnownDiaryGroups(),
-        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+        this.host.getKnownDiaryGroupOffset?.()
       );
       const defaultGroupIndex = resolveDefaultAddGroupIndex(
         mealGroups,
@@ -21662,7 +21949,8 @@ ${clone.outerHTML}`;
         snapshot,
         servings,
         this.host.getKnownDiaryGroups(),
-        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+        this.host.getKnownDiaryGroupOffset?.()
       );
       const matchedMap = matchDayRowsToOrderedEntries({
         foods: snapshot.foods,
@@ -21767,7 +22055,8 @@ ${clone.outerHTML}`;
         snapshot,
         servings,
         this.host.getKnownDiaryGroups(),
-        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+        this.host.getKnownDiaryGroupOffset?.()
       );
       const defaultGroupIndex = resolveDefaultAddGroupIndex(
         mealGroups,
@@ -21902,7 +22191,8 @@ ${clone.outerHTML}`;
         snapshot,
         servings,
         this.host.getKnownDiaryGroups(),
-        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+        this.host.getKnownDiaryGroupOffset?.()
       );
       const matchedMap = matchDayRowsToOrderedEntries({
         foods: snapshot.foods,
@@ -22041,7 +22331,8 @@ ${clone.outerHTML}`;
         snapshot,
         servings,
         this.host.getKnownDiaryGroups(),
-        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+        this.host.getKnownDiaryGroupOffset?.()
       );
       const defaultGroupIndex = resolveDefaultAddGroupIndex(
         mealGroups,
@@ -22166,7 +22457,8 @@ ${clone.outerHTML}`;
         snapshot,
         servings,
         this.host.getKnownDiaryGroups(),
-        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+        this.host.getKnownDiaryGroupOffset?.()
       );
       const matchedMap = matchDayRowsToOrderedEntries({
         foods: snapshot.foods,
@@ -22335,7 +22627,8 @@ ${clone.outerHTML}`;
         snapshot,
         servings,
         this.host.getKnownDiaryGroups(),
-        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+        this.host.getKnownDiaryGroupOffset?.()
       );
       const matchedMap = matchDayRowsToOrderedEntries({
         foods: snapshot.foods,
@@ -22836,7 +23129,9 @@ ${clone.outerHTML}`;
       const mealGroups = buildDayMealGroupOptions(
         workingSnapshot,
         workingServings,
-        this.host.getKnownDiaryGroups()
+        this.host.getKnownDiaryGroups(),
+        [],
+        this.host.getKnownDiaryGroupOffset?.()
       );
       const explicitGroup = resolveMealGroupOptionByName(mealGroups, targetGroupName);
       const profilesMap = this.host.getDayNutrientProfiles();
@@ -23832,7 +24127,9 @@ ${clone.outerHTML}`;
       const mealGroups = buildDayMealGroupOptions(
         snapshot,
         servings,
-        this.host.getKnownDiaryGroups()
+        this.host.getKnownDiaryGroups(),
+        [],
+        this.host.getKnownDiaryGroupOffset?.()
       );
       const targetGroupOpt = resolveMealGroupOptionByName(mealGroups, targetGroupName);
       const indicesToMatch = targetRowIndex !== null ? [...draggedRowIndices, targetRowIndex] : [...draggedRowIndices];
@@ -26647,6 +26944,7 @@ ${clone.outerHTML}`;
       this.excludedFoodSources = [];
       this.overrideDiaryChevronToDayView = true;
       this.knownDiaryGroups = [];
+      this.knownDiaryGroupOffset = null;
       this.daySelectedRowCount = 0;
       this.daySingleFoodSelected = false;
       this.daySelectedFoodCount = 0;
@@ -26892,6 +27190,7 @@ ${clone.outerHTML}`;
         {
           getTheme: () => this.theme,
           getKnownDiaryGroups: () => this.knownDiaryGroups,
+          getKnownDiaryGroupOffset: () => this.knownDiaryGroupOffset,
           getExcludedFoodSources: () => this.excludedFoodSources,
           getDaySnapshot: (isoDate) => this.daySnapshots.get(isoDate),
           isDayComplete: (isoDate) => this.isDayComplete(isoDate),
@@ -26926,6 +27225,7 @@ ${clone.outerHTML}`;
         {
           getTheme: () => this.theme,
           getKnownDiaryGroups: () => this.knownDiaryGroups,
+          getKnownDiaryGroupOffset: () => this.knownDiaryGroupOffset,
           getDaySnapshot: (isoDate) => this.daySnapshots.get(isoDate),
           isDayComplete: (isoDate) => this.isDayComplete(isoDate),
           getDayNutrientProfiles: () => this.dayNutrientProfiles,
@@ -27355,6 +27655,7 @@ ${clone.outerHTML}`;
         );
         this.daySnapshots.set(targetIso, fresh);
         this.captureKnownDiaryGroups(fresh.groups, false);
+        this.captureDiaryGroupOffsetFromDomSnapshot(fresh, targetIso);
         this.captureDetectedCalorieTarget(fresh.calorieTargetKcal);
         if (this.dayLoadingIso === targetIso && (fresh.foods.length > 0 || fresh.notes.length > 0)) {
           this.dayLoadingIso = null;
@@ -27364,6 +27665,16 @@ ${clone.outerHTML}`;
       };
       this.cleanups.push(
         this.deps.daySync.onDayInfoLoaded((loadedDate) => {
+          if (loadedDate) {
+            const loadedIso = toIsoDateKey(loadedDate);
+            this.schedule(() => {
+              const pageDate = this.deps.daySync.getCurrentPageDate();
+              if (!pageDate || !isSameCalendarDate(pageDate, loadedDate)) return;
+              const domSnapshot = this.deps.daySync.readCurrentPageDay(loadedDate);
+              this.captureKnownDiaryGroups(domSnapshot.groups, false);
+              this.captureDiaryGroupOffsetFromDomSnapshot(domSnapshot, loadedIso);
+            }, 260);
+          }
           const activeDay = parseDayMainTabId(this.activeMainTab);
           if (!activeDay) return;
           if (loadedDate && !isSameCalendarDate(loadedDate, activeDay)) return;
@@ -27572,6 +27883,10 @@ ${clone.outerHTML}`;
               changes.sc_known_diary_groups.newValue
             );
           }
+          if (changes.sc_known_diary_group_offset !== void 0) {
+            const val = changes.sc_known_diary_group_offset.newValue;
+            this.knownDiaryGroupOffset = val === 0 || val === 1 ? val : null;
+          }
           if (changes.sc_use_cloud_drive !== void 0) {
             this.useCloudDriveExplicit = typeof changes.sc_use_cloud_drive.newValue === "boolean" ? changes.sc_use_cloud_drive.newValue : null;
           }
@@ -27714,6 +28029,7 @@ ${clone.outerHTML}`;
         "sc_excluded_food_sources",
         "sc_override_diary_chevron",
         "sc_known_diary_groups",
+        "sc_known_diary_group_offset",
         "sc_use_cloud_drive",
         "sc_cloud_drive_provider",
         "sc_cloud_prefs_path",
@@ -27788,6 +28104,7 @@ ${clone.outerHTML}`;
       this.overrideDiaryChevronToDayView = data.sc_override_diary_chevron !== void 0 ? Boolean(data.sc_override_diary_chevron) : true;
       this.syncAllDiaryChevronTooltips();
       this.knownDiaryGroups = this.normalizeKnownGroupList(data.sc_known_diary_groups);
+      this.knownDiaryGroupOffset = data.sc_known_diary_group_offset === 0 || data.sc_known_diary_group_offset === 1 ? data.sc_known_diary_group_offset : null;
       this.captureKnownDiaryGroups(scrapeDomMealGroupNames(document), false);
       this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document), false);
       this.preloadConfiguredLucideIcons();
@@ -28236,6 +28553,26 @@ ${clone.outerHTML}`;
         this.renderDayView();
       }
     }
+    /**
+     * Aligns a DOM-scraped Cronometer snapshot with captured GWT-RPC entries for the
+     * same date to persist whether the user's diary groups are 0-based or 1-based.
+     */
+    captureDiaryGroupOffsetFromDomSnapshot(domSnapshot, isoDate) {
+      const groups = domSnapshot.groups ?? [];
+      if (groups.length === 0 || domSnapshot.foods.length === 0) return;
+      const entryGroups = [
+        ...(this.deps.daySync.getCapturedServings(isoDate) ?? []).map((s) => s.group),
+        ...(this.deps.daySync.getCapturedExercises(isoDate) ?? []).map((e) => e.group),
+        ...(this.deps.daySync.getCapturedBiometrics(isoDate) ?? []).map((b) => b.group),
+        ...(this.deps.daySync.getCapturedNotes(isoDate) ?? []).map((n) => n.group)
+      ];
+      if (entryGroups.length === 0) return;
+      const detected = detectDiaryGroupBaseOffset(groups, domSnapshot, entryGroups, null);
+      if (this.knownDiaryGroupOffset !== detected) {
+        this.knownDiaryGroupOffset = detected;
+        void this.deps.storage.set({ sc_known_diary_group_offset: detected });
+      }
+    }
     captureDetectedCalorieTarget(rawKcal, rerender = true) {
       const normalized = normalizeOptionalCalorieTarget(rawKcal, null);
       if (normalized === null || normalized === this.detectedCalorieTargetKcal) return;
@@ -28342,16 +28679,129 @@ ${clone.outerHTML}`;
       this.updatePinnedUI();
       return this.syncAndLoadDayTab(date);
     }
+    /**
+     * Loads a Day View tab directly via read-only GWT-RPC `getDayInfo`, cached
+     * `/api/v3/food/{id}` profiles & measures, and (when needed) the biometric catalog.
+     * Never drives Cronometer's underlying GWT DatePicker or mutates the Cronometer tab.
+     * Returns `true` when handled (including staleness/pending-queue bailouts), or `false`
+     * when the GWT-RPC session is not yet available so the caller can fall back to DOM sync.
+     */
+    async tryLoadDayTabViaRpc(date, seq) {
+      const iso = toIsoDateKey(date);
+      if (this.deps.syncQueue.hasPendingWork(iso)) {
+        return true;
+      }
+      const fetched = await this.deps.directClient.fetchDayInfoEntries(date);
+      if (seq !== this.daySyncSeq) return true;
+      if (fetched === null) return false;
+      if (this.deps.syncQueue.hasPendingWork(iso)) return true;
+      this.deps.daySync.setCapturedServings(iso, fetched.servings);
+      this.deps.daySync.setCapturedExercises(iso, fetched.exercises);
+      this.deps.daySync.setCapturedBiometrics(iso, fetched.biometrics);
+      this.deps.daySync.setCapturedNotes(iso, fetched.notes);
+      if (typeof fetched.isComplete === "boolean") {
+        this.recordDayCompleteStatus(iso, fetched.isComplete, true);
+      }
+      const weightSample = fetched.exercises.find(
+        (ex) => Number.isFinite(ex.weight) && ex.weight > 0
+      );
+      if (weightSample) {
+        this.lastKnownWeightLbs = weightSample.weight;
+      }
+      const uniqueFoodIds = Array.from(
+        new Set(
+          fetched.servings.map((s) => s.foodId).filter((id) => Number.isInteger(id) && id > 0)
+        )
+      );
+      const profiles = uniqueFoodIds.length > 0 ? await this.deps.foodNutrientCache.getMany(uniqueFoodIds) : /* @__PURE__ */ new Map();
+      if (seq !== this.daySyncSeq) return true;
+      const missingIds = findFoodIdsNeedingProfileOrMeasures(fetched.servings, profiles);
+      if (missingIds.length > 0) {
+        const newlyFetched = [];
+        const concurrency = Math.min(6, missingIds.length);
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < missingIds.length) {
+            const idx = cursor++;
+            const foodId = missingIds[idx];
+            const bundle = await this.deps.directClient.fetchFoodDetailBundle(foodId);
+            if (bundle?.nutrientProfile) {
+              const profileWithMeasures = bundle.nutrientProfile.measures !== void 0 ? bundle.nutrientProfile : { ...bundle.nutrientProfile, measures: bundle.measures };
+              profiles.set(profileWithMeasures.foodId, profileWithMeasures);
+              newlyFetched.push(profileWithMeasures);
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        if (seq !== this.daySyncSeq) return true;
+        if (newlyFetched.length > 0) {
+          await this.deps.foodNutrientCache.putMany(newlyFetched);
+          void this.refreshNutrientCacheCount();
+        }
+      }
+      const biometricCatalog = fetched.biometrics.length > 0 ? await this.ensureBiometricCatalogLoaded() : this.biometricCatalogCache;
+      if (seq !== this.daySyncSeq) return true;
+      if (this.deps.syncQueue.hasPendingWork(iso)) return true;
+      if (this.knownDiaryGroups.length === 0) {
+        this.captureKnownDiaryGroups(scrapeDomMealGroupNames(document), false);
+      }
+      const existing = this.daySnapshots.get(iso);
+      const snapshot = buildDaySnapshotFromRpc({
+        date,
+        dayInfo: fetched,
+        profilesById: profiles,
+        knownDiaryGroups: this.knownDiaryGroups,
+        groupBaseOffset: this.knownDiaryGroupOffset,
+        biometricCatalog,
+        calorieTargetKcal: existing?.calorieTargetKcal ?? this.detectedCalorieTargetKcal,
+        defaultCalorieUnit: existing?.calorieType || "kcal"
+      });
+      this.daySnapshots.set(iso, snapshot);
+      this.dayNutrientProfiles.set(iso, profiles);
+      const computation = computeDayNutrientSummary(
+        fetched.servings,
+        profiles,
+        this.dayViewNutrients,
+        this.dayViewNutrientGroupOrder
+      );
+      this.dayNutrientsMap.set(iso, {
+        loading: false,
+        computation
+      });
+      return true;
+    }
     async syncAndLoadDayTab(date, options = {}) {
       const iso = toIsoDateKey(date);
       const seq = ++this.daySyncSeq;
+      const existing = this.daySnapshots.get(iso);
+      const hasCleanSnapshot = Boolean(existing && !existing.syncWarning);
+      const silentRefresh = hasCleanSnapshot && !options.forceFetchDayInfo;
+      if (!silentRefresh) {
+        this.dayLoadingIso = iso;
+        this.renderDayView();
+      }
+      let loadedViaRpc = false;
+      try {
+        loadedViaRpc = await this.tryLoadDayTabViaRpc(date, seq);
+      } catch (err) {
+        console.warn("[CronometerSidebar] Direct RPC day load failed; falling back to DOM sync:", err);
+        loadedViaRpc = false;
+      }
+      if (seq !== this.daySyncSeq) return;
+      if (loadedViaRpc) {
+        this.dayLoadingIso = null;
+        this.renderDayView();
+        this.renderNutrientSpreadsheetView();
+        this.deps.workbenchShell.render(this.getLayoutState());
+        return;
+      }
+      if (silentRefresh) {
+        void this.loadDayNutrients(date, { forceFetchDayInfo: false, silent: true });
+        return;
+      }
       if (this.dirtyCronometerPageDates.has(iso)) {
         const pageDate = this.deps.daySync.getCurrentPageDate();
         if (pageDate && isSameCalendarDate(pageDate, date)) {
-          if (!options.forceFetchDayInfo && this.daySnapshots.has(iso)) {
-            void this.loadDayNutrients(date, { forceFetchDayInfo: false, silent: true });
-            return;
-          }
           this.dirtyCronometerPageDates.delete(iso);
           this.dayBouncingIso = iso;
           try {
@@ -28365,16 +28815,14 @@ ${clone.outerHTML}`;
           if (seq !== this.daySyncSeq) return;
         }
       }
-      this.dayLoadingIso = iso;
-      this.renderDayView();
       try {
         const snapshot = await this.deps.daySync.syncAndReadDay(date);
         if (seq !== this.daySyncSeq) return;
-        const existing = this.daySnapshots.get(iso);
+        const latestExisting = this.daySnapshots.get(iso);
         if (snapshot.syncWarning) {
-          if (existing && !existing.syncWarning) {
+          if (latestExisting && !latestExisting.syncWarning) {
             this.daySnapshots.set(iso, {
-              ...existing,
+              ...latestExisting,
               syncWarning: snapshot.syncWarning
             });
           } else {
@@ -28384,6 +28832,7 @@ ${clone.outerHTML}`;
           this.dirtyCronometerPageDates.delete(iso);
           this.daySnapshots.set(iso, snapshot);
           this.captureKnownDiaryGroups(snapshot.groups, false);
+          this.captureDiaryGroupOffsetFromDomSnapshot(snapshot, iso);
           this.captureDetectedCalorieTarget(snapshot.calorieTargetKcal, false);
         }
       } catch (err) {
@@ -29547,7 +29996,8 @@ ${clone.outerHTML}`;
               currentSnapshot,
               currentServings,
               domGroupNames,
-              this.knownDiaryGroups
+              this.knownDiaryGroups,
+              this.knownDiaryGroupOffset
             );
             const preferredGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
             const preferredOpt = preferredGroupName ? resolveMealGroupOptionByName(mealGroups, preferredGroupName) : null;
@@ -32790,6 +33240,36 @@ ${clone.outerHTML}`;
     }
     return null;
   }
+  function hasExplicitYearInCronometerDateText(rawDateText) {
+    const trimmed = String(rawDateText || "").trim();
+    if (!trimmed) return false;
+    if (parseIsoDateKey(trimmed)) return true;
+    const lower = trimmed.toLowerCase();
+    if (lower === "today" || lower.includes("today") || lower === "yesterday" || lower.includes("yesterday") || lower === "tomorrow" || lower.includes("tomorrow")) {
+      return true;
+    }
+    return /\b(19|20)\d{2}\b/.test(trimmed);
+  }
+  function resolveCronometerPageDate(rawDateText, lastDayInfoDate, now = /* @__PURE__ */ new Date()) {
+    const trimmed = String(rawDateText || "").trim();
+    const domParsed = trimmed ? parseCronometerDateToCalendarDate(trimmed, now) : null;
+    const hasExplicitYear = trimmed ? hasExplicitYearInCronometerDateText(trimmed) : false;
+    if (domParsed && hasExplicitYear) {
+      return { date: domParsed, yearVerified: true };
+    }
+    if (domParsed && lastDayInfoDate) {
+      if (lastDayInfoDate.month === domParsed.month && lastDayInfoDate.day === domParsed.day) {
+        return { date: { ...lastDayInfoDate }, yearVerified: true };
+      }
+    }
+    if (domParsed) {
+      return { date: domParsed, yearVerified: false };
+    }
+    if (lastDayInfoDate) {
+      return { date: { ...lastDayInfoDate }, yearVerified: true };
+    }
+    return { date: null, yearVerified: false };
+  }
   function parseGwtDatePickerMonthLabel(rawMonthText) {
     const trimmed = String(rawMonthText || "").trim();
     if (!trimmed) return null;
@@ -33320,20 +33800,30 @@ ${clone.outerHTML}`;
         }
       };
     }
-    getCurrentPageDate() {
+    readCurrentPageDateWithTrust() {
       const dateEl = document.querySelector(DATE_HEADER_SELECTOR);
       const raw = dateEl?.textContent?.trim() ?? "";
       if (raw) {
-        const parsed = parseCronometerDateToCalendarDate(raw);
-        if (parsed) return parsed;
+        const resolved = resolveCronometerPageDate(raw, this.lastDayInfoDate);
+        if (resolved.date) return resolved;
       }
       const fallback = Array.from(document.querySelectorAll('[class*="date"]')).find(
         (el) => !isNodeInsideExtensionUi(el) && (el.textContent?.trim().length ?? 0) > 0 && (el.textContent?.trim().length ?? 0) < 28
       );
       if (fallback?.textContent) {
-        return parseCronometerDateToCalendarDate(fallback.textContent.trim());
+        const resolved = resolveCronometerPageDate(
+          fallback.textContent.trim(),
+          this.lastDayInfoDate
+        );
+        if (resolved.date) return resolved;
       }
-      return null;
+      if (this.lastDayInfoDate) {
+        return { date: { ...this.lastDayInfoDate }, yearVerified: true };
+      }
+      return { date: null, yearVerified: false };
+    }
+    getCurrentPageDate() {
+      return this.readCurrentPageDateWithTrust().date;
     }
     readCurrentPageDay(fallbackDate) {
       const activeDate = fallbackDate ?? this.getCurrentPageDate() ?? fromLocalJsDate();
@@ -33343,8 +33833,9 @@ ${clone.outerHTML}`;
       if (this.disposed) {
         return scrapeCronometerDaySnapshot(targetDate, document, "Sync controller disposed.");
       }
-      const currentDate = this.getCurrentPageDate();
-      if (currentDate && isSameCalendarDate(currentDate, targetDate)) {
+      const current = this.readCurrentPageDateWithTrust();
+      const currentDate = current.date;
+      if (currentDate && current.yearVerified && isSameCalendarDate(currentDate, targetDate)) {
         return scrapeCronometerDaySnapshot(targetDate, document);
       }
       const beforeSignature = this.captureDiaryDomSignature();
@@ -33353,7 +33844,7 @@ ${clone.outerHTML}`;
       let usedDatePicker = false;
       let openedPopup = false;
       try {
-        if (currentDate) {
+        if (currentDate && current.yearVerified) {
           const dayDelta = diffDaysUtc(currentDate, targetDate);
           if (dayDelta === 1 || dayDelta === -1) {
             const nav = findCronometerDateNavButtons(document);

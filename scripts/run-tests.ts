@@ -179,6 +179,7 @@ import {
   computeDisplayQuantityFromBaseGrams,
   computeFoodServingGrams,
   computeFoodServingPreview,
+  detectDiaryGroupBaseOffset,
   findCronometerDateNavButtons,
   getMeasureGramsPerUnit,
   resolveTargetGroupAndOrder,
@@ -374,12 +375,18 @@ import {
   toIsoDateKey,
 } from '../extension-src/cronometer/calendarPanel.ts';
 import {
+  buildDaySnapshotFromRpc,
+  findFoodIdsNeedingProfileOrMeasures,
+  resolveDiaryGroupLabelByIndex,
+} from '../extension-src/cronometer/daySnapshotBuilder.ts';
+import {
   classifyDiaryRow,
   computeMonthNavSteps,
   createMismatchedDaySnapshot,
   DayFoodItem,
   extractEnergyAndUnit,
   findStableDiaryObserverRoot,
+  hasExplicitYearInCronometerDateText,
   isExtensionUiElementId,
   isGwtDatePickerFocusTrap,
   isNodeInsideExtensionUi,
@@ -387,6 +394,7 @@ import {
   parseCronometerDateToCalendarDate,
   parseGetDayInfoDateFromRpcBody,
   parseGwtDatePickerMonthLabel,
+  resolveCronometerPageDate,
   shouldFinishDomPollEarly,
 } from '../extension-src/cronometer/daySyncController.ts';
 import {
@@ -7357,6 +7365,267 @@ async function runAll(): Promise<void> {
     assert.ok(dvCss.includes('flex-wrap: nowrap;'));
     assert.ok(dvCss.includes('.sc-dv-btn-icon'));
     assert.ok(!/user-select\s*:\s*none/i.test(dvCss));
+  });
+
+  await test('Direct RPC Day View snapshot builder, cached food measures, and yearless date hardening', async () => {
+    // 1. extractFoodNutrientProfile preserves sanitized measures alongside nutrients
+    const extracted = extractFoodNutrientProfile(
+      {
+        id: 501,
+        name: '  Chickpea Flour  ',
+        nutrients: [
+          { id: 208, amount: 387 },
+          { id: 203, amount: 22.4 },
+          { id: 204, amount: 6.7 },
+          { id: 205, amount: 57.8 },
+          { id: 291, amount: 10.8 },
+        ],
+        measures: [
+          { id: 10, name: 'g', value: 100 },
+          { id: 11, name: 'cup', value: 92, amount: 1 },
+          { id: -1, name: 'invalid' },
+        ],
+      },
+      1700000000000
+    );
+    assert.ok(extracted);
+    assert.equal(extracted.foodId, 501);
+    assert.equal(extracted.name, 'Chickpea Flour');
+    assert.equal(extracted.nutrients[208], 387);
+    assert.deepEqual(extracted.measures, [
+      { id: 10, name: 'g', value: 100 },
+      { id: 11, name: 'cup', value: 92, amount: 1 },
+    ]);
+
+    // 2. IndexedDbFoodNutrientCache preserves measures and stays compatible with legacy records without measures
+    const cache = new IndexedDbFoodNutrientCache();
+    await cache.putMany([
+      extracted,
+      { foodId: 502, name: 'Legacy Food', nutrients: { 208: 100 }, cachedAt: 1700000000000 },
+    ]);
+    const loaded = await cache.getMany([501, 502]);
+    assert.deepEqual(loaded.get(501)?.measures, extracted.measures);
+    assert.equal(loaded.get(502)?.measures, undefined);
+    cache.dispose();
+
+    // 3. findFoodIdsNeedingProfileOrMeasures flags missing profiles and legacy profiles without measures
+    const needed = findFoodIdsNeedingProfileOrMeasures(
+      [
+        { servingId: 's1', foodId: 501, measureId: 11, quantity: 92, group: 1, order: 1, time: '08:00' },
+        { servingId: 's2', foodId: 502, measureId: 1, quantity: 50, group: 1, order: 2, time: '08:05' },
+        { servingId: 's3', foodId: 503, measureId: 1, quantity: 10, group: 1, order: 3, time: '08:10' },
+      ],
+      loaded
+    );
+    assert.deepEqual(needed, [502, 503]);
+
+    // 4. resolveDiaryGroupLabelByIndex & detectDiaryGroupBaseOffset support 0-based custom groups by default
+    //    and 1-based hidden-Uncategorized accounts when explicitly detected/configured
+    assert.equal(resolveDiaryGroupLabelByIndex(0, ['Uncategorized', 'Breakfast', 'Lunch']), 'Uncategorized');
+    assert.equal(resolveDiaryGroupLabelByIndex(1, ['Uncategorized', 'Breakfast', 'Lunch']), 'Breakfast');
+    assert.equal(resolveDiaryGroupLabelByIndex(0, ['Breakfast', 'Lunch', 'Dinner']), 'Breakfast');
+    assert.equal(resolveDiaryGroupLabelByIndex(1, ['Breakfast', 'Lunch', 'Dinner']), 'Lunch');
+    assert.equal(resolveDiaryGroupLabelByIndex(2, ['Breakfast', 'Lunch', 'Dinner']), 'Dinner');
+    assert.equal(resolveDiaryGroupLabelByIndex(0, ['Breakfast', 'Lunch', 'Dinner'], 1), 'Uncategorized');
+    assert.equal(resolveDiaryGroupLabelByIndex(1, ['Breakfast', 'Lunch', 'Dinner'], 1), 'Breakfast');
+    assert.equal(resolveDiaryGroupLabelByIndex(3, ['Breakfast', 'Lunch', 'Dinner'], 1), 'Dinner');
+    assert.equal(resolveDiaryGroupLabelByIndex(0, []), '');
+    assert.equal(resolveDiaryGroupLabelByIndex(2, []), 'Group 3');
+
+    assert.equal(detectDiaryGroupBaseOffset(['Breakfast', 'Lunch', 'Dinner'], null, [0, 1, 2], null), 0);
+    assert.equal(detectDiaryGroupBaseOffset(['Breakfast', 'Lunch', 'Dinner'], null, [1, 2], null), 0);
+    assert.equal(detectDiaryGroupBaseOffset(['Breakfast', 'Lunch', 'Dinner'], null, [1, 3], null), 1);
+    assert.equal(detectDiaryGroupBaseOffset(['Breakfast', 'Lunch', 'Dinner'], null, [0, 1], 1), 1);
+    assert.equal(detectDiaryGroupBaseOffset(['Uncategorized', 'Breakfast', 'Lunch'], null, [0, 1], 1), 0);
+
+    // 5. buildDaySnapshotFromRpc maps 0-based custom groups directly (no phantom Uncategorized)
+    //    and agrees 1:1 with buildDayMealGroupOptions for Add Food and drag-and-drop
+    const snapshot = buildDaySnapshotFromRpc({
+      date: { year: 2028, month: 1, day: 1 },
+      dayInfo: {
+        date: { year: 2028, month: 1, day: 1 },
+        isComplete: true,
+        servings: [
+          { servingId: 's1', foodId: 501, measureId: 11, quantity: 46, group: 0, order: 2, time: '08:30' },
+          { servingId: 's2', foodId: 501, measureId: 10, quantity: 2, group: 0, order: 3, time: '08:35' },
+        ],
+        exercises: [
+          {
+            entryId: 'ex1',
+            userId: 1,
+            activityId: 10,
+            categoryId: 1,
+            extraInt: 0,
+            calories: -150.4,
+            field7: 0,
+            field8: 0,
+            minutes: 30,
+            name: 'Brisk Walk',
+            group: 1,
+            order: 1,
+            source: null,
+            time: '12:00',
+            seconds: 0,
+            weight: 165,
+            shortVal: 0,
+          },
+        ],
+        biometrics: [
+          {
+            entryId: 'bio1',
+            userId: 1,
+            metricId: 7,
+            unitId: 99,
+            amount: 72.5,
+            group: 0,
+            order: 1,
+            time: '07:00',
+            seconds: 0,
+            meta: null,
+            externalId: null,
+            source: null,
+            shortVal: 0,
+            extraIntObj: null,
+            field9: 0,
+            field10: 0,
+          },
+        ],
+        notes: [
+          {
+            entryId: 'n1',
+            userId: 1,
+            metadata: null,
+            text: 'New Year plan',
+            group: 0,
+            order: 4,
+            time: '08:40',
+            seconds: 0,
+            shortVal: 0,
+          },
+        ],
+      },
+      profilesById: new Map([[501, extracted]]),
+      knownDiaryGroups: ['Breakfast', 'Lunch', 'Dinner'],
+      biometricCatalog: {
+        categories: [],
+        metrics: [],
+        metricsById: {
+          7: {
+            metricId: 7,
+            name: 'Weight',
+            icon: '',
+            isDuration: false,
+            categoryId: 1,
+            categoryName: 'Body',
+            categoryIds: [1],
+            units: [{ unitId: 99, name: 'kg', rawName: 'kg', conversionFactor: 1 }],
+            userId: 0,
+          },
+        },
+      },
+      calorieTargetKcal: 2000,
+    });
+
+    assert.equal(snapshot.isoDate, '2028-01-01');
+    assert.equal(snapshot.isComplete, true);
+    assert.equal(snapshot.syncWarning, undefined);
+    assert.deepEqual(snapshot.groups, ['Breakfast', 'Lunch', 'Dinner']);
+    assert.equal(snapshot.foodCount, 2);
+    assert.equal(snapshot.exerciseCount, 1);
+    assert.equal(snapshot.biometricCount, 1);
+    assert.equal(snapshot.noteCount, 1);
+    assert.deepEqual(snapshot.notes, ['New Year plan']);
+    assert.equal(snapshot.foods[0].kind, 'biometric');
+    assert.equal(snapshot.foods[0].meal, 'Breakfast');
+    assert.equal(snapshot.foods[0].name, 'Weight');
+    assert.equal(snapshot.foods[0].weight, 72.5);
+    assert.equal(snapshot.foods[0].weightType, 'kg');
+    assert.equal(snapshot.foods[1].kind, 'food');
+    assert.equal(snapshot.foods[1].meal, 'Breakfast');
+    assert.equal(snapshot.foods[1].weight, 0.5);
+    assert.equal(snapshot.foods[1].weightType, 'cup');
+    assert.equal(snapshot.foods[2].kind, 'food');
+    assert.equal(snapshot.foods[2].meal, 'Breakfast');
+    assert.equal(snapshot.foods[2].weight, 2);
+    assert.equal(snapshot.foods[2].weightType, 'g');
+    assert.equal(snapshot.foods[3].kind, 'note');
+    assert.equal(snapshot.foods[3].meal, 'Breakfast');
+    assert.equal(snapshot.foods[3].name, 'New Year plan');
+    assert.equal(snapshot.foods[4].kind, 'exercise');
+    assert.equal(snapshot.foods[4].meal, 'Lunch');
+    assert.equal(snapshot.foods[4].calories, -150.4);
+    assert.equal(snapshot.exerciseCalories, -150.4);
+    assert.ok(snapshot.totalCalories > 180);
+
+    // Parity check: buildDayMealGroupOptions maps the exact same 0-based group indices
+    const mealOpts = buildDayMealGroupOptions(
+      snapshot,
+      [
+        { servingId: 's1', foodId: 501, measureId: 11, quantity: 46, group: 0, order: 2, time: '08:30' },
+        { servingId: 's2', foodId: 501, measureId: 10, quantity: 2, group: 0, order: 3, time: '08:35' },
+      ],
+      [],
+      ['Breakfast', 'Lunch', 'Dinner'],
+      0
+    );
+    assert.deepEqual(mealOpts, [
+      { index: 0, label: 'Breakfast', nextOrder: 4 },
+      { index: 1, label: 'Lunch', nextOrder: 1 },
+      { index: 2, label: 'Dinner', nextOrder: 1 },
+    ]);
+
+    // Hidden-Uncategorized (1-based) account parity check
+    const hiddenUncatSnapshot = buildDaySnapshotFromRpc({
+      date: { year: 2028, month: 1, day: 2 },
+      dayInfo: {
+        date: { year: 2028, month: 1, day: 2 },
+        servings: [
+          { servingId: 's9', foodId: 501, measureId: 10, quantity: 10, group: 1, order: 1, time: '09:00' },
+        ],
+        exercises: [],
+        biometrics: [],
+        notes: [],
+      },
+      profilesById: new Map([[501, extracted]]),
+      knownDiaryGroups: ['Breakfast', 'Lunch', 'Dinner'],
+      groupBaseOffset: 1,
+    });
+    assert.deepEqual(hiddenUncatSnapshot.groups, ['Breakfast', 'Lunch', 'Dinner']);
+    assert.equal(hiddenUncatSnapshot.foods[0].meal, 'Breakfast');
+
+    // 6. Yearless DOM date header hardening prevents 2028-01-01 from misreading as 2027-01-01
+    assert.equal(hasExplicitYearInCronometerDateText('Jan 1'), false);
+    assert.equal(hasExplicitYearInCronometerDateText('Sat, Jan 1'), false);
+    assert.equal(hasExplicitYearInCronometerDateText('Jan 1, 2028'), true);
+    assert.equal(hasExplicitYearInCronometerDateText('2028-01-01'), true);
+    assert.equal(hasExplicitYearInCronometerDateText('Today'), true);
+
+    const fixedNow = new Date(2027, 0, 1);
+    const resolvedWithRpcYear = resolveCronometerPageDate(
+      'Jan 1',
+      { year: 2028, month: 1, day: 1 },
+      fixedNow
+    );
+    assert.deepEqual(resolvedWithRpcYear, {
+      date: { year: 2028, month: 1, day: 1 },
+      yearVerified: true,
+    });
+
+    const resolvedYearlessNoRpc = resolveCronometerPageDate('Jan 1', null, fixedNow);
+    assert.deepEqual(resolvedYearlessNoRpc, {
+      date: { year: 2027, month: 1, day: 1 },
+      yearVerified: false,
+    });
+
+    const resolvedExplicitYear = resolveCronometerPageDate(
+      'Jan 2, 2027',
+      { year: 2028, month: 1, day: 1 },
+      fixedNow
+    );
+    assert.deepEqual(resolvedExplicitYear, {
+      date: { year: 2027, month: 1, day: 2 },
+      yearVerified: true,
+    });
   });
 
   console.log(`\nAll ${passed} unit test groups passed.`);

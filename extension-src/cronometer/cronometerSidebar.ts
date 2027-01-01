@@ -54,6 +54,10 @@ import { DayFoodInspectorPort } from './dayFoodInspectorModal.ts';
 import { DayNoteModalPort } from './dayNoteModal.ts';
 import { computeMacrosFromServings } from './daySelection.ts';
 import { computeNextGroupOrderForAllEntries, DropInsertPosition } from './dayServingTransfer.ts';
+import {
+  buildDaySnapshotFromRpc,
+  findFoodIdsNeedingProfileOrMeasures,
+} from './daySnapshotBuilder.ts';
 import { CronometerDaySyncPort, DayDiarySnapshot } from './daySyncController.ts';
 import {
   applyOptimisticAddFood,
@@ -77,6 +81,7 @@ import {
   computeFoodServingGrams,
   computeFoodServingPreview,
   CronometerDirectClientPort,
+  detectDiaryGroupBaseOffset,
   scrapeDomMealGroupNames,
 } from './directApiClient.ts';
 import { BiometricCatalogData, parseYyyyMmDdParts } from './directRpcProtocol.ts';
@@ -283,6 +288,7 @@ export class CronometerSidebarController {
   private excludedFoodSources: string[] = [];
   private overrideDiaryChevronToDayView = true;
   private knownDiaryGroups: string[] = [];
+  private knownDiaryGroupOffset: 0 | 1 | null = null;
   private daySelectedRowCount = 0;
   private daySingleFoodSelected = false;
   private daySelectedFoodCount = 0;
@@ -549,6 +555,7 @@ export class CronometerSidebarController {
       {
         getTheme: () => this.theme,
         getKnownDiaryGroups: () => this.knownDiaryGroups,
+        getKnownDiaryGroupOffset: () => this.knownDiaryGroupOffset,
         getExcludedFoodSources: () => this.excludedFoodSources,
         getDaySnapshot: (isoDate) => this.daySnapshots.get(isoDate),
         isDayComplete: (isoDate) => this.isDayComplete(isoDate),
@@ -589,6 +596,7 @@ export class CronometerSidebarController {
       {
         getTheme: () => this.theme,
         getKnownDiaryGroups: () => this.knownDiaryGroups,
+        getKnownDiaryGroupOffset: () => this.knownDiaryGroupOffset,
         getDaySnapshot: (isoDate) => this.daySnapshots.get(isoDate),
         isDayComplete: (isoDate) => this.isDayComplete(isoDate),
         getDayNutrientProfiles: () => this.dayNutrientProfiles,
@@ -1067,6 +1075,7 @@ export class CronometerSidebarController {
       );
       this.daySnapshots.set(targetIso, fresh);
       this.captureKnownDiaryGroups(fresh.groups, false);
+      this.captureDiaryGroupOffsetFromDomSnapshot(fresh, targetIso);
       this.captureDetectedCalorieTarget(fresh.calorieTargetKcal);
       if (this.dayLoadingIso === targetIso && (fresh.foods.length > 0 || fresh.notes.length > 0)) {
         this.dayLoadingIso = null;
@@ -1077,6 +1086,16 @@ export class CronometerSidebarController {
 
     this.cleanups.push(
       this.deps.daySync.onDayInfoLoaded((loadedDate) => {
+        if (loadedDate) {
+          const loadedIso = toIsoDateKey(loadedDate);
+          this.schedule(() => {
+            const pageDate = this.deps.daySync.getCurrentPageDate();
+            if (!pageDate || !isSameCalendarDate(pageDate, loadedDate)) return;
+            const domSnapshot = this.deps.daySync.readCurrentPageDay(loadedDate);
+            this.captureKnownDiaryGroups(domSnapshot.groups, false);
+            this.captureDiaryGroupOffsetFromDomSnapshot(domSnapshot, loadedIso);
+          }, 260);
+        }
         const activeDay = parseDayMainTabId(this.activeMainTab);
         if (!activeDay) return;
         if (loadedDate && !isSameCalendarDate(loadedDate, activeDay)) return;
@@ -1311,6 +1330,10 @@ export class CronometerSidebarController {
             changes.sc_known_diary_groups.newValue
           );
         }
+        if (changes.sc_known_diary_group_offset !== undefined) {
+          const val = changes.sc_known_diary_group_offset.newValue;
+          this.knownDiaryGroupOffset = val === 0 || val === 1 ? val : null;
+        }
         if (changes.sc_use_cloud_drive !== undefined) {
           this.useCloudDriveExplicit =
             typeof changes.sc_use_cloud_drive.newValue === 'boolean'
@@ -1462,6 +1485,7 @@ export class CronometerSidebarController {
       sc_excluded_food_sources?: string[];
       sc_override_diary_chevron?: boolean;
       sc_known_diary_groups?: string[];
+      sc_known_diary_group_offset?: 0 | 1;
       sc_use_cloud_drive?: boolean;
       sc_cloud_drive_provider?: string;
       sc_cloud_prefs_path?: string;
@@ -1510,6 +1534,7 @@ export class CronometerSidebarController {
       'sc_excluded_food_sources',
       'sc_override_diary_chevron',
       'sc_known_diary_groups',
+      'sc_known_diary_group_offset',
       'sc_use_cloud_drive',
       'sc_cloud_drive_provider',
       'sc_cloud_prefs_path',
@@ -1626,6 +1651,10 @@ export class CronometerSidebarController {
       data.sc_override_diary_chevron !== undefined ? Boolean(data.sc_override_diary_chevron) : true;
     this.syncAllDiaryChevronTooltips();
     this.knownDiaryGroups = this.normalizeKnownGroupList(data.sc_known_diary_groups);
+    this.knownDiaryGroupOffset =
+      data.sc_known_diary_group_offset === 0 || data.sc_known_diary_group_offset === 1
+        ? data.sc_known_diary_group_offset
+        : null;
     this.captureKnownDiaryGroups(scrapeDomMealGroupNames(document), false);
     this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document), false);
     this.preloadConfiguredLucideIcons();
@@ -2178,6 +2207,30 @@ export class CronometerSidebarController {
     }
   }
 
+  /**
+   * Aligns a DOM-scraped Cronometer snapshot with captured GWT-RPC entries for the
+   * same date to persist whether the user's diary groups are 0-based or 1-based.
+   */
+  private captureDiaryGroupOffsetFromDomSnapshot(
+    domSnapshot: DayDiarySnapshot,
+    isoDate: string
+  ): void {
+    const groups = domSnapshot.groups ?? [];
+    if (groups.length === 0 || domSnapshot.foods.length === 0) return;
+    const entryGroups: number[] = [
+      ...(this.deps.daySync.getCapturedServings(isoDate) ?? []).map((s) => s.group),
+      ...(this.deps.daySync.getCapturedExercises(isoDate) ?? []).map((e) => e.group),
+      ...(this.deps.daySync.getCapturedBiometrics(isoDate) ?? []).map((b) => b.group),
+      ...(this.deps.daySync.getCapturedNotes(isoDate) ?? []).map((n) => n.group),
+    ];
+    if (entryGroups.length === 0) return;
+    const detected = detectDiaryGroupBaseOffset(groups, domSnapshot, entryGroups, null);
+    if (this.knownDiaryGroupOffset !== detected) {
+      this.knownDiaryGroupOffset = detected;
+      void this.deps.storage.set({ sc_known_diary_group_offset: detected });
+    }
+  }
+
   private captureDetectedCalorieTarget(
     rawKcal: number | null | undefined,
     rerender = true
@@ -2300,23 +2353,169 @@ export class CronometerSidebarController {
     return this.syncAndLoadDayTab(date);
   }
 
+  /**
+   * Loads a Day View tab directly via read-only GWT-RPC `getDayInfo`, cached
+   * `/api/v3/food/{id}` profiles & measures, and (when needed) the biometric catalog.
+   * Never drives Cronometer's underlying GWT DatePicker or mutates the Cronometer tab.
+   * Returns `true` when handled (including staleness/pending-queue bailouts), or `false`
+   * when the GWT-RPC session is not yet available so the caller can fall back to DOM sync.
+   */
+  private async tryLoadDayTabViaRpc(date: CalendarDate, seq: number): Promise<boolean> {
+    const iso = toIsoDateKey(date);
+    if (this.deps.syncQueue.hasPendingWork(iso)) {
+      return true;
+    }
+
+    const fetched = await this.deps.directClient.fetchDayInfoEntries(date);
+    if (seq !== this.daySyncSeq) return true;
+    if (fetched === null) return false;
+    if (this.deps.syncQueue.hasPendingWork(iso)) return true;
+
+    this.deps.daySync.setCapturedServings(iso, fetched.servings);
+    this.deps.daySync.setCapturedExercises(iso, fetched.exercises);
+    this.deps.daySync.setCapturedBiometrics(iso, fetched.biometrics);
+    this.deps.daySync.setCapturedNotes(iso, fetched.notes);
+    if (typeof fetched.isComplete === 'boolean') {
+      this.recordDayCompleteStatus(iso, fetched.isComplete, true);
+    }
+    const weightSample = fetched.exercises.find(
+      (ex) => Number.isFinite(ex.weight) && ex.weight > 0
+    );
+    if (weightSample) {
+      this.lastKnownWeightLbs = weightSample.weight;
+    }
+
+    const uniqueFoodIds = Array.from(
+      new Set(
+        fetched.servings
+          .map((s) => s.foodId)
+          .filter((id) => Number.isInteger(id) && id > 0)
+      )
+    );
+
+    const profiles =
+      uniqueFoodIds.length > 0
+        ? await this.deps.foodNutrientCache.getMany(uniqueFoodIds)
+        : new Map<number, CachedFoodNutrientProfile>();
+    if (seq !== this.daySyncSeq) return true;
+
+    const missingIds = findFoodIdsNeedingProfileOrMeasures(fetched.servings, profiles);
+    if (missingIds.length > 0) {
+      const newlyFetched: CachedFoodNutrientProfile[] = [];
+      const concurrency = Math.min(6, missingIds.length);
+      let cursor = 0;
+
+      const worker = async (): Promise<void> => {
+        while (cursor < missingIds.length) {
+          const idx = cursor++;
+          const foodId = missingIds[idx];
+          const bundle = await this.deps.directClient.fetchFoodDetailBundle(foodId);
+          if (bundle?.nutrientProfile) {
+            const profileWithMeasures: CachedFoodNutrientProfile =
+              bundle.nutrientProfile.measures !== undefined
+                ? bundle.nutrientProfile
+                : { ...bundle.nutrientProfile, measures: bundle.measures };
+            profiles.set(profileWithMeasures.foodId, profileWithMeasures);
+            newlyFetched.push(profileWithMeasures);
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      if (seq !== this.daySyncSeq) return true;
+
+      if (newlyFetched.length > 0) {
+        await this.deps.foodNutrientCache.putMany(newlyFetched);
+        void this.refreshNutrientCacheCount();
+      }
+    }
+
+    const biometricCatalog =
+      fetched.biometrics.length > 0
+        ? await this.ensureBiometricCatalogLoaded()
+        : this.biometricCatalogCache;
+    if (seq !== this.daySyncSeq) return true;
+    if (this.deps.syncQueue.hasPendingWork(iso)) return true;
+
+    if (this.knownDiaryGroups.length === 0) {
+      this.captureKnownDiaryGroups(scrapeDomMealGroupNames(document), false);
+    }
+
+    const existing = this.daySnapshots.get(iso);
+    const snapshot = buildDaySnapshotFromRpc({
+      date,
+      dayInfo: fetched,
+      profilesById: profiles,
+      knownDiaryGroups: this.knownDiaryGroups,
+      groupBaseOffset: this.knownDiaryGroupOffset,
+      biometricCatalog,
+      calorieTargetKcal: existing?.calorieTargetKcal ?? this.detectedCalorieTargetKcal,
+      defaultCalorieUnit: existing?.calorieType || 'kcal',
+    });
+
+    this.daySnapshots.set(iso, snapshot);
+    this.dayNutrientProfiles.set(iso, profiles);
+
+    const computation = computeDayNutrientSummary(
+      fetched.servings,
+      profiles,
+      this.dayViewNutrients,
+      this.dayViewNutrientGroupOrder
+    );
+    this.dayNutrientsMap.set(iso, {
+      loading: false,
+      computation,
+    });
+
+    return true;
+  }
+
   private async syncAndLoadDayTab(
     date: CalendarDate,
     options: { forceFetchDayInfo?: boolean } = {}
   ): Promise<void> {
     const iso = toIsoDateKey(date);
     const seq = ++this.daySyncSeq;
+    const existing = this.daySnapshots.get(iso);
+    const hasCleanSnapshot = Boolean(existing && !existing.syncWarning);
+    const silentRefresh = hasCleanSnapshot && !options.forceFetchDayInfo;
 
-    // If Cronometer's hidden page is still sitting on this date with unbounced DOM after
-    // optimistic Day View edits, avoid scraping stale rows: silently refresh via RPC on tab
-    // switch, or explicitly bounce first when the user clicked Refresh.
+    if (!silentRefresh) {
+      this.dayLoadingIso = iso;
+      this.renderDayView();
+    }
+
+    // Primary path: read directly via Cronometer's read-only GWT-RPC `getDayInfo`
+    // without touching or navigating Cronometer's underlying GWT page/DatePicker.
+    let loadedViaRpc = false;
+    try {
+      loadedViaRpc = await this.tryLoadDayTabViaRpc(date, seq);
+    } catch (err) {
+      console.warn('[CronometerSidebar] Direct RPC day load failed; falling back to DOM sync:', err);
+      loadedViaRpc = false;
+    }
+
+    if (seq !== this.daySyncSeq) return;
+    if (loadedViaRpc) {
+      this.dayLoadingIso = null;
+      this.renderDayView();
+      this.renderNutrientSpreadsheetView();
+      this.deps.workbenchShell.render(this.getLayoutState());
+      return;
+    }
+
+    // When switching between already-loaded tabs before RPC session capture, keep the clean
+    // cached snapshot rather than driving Cronometer's hidden DatePicker.
+    if (silentRefresh) {
+      void this.loadDayNutrients(date, { forceFetchDayInfo: false, silent: true });
+      return;
+    }
+
+    // Fallback path (only when GWT-RPC session token has not been captured yet):
+    // synchronize via Cronometer's DOM DatePicker and scrape the loaded diary table.
     if (this.dirtyCronometerPageDates.has(iso)) {
       const pageDate = this.deps.daySync.getCurrentPageDate();
       if (pageDate && isSameCalendarDate(pageDate, date)) {
-        if (!options.forceFetchDayInfo && this.daySnapshots.has(iso)) {
-          void this.loadDayNutrients(date, { forceFetchDayInfo: false, silent: true });
-          return;
-        }
         this.dirtyCronometerPageDates.delete(iso);
         this.dayBouncingIso = iso;
         try {
@@ -2331,18 +2530,15 @@ export class CronometerSidebarController {
       }
     }
 
-    this.dayLoadingIso = iso;
-    this.renderDayView();
-
     try {
       const snapshot = await this.deps.daySync.syncAndReadDay(date);
       if (seq !== this.daySyncSeq) return;
-      const existing = this.daySnapshots.get(iso);
+      const latestExisting = this.daySnapshots.get(iso);
       if (snapshot.syncWarning) {
         // Preserve previously loaded clean entries rather than wiping them on a transient mismatch
-        if (existing && !existing.syncWarning) {
+        if (latestExisting && !latestExisting.syncWarning) {
           this.daySnapshots.set(iso, {
-            ...existing,
+            ...latestExisting,
             syncWarning: snapshot.syncWarning,
           });
         } else {
@@ -2352,6 +2548,7 @@ export class CronometerSidebarController {
         this.dirtyCronometerPageDates.delete(iso);
         this.daySnapshots.set(iso, snapshot);
         this.captureKnownDiaryGroups(snapshot.groups, false);
+        this.captureDiaryGroupOffsetFromDomSnapshot(snapshot, iso);
         this.captureDetectedCalorieTarget(snapshot.calorieTargetKcal, false);
       }
     } catch (err) {
@@ -3779,7 +3976,8 @@ export class CronometerSidebarController {
             currentSnapshot,
             currentServings,
             domGroupNames,
-            this.knownDiaryGroups
+            this.knownDiaryGroups,
+            this.knownDiaryGroupOffset
           );
 
           const preferredGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;

@@ -173,6 +173,66 @@ export function parseCronometerDateToCalendarDate(
 }
 
 /**
+ * Returns true when Cronometer's displayed header date text unambiguously identifies
+ * its calendar year (explicit 4-digit year, ISO date, or Today/Yesterday/Tomorrow).
+ * Returns false for yearless labels such as `"Jan 1"` or `"Sat, Jan 1"`.
+ */
+export function hasExplicitYearInCronometerDateText(rawDateText: string): boolean {
+  const trimmed = String(rawDateText || '').trim();
+  if (!trimmed) return false;
+  if (parseIsoDateKey(trimmed)) return true;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === 'today' ||
+    lower.includes('today') ||
+    lower === 'yesterday' ||
+    lower.includes('yesterday') ||
+    lower === 'tomorrow' ||
+    lower.includes('tomorrow')
+  ) {
+    return true;
+  }
+  return /\b(19|20)\d{2}\b/.test(trimmed);
+}
+
+/**
+ * Resolves Cronometer's currently displayed page date by combining the header label
+ * with the authoritative `lastDayInfoDate` observed from GWT-RPC `getDayInfo`.
+ * When the header text omits a 4-digit year (e.g. `"Jan 1"` while viewing `2028-01-01`),
+ * a matching month/day in `lastDayInfoDate` supplies the true year instead of guessing
+ * `now.getFullYear()`.
+ */
+export function resolveCronometerPageDate(
+  rawDateText: string,
+  lastDayInfoDate: CalendarDate | null,
+  now: Date = new Date()
+): { date: CalendarDate | null; yearVerified: boolean } {
+  const trimmed = String(rawDateText || '').trim();
+  const domParsed = trimmed ? parseCronometerDateToCalendarDate(trimmed, now) : null;
+  const hasExplicitYear = trimmed ? hasExplicitYearInCronometerDateText(trimmed) : false;
+
+  if (domParsed && hasExplicitYear) {
+    return { date: domParsed, yearVerified: true };
+  }
+
+  if (domParsed && lastDayInfoDate) {
+    if (lastDayInfoDate.month === domParsed.month && lastDayInfoDate.day === domParsed.day) {
+      return { date: { ...lastDayInfoDate }, yearVerified: true };
+    }
+  }
+
+  if (domParsed) {
+    return { date: domParsed, yearVerified: false };
+  }
+
+  if (lastDayInfoDate) {
+    return { date: { ...lastDayInfoDate }, yearVerified: true };
+  }
+
+  return { date: null, yearVerified: false };
+}
+
+/**
  * Parses GWT DatePicker's `.datePickerMonth` label (e.g. "2026 Dec", "Dec 2026",
  * "December 2026", "2027-01") into a 1-based `{ year, month }`.
  */
@@ -908,12 +968,12 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
     };
   }
 
-  public getCurrentPageDate(): CalendarDate | null {
+  private readCurrentPageDateWithTrust(): { date: CalendarDate | null; yearVerified: boolean } {
     const dateEl = document.querySelector<HTMLElement>(DATE_HEADER_SELECTOR);
     const raw = dateEl?.textContent?.trim() ?? '';
     if (raw) {
-      const parsed = parseCronometerDateToCalendarDate(raw);
-      if (parsed) return parsed;
+      const resolved = resolveCronometerPageDate(raw, this.lastDayInfoDate);
+      if (resolved.date) return resolved;
     }
 
     const fallback = Array.from(document.querySelectorAll<HTMLElement>('[class*="date"]')).find(
@@ -923,9 +983,21 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
         (el.textContent?.trim().length ?? 0) < 28
     );
     if (fallback?.textContent) {
-      return parseCronometerDateToCalendarDate(fallback.textContent.trim());
+      const resolved = resolveCronometerPageDate(
+        fallback.textContent.trim(),
+        this.lastDayInfoDate
+      );
+      if (resolved.date) return resolved;
     }
-    return null;
+
+    if (this.lastDayInfoDate) {
+      return { date: { ...this.lastDayInfoDate }, yearVerified: true };
+    }
+    return { date: null, yearVerified: false };
+  }
+
+  public getCurrentPageDate(): CalendarDate | null {
+    return this.readCurrentPageDateWithTrust().date;
   }
 
   public readCurrentPageDay(fallbackDate?: CalendarDate): DayDiarySnapshot {
@@ -938,8 +1010,9 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
       return scrapeCronometerDaySnapshot(targetDate, document, 'Sync controller disposed.');
     }
 
-    const currentDate = this.getCurrentPageDate();
-    if (currentDate && isSameCalendarDate(currentDate, targetDate)) {
+    const current = this.readCurrentPageDateWithTrust();
+    const currentDate = current.date;
+    if (currentDate && current.yearVerified && isSameCalendarDate(currentDate, targetDate)) {
       return scrapeCronometerDaySnapshot(targetDate, document);
     }
 
@@ -951,7 +1024,9 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
 
     try {
       // Fast path: +/- 1 day via Cronometer's previous/next day header buttons
-      if (currentDate) {
+      // Only use relative arrow clicks when the current page date's year is verified,
+      // preventing yearless headers from stepping across years by mistake.
+      if (currentDate && current.yearVerified) {
         const dayDelta = diffDaysUtc(currentDate, targetDate);
         if (dayDelta === 1 || dayDelta === -1) {
           const nav = findCronometerDateNavButtons(document);

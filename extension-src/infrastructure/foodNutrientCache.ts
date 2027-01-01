@@ -12,11 +12,21 @@
 
 import { StorageError } from '../shared/errors.ts';
 
+export interface CachedFoodMeasure {
+  id: number;
+  name: string;
+  value?: number;
+  amount?: number;
+  hidden?: boolean;
+}
+
 export interface CachedFoodNutrientProfile {
   foodId: number;
   name: string;
   /** Cronometer numeric nutrient ID -> amount per 100 base units. */
   nutrients: Record<number, number>;
+  /** Optional Cronometer serving measures from `/api/v3/food/{foodId}` for RPC Day View display. */
+  measures?: CachedFoodMeasure[];
   cachedAt: number;
 }
 
@@ -31,6 +41,31 @@ export interface FoodNutrientCachePort {
 const DB_NAME = 'CronometerFoodNutrientCacheDB';
 const DB_VERSION = 1;
 const STORE_NAME = 'foods';
+
+/** Validates and clones an optional measures list from a cached food profile. */
+function normalizeCachedMeasures(rawMeasures: unknown): CachedFoodMeasure[] | undefined {
+  if (!Array.isArray(rawMeasures)) return undefined;
+  const measures: CachedFoodMeasure[] = [];
+  for (const raw of rawMeasures) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const m = raw as Record<string, unknown>;
+    const id = typeof m.id === 'number' ? Math.trunc(m.id) : NaN;
+    const name = typeof m.name === 'string' ? m.name.trim() : '';
+    if (!Number.isInteger(id) || id < 0 || !name) continue;
+    const normalized: CachedFoodMeasure = { id, name };
+    if (typeof m.value === 'number' && Number.isFinite(m.value)) {
+      normalized.value = m.value;
+    }
+    if (typeof m.amount === 'number' && Number.isFinite(m.amount)) {
+      normalized.amount = m.amount;
+    }
+    if (typeof m.hidden === 'boolean') {
+      normalized.hidden = m.hidden;
+    }
+    measures.push(normalized);
+  }
+  return measures;
+}
 
 /** Validates and clones a cached food nutrient profile before returning or storing. */
 function normalizeCachedProfile(raw: unknown): CachedFoodNutrientProfile | null {
@@ -55,7 +90,10 @@ function normalizeCachedProfile(raw: unknown): CachedFoodNutrientProfile | null 
     }
   }
 
-  return { foodId, name, nutrients, cachedAt };
+  const measures = normalizeCachedMeasures(obj.measures);
+  return measures !== undefined
+    ? { foodId, name, nutrients, measures, cachedAt }
+    : { foodId, name, nutrients, cachedAt };
 }
 
 export class IndexedDbFoodNutrientCache implements FoodNutrientCachePort {

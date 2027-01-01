@@ -88,6 +88,7 @@ export interface DayEntryCrudDeps {
 export interface DayEntryCrudHost {
   getTheme(): ThemeMode;
   getKnownDiaryGroups(): string[];
+  getKnownDiaryGroupOffset?(): 0 | 1 | null;
   getExcludedFoodSources(): string[];
   getDaySnapshot(isoDate: string): DayDiarySnapshot | undefined;
   isDayComplete?(isoDate: string): boolean;
@@ -156,7 +157,8 @@ export class DayEntryCrudCoordinator {
       snapshot,
       servings,
       this.host.getKnownDiaryGroups(),
-      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+      this.host.getKnownDiaryGroupOffset?.()
     );
     const effectiveTarget = this.host.resolveEffectiveCalorieTarget(snapshot);
     const defaultGroupIndex = resolveDefaultAddGroupIndex(
@@ -322,7 +324,8 @@ export class DayEntryCrudCoordinator {
       snapshot,
       servings,
       this.host.getKnownDiaryGroups(),
-      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+      this.host.getKnownDiaryGroupOffset?.()
     );
     const effectiveTarget = this.host.resolveEffectiveCalorieTarget(snapshot);
     const loadedProfiles = new Map<number, CachedFoodNutrientProfile>();
@@ -444,7 +447,8 @@ export class DayEntryCrudCoordinator {
       snapshot,
       servings,
       this.host.getKnownDiaryGroups(),
-      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+      this.host.getKnownDiaryGroupOffset?.()
     );
     const defaultGroupIndex = resolveDefaultAddGroupIndex(
       mealGroups,
@@ -561,7 +565,8 @@ export class DayEntryCrudCoordinator {
       snapshot,
       servings,
       this.host.getKnownDiaryGroups(),
-      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+      this.host.getKnownDiaryGroupOffset?.()
     );
     const matchedMap = matchDayRowsToOrderedEntries({
       foods: snapshot.foods,
@@ -673,7 +678,8 @@ export class DayEntryCrudCoordinator {
       snapshot,
       servings,
       this.host.getKnownDiaryGroups(),
-      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+      this.host.getKnownDiaryGroupOffset?.()
     );
     const defaultGroupIndex = resolveDefaultAddGroupIndex(
       mealGroups,
@@ -820,7 +826,8 @@ export class DayEntryCrudCoordinator {
       snapshot,
       servings,
       this.host.getKnownDiaryGroups(),
-      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+      this.host.getKnownDiaryGroupOffset?.()
     );
     const matchedMap = matchDayRowsToOrderedEntries({
       foods: snapshot.foods,
@@ -969,7 +976,8 @@ export class DayEntryCrudCoordinator {
       snapshot,
       servings,
       this.host.getKnownDiaryGroups(),
-      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+      this.host.getKnownDiaryGroupOffset?.()
     );
     const defaultGroupIndex = resolveDefaultAddGroupIndex(
       mealGroups,
@@ -1106,7 +1114,8 @@ export class DayEntryCrudCoordinator {
       snapshot,
       servings,
       this.host.getKnownDiaryGroups(),
-      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist)
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+      this.host.getKnownDiaryGroupOffset?.()
     );
     const matchedMap = matchDayRowsToOrderedEntries({
       foods: snapshot.foods,
