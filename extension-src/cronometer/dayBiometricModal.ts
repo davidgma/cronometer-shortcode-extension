@@ -13,7 +13,6 @@
 
 import { escapeHtml } from '../shared/validation.ts';
 import { CalendarDate } from './calendarPanel.ts';
-import { formatLocalTimeHm } from './dayNoteModal.ts';
 import { formatFullDisplayDate } from './dayView.ts';
 import { DayMealGroupOption } from './directApiClient.ts';
 import {
@@ -23,6 +22,14 @@ import {
   normalizeBiometricUnitLabel,
   RecentBiometricEntry,
 } from './directRpcProtocol.ts';
+import {
+  capturePreviouslyFocusedElement,
+  formatCurrentLocalTimeHm as formatLocalTimeHm,
+  MODAL_SYSTEM_FONT_STACK,
+  MODAL_Z_INDEX,
+  normalizeTimeToHm,
+  restoreFocusSafely,
+} from './modalShared.ts';
 import { ThemeMode } from './types.ts';
 
 export const DAY_BIOMETRIC_MODAL_ID = 'cronometer-sc-day-biometric-modal';
@@ -70,16 +77,6 @@ export interface DayBiometricModalPort {
   close(): void;
   isOpen(): boolean;
   dispose(): void;
-}
-
-function normalizeTimeToHm(raw: string | undefined): string {
-  const trimmed = String(raw ?? '').trim();
-  const match = trimmed.match(/^(\d{1,2}):(\d{2})/);
-  if (!match) return '';
-  const hh = Number.parseInt(match[1], 10);
-  const mm = Number.parseInt(match[2], 10);
-  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
-  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
 /** Formats a numeric biometric measurement cleanly without noisy floating-point tails. */
@@ -171,13 +168,13 @@ function buildBiometricModalCss(): string {
     #${DAY_BIOMETRIC_MODAL_ID} {
       position: fixed;
       inset: 0;
-      z-index: 2147483644;
+      z-index: ${MODAL_Z_INDEX.crudDialog};
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 20px;
       background: rgba(15, 23, 42, 0.56);
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       box-sizing: border-box;
       user-select: text;
     }
@@ -497,6 +494,13 @@ function buildBiometricModalCss(): string {
       background: var(--db-red-bg);
       border-color: var(--db-red);
     }
+
+    .sc-db-btn:focus-visible,
+    .sc-db-close:focus-visible,
+    .sc-db-list-item:focus-visible {
+      outline: 2px solid var(--db-accent);
+      outline-offset: 2px;
+    }
   `;
 }
 
@@ -520,7 +524,9 @@ export class DayBiometricModal implements DayBiometricModalPort {
 
   private catalog: BiometricCatalogData | null = null;
   private recent: RecentBiometricEntry[] = [];
+  private visibleRecent: RecentBiometricEntry[] = [];
   private loadingData = false;
+  private catalogLoadError: string | null = null;
 
   private searchQuery = '';
   private selectedCategoryFilterId: number | null = null;
@@ -535,10 +541,13 @@ export class DayBiometricModal implements DayBiometricModalPort {
   private timeStr = '';
   private submitting = false;
   private errorText: string | null = null;
+  private previouslyFocusedEl: HTMLElement | null = null;
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
   public open(ctx: DayBiometricModalContext): void {
-    this.close();
+    const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+    this.close(false);
+    this.previouslyFocusedEl = prevFocus;
     ensureBiometricModalStyles();
 
     this.openSessionId += 1;
@@ -547,7 +556,9 @@ export class DayBiometricModal implements DayBiometricModalPort {
     this.ctx = ctx;
     this.catalog = null;
     this.recent = [];
+    this.visibleRecent = [];
     this.loadingData = true;
+    this.catalogLoadError = null;
     this.searchQuery = '';
     this.selectedCategoryFilterId = null;
     this.submitting = false;
@@ -620,18 +631,25 @@ export class DayBiometricModal implements DayBiometricModalPort {
     }
   }
 
-  public close(): void {
+  public close(restoreFocus = true): void {
     this.openSessionId += 1;
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler, true);
       this.keydownHandler = null;
     }
     this.ctx = null;
+    this.visibleRecent = [];
     this.submitting = false;
     this.errorText = null;
+    this.catalogLoadError = null;
     if (this.overlayEl) {
       this.overlayEl.remove();
       this.overlayEl = null;
+    }
+    const prevFocus = this.previouslyFocusedEl;
+    this.previouslyFocusedEl = null;
+    if (restoreFocus) {
+      restoreFocusSafely(prevFocus);
     }
   }
 
@@ -640,7 +658,7 @@ export class DayBiometricModal implements DayBiometricModalPort {
   }
 
   public dispose(): void {
-    this.close();
+    this.close(false);
     document.getElementById(DAY_BIOMETRIC_STYLE_ID)?.remove();
   }
 
@@ -649,13 +667,25 @@ export class DayBiometricModal implements DayBiometricModalPort {
     ctx: DayBiometricModalContext
   ): Promise<void> {
     try {
+      let catalogError: string | null = null;
       const [catalog, recent] = await Promise.all([
-        ctx.loadCatalog().catch(() => null),
-        ctx.loadRecent().catch(() => [] as RecentBiometricEntry[]),
+        ctx.loadCatalog().catch((err) => {
+          console.warn('[Cronometer Shortcode] Failed to load biometric catalog:', err);
+          catalogError =
+            err instanceof Error
+              ? err.message
+              : 'Could not load the Cronometer biometric library.';
+          return null;
+        }),
+        ctx.loadRecent().catch((err) => {
+          console.warn('[Cronometer Shortcode] Failed to load recent biometrics:', err);
+          return [] as RecentBiometricEntry[];
+        }),
       ]);
       if (sessionId !== this.openSessionId || !this.isOpen()) return;
 
       this.catalog = catalog;
+      this.catalogLoadError = catalog ? null : catalogError;
       this.recent = deduplicateRecentBiometrics(recent);
       this.loadingData = false;
 
@@ -683,9 +713,12 @@ export class DayBiometricModal implements DayBiometricModalPort {
           searchEl.setSelectionRange(len, len);
         }
       }
-    } catch {
+    } catch (err) {
       if (sessionId !== this.openSessionId || !this.isOpen()) return;
+      console.warn('[Cronometer Shortcode] Unexpected error loading biometric data:', err);
       this.loadingData = false;
+      this.catalogLoadError =
+        err instanceof Error ? err.message : 'Could not load Cronometer biometrics.';
       this.render();
     }
   }
@@ -778,12 +811,19 @@ export class DayBiometricModal implements DayBiometricModalPort {
   private renderPickerListHtml(): string {
     const query = this.searchQuery.trim();
     const queryLower = query.toLowerCase();
+    this.visibleRecent = [];
 
     if (this.loadingData && !this.catalog && this.recent.length === 0) {
       return '<div class="sc-db-list-empty">Loading Cronometer biometrics…</div>';
     }
 
     const sections: string[] = [];
+
+    if (!this.catalog && this.catalogLoadError) {
+      sections.push(
+        `<div class="sc-db-error" role="alert" style="margin: 8px;">Could not load the biometric library: ${escapeHtml(this.catalogLoadError)}</div>`
+      );
+    }
 
     if (this.selectedCategoryFilterId === null && this.recent.length > 0) {
       const matchingRecent = this.recent.filter((r) => {
@@ -792,15 +832,16 @@ export class DayBiometricModal implements DayBiometricModalPort {
         return `${metricName} ${unitName}`.toLowerCase().includes(queryLower);
       });
       if (matchingRecent.length > 0) {
-        const itemsHtml = matchingRecent
-          .slice(0, 10)
+        const shownRecent = matchingRecent.slice(0, 10);
+        this.visibleRecent = shownRecent;
+        const itemsHtml = shownRecent
           .map((item, idx) => {
             const { metricName, unitName } = this.resolveRecentLabel(item);
             const isSelected =
               this.selectedMetricId === item.metricId && this.selectedUnitId === item.unitId;
             const amountLabel = `${formatBiometricDisplayAmount(item.amount)}${unitName ? ` ${unitName}` : ''}`;
             return `
-              <button type="button" class="sc-db-list-item ${isSelected ? 'is-selected' : ''}" data-db-recent-idx="${idx}">
+              <button type="button" class="sc-db-list-item ${isSelected ? 'is-selected' : ''}" data-db-recent-idx="${idx}" role="option" aria-selected="${isSelected ? 'true' : 'false'}">
                 <span>${escapeHtml(metricName)}</span>
                 <span class="sc-db-item-meta">${escapeHtml(amountLabel)}</span>
               </button>
@@ -824,7 +865,7 @@ export class DayBiometricModal implements DayBiometricModalPort {
             const unitsPreview = metric.units.map((u) => u.name).filter(Boolean).join(', ');
             const meta = [metric.categoryName, unitsPreview].filter(Boolean).join(' · ');
             return `
-              <button type="button" class="sc-db-list-item ${isSelected ? 'is-selected' : ''}" data-db-metric-id="${metric.metricId}">
+              <button type="button" class="sc-db-list-item ${isSelected ? 'is-selected' : ''}" data-db-metric-id="${metric.metricId}" role="option" aria-selected="${isSelected ? 'true' : 'false'}">
                 <span>${escapeHtml(metric.name)}</span>
                 <span class="sc-db-item-meta">${escapeHtml(meta)}</span>
               </button>
@@ -910,7 +951,7 @@ export class DayBiometricModal implements DayBiometricModalPort {
             ${categoryOptionsHtml}
           </select>
         </div>
-        <div class="sc-db-list-box" id="sc-db-picker-list">
+        <div class="sc-db-list-box" id="sc-db-picker-list" role="listbox" aria-label="Biometrics">
           ${this.renderPickerListHtml()}
         </div>
       `;
@@ -983,17 +1024,13 @@ export class DayBiometricModal implements DayBiometricModalPort {
                     value="${escapeHtml(this.timeStr)}"
                     ${this.submitting ? 'disabled' : ''}
                   />
-                  ${
-                    this.timeStr
-                      ? `<button type="button" class="sc-db-btn" id="sc-db-clear-time-btn" title="Clear timestamp" ${this.submitting ? 'disabled' : ''}>Clear</button>`
-                      : ''
-                  }
+                  <button type="button" class="sc-db-btn" id="sc-db-clear-time-btn" title="Clear timestamp"${this.timeStr ? '' : ' hidden'}${this.submitting ? ' disabled' : ''}>Clear</button>
                 </div>
               </div>
             </div>
 
             <div class="sc-db-hint">Press Ctrl+Enter to save or Esc to cancel.</div>
-            ${this.errorText ? `<div class="sc-db-error">${escapeHtml(this.errorText)}</div>` : ''}
+            ${this.errorText ? `<div class="sc-db-error" role="alert">${escapeHtml(this.errorText)}</div>` : ''}
           </div>
 
           <div class="sc-db-footer">
@@ -1032,17 +1069,33 @@ export class DayBiometricModal implements DayBiometricModalPort {
     root.querySelector('#sc-db-delete-btn')?.addEventListener('click', () => {
       if (this.submitting || !ctx.onRequestDelete) return;
       const onDelete = ctx.onRequestDelete;
-      this.close();
+      this.close(false);
       onDelete();
+    });
+
+    const pickerBox = root.querySelector<HTMLElement>('#sc-db-picker-list');
+    pickerBox?.addEventListener('click', (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      const recentBtn = target?.closest<HTMLButtonElement>('[data-db-recent-idx]');
+      if (recentBtn) {
+        const idx = Number.parseInt(recentBtn.dataset.dbRecentIdx ?? '', 10);
+        const item = this.visibleRecent[idx];
+        if (item) this.selectRecentBiometric(item);
+        return;
+      }
+      const metricBtn = target?.closest<HTMLButtonElement>('[data-db-metric-id]');
+      if (metricBtn) {
+        const metricId = Number.parseInt(metricBtn.dataset.dbMetricId ?? '', 10);
+        const metric = this.catalog?.metricsById[metricId];
+        if (metric) this.selectCatalogMetric(metric);
+      }
     });
 
     const searchInput = root.querySelector<HTMLInputElement>('#sc-db-search-input');
     searchInput?.addEventListener('input', () => {
       this.searchQuery = searchInput.value;
-      const pickerBox = root.querySelector<HTMLElement>('#sc-db-picker-list');
       if (pickerBox) {
         pickerBox.innerHTML = this.renderPickerListHtml();
-        this.bindPickerItemClicks(pickerBox);
       }
     });
 
@@ -1050,17 +1103,10 @@ export class DayBiometricModal implements DayBiometricModalPort {
     categoryFilter?.addEventListener('change', () => {
       const val = Number.parseInt(categoryFilter.value, 10);
       this.selectedCategoryFilterId = Number.isInteger(val) && val > 0 ? val : null;
-      const pickerBox = root.querySelector<HTMLElement>('#sc-db-picker-list');
       if (pickerBox) {
         pickerBox.innerHTML = this.renderPickerListHtml();
-        this.bindPickerItemClicks(pickerBox);
       }
     });
-
-    const pickerBox = root.querySelector<HTMLElement>('#sc-db-picker-list');
-    if (pickerBox) {
-      this.bindPickerItemClicks(pickerBox);
-    }
 
     const amountInput = root.querySelector<HTMLInputElement>('#sc-db-amount-input');
     amountInput?.addEventListener('input', () => {
@@ -1089,17 +1135,21 @@ export class DayBiometricModal implements DayBiometricModalPort {
     });
 
     const timeInput = root.querySelector<HTMLInputElement>('#sc-db-time-input');
+    const clearTimeBtn = root.querySelector<HTMLButtonElement>('#sc-db-clear-time-btn');
     timeInput?.addEventListener('input', () => {
-      const hadTime = this.timeStr.length > 0;
       this.timeStr = timeInput.value;
-      if (hadTime !== (this.timeStr.length > 0)) {
-        this.render();
+      if (clearTimeBtn) {
+        clearTimeBtn.hidden = this.timeStr.length === 0;
       }
     });
 
-    root.querySelector('#sc-db-clear-time-btn')?.addEventListener('click', () => {
+    clearTimeBtn?.addEventListener('click', () => {
       this.timeStr = '';
-      this.render();
+      if (timeInput) {
+        timeInput.value = '';
+        timeInput.focus();
+      }
+      clearTimeBtn.hidden = true;
     });
 
     const form = root.querySelector<HTMLFormElement>('#sc-db-form');
@@ -1109,38 +1159,10 @@ export class DayBiometricModal implements DayBiometricModalPort {
     });
   }
 
-  private bindPickerItemClicks(container: HTMLElement): void {
-    const queryLower = this.searchQuery.trim().toLowerCase();
-    const matchingRecent = this.recent.filter((r) => {
-      if (!queryLower) return true;
-      const { metricName, unitName } = this.resolveRecentLabel(r);
-      return `${metricName} ${unitName}`.toLowerCase().includes(queryLower);
-    });
-
-    for (const btn of Array.from(
-      container.querySelectorAll<HTMLButtonElement>('[data-db-recent-idx]')
-    )) {
-      btn.addEventListener('click', () => {
-        const idx = Number.parseInt(btn.dataset.dbRecentIdx ?? '', 10);
-        const item = matchingRecent[idx];
-        if (item) this.selectRecentBiometric(item);
-      });
-    }
-
-    for (const btn of Array.from(
-      container.querySelectorAll<HTMLButtonElement>('[data-db-metric-id]')
-    )) {
-      btn.addEventListener('click', () => {
-        const metricId = Number.parseInt(btn.dataset.dbMetricId ?? '', 10);
-        const metric = this.catalog?.metricsById[metricId];
-        if (metric) this.selectCatalogMetric(metric);
-      });
-    }
-  }
-
   private async handleSubmit(): Promise<void> {
     if (!this.ctx || this.submitting) return;
     const ctx = this.ctx;
+    const sessionId = this.openSessionId;
 
     if (this.selectedMetricId <= 0 || this.selectedUnitId <= 0) {
       this.errorText = 'Please select a biometric metric before saving.';
@@ -1177,8 +1199,10 @@ export class DayBiometricModal implements DayBiometricModalPort {
         order: nextOrder,
         time: normalizeTimeToHm(this.timeStr),
       });
+      if (sessionId !== this.openSessionId || this.ctx !== ctx || !this.overlayEl) return;
       this.close();
     } catch (err) {
+      if (sessionId !== this.openSessionId || this.ctx !== ctx || !this.overlayEl) return;
       this.submitting = false;
       this.errorText =
         err instanceof Error ? err.message : 'Could not save biometric in Cronometer.';

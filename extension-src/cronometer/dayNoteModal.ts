@@ -15,7 +15,17 @@ import { escapeHtml } from '../shared/validation.ts';
 import { CalendarDate } from './calendarPanel.ts';
 import { formatFullDisplayDate } from './dayView.ts';
 import { DayMealGroupOption } from './directApiClient.ts';
+import {
+  capturePreviouslyFocusedElement,
+  formatCurrentLocalTimeHm as formatLocalTimeHm,
+  MODAL_SYSTEM_FONT_STACK,
+  MODAL_Z_INDEX,
+  normalizeTimeToHm,
+  restoreFocusSafely,
+} from './modalShared.ts';
 import { ThemeMode } from './types.ts';
+
+export { formatLocalTimeHm };
 
 export const DAY_NOTE_MODAL_ID = 'cronometer-sc-day-note-modal';
 const DAY_NOTE_STYLE_ID = 'cronometer-sc-day-note-style';
@@ -57,35 +67,18 @@ export interface DayNoteModalPort {
   dispose(): void;
 }
 
-/** Formats a Date's local clock time as zero-padded "HH:MM" for `<input type="time">`. */
-export function formatLocalTimeHm(now: Date = new Date()): string {
-  const hh = String(now.getHours()).padStart(2, '0');
-  const mm = String(now.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
-}
-
-function normalizeTimeToHm(raw: string | undefined): string {
-  const trimmed = String(raw ?? '').trim();
-  const match = trimmed.match(/^(\d{1,2}):(\d{2})/);
-  if (!match) return '';
-  const hh = Number.parseInt(match[1], 10);
-  const mm = Number.parseInt(match[2], 10);
-  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
-  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-}
-
 function buildNoteModalCss(): string {
   return `
     #${DAY_NOTE_MODAL_ID} {
       position: fixed;
       inset: 0;
-      z-index: 2147483644;
+      z-index: ${MODAL_Z_INDEX.crudDialog};
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 20px;
       background: rgba(15, 23, 42, 0.56);
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       box-sizing: border-box;
       user-select: text;
     }
@@ -308,6 +301,12 @@ function buildNoteModalCss(): string {
       background: var(--dn-red-bg);
       border-color: var(--dn-red);
     }
+
+    .sc-dn-btn:focus-visible,
+    .sc-dn-close:focus-visible {
+      outline: 2px solid var(--dn-accent);
+      outline-offset: 2px;
+    }
   `;
 }
 
@@ -332,10 +331,13 @@ export class DayNoteModal implements DayNoteModalPort {
   private timeStr = '';
   private submitting = false;
   private errorText: string | null = null;
+  private previouslyFocusedEl: HTMLElement | null = null;
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
   public open(ctx: DayNoteModalContext): void {
-    this.close();
+    const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+    this.close(false);
+    this.previouslyFocusedEl = prevFocus;
     ensureNoteModalStyles();
 
     this.ctx = ctx;
@@ -391,7 +393,7 @@ export class DayNoteModal implements DayNoteModalPort {
     }
   }
 
-  public close(): void {
+  public close(restoreFocus = true): void {
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler, true);
       this.keydownHandler = null;
@@ -403,6 +405,11 @@ export class DayNoteModal implements DayNoteModalPort {
       this.overlayEl.remove();
       this.overlayEl = null;
     }
+    const prevFocus = this.previouslyFocusedEl;
+    this.previouslyFocusedEl = null;
+    if (restoreFocus) {
+      restoreFocusSafely(prevFocus);
+    }
   }
 
   public isOpen(): boolean {
@@ -410,7 +417,7 @@ export class DayNoteModal implements DayNoteModalPort {
   }
 
   public dispose(): void {
-    this.close();
+    this.close(false);
     document.getElementById(DAY_NOTE_STYLE_ID)?.remove();
   }
 
@@ -490,17 +497,13 @@ export class DayNoteModal implements DayNoteModalPort {
                     value="${escapeHtml(this.timeStr)}"
                     ${this.submitting ? 'disabled' : ''}
                   />
-                  ${
-                    this.timeStr
-                      ? `<button type="button" class="sc-dn-btn" id="sc-dn-clear-time-btn" title="Clear timestamp" ${this.submitting ? 'disabled' : ''}>Clear</button>`
-                      : ''
-                  }
+                  <button type="button" class="sc-dn-btn" id="sc-dn-clear-time-btn" title="Clear timestamp"${this.timeStr ? '' : ' hidden'}${this.submitting ? ' disabled' : ''}>Clear</button>
                 </div>
               </div>
             </div>
 
             <div class="sc-dn-hint">Press Ctrl+Enter to save or Esc to cancel.</div>
-            ${this.errorText ? `<div class="sc-dn-error">${escapeHtml(this.errorText)}</div>` : ''}
+            ${this.errorText ? `<div class="sc-dn-error" role="alert">${escapeHtml(this.errorText)}</div>` : ''}
           </div>
 
           <div class="sc-dn-footer">
@@ -539,7 +542,7 @@ export class DayNoteModal implements DayNoteModalPort {
     root.querySelector('#sc-dn-delete-btn')?.addEventListener('click', () => {
       if (this.submitting || !ctx.onRequestDelete) return;
       const onDelete = ctx.onRequestDelete;
-      this.close();
+      this.close(false);
       onDelete();
     });
 
@@ -557,17 +560,21 @@ export class DayNoteModal implements DayNoteModalPort {
     });
 
     const timeInput = root.querySelector<HTMLInputElement>('#sc-dn-time-input');
+    const clearTimeBtn = root.querySelector<HTMLButtonElement>('#sc-dn-clear-time-btn');
     timeInput?.addEventListener('input', () => {
-      const hadTime = this.timeStr.length > 0;
       this.timeStr = timeInput.value;
-      if (hadTime !== (this.timeStr.length > 0)) {
-        this.render();
+      if (clearTimeBtn) {
+        clearTimeBtn.hidden = this.timeStr.length === 0;
       }
     });
 
-    root.querySelector('#sc-dn-clear-time-btn')?.addEventListener('click', () => {
+    clearTimeBtn?.addEventListener('click', () => {
       this.timeStr = '';
-      this.render();
+      if (timeInput) {
+        timeInput.value = '';
+        timeInput.focus();
+      }
+      clearTimeBtn.hidden = true;
     });
 
     const form = root.querySelector<HTMLFormElement>('#sc-dn-form');
@@ -605,8 +612,10 @@ export class DayNoteModal implements DayNoteModalPort {
         order: nextOrder,
         time: normalizeTimeToHm(this.timeStr),
       });
+      if (this.ctx !== ctx || !this.overlayEl) return;
       this.close();
     } catch (err) {
+      if (this.ctx !== ctx || !this.overlayEl) return;
       this.submitting = false;
       this.errorText =
         err instanceof Error ? err.message : 'Could not save diary note in Cronometer.';

@@ -15,6 +15,12 @@
 import { CachedFoodNutrientProfile } from '../infrastructure/foodNutrientCache.ts';
 import { escapeHtml } from '../shared/validation.ts';
 import { CalendarDate, formatShortDisplayDate, toIsoDateKey } from './calendarPanel.ts';
+import {
+  capturePreviouslyFocusedElement,
+  MODAL_SYSTEM_FONT_STACK,
+  MODAL_Z_INDEX,
+  restoreFocusSafely,
+} from './modalShared.ts';
 import { getNutrientsByGroup, NUTRIENT_GROUPS } from './nutrientCatalog.ts';
 import {
   computeNutrientBreakdown,
@@ -32,6 +38,7 @@ import {
   formatGoogleSheetTitle,
   formatNutrientExportFileName,
 } from './nutrientSpreadsheetExporter.ts';
+import { sanitizeGoogleSheetsWebViewLink } from './sidebar/cloudPrefsCoordinator.ts';
 import {
   DayViewNutrientPreferences,
   NutrientGroupId,
@@ -62,6 +69,8 @@ export interface NutrientBreakdownModalContext {
 
 export interface NutrientBreakdownModalPort {
   open(context: NutrientBreakdownModalContext): void;
+  setTheme(theme: ThemeMode): void;
+  isOpen(): boolean;
   close(): void;
   dispose(): void;
 }
@@ -90,14 +99,14 @@ function buildModalCss(): string {
       --nbm-bar-track: #e2e8f0;
       position: fixed;
       inset: 0;
-      z-index: 1000010;
+      z-index: ${MODAL_Z_INDEX.nutrientBreakdown};
       background-color: rgba(15, 23, 42, 0.56);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 20px;
       box-sizing: border-box;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       user-select: text;
     }
 
@@ -213,8 +222,17 @@ function buildModalCss(): string {
       outline: none;
     }
 
-    .sc-nbm-select:focus {
+    .sc-nbm-select:focus,
+    .sc-nbm-select:focus-visible {
       border-color: var(--nbm-blue);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
+    }
+
+    .sc-nbm-btn:focus-visible,
+    .sc-nbm-seg-btn:focus-visible,
+    .sc-nbm-close:focus-visible {
+      outline: 2px solid var(--nbm-blue);
+      outline-offset: 1px;
     }
 
     .sc-nbm-segmented {
@@ -480,13 +498,21 @@ function formatSharePercent(value: number | null): string {
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`;
 }
 
+const GRAMS_INT_FORMATTER = new Intl.NumberFormat('en-GB', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+});
+const GRAMS_DEC_FORMATTER = new Intl.NumberFormat('en-GB', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 1,
+});
+
 function formatGrams(grams: number): string {
   if (!Number.isFinite(grams)) return '0';
   const rounded = Math.round(grams * 10) / 10;
-  return new Intl.NumberFormat('en-GB', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1,
-  }).format(rounded);
+  return Number.isInteger(rounded)
+    ? GRAMS_INT_FORMATTER.format(rounded)
+    : GRAMS_DEC_FORMATTER.format(rounded);
 }
 
 /**
@@ -503,9 +529,12 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
   private statusHtml = '';
   private creatingGoogleSheet = false;
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
+  private returnFocusEl: HTMLElement | null = null;
 
   public open(context: NutrientBreakdownModalContext): void {
-    this.close();
+    const prevFocus = this.isOpen() ? this.returnFocusEl : capturePreviouslyFocusedElement();
+    this.close(false);
+    this.returnFocusEl = prevFocus;
     this.ensureStyles();
     this.context = context;
     this.mode = 'grouped';
@@ -526,6 +555,7 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
     overlay.dataset.theme = context.theme;
     overlay.setAttribute('role', 'dialog');
     overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'cronometer-sc-nbm-title');
     overlay.addEventListener('mousedown', (ev) => {
       if (ev.target === overlay) {
         this.close();
@@ -547,7 +577,20 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
     this.render();
   }
 
-  public close(): void {
+  public setTheme(theme: ThemeMode): void {
+    if (this.context) {
+      this.context = { ...this.context, theme };
+    }
+    if (this.overlayEl) {
+      this.overlayEl.dataset.theme = theme;
+    }
+  }
+
+  public isOpen(): boolean {
+    return this.overlayEl !== null && this.context !== null;
+  }
+
+  public close(restoreFocus = true): void {
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler, true);
       this.keydownHandler = null;
@@ -557,6 +600,11 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
     this.context = null;
     this.statusHtml = '';
     this.creatingGoogleSheet = false;
+    const focusTarget = this.returnFocusEl;
+    this.returnFocusEl = null;
+    if (restoreFocus) {
+      restoreFocusSafely(focusTarget);
+    }
   }
 
   public dispose(): void {
@@ -730,7 +778,7 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
       <div class="sc-nbm-dialog">
         <div class="sc-nbm-header">
           <div>
-            <h3 class="sc-nbm-title">${escapeHtml(groupLabel)} breakdown — ${escapeHtml(dateLabel)}</h3>
+            <h3 id="cronometer-sc-nbm-title" class="sc-nbm-title">${escapeHtml(groupLabel)} breakdown — ${escapeHtml(dateLabel)}</h3>
             <div class="sc-nbm-subtitle">${escapeHtml(subtitleText)}</div>
           </div>
           <button type="button" class="sc-nbm-close" data-nbm-action="close" aria-label="Close breakdown">×</button>
@@ -742,8 +790,8 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
               ${optionsHtml}
             </select>
             <div class="sc-nbm-segmented" role="group" aria-label="Grouping mode">
-              <button type="button" class="sc-nbm-seg-btn${this.mode === 'grouped' ? ' is-active' : ''}" data-nbm-mode="grouped">Grouped by food</button>
-              <button type="button" class="sc-nbm-seg-btn${this.mode === 'servings' ? ' is-active' : ''}" data-nbm-mode="servings">Individual servings</button>
+              <button type="button" class="sc-nbm-seg-btn${this.mode === 'grouped' ? ' is-active' : ''}" data-nbm-mode="grouped" aria-pressed="${this.mode === 'grouped' ? 'true' : 'false'}">Grouped by food</button>
+              <button type="button" class="sc-nbm-seg-btn${this.mode === 'servings' ? ' is-active' : ''}" data-nbm-mode="servings" aria-pressed="${this.mode === 'servings' ? 'true' : 'false'}">Individual servings</button>
             </div>
           </div>
           <label class="sc-nbm-check-label">
@@ -759,7 +807,7 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
         </div>
 
         <div class="sc-nbm-footer">
-          <div class="sc-nbm-status" data-nbm-status>${this.statusHtml}</div>
+          <div class="sc-nbm-status" data-nbm-status role="status" aria-live="polite">${this.statusHtml}</div>
           <div class="sc-nbm-footer-actions">
             <button type="button" class="sc-nbm-btn sc-nbm-btn-primary" data-nbm-action="open-sheet">Open Spreadsheet Tab</button>
             <button type="button" class="sc-nbm-btn sc-nbm-btn-green" data-nbm-action="create-gsheet"${this.creatingGoogleSheet ? ' disabled' : ''}>${this.creatingGoogleSheet ? 'Creating…' : 'Create in Google Sheets'}</button>
@@ -916,8 +964,9 @@ export class NutrientBreakdownModal implements NutrientBreakdownModalPort {
     try {
       const result = await ctx.onCreateGoogleSheet({ title, xlsxBytes, tsv });
       if (!this.overlayEl || this.context !== ctx) return;
-      const linkHtml = result.url
-        ? ` <a class="sc-nbm-status-link" href="${escapeHtml(result.url)}" target="_blank" rel="noopener noreferrer">Open Google Sheet ↗</a>`
+      const safeUrl = sanitizeGoogleSheetsWebViewLink(result.url);
+      const linkHtml = safeUrl
+        ? ` <a class="sc-nbm-status-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Open Google Sheet ↗</a>`
         : '';
       this.statusHtml = `${escapeHtml(result.message)}${linkHtml}`;
     } catch (err) {

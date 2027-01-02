@@ -118,7 +118,7 @@ export interface CronometerDaySyncPort {
   setCapturedComplete?(isoDate: string, isComplete: boolean, notify?: boolean): void;
   onDayCompleteUpdated?(listener: (isoDate: string, isComplete: boolean) => void): () => void;
   onDayInfoLoaded(listener: (loadedDate: CalendarDate | null) => void): () => void;
-  observeDiaryChanges(listener: () => void): () => void;
+  observeDiaryChanges(listener: () => void, shouldScrape?: () => boolean): () => void;
   dispose(): void;
 }
 
@@ -156,7 +156,7 @@ export function parseCronometerDateToCalendarDate(
     const monthToken = (match[1] ?? match[5] ?? '').toLowerCase();
     const dayNum = Number.parseInt(match[2] ?? match[4] ?? '0', 10);
     const explicitYear = match[3] ?? match[6];
-    const fallbackYearMatch = trimmed.match(/\b(20\d{2})\b/);
+    const fallbackYearMatch = trimmed.match(/\b((?:20|21)\d{2})\b/);
     const yearNum = explicitYear
       ? Number.parseInt(explicitYear, 10)
       : fallbackYearMatch
@@ -165,7 +165,15 @@ export function parseCronometerDateToCalendarDate(
     const monthNum = MONTH_NAME_TO_NUMBER[monthToken];
 
     if (monthNum && dayNum >= 1 && dayNum <= 31 && yearNum >= 2000 && yearNum <= 2199) {
-      return { year: yearNum, month: monthNum, day: dayNum };
+      // Round-trip via UTC Date to reject impossible calendar dates (e.g. Feb 30, Apr 31)
+      const check = new Date(Date.UTC(yearNum, monthNum - 1, dayNum));
+      if (
+        check.getUTCFullYear() === yearNum &&
+        check.getUTCMonth() + 1 === monthNum &&
+        check.getUTCDate() === dayNum
+      ) {
+        return { year: yearNum, month: monthNum, day: dayNum };
+      }
     }
   }
 
@@ -192,7 +200,7 @@ export function hasExplicitYearInCronometerDateText(rawDateText: string): boolea
   ) {
     return true;
   }
-  return /\b(19|20)\d{2}\b/.test(trimmed);
+  return /\b(?:19|20|21)\d{2}\b/.test(trimmed);
 }
 
 /**
@@ -770,7 +778,11 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
   private dayInfoWaiters: Array<(date: CalendarDate | null) => void> = [];
   private readonly dayInfoListeners = new Set<(date: CalendarDate | null) => void>();
   private readonly dayCompleteListeners = new Set<(isoDate: string, isComplete: boolean) => void>();
-  private readonly diaryChangeListeners = new Set<() => void>();
+  private readonly diaryChangeListeners = new Set<{
+    listener: () => void;
+    shouldScrape?: () => boolean;
+  }>();
+  private readonly activeSettleCleanups = new Set<() => void>();
   private readonly servingsByIsoDate = new Map<string, DayServingRef[]>();
   private readonly exercisesByIsoDate = new Map<string, DayExerciseRef[]>();
   private readonly biometricsByIsoDate = new Map<string, DayBiometricRef[]>();
@@ -957,11 +969,12 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
     };
   }
 
-  public observeDiaryChanges(listener: () => void): () => void {
-    this.diaryChangeListeners.add(listener);
+  public observeDiaryChanges(listener: () => void, shouldScrape?: () => boolean): () => void {
+    const entry = { listener, shouldScrape };
+    this.diaryChangeListeners.add(entry);
     this.ensureDiaryObserverActive();
     return () => {
-      this.diaryChangeListeners.delete(listener);
+      this.diaryChangeListeners.delete(entry);
       if (this.diaryChangeListeners.size === 0) {
         this.stopDiaryObserver();
       }
@@ -1167,6 +1180,10 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
     this.disposed = true;
     window.removeEventListener('message', this.handleWindowMessage);
     this.stopDiaryObserver();
+    for (const cleanup of Array.from(this.activeSettleCleanups)) {
+      cleanup();
+    }
+    this.activeSettleCleanups.clear();
     this.diaryChangeListeners.clear();
     this.dayInfoListeners.clear();
     this.dayCompleteListeners.clear();
@@ -1212,12 +1229,16 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
       this.diaryDebounceTimer = window.setTimeout(() => {
         this.diaryDebounceTimer = null;
         if (this.disposed || this.diaryChangeListeners.size === 0) return;
+        const activeListeners = Array.from(this.diaryChangeListeners).filter(
+          (entry) => !entry.shouldScrape || entry.shouldScrape()
+        );
+        if (activeListeners.length === 0) return;
         const nextState = this.captureDiaryStateKey();
         if (nextState === this.lastObservedDiaryState) return;
         this.lastObservedDiaryState = nextState;
-        for (const listener of Array.from(this.diaryChangeListeners)) {
+        for (const entry of activeListeners) {
           try {
-            listener();
+            entry.listener();
           } catch {
             // Isolate listener errors
           }
@@ -1437,11 +1458,13 @@ export class CronometerDaySyncController implements CronometerDaySyncPort {
       const finish = (): void => {
         if (settled) return;
         settled = true;
+        this.activeSettleCleanups.delete(finish);
         if (quietTimer !== null) window.clearTimeout(quietTimer);
         if (maxTimer !== null) window.clearTimeout(maxTimer);
         observer?.disconnect();
         resolve();
       };
+      this.activeSettleCleanups.add(finish);
 
       const scheduleQuiet = (ms: number): void => {
         if (quietTimer !== null) window.clearTimeout(quietTimer);

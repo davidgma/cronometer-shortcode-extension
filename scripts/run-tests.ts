@@ -168,7 +168,15 @@ import {
   buildNutrientWorkbookXlsx,
   formatGoogleSheetTitle,
   formatNutrientExportFileName,
+  sanitizeTsvCell,
 } from '../extension-src/cronometer/nutrientSpreadsheetExporter.ts';
+import {
+  formatCurrentLocalTimeHm as formatSharedLocalTimeHm,
+  MODAL_SYSTEM_FONT_STACK,
+  MODAL_Z_INDEX,
+  normalizeTimeToHm,
+} from '../extension-src/cronometer/modalShared.ts';
+import { CloudFileModal } from '../extension-src/cronometer/cloudFileModal.ts';
 import {
   filterNutrientMatrixRows,
   sortNutrientMatrixRows,
@@ -183,7 +191,14 @@ import {
   findCronometerDateNavButtons,
   getMeasureGramsPerUnit,
   resolveTargetGroupAndOrder,
+  sanitizeRpcContextPatch,
 } from '../extension-src/cronometer/directApiClient.ts';
+import { redactTraceRequestBody } from '../extension-src/cronometer/pageRpcSniffer.ts';
+import { sanitizeGoogleSheetsWebViewLink } from '../extension-src/cronometer/sidebar/cloudPrefsCoordinator.ts';
+import {
+  mapLiveRowIndicesByEntryKey,
+  resolveLiveRowIndexForEntryKey,
+} from '../extension-src/cronometer/sidebar/dayEntryHelpers.ts';
 import {
   formatMeasureOptionLabel,
   getDefaultQuantityForMeasure,
@@ -208,6 +223,8 @@ import {
   computeTenMinuteTimestampPresets,
   computeUnifiedReorderedGroupUpdates,
   formatHmsHhMm,
+  getClipboardCutSourceKeysForIso,
+  isClipboardCutMode,
   matchDayRowsToOrderedEntries,
   normalizeExerciseMatchName,
   parseFlexibleTimeInputToHms,
@@ -218,6 +235,7 @@ import {
   shouldCaptureDayViewScroll,
   shouldPreserveOriginalGroupsOnPaste,
 } from '../extension-src/cronometer/dayServingTransfer.ts';
+import { DayTransferCoordinator } from '../extension-src/cronometer/sidebar/dayTransferCoordinator.ts';
 import {
   buildDayTimestampModalCss,
   DAY_TIMESTAMP_MODAL_ID,
@@ -325,6 +343,7 @@ import {
   parseDayMainTabId,
   parseNutrientSheetMainTabId,
   parseTrendsMainTabId,
+  reorderMainTabsState,
   resolveDualPanelTabAction,
   resolveDualSidePanelWidths,
   STATUS_BAR_HEIGHT,
@@ -356,8 +375,10 @@ import {
 import {
   buildTrendsSummaryTsv,
   buildTrendsWorkbookXlsx,
+  escapeTrendsXml,
   formatTrendsExportFileName,
   formatTrendsGoogleSheetTitle,
+  guardSpreadsheetFormulaText,
 } from '../extension-src/cronometer/trendsExporter.ts';
 import {
   addMonths,
@@ -406,12 +427,14 @@ import {
   formatFullDisplayDate,
   sortDayFoodItems,
 } from '../extension-src/cronometer/dayView.ts';
+import { compareDayFoodItems } from '../extension-src/cronometer/dayViewHelpers.ts';
 import {
   areDayViewIconsEqual,
   BUILTIN_LUCIDE_INNER_SVGS,
   createDefaultDayViewIcons,
   escapeRegexLiteral,
   normalizeDayViewIcons,
+  normalizeHexColor as normalizeIconHexColor,
   renderIconSpecHtml,
   resolveEntryIcon,
   sanitizeIconUrl,
@@ -2069,7 +2092,9 @@ async function runAll(): Promise<void> {
       }
     );
     assert.ok(renderedUrl.includes('referrerpolicy="no-referrer"'));
-    assert.ok(renderedUrl.includes('data-sc-icon-fallback-html='));
+    assert.ok(!renderedUrl.includes('data-sc-icon-fallback-html='));
+    assert.ok(renderedUrl.includes('data-sc-icon-fallback-kind='));
+    assert.ok(renderedUrl.includes('data-sc-icon-fallback-value='));
 
     // 6. Multi-token ranked catalog search
     const lucideSearch = filterLucideEntries(
@@ -7627,6 +7652,763 @@ async function runAll(): Promise<void> {
       yearVerified: true,
     });
   });
+
+  await test('Audit Pass 3: sniffer redaction, RPC context validation, Sheets URL sanitization, calendar date validation, and live row re-matching', () => {
+    // 1. Sniffer request body redaction preserves gwtStrongName while redacting authToken & form/query secrets
+    const rpcBody =
+      '7|0|10|https://cronometer.com/cronometer/|C52D2FBC7F9F1326C3AAC17D1EC705B5|com.cronometer.shared.rpc.CronometerService|getDayInfo|java.lang.String/2004016611|com.cronometer.shared.entries.models.Day/782579793|I|deadbeef0123456789abcdef01234567|extra|slot|1|2|3|4|';
+    const redactedRpc = redactTraceRequestBody(rpcBody);
+    assert.ok(redactedRpc?.includes('C52D2FBC7F9F1326C3AAC17D1EC705B5'));
+    assert.equal(redactedRpc?.includes('deadbeef0123456789abcdef01234567'), false);
+    assert.ok(redactedRpc?.includes('[REDACTED]'));
+
+    const formBody = 'note=Hello&nonce=secret12345&authToken=abcd9876&csrf=tok_999&safe=ok';
+    const redactedForm = redactTraceRequestBody(formBody);
+    assert.equal(redactedForm?.includes('secret12345'), false);
+    assert.equal(redactedForm?.includes('abcd9876'), false);
+    assert.equal(redactedForm?.includes('tok_999'), false);
+    assert.ok(redactedForm?.includes('note=Hello'));
+    assert.ok(redactedForm?.includes('safe=ok'));
+    assert.equal(redactTraceRequestBody(undefined), undefined);
+
+    // 2. RPC context patch sanitization whitelists fields and blocks injection
+    const validPatch = sanitizeRpcContextPatch({
+      userId: 7862,
+      authToken: '0123456789abcdef0123456789abcdef',
+      gwtStrongName: 'C52D2FBC7F9F1326C3AAC17D1EC705B5',
+      gwtPermutation: 'AAAABBBBCCCCDDDDEEEEFFFF00001111',
+      moduleBase: 'https://cronometer.com/cronometer/',
+      dayType: 'com.cronometer.shared.entries.models.Day/782579793',
+      servingType: 'com.cronometer.shared.entries.models.Serving/123456789',
+      lastGroup: 2,
+      lastOrder: 5,
+      injectedEvilKey: 'ignored',
+    });
+    assert.equal(validPatch.userId, 7862);
+    assert.equal(validPatch.authToken, '0123456789abcdef0123456789abcdef');
+    assert.equal(validPatch.gwtStrongName, 'C52D2FBC7F9F1326C3AAC17D1EC705B5');
+    assert.equal(validPatch.gwtPermutation, 'AAAABBBBCCCCDDDDEEEEFFFF00001111');
+    assert.equal(validPatch.moduleBase, 'https://cronometer.com/cronometer/');
+    assert.equal(validPatch.dayType, 'com.cronometer.shared.entries.models.Day/782579793');
+    assert.equal(validPatch.servingType, 'com.cronometer.shared.entries.models.Serving/123456789');
+    assert.equal(validPatch.lastGroup, 2);
+    assert.equal(validPatch.lastOrder, 5);
+    assert.equal('injectedEvilKey' in validPatch, false);
+
+    const maliciousPatch = sanitizeRpcContextPatch({
+      userId: -1,
+      authToken: '0123456789abcdef|injected|token',
+      gwtStrongName: 'not-32-hex',
+      gwtPermutation: 'short',
+      moduleBase: 'https://evil.example.com/cronometer/',
+      dayType: 'com.evil/123|456',
+      lastGroup: -5,
+      lastOrder: 999999,
+    });
+    assert.deepEqual(maliciousPatch, {});
+    assert.deepEqual(sanitizeRpcContextPatch(null), {});
+    assert.deepEqual(sanitizeRpcContextPatch(['array']), {});
+
+    // 3. Google Sheets webViewLink sanitization allows only https Google hosts and falls back to fileId
+    assert.equal(
+      sanitizeGoogleSheetsWebViewLink('https://docs.google.com/spreadsheets/d/abc123/edit?usp=drivesdk', 'abc123'),
+      'https://docs.google.com/spreadsheets/d/abc123/edit?usp=drivesdk'
+    );
+    assert.equal(
+      sanitizeGoogleSheetsWebViewLink('javascript:alert(1)', 'abc123'),
+      'https://docs.google.com/spreadsheets/d/abc123/edit'
+    );
+    assert.equal(
+      sanitizeGoogleSheetsWebViewLink('https://evil.com/phish', 'sheet_99'),
+      'https://docs.google.com/spreadsheets/d/sheet_99/edit'
+    );
+    assert.equal(
+      sanitizeGoogleSheetsWebViewLink('http://docs.google.com/spreadsheets/d/abc123/edit', 'abc123'),
+      'https://docs.google.com/spreadsheets/d/abc123/edit'
+    );
+    assert.equal(sanitizeGoogleSheetsWebViewLink('https://evil.com/phish'), '');
+
+    // 4. Calendar date validation rejects impossible dates and handles leap years & 21xx years
+    const refNow = new Date(2027, 0, 1);
+    assert.equal(parseCronometerDateToCalendarDate('Feb 30, 2027', refNow), null);
+    assert.equal(parseCronometerDateToCalendarDate('Apr 31, 2027', refNow), null);
+    assert.equal(parseCronometerDateToCalendarDate('2027-02-29', refNow), null);
+    assert.deepEqual(parseCronometerDateToCalendarDate('Feb 29, 2028', refNow), {
+      year: 2028,
+      month: 2,
+      day: 29,
+    });
+    assert.equal(hasExplicitYearInCronometerDateText('Jan 1, 2105'), true);
+    assert.deepEqual(parseCronometerDateToCalendarDate('Jan 1, 2105', refNow), {
+      year: 2105,
+      month: 1,
+      day: 1,
+    });
+
+    // 5. Live row index re-matching resolves shifted indices after concurrent insertions/deletions
+    const mealGroups = [
+      { index: 0, label: 'Breakfast', nextOrder: 3 },
+      { index: 1, label: 'Lunch', nextOrder: 2 },
+    ];
+    const entries = {
+      servings: [
+        { servingId: 's10', foodId: 100, measureId: 1, quantity: 50, group: 0, order: 1, time: '08:00' },
+        { servingId: 's20', foodId: 200, measureId: 1, quantity: 100, group: 0, order: 2, time: '08:15' },
+      ],
+      exercises: [],
+      biometrics: [],
+      notes: [
+        {
+          entryId: 'n30',
+          userId: 1,
+          metadata: null,
+          text: 'Morning check-in',
+          group: 1,
+          order: 1,
+          time: '12:00',
+          seconds: 0,
+          shortVal: 0,
+        },
+      ],
+    };
+    const shiftedSnapshot = {
+      date: { year: 2027, month: 1, day: 1 },
+      isoDate: '2027-01-01',
+      title: 'Friday, 1 January 2027',
+      foods: [
+        { kind: 'food' as const, meal: 'Breakfast', time: '08:00', name: 'Oats', weight: 50, weightType: 'g', calories: 190, calorieType: 'kcal' },
+        { kind: 'food' as const, meal: 'Breakfast', time: '08:15', name: 'Milk', weight: 100, weightType: 'g', calories: 60, calorieType: 'kcal' },
+        { kind: 'note' as const, meal: 'Lunch', time: '12:00', name: 'Morning check-in', weight: null, weightType: '', calories: null, calorieType: '' },
+      ],
+      groups: ['Breakfast', 'Lunch'],
+      notes: ['Morning check-in'],
+      foodCount: 2,
+      exerciseCount: 0,
+      biometricCount: 0,
+      noteCount: 1,
+      totalCalories: 250,
+      exerciseCalories: 0,
+      netCalories: 250,
+      calorieType: 'kcal',
+      calorieTargetKcal: 2000,
+      totalWeightGrams: 150,
+      hasGramEquivalentWeight: true,
+      macros: { fatPercent: '', carbsPercent: '', proteinPercent: '', saturatedFat: '' },
+      isComplete: false,
+      syncedAtIso: '2027-01-01T09:00:00.000Z',
+    };
+
+    const liveMap = mapLiveRowIndicesByEntryKey({ snapshot: shiftedSnapshot, entries, mealGroups });
+    assert.equal(liveMap.get('food:s10'), 0);
+    assert.equal(liveMap.get('food:s20'), 1);
+    assert.equal(liveMap.get('note:n30'), 2);
+
+    assert.equal(
+      resolveLiveRowIndexForEntryKey({
+        snapshot: shiftedSnapshot,
+        entries,
+        mealGroups,
+        targetKey: 'food:s20',
+      }),
+      1
+    );
+    assert.equal(
+      resolveLiveRowIndexForEntryKey({
+        snapshot: shiftedSnapshot,
+        entries,
+        mealGroups,
+        targetKey: 'food:deleted_id',
+      }),
+      -1
+    );
+  });
+
+  await test(
+    'Audit Pass 4A modal hardening (TSV formula escaping, modalShared helpers, CloudFileModal empty drives)',
+    async () => {
+      // 1. sanitizeTsvCell neutralizes spreadsheet formula prefixes and control whitespace
+      assert.equal(sanitizeTsvCell('=HYPERLINK("https://evil.test")'), "'=HYPERLINK(\"https://evil.test\")");
+      assert.equal(sanitizeTsvCell('+cmd|\' /C calc\'!A0'), "'+cmd|' /C calc'!A0");
+      assert.equal(sanitizeTsvCell('-1+2'), "'-1+2");
+      assert.equal(sanitizeTsvCell('@SUM(A1:A2)'), "'@SUM(A1:A2)");
+      assert.equal(sanitizeTsvCell('Oats\twith\nMilk\r\n'), 'Oats with Milk');
+      assert.equal(sanitizeTsvCell('100 g'), '100 g');
+
+      // 2. buildFoodInspectorTsv sanitizes food metadata and nutrient fields
+      const tsv = buildFoodInspectorTsv({
+        foodName: '=IMPORTXML("https://evil.test","//a")',
+        amountText: '+100 g',
+        caloriesText: '250 kcal',
+        groups: [
+          {
+            id: 'protein',
+            label: '@General\tGroup',
+            rows: [
+              {
+                key: 'protein',
+                name: '=Protein\nRow',
+                group: 'protein',
+                indent: 0,
+                amount: 12.5,
+                unit: 'g',
+                rda: 50,
+                max: null,
+                percentRda: 25,
+                barPercent: 25,
+                status: 'under',
+              },
+            ],
+          },
+        ],
+      });
+      assert.ok(tsv.includes("Food\t'=IMPORTXML(\"https://evil.test\",\"//a\")"));
+      assert.ok(tsv.includes("Serving\t'+100 g"));
+      assert.ok(tsv.includes("'@General Group\t'=Protein Row\t12.5\tg\t25%"));
+
+      // 3. Shared time normalization & formatting
+      assert.equal(normalizeTimeToHm('7:05'), '07:05');
+      assert.equal(normalizeTimeToHm('23:59:12'), '23:59');
+      assert.equal(normalizeTimeToHm('00:00'), '00:00');
+      assert.equal(normalizeTimeToHm('25:00'), '');
+      assert.equal(normalizeTimeToHm('12:99'), '');
+      assert.equal(normalizeTimeToHm('not-a-time'), '');
+      assert.equal(normalizeTimeToHm(undefined), '');
+      assert.equal(formatSharedLocalTimeHm(new Date(2027, 0, 1, 6, 4)), '06:04');
+      assert.equal(formatSharedLocalTimeHm(new Date(2027, 0, 1, 18, 45)), '18:45');
+
+      // 4. Shared modal z-index hierarchy and font stack invariants
+      assert.ok(MODAL_SYSTEM_FONT_STACK.length > 0);
+      assert.ok(MODAL_Z_INDEX.deleteConfirm > MODAL_Z_INDEX.cloudFile);
+      assert.ok(MODAL_Z_INDEX.cloudFile > MODAL_Z_INDEX.crudDialog);
+      assert.ok(MODAL_Z_INDEX.crudDialog > MODAL_Z_INDEX.timestamp);
+      assert.ok(MODAL_Z_INDEX.timestamp > MODAL_Z_INDEX.transferFood);
+      assert.ok(MODAL_Z_INDEX.transferFood > MODAL_Z_INDEX.addFood);
+      assert.ok(MODAL_Z_INDEX.foodInspector > MODAL_Z_INDEX.nutrientBreakdown);
+
+      // 5. CloudFileModal returns null safely when no cloud drives are connected
+      const modal = new CloudFileModal();
+      const result = await modal.open({
+        mode: 'open',
+        theme: 'light',
+        connectedDrives: [],
+        initialProvider: 'pcloud',
+        initialFolderPath: '',
+        initialFileName: 'config.json',
+        listFolder: async () => {
+          throw new Error('listFolder should not be called when connectedDrives is empty');
+        },
+        createFolder: async () => {
+          throw new Error('createFolder should not be called');
+        },
+      });
+      assert.equal(result, null);
+      assert.equal(modal.isOpen(), false);
+    }
+  );
+
+  await test(
+    'Audit Pass 4B views, exporters, and accessibility hardening',
+    async () => {
+      // 1. trendsExporter XML 1.0 control-char stripping & formula injection guard
+      assert.equal(escapeTrendsXml('A\x00B\x0BC\x1FD\t\n\r<&>"\''), 'ABCD\t\n\r&lt;&amp;&gt;&quot;&apos;');
+      assert.equal(guardSpreadsheetFormulaText('=SUM(A1:A2)'), "'=SUM(A1:A2)");
+      assert.equal(guardSpreadsheetFormulaText('+1+1'), "'+1+1");
+      assert.equal(guardSpreadsheetFormulaText('-2+3'), "'-2+3");
+      assert.equal(guardSpreadsheetFormulaText('@HYPERLINK("x")'), "'@HYPERLINK(\"x\")");
+      assert.equal(guardSpreadsheetFormulaText('\tcmd'), "'\tcmd");
+      assert.equal(guardSpreadsheetFormulaText('Plain text'), 'Plain text');
+
+      // 2. trendsExporter Summary sheet sums foods + exercises + biometrics + notes & guards formula strings
+      const sampleDay = {
+        date: { year: 2027, month: 1, day: 2 },
+        isoDate: '2027-01-02',
+        isLogged: true,
+        foodCount: 2,
+        exerciseCount: 1,
+        biometricCount: 3,
+        noteCount: 1,
+        intakeCalories: 500,
+        exerciseCalories: 100,
+        netCalories: 400,
+        fatGrams: 10,
+        netCarbsGrams: 60,
+        proteinGrams: 40,
+        fatPct: 18,
+        carbsPct: 49,
+        proteinPct: 33,
+        dayComputation: computeDayNutrientSummary([], new Map(), createDefaultDayViewNutrients()),
+      };
+      const sampleTrendsComp = {
+        start: sampleDay.date,
+        end: sampleDay.date,
+        totalDays: 1,
+        loggedDays: 1,
+        emptyDays: 0,
+        includeEmptyDays: false,
+        divisorDays: 1,
+        totalServings: 2,
+        totalExercises: 1,
+        totalBiometrics: 3,
+        totalNotes: 1,
+        missingFoodIds: [],
+        avgIntakeCalories: 500,
+        avgExerciseCalories: 100,
+        avgNetCalories: 400,
+        calorieTargetKcal: 2000,
+        avgCalorieTargetPct: 25,
+        avgFatGrams: 10,
+        avgNetCarbsGrams: 60,
+        avgProteinGrams: 40,
+        avgFatPct: 18,
+        avgCarbsPct: 49,
+        avgProteinPct: 33,
+        groups: [
+          {
+            id: 'protein' as const,
+            label: '=InjectedGroup',
+            rows: [
+              {
+                key: 'protein',
+                name: '+Protein',
+                group: 'protein' as const,
+                indent: 0 as const,
+                unit: 'g',
+                rda: 50,
+                max: null,
+                avgAmount: 40,
+                totalAmount: 40,
+                minAmount: 40,
+                maxAmount: 40,
+                percentRda: 80,
+                barPercent: 80,
+                status: 'under' as const,
+                daysMet: 0,
+                daysOverMax: 0,
+                activeDayCount: 1,
+              },
+            ],
+          },
+        ],
+        days: [sampleDay],
+      };
+      const xlsxBytes = buildTrendsWorkbookXlsx({ computation: sampleTrendsComp });
+      const xlsxZip = await JSZip.loadAsync(xlsxBytes);
+      const summaryXml = await xlsxZip.file('xl/worksheets/sheet1.xml')!.async('string');
+      assert.match(
+        summaryXml,
+        /<t[^>]*>Total Logged Entries<\/t><\/is><\/c><c r="B\d+"[^>]*><v>7<\/v><\/c>/,
+        'Summary sheet Total Logged Entries must sum servings + exercises + biometrics + notes (2+1+3+1=7)'
+      );
+      const nutrientsXml = await xlsxZip.file('xl/worksheets/sheet2.xml')!.async('string');
+      assert.ok(nutrientsXml.includes('&apos;=InjectedGroup</t>'));
+      assert.ok(nutrientsXml.includes('&apos;+Protein</t>'));
+
+      // 3. iconEngine hex color normalization & typed fallback attributes (zero raw fallback HTML)
+      assert.equal(normalizeIconHexColor('#2563eb', '#000000'), '#2563eb');
+      assert.equal(normalizeIconHexColor('#2563eb; background:url(javascript:alert(1))', '#16a34a'), '#16a34a');
+      const imgHtml = renderIconSpecHtml(
+        { kind: 'url', value: 'https://example.com/icon.png' },
+        {
+          theme: 'light',
+          size: 16,
+          resolveLucideSvg: () => null,
+          fallbackSpec: { kind: 'lucide', value: 'apple', lightColor: '#16a34a', darkColor: '#4ade80' },
+        }
+      );
+      assert.ok(!imgHtml.includes('data-sc-icon-fallback-html'), 'Must not embed raw fallback HTML in data attribute');
+      assert.ok(imgHtml.includes('data-sc-icon-fallback-kind="lucide"'));
+      assert.ok(imgHtml.includes('data-sc-icon-fallback-value="apple"'));
+      assert.ok(imgHtml.includes('data-sc-icon-fallback-color="#16a34a"'));
+
+      // 4. Shared compareDayFoodItems & formatCompactMetric cached formatter
+      const itemA: DayFoodItem = {
+        kind: 'food',
+        meal: 'Breakfast',
+        time: '08:00',
+        name: 'Banana',
+        weight: 120,
+        weightType: 'g',
+        calories: 105,
+        calorieType: 'kcal',
+      };
+      const itemB: DayFoodItem = {
+        kind: 'food',
+        meal: 'Breakfast',
+        time: '09:30',
+        name: 'Apple',
+        weight: 200,
+        weightType: 'g',
+        calories: 95,
+        calorieType: 'kcal',
+      };
+      assert.ok(compareDayFoodItems(itemA, itemB, 'name', 'asc') > 0);
+      assert.ok(compareDayFoodItems(itemA, itemB, 'calories', 'desc') < 0);
+      assert.ok(compareDayFoodItems(itemA, itemB, 'time', 'asc') < 0);
+      assert.equal(formatCompactMetric(1234), '1,234');
+      assert.equal(formatCompactMetric(12.34), '12.3');
+
+      // 5. Generic packNutrientCardsIntoColumns packs arbitrary card types evenly
+      const customCards = [
+        { id: 'c1', rows: [1, 2, 3, 4, 5] },
+        { id: 'c2', rows: [1] },
+        { id: 'c3', rows: [1, 2] },
+      ];
+      const packedCustom = packNutrientCardsIntoColumns(customCards, 2);
+      assert.equal(packedCustom.length, 2);
+      assert.deepEqual(
+        packedCustom.map((col) => col.map((c) => c.id)),
+        [['c1'], ['c2', 'c3']]
+      );
+
+      // 6. Single-pass excludedRowIds in computeNutrientGroupMatrix
+      const prefs = createDefaultDayViewNutrients();
+      const profiles = new Map([
+        [1, { foodId: 1, name: 'Food A', nutrients: { '203': 20 }, cachedAt: 0 }],
+        [2, { foodId: 2, name: 'Food B', nutrients: { '203': 10 }, cachedAt: 0 }],
+      ]);
+      const servings = [
+        { servingId: 's1', foodId: 1, measureId: 1, quantity: 100, group: 0, order: 1, time: '08:00' },
+        { servingId: 's2', foodId: 2, measureId: 1, quantity: 100, group: 0, order: 2, time: '12:00' },
+      ];
+      const excludedMatrix = computeNutrientGroupMatrix({
+        scope: 'protein',
+        servings,
+        profilesById: profiles,
+        nutrientPrefs: prefs,
+        mode: 'grouped',
+        excludedRowIds: new Set(['food:1', 'food:stale-999']),
+      });
+      assert.equal(excludedMatrix.rows.length, 2);
+      assert.equal(excludedMatrix.totalGrams, 100);
+      const proteinRow = excludedMatrix.nutrients.find((n) => n.key === 'protein');
+      assert.equal(proteinRow?.amount, 10);
+
+      // 7. Interactive SVG day targets include keyboard tabindex + button role + focus-visible CSS
+      const chartSvg = buildCaloriesMacrosChartSvg(sampleTrendsComp, {
+        mode: 'macros',
+        showRollingAvg: false,
+      });
+      assert.ok(chartSvg.includes('tabindex="0" role="button" aria-label="'));
+      assert.ok(buildTrendsChartsCss().includes('.sc-tr-chart-day:focus-visible'));
+    }
+  );
+
+  await test(
+    'v1.374 UX enhancements: Cut+Paste transfer safety, tab drag-and-drop reorder, compact header icons, and context submenus',
+    async () => {
+      // 1. reorderMainTabsState pure tab reordering (left, right, before, after, no-op)
+      const tabs = ['cronometer', 'day:2027-01-01', 'day:2027-01-02', 'preferences'] as const;
+      assert.deepEqual(
+        reorderMainTabsState(tabs, 'preferences', 'cronometer', true),
+        ['preferences', 'cronometer', 'day:2027-01-01', 'day:2027-01-02']
+      );
+      assert.deepEqual(
+        reorderMainTabsState(tabs, 'cronometer', 'day:2027-01-02', false),
+        ['day:2027-01-01', 'day:2027-01-02', 'cronometer', 'preferences']
+      );
+      assert.deepEqual(
+        reorderMainTabsState(tabs, 'day:2027-01-02', 'day:2027-01-01', true),
+        ['cronometer', 'day:2027-01-02', 'day:2027-01-01', 'preferences']
+      );
+      // Same-tab or missing tab is a clean no-op
+      assert.deepEqual(
+        reorderMainTabsState(tabs, 'day:2027-01-01', 'day:2027-01-01', true),
+        [...tabs]
+      );
+      assert.deepEqual(
+        reorderMainTabsState(tabs, 'day:2099-01-01', 'cronometer', true),
+        [...tabs]
+      );
+
+      // 2. Cut clipboard pure helpers (copy vs cut, source key extraction by ISO date)
+      assert.equal(isClipboardCutMode(null), false);
+      const copyClipboard = {
+        mode: 'copy' as const,
+        sourceIsoDate: '2027-01-01',
+        sourceGroupIndex: 0,
+        sourceGroupLabel: 'Breakfast',
+        entries: [
+          {
+            kind: 'food' as const,
+            sourceEntryId: 'srv-1',
+            foodId: 101,
+            foodName: 'Oats',
+            measureId: 1,
+            quantity: 50,
+            amountLabel: '50 g',
+            group: 0,
+            groupLabel: 'Breakfast',
+            time: '08:00',
+            seconds: 0,
+            translationId: 0,
+          },
+        ],
+        copiedAtMs: Date.now(),
+      };
+      assert.equal(isClipboardCutMode(copyClipboard), false);
+      assert.equal(getClipboardCutSourceKeysForIso(copyClipboard, '2027-01-01').size, 0);
+
+      const cutClipboard = { ...copyClipboard, mode: 'cut' as const };
+      assert.equal(isClipboardCutMode(cutClipboard), true);
+      assert.deepEqual(
+        Array.from(getClipboardCutSourceKeysForIso(cutClipboard, '2027-01-01')),
+        ['food:srv-1']
+      );
+      assert.equal(getClipboardCutSourceKeysForIso(cutClipboard, '2027-01-02').size, 0);
+
+      // 3. DayTransferCoordinator Cut + Paste deletes source ONLY after paste succeeds,
+      //    preserves source on failed paste, and respects Complete-locked source day
+      const makeFoodSnapshot = (isoDate: string, foods: DayFoodItem[]) => ({
+        date: { year: 2027, month: 1, day: Number(isoDate.slice(8, 10)) },
+        isoDate,
+        title: isoDate,
+        foods,
+        groups: ['Breakfast', 'Lunch'],
+        notes: [],
+        foodCount: foods.length,
+        exerciseCount: 0,
+        biometricCount: 0,
+        noteCount: 0,
+        totalCalories: foods.reduce((sum, f) => sum + (f.calories ?? 0), 0),
+        exerciseCalories: 0,
+        netCalories: foods.reduce((sum, f) => sum + (f.calories ?? 0), 0),
+        calorieType: 'kcal',
+        calorieTargetKcal: 2000,
+        totalWeightGrams: foods.reduce((sum, f) => sum + (f.weight ?? 0), 0),
+        hasGramEquivalentWeight: true,
+        macros: { fatPercent: '', carbsPercent: '', proteinPercent: '', saturatedFat: '' },
+        isComplete: false,
+        syncedAtIso: '2027-01-01T09:00:00.000Z',
+      });
+
+      const createCutHarness = (opts: {
+        failAdd?: boolean;
+        sourceComplete?: boolean;
+      } = {}) => {
+        const removedServingIds: string[] = [];
+        const addedPayloads: Array<{ isoDate: string; foodId: number; group: number }> = [];
+        const toasts: Array<{ msg: string; tone?: string }> = [];
+        const snapshots = new Map<string, ReturnType<typeof makeFoodSnapshot>>([
+          [
+            '2027-01-01',
+            makeFoodSnapshot('2027-01-01', [
+              {
+                kind: 'food',
+                meal: 'Breakfast',
+                time: '08:00',
+                name: 'Oats',
+                weight: 50,
+                weightType: 'g',
+                calories: 190,
+                calorieType: 'kcal',
+              },
+            ]),
+          ],
+          ['2027-01-02', makeFoodSnapshot('2027-01-02', [])],
+        ]);
+        const servingsByIso = new Map<string, Array<{ servingId: string; foodId: number; measureId: number; quantity: number; group: number; order: number; time: string }>>([
+          [
+            '2027-01-01',
+            [{ servingId: 'srv-cut-1', foodId: 101, measureId: 1, quantity: 50, group: 0, order: 1, time: '08:00' }],
+          ],
+          ['2027-01-02', []],
+        ]);
+
+        const pendingQueuePromises: Promise<unknown>[] = [];
+        let getSourceComplete = () => Boolean(opts.sourceComplete);
+        const directClient = {
+          getContext: () => ({ userId: 1 }),
+          addFoodServing: async (params: { date: { year: number; month: number; day: number }; foodId: number; group: number }) => {
+            if (opts.failAdd) {
+              throw new Error('Simulated paste failure');
+            }
+            const iso = `${params.date.year}-${String(params.date.month).padStart(2, '0')}-${String(params.date.day).padStart(2, '0')}`;
+            addedPayloads.push({ isoDate: iso, foodId: params.foodId, group: params.group });
+          },
+          fetchDayInfoServings: async (date: { year: number; month: number; day: number }) => {
+            const iso = `${date.year}-${String(date.month).padStart(2, '0')}-${String(date.day).padStart(2, '0')}`;
+            return iso === '2027-01-02'
+              ? [{ servingId: 'srv-pasted-1', foodId: 101, measureId: 1, quantity: 50, group: 1, order: 1, time: '08:00' }]
+              : servingsByIso.get(iso) ?? [];
+          },
+          removeFoodServing: async (servingId: string) => {
+            removedServingIds.push(servingId);
+          },
+        };
+        const daySync = {
+          getCapturedServings: (iso: string) => servingsByIso.get(iso) ?? [],
+          setCapturedServings: (iso: string, next: typeof servingsByIso extends Map<string, infer V> ? V : never) => {
+            servingsByIso.set(iso, [...next]);
+          },
+          getCapturedExercises: () => [],
+          setCapturedExercises: () => {},
+          getCapturedBiometrics: () => [],
+          setCapturedBiometrics: () => {},
+          getCapturedNotes: () => [],
+          setCapturedNotes: () => {},
+          getCapturedGroupNames: () => ['Breakfast', 'Lunch'],
+          getCapturedBiometricCatalog: () => null,
+          markCronometerPageDirty: () => {},
+          setCapturedComplete: () => {},
+          getCapturedComplete: (iso: string) => (iso === '2027-01-01' ? getSourceComplete() : false),
+        };
+        const syncQueue = {
+          enqueue: (job: {
+            isoDate: string;
+            label: string;
+            run: (ctx: {
+              registerReconciledServingId: (tempId: string, realId: string) => void;
+              resolveServingId: (id: string) => string;
+            }) => Promise<void>;
+            onSuccess?: () => void | Promise<void>;
+            onError?: (err: unknown) => void | Promise<void>;
+          }) => {
+            const idMap = new Map<string, string>();
+            const p = Promise.resolve()
+              .then(() =>
+                job.run({
+                  registerReconciledServingId: (tempId, realId) => idMap.set(tempId, realId),
+                  resolveServingId: (id) => idMap.get(id) ?? id,
+                })
+              )
+              .then(async () => {
+                await job.onSuccess?.();
+              })
+              .catch(async (err) => {
+                await job.onError?.(err);
+              });
+            pendingQueuePromises.push(p);
+          },
+        };
+
+        const coordinator = new DayTransferCoordinator(
+          {
+            directClient: directClient as never,
+            daySync: daySync as never,
+            syncQueue: syncQueue as never,
+            foodNutrientCache: { getMany: async () => new Map() } as never,
+            dayView: { clearSelection: () => {} } as never,
+            dayDeleteConfirmModal: {} as never,
+            dayTimestampModal: {} as never,
+            dayTransferFoodModal: {} as never,
+          },
+          {
+            getTheme: () => 'light',
+            getKnownDiaryGroups: () => ['Breakfast', 'Lunch'],
+            getKnownDiaryGroupOffset: () => 0,
+            getDaySnapshot: (iso) => snapshots.get(iso),
+            isDayComplete: (iso) => (iso === '2027-01-01' ? getSourceComplete() : false),
+            getDayNutrientProfiles: () => new Map(),
+            captureKnownDiaryGroups: () => {},
+            buildEmptyDaySnapshot: (iso) => makeFoodSnapshot(iso, []),
+            commitOptimisticDayState: (iso, nextSnap, nextServings) => {
+              snapshots.set(iso, nextSnap as ReturnType<typeof makeFoodSnapshot>);
+              servingsByIso.set(iso, nextServings as never);
+            },
+            ensureDayEntriesAndProfilesForIso: async (iso) => ({
+              servings: servingsByIso.get(iso) ?? [],
+              exercises: [],
+              biometrics: [],
+              notes: [],
+              biometricCatalog: null,
+              profilesById: new Map(),
+            }),
+            renderWorkbenchAndDayView: () => {},
+            showToast: (msg, tone) => {
+              toasts.push({ msg, tone });
+            },
+          }
+        );
+
+        const flushQueue = async () => {
+          while (pendingQueuePromises.length > 0) {
+            const batch = pendingQueuePromises.splice(0, pendingQueuePromises.length);
+            await Promise.all(batch);
+          }
+        };
+
+        const setSourceComplete = (fn: () => boolean) => {
+          getSourceComplete = fn;
+        };
+
+        return {
+          coordinator,
+          flushQueue,
+          setSourceComplete,
+          removedServingIds,
+          addedPayloads,
+          toasts,
+          snapshots,
+          servingsByIso,
+        };
+      };
+
+      // 3a. Happy path: Cut from Jan 1 -> Paste to Jan 2 -> source removed, clipboard cleared
+      const happy = createCutHarness();
+      await happy.coordinator.cutFoodRowsToClipboard('2027-01-01', [0], 'Breakfast');
+      assert.equal(happy.coordinator.getClipboardMode(), 'cut');
+      assert.equal(happy.coordinator.getClipboardCount(), 1);
+      assert.deepEqual(Array.from(happy.coordinator.getCutRowIndicesForIso('2027-01-01')), [0]);
+      assert.deepEqual(Array.from(happy.coordinator.getCutRowIndicesForIso('2027-01-02')), []);
+      await happy.coordinator.pasteFoodClipboard('2027-01-02', 'Lunch');
+      await happy.flushQueue();
+      assert.equal(happy.addedPayloads.length, 1);
+      assert.deepEqual(happy.removedServingIds, ['srv-cut-1']);
+      assert.equal(happy.coordinator.getClipboardCount(), 0);
+      assert.equal(happy.coordinator.getClipboardMode(), 'copy');
+      assert.equal(happy.snapshots.get('2027-01-01')?.foodCount, 0);
+
+      // 3b. Failed paste: source NOT deleted, clipboard restored so user can retry
+      const failed = createCutHarness({ failAdd: true });
+      await failed.coordinator.cutFoodRowsToClipboard('2027-01-01', [0], 'Breakfast');
+      await failed.coordinator.pasteFoodClipboard('2027-01-02', 'Lunch');
+      await failed.flushQueue();
+      assert.deepEqual(failed.removedServingIds, []);
+      assert.equal(failed.coordinator.getClipboardCount(), 1);
+      assert.equal(failed.coordinator.getClipboardMode(), 'cut');
+      assert.equal(failed.snapshots.get('2027-01-01')?.foodCount, 1);
+
+      // 3c. Attempting to Cut on an already-Complete day is blocked cleanly
+      const preLocked = createCutHarness({ sourceComplete: true });
+      await preLocked.coordinator.cutFoodRowsToClipboard('2027-01-01', [0], 'Breakfast');
+      assert.equal(preLocked.coordinator.getClipboardCount(), 0);
+      assert.ok(preLocked.toasts.some((t) => /complete/i.test(t.msg)));
+
+      // 3d. Source day locked Complete AFTER Cut and BEFORE Paste: paste succeeds, source NOT deleted, warning toast shown
+      let lockedAfterCut = false;
+      const locked = createCutHarness();
+      locked.setSourceComplete(() => lockedAfterCut);
+      await locked.coordinator.cutFoodRowsToClipboard('2027-01-01', [0], 'Breakfast');
+      assert.equal(locked.coordinator.getClipboardCount(), 1);
+      lockedAfterCut = true;
+      await locked.coordinator.pasteFoodClipboard('2027-01-02', 'Lunch');
+      await locked.flushQueue();
+      assert.equal(locked.addedPayloads.length, 1);
+      assert.deepEqual(locked.removedServingIds, []);
+      assert.equal(locked.coordinator.getClipboardCount(), 0);
+      assert.ok(
+        locked.toasts.some((t) => /marked complete/i.test(t.msg)),
+        'Should warn when source day was locked Complete'
+      );
+
+      // 4. Day View stylesheet contains compact icon buttons, Cut pending row style, submenu edge-flip rules,
+      //    and respects no user-select: none / no text-transform: uppercase
+      const dvCss = buildDayViewCss();
+      assert.ok(dvCss.includes('.sc-dv-btn-add-entry'));
+      assert.ok(dvCss.includes('.sc-dv-plus-icon'));
+      assert.ok(dvCss.includes('.sc-dv-btn-hdr-icon'));
+      assert.ok(dvCss.includes('.sc-dv-hdr-green'));
+      assert.ok(dvCss.includes('.sc-dv-hdr-red'));
+      assert.ok(dvCss.includes('.sc-dv-hdr-close'));
+      assert.ok(dvCss.includes('.sc-dv-food-row.is-cut-pending'));
+      assert.ok(dvCss.includes('.sc-dv-ctx-subwrap'));
+      assert.ok(dvCss.includes('.sc-dv-ctx-submenu'));
+      assert.ok(dvCss.includes('.sc-dv-ctx-submenu.is-flip-left'));
+      assert.ok(dvCss.includes('.sc-dv-ctx-submenu.is-flip-up'));
+      assert.ok(!/user-select\s*:\s*none/i.test(dvCss), 'Day View CSS must not set user-select: none');
+      assert.ok(!/text-transform\s*:\s*uppercase/i.test(dvCss), 'Day View CSS must not set text-transform: uppercase');
+    }
+  );
 
   console.log(`\nAll ${passed} unit test groups passed.`);
 }

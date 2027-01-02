@@ -11,8 +11,13 @@
  * - TypeScript Discriminated Unions: https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions
  */
 
+import { CachedFoodNutrientProfile } from '../../infrastructure/foodNutrientCache.ts';
 import { CalendarDate } from '../calendarPanel.ts';
-import { parseServingTimeParts, UnifiedOrderChange } from '../dayServingTransfer.ts';
+import {
+  matchDayRowsToOrderedEntries,
+  parseServingTimeParts,
+  UnifiedOrderChange,
+} from '../dayServingTransfer.ts';
 import { CronometerDaySyncPort, DayDiarySnapshot, DayFoodItem } from '../daySyncController.ts';
 import { formatCompactMetric } from '../dayView.ts';
 import { getCronometerPageDateStr } from '../diaryExporter.ts';
@@ -21,8 +26,111 @@ import {
   DayMealGroupOption,
   scrapeDomMealGroupNames,
 } from '../directApiClient.ts';
-import { parseYyyyMmDdParts, UpdateOrdersEntryInput } from '../directRpcProtocol.ts';
-import { DayOrderedEntryRef } from '../nutrientEngine.ts';
+import {
+  BiometricCatalogData,
+  parseYyyyMmDdParts,
+  UpdateOrdersEntryInput,
+} from '../directRpcProtocol.ts';
+import {
+  DayBiometricRef,
+  DayExerciseRef,
+  DayNoteRef,
+  DayOrderedEntryRef,
+  DayServingRef,
+} from '../nutrientEngine.ts';
+
+export interface CachedDayEntriesBundle {
+  servings: DayServingRef[];
+  exercises: DayExerciseRef[];
+  biometrics: DayBiometricRef[];
+  notes: DayNoteRef[];
+}
+
+/** Reads all four captured day-entry caches (servings, exercises, biometrics, notes) with fallback arrays. */
+export function readDayEntryCaches(
+  daySync: CronometerDaySyncPort,
+  isoDate: string,
+  fallback?: Partial<CachedDayEntriesBundle>
+): CachedDayEntriesBundle {
+  return {
+    servings: daySync.getCapturedServings(isoDate) ?? (fallback?.servings ? [...fallback.servings] : []),
+    exercises:
+      daySync.getCapturedExercises(isoDate) ?? (fallback?.exercises ? [...fallback.exercises] : []),
+    biometrics:
+      daySync.getCapturedBiometrics(isoDate) ??
+      (fallback?.biometrics ? [...fallback.biometrics] : []),
+    notes: daySync.getCapturedNotes(isoDate) ?? (fallback?.notes ? [...fallback.notes] : []),
+  };
+}
+
+/** Persists any subset of the four captured day-entry caches into `daySync`. */
+export function writeDayEntryCaches(
+  daySync: CronometerDaySyncPort,
+  isoDate: string,
+  entries: Partial<CachedDayEntriesBundle>
+): void {
+  if (entries.servings !== undefined) {
+    daySync.setCapturedServings(isoDate, entries.servings);
+  }
+  if (entries.exercises !== undefined) {
+    daySync.setCapturedExercises(isoDate, entries.exercises);
+  }
+  if (entries.biometrics !== undefined) {
+    daySync.setCapturedBiometrics(isoDate, entries.biometrics);
+  }
+  if (entries.notes !== undefined) {
+    daySync.setCapturedNotes(isoDate, entries.notes);
+  }
+}
+
+/**
+ * Re-matches every row in `snapshot.foods` against the latest day-entry caches
+ * and returns a lookup from `DayOrderedEntryRef.key` (e.g. `food:<id>`, `note:<id>`)
+ * to its current live row index so delayed modal submits never target a stale row.
+ */
+export function mapLiveRowIndicesByEntryKey(params: {
+  snapshot: DayDiarySnapshot;
+  entries: CachedDayEntriesBundle;
+  profilesById?: ReadonlyMap<number, CachedFoodNutrientProfile>;
+  biometricCatalog?: BiometricCatalogData | null;
+  mealGroups: readonly DayMealGroupOption[];
+}): Map<string, number> {
+  const { snapshot, entries, profilesById, biometricCatalog, mealGroups } = params;
+  const out = new Map<string, number>();
+  if (snapshot.foods.length === 0) return out;
+  const allIndices = snapshot.foods.map((_, idx) => idx);
+  const matched = matchDayRowsToOrderedEntries({
+    foods: snapshot.foods,
+    rowIndices: allIndices,
+    servings: entries.servings,
+    exercises: entries.exercises,
+    biometrics: entries.biometrics,
+    notes: entries.notes,
+    profilesById: profilesById ?? new Map(),
+    biometricCatalog,
+    mealGroupIndexByName: buildMealGroupIndexByName(mealGroups),
+  });
+  for (const [rowIdx, ref] of matched.entries()) {
+    out.set(ref.key, rowIdx);
+  }
+  return out;
+}
+
+/**
+ * Resolves the live row index for a single target entry key against the latest
+ * snapshot, returning `-1` if the entry is no longer present.
+ */
+export function resolveLiveRowIndexForEntryKey(params: {
+  snapshot: DayDiarySnapshot;
+  entries: CachedDayEntriesBundle;
+  profilesById?: ReadonlyMap<number, CachedFoodNutrientProfile>;
+  biometricCatalog?: BiometricCatalogData | null;
+  mealGroups: readonly DayMealGroupOption[];
+  targetKey: string;
+}): number {
+  const map = mapLiveRowIndicesByEntryKey(params);
+  return map.get(params.targetKey) ?? -1;
+}
 
 /** Formats hour/minute integers as zero-padded `HH:MM`, or empty string when unset. */
 export function formatOptimisticTime(hour: number | null, minute: number | null): string {
@@ -94,12 +202,15 @@ export function buildDayMealGroupOptionsWithDom(
   captureKnownDiaryGroups: (groups: string[], persist: boolean) => void,
   groupBaseOffset?: 0 | 1 | null
 ): DayMealGroupOption[] {
-  const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-  const isSamePageDate =
-    pageParts.year === date.year &&
-    pageParts.month === date.month &&
-    pageParts.day === date.day;
-  const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+  let domGroupNames: string[] = [];
+  if (typeof document !== 'undefined') {
+    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+    const isSamePageDate =
+      pageParts.year === date.year &&
+      pageParts.month === date.month &&
+      pageParts.day === date.day;
+    domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+  }
   captureKnownDiaryGroups(domGroupNames, false);
   return buildDayMealGroupOptions(
     snapshot,

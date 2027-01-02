@@ -75,11 +75,17 @@ function formatShortAxisDate(date: CalendarDate): string {
   return `${date.day} ${m}`;
 }
 
+const AXIS_INT_FMT = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 0 });
+const METRIC_TWO_DEC_FMT = new Intl.NumberFormat('en-GB', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+});
+
 function formatAxisNumber(value: number): string {
   if (!Number.isFinite(value)) return '0';
   const abs = Math.abs(value);
   if (abs >= 1000) {
-    return new Intl.NumberFormat('en-GB', { maximumFractionDigits: 0 }).format(Math.round(value));
+    return AXIS_INT_FMT.format(Math.round(value));
   }
   if (abs >= 100) {
     return String(Math.round(value));
@@ -91,10 +97,7 @@ function formatAxisNumber(value: number): string {
 function formatMetricValue(value: number): string {
   if (!Number.isFinite(value)) return '0';
   const rounded = Math.round(value * 100) / 100;
-  return new Intl.NumberFormat('en-GB', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  }).format(rounded);
+  return METRIC_TWO_DEC_FMT.format(rounded);
 }
 
 /**
@@ -364,7 +367,7 @@ export function buildCaloriesMacrosChartSvg(
         : `${dateLabel}: No foods logged · Click to open Day View`;
 
       parts.push(
-        `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(day.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
+        `<g class="sc-tr-chart-day" tabindex="0" role="button" aria-label="${escapeHtml(tooltip)}" data-tr-open-day="${escapeHtml(day.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
       );
 
       if (day.intakeCalories > 0) {
@@ -422,7 +425,7 @@ export function buildCaloriesMacrosChartSvg(
         : `${dateLabel}: No entries logged · Click to open Day View`;
 
       parts.push(
-        `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(day.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
+        `<g class="sc-tr-chart-day" tabindex="0" role="button" aria-label="${escapeHtml(tooltip)}" data-tr-open-day="${escapeHtml(day.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
       );
 
       if (day.intakeCalories > 0) {
@@ -585,7 +588,7 @@ export function buildNutrientDrilldownChartSvg(
             : 'sc-tr-bar-carbs';
 
     parts.push(
-      `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(pt.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
+      `<g class="sc-tr-chart-day" tabindex="0" role="button" aria-label="${escapeHtml(tooltip)}" data-tr-open-day="${escapeHtml(pt.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
     );
     if (pt.amount > 0) {
       const y = yScale(pt.amount);
@@ -747,7 +750,7 @@ export function buildBiometricTrendChartSvg(
     const unitSuffix = series.unit ? ` ${series.unit}` : '';
     const tooltip = `${dateLabel}: ${formatMetricValue(c.pt.value!)}${unitSuffix}${readingNote} · Click to open Day View`;
     parts.push(
-      `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(c.pt.isoDate)}"><title>${escapeHtml(tooltip)}</title>` +
+      `<g class="sc-tr-chart-day" tabindex="0" role="button" aria-label="${escapeHtml(tooltip)}" data-tr-open-day="${escapeHtml(c.pt.isoDate)}"><title>${escapeHtml(tooltip)}</title>` +
         `<circle class="sc-tr-bio-dot" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.8" />` +
         `<circle class="sc-tr-chart-hit" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="10" />` +
         `</g>`
@@ -936,8 +939,18 @@ export function buildTrendsChartsCss(): string {
       cursor: pointer;
     }
 
+    .sc-tr-date-input:focus-visible,
+    .sc-tr-select:focus-visible,
+    .sc-tr-seg-btn:focus-visible,
+    .sc-tr-chart-day:focus-visible {
+      outline: 2px solid var(--tr-blue);
+      outline-offset: 2px;
+    }
+
     .sc-tr-chart-day:hover rect:not(.sc-tr-chart-hit),
-    .sc-tr-chart-day:hover circle.sc-tr-bio-dot {
+    .sc-tr-chart-day:hover circle.sc-tr-bio-dot,
+    .sc-tr-chart-day:focus-visible rect:not(.sc-tr-chart-hit),
+    .sc-tr-chart-day:focus-visible circle.sc-tr-bio-dot {
       opacity: 0.82;
     }
 

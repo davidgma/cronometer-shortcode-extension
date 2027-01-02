@@ -4,6 +4,9 @@
 /**
  * Purpose: Composition root for the Cronometer content script, wiring shared
  * infrastructure services into CronometerSidebarController with a single-instance guard.
+ * Docs:
+ * - Chrome Content Scripts: https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts
+ * - MDN DOMContentLoaded: https://developer.mozilla.org/en-US/docs/Web/API/Document/DOMContentLoaded_event
  */
 
 import { IndexedDbDayEntriesCache } from '../infrastructure/dayEntriesCache.ts';
@@ -105,7 +108,9 @@ if (!window.hasCronometerShortcodeCompanion) {
   });
 
   const mount = (): void => {
-    void controller.start();
+    void controller.start().catch((err) => {
+      console.error('[CronometerShortcodes] Failed to start sidebar controller:', err);
+    });
   };
 
   if (document.readyState === 'loading') {

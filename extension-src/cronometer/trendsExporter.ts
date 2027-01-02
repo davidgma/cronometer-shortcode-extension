@@ -28,13 +28,24 @@ interface XlsxSheetSpec {
   rows: XlsxCell[][];
 }
 
-function escapeXml(str: string): string {
+/** Strips invalid XML 1.0 control characters and escapes XML entities. */
+export function escapeTrendsXml(str: string): string {
   return str
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+/** Prefixes text cells starting with spreadsheet formula triggers to prevent formula injection. */
+export function guardSpreadsheetFormulaText(raw: string): string {
+  return /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+}
+
+function escapeXml(str: string): string {
+  return escapeTrendsXml(str);
 }
 
 function toExcelColName(indexZeroBased: number): string {
@@ -220,7 +231,7 @@ function buildWorksheetXml(spec: XlsxSheetSpec): string {
           if (cell.kind === 'formula') {
             return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml(String(cell.value))}</f></c>`;
           }
-          return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml(String(cell.value))}</t></is></c>`;
+          return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml(guardSpreadsheetFormulaText(String(cell.value)))}</t></is></c>`;
         })
         .join('');
       return `<row r="${rowNum}">${cellsXml}</row>`;
@@ -295,7 +306,15 @@ function buildSummarySheet(comp: RangeTrendsComputation): XlsxSheetSpec {
     ],
     [
       { kind: 'text', value: 'Total Logged Entries', styleIndex: 0 },
-      { kind: 'number', value: comp.totalServings, styleIndex: 8 },
+      {
+        kind: 'number',
+        value:
+          comp.totalServings +
+          comp.totalExercises +
+          comp.totalBiometrics +
+          comp.totalNotes,
+        styleIndex: 8,
+      },
       {
         kind: 'text',
         value: `${comp.totalServings} foods · ${comp.totalExercises} exercises · ${comp.totalBiometrics} biometrics · ${comp.totalNotes} notes`,

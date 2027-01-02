@@ -114,7 +114,8 @@ const SAFE_SVG_ATTRS = new Set([
   'fill',
 ]);
 
-function normalizeHex(value: unknown, fallback: string): string {
+/** Normalizes a 3- or 6-digit hex color string to lowercase `#rrggbb`, returning `fallback` if invalid. */
+export function normalizeHexColor(value: unknown, fallback: string): string {
   if (typeof value !== 'string') return fallback;
   const trimmed = value.trim();
   if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
@@ -124,6 +125,10 @@ function normalizeHex(value: unknown, fallback: string): string {
     return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
   }
   return fallback;
+}
+
+function normalizeHex(value: unknown, fallback: string): string {
+  return normalizeHexColor(value, fallback);
 }
 
 /** Validates that a Lucide icon name is strictly lowercase kebab-case alphanumeric. */
@@ -498,15 +503,14 @@ export function renderIconSpecHtml(spec: IconSpec, options: RenderIconOptions): 
   if (spec.kind === 'url') {
     const safeUrl = sanitizeIconUrl(spec.value);
     if (safeUrl) {
-      const fallbackHtml =
+      const fb =
         options.fallbackSpec && options.fallbackSpec.kind !== 'url'
-          ? renderIconSpecHtml(options.fallbackSpec, {
-              ...options,
-              fallbackSpec: undefined,
-            })
-          : '';
-      const encodedFallback = fallbackHtml ? escapeHtml(fallbackHtml) : '';
-      return `<span class="sc-entry-icon sc-entry-icon-url-wrap${extraClass}" style="width: ${size}px; height: ${size}px;" data-sc-icon-fallback-html="${encodedFallback}" aria-hidden="true"><img class="sc-entry-icon-img" src="${escapeHtml(safeUrl)}" width="${size}" height="${size}" alt="" referrerpolicy="no-referrer" loading="lazy" /></span>`;
+          ? options.fallbackSpec
+          : null;
+      const fbAttrs = fb
+        ? ` data-sc-icon-fallback-kind="${escapeHtml(fb.kind)}" data-sc-icon-fallback-value="${escapeHtml(fb.value)}" data-sc-icon-fallback-color="${escapeHtml(fb.kind === 'lucide' ? getLucideSpecColor(fb, options.theme) : '')}" data-sc-icon-fallback-size="${size}"`
+        : '';
+      return `<span class="sc-entry-icon sc-entry-icon-url-wrap${extraClass}" style="width: ${size}px; height: ${size}px;"${fbAttrs} aria-hidden="true"><img class="sc-entry-icon-img" src="${escapeHtml(safeUrl)}" width="${size}" height="${size}" alt="" referrerpolicy="no-referrer" loading="lazy" /></span>`;
     }
   }
 
@@ -518,4 +522,82 @@ export function renderIconSpecHtml(spec: IconSpec, options: RenderIconOptions): 
     BUILTIN_LUCIDE_INNER_SVGS.apple;
 
   return `<span class="sc-entry-icon sc-entry-icon-lucide${extraClass}" style="width: ${size}px; height: ${size}px; color: ${escapeHtml(color)};" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${resolvedInner}</svg></span>`;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * Builds a DOM-safe fallback icon element from typed `data-sc-icon-fallback-*`
+ * attributes on a failed URL icon wrapper, avoiding raw HTML round-tripping.
+ */
+export function buildSafeFallbackIconElement(
+  wrap: HTMLElement,
+  resolveLucideSvg: (name: string) => string | null
+): HTMLElement | null {
+  const kind = wrap.dataset.scIconFallbackKind;
+  const rawValue = wrap.dataset.scIconFallbackValue ?? '';
+  if (kind !== 'emoji' && kind !== 'lucide') return null;
+
+  const parsedSize = Number.parseInt(wrap.dataset.scIconFallbackSize ?? '16', 10);
+  const size = Number.isFinite(parsedSize) && parsedSize >= 10 && parsedSize <= 64 ? parsedSize : 16;
+
+  if (kind === 'emoji') {
+    const emoji = rawValue.trim().slice(0, 16);
+    if (!emoji) return null;
+    const span = document.createElement('span');
+    span.className = 'sc-entry-icon sc-entry-icon-emoji';
+    span.style.width = `${size}px`;
+    span.style.height = `${size}px`;
+    span.style.fontSize = `${Math.max(12, size - 1)}px`;
+    span.style.lineHeight = '1';
+    span.setAttribute('aria-hidden', 'true');
+    span.textContent = emoji;
+    return span;
+  }
+
+  const lucideName = isValidLucideIconName(rawValue) ? rawValue : 'apple';
+  const color = normalizeHexColor(wrap.dataset.scIconFallbackColor, '#16a34a');
+  const rawInner =
+    resolveLucideSvg(lucideName) ??
+    BUILTIN_LUCIDE_INNER_SVGS[lucideName] ??
+    BUILTIN_LUCIDE_INNER_SVGS.apple;
+  const sanitizedInner = sanitizeLucideInnerSvg(rawInner) ?? BUILTIN_LUCIDE_INNER_SVGS.apple;
+
+  const span = document.createElement('span');
+  span.className = 'sc-entry-icon sc-entry-icon-lucide';
+  span.style.width = `${size}px`;
+  span.style.height = `${size}px`;
+  span.style.color = color;
+  span.setAttribute('aria-hidden', 'true');
+
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('xmlns', SVG_NS);
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+
+  const tagRegex = /<([a-z]+)\b([^>]*?)\s*\/>/gi;
+  let tagMatch: RegExpExecArray | null;
+  while ((tagMatch = tagRegex.exec(sanitizedInner)) !== null) {
+    const tag = tagMatch[1].toLowerCase();
+    if (!SAFE_SVG_TAGS.has(tag)) continue;
+    const node = document.createElementNS(SVG_NS, tag);
+    const attrRegex = /([a-z0-9-]+)="([^"]*)"/gi;
+    let attrMatch: RegExpExecArray | null;
+    while ((attrMatch = attrRegex.exec(tagMatch[2])) !== null) {
+      const attrName = attrMatch[1].toLowerCase();
+      if (SAFE_SVG_ATTRS.has(attrName)) {
+        node.setAttribute(attrName, attrMatch[2]);
+      }
+    }
+    svg.appendChild(node);
+  }
+
+  span.appendChild(svg);
+  return span;
 }

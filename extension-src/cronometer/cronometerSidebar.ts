@@ -6,6 +6,10 @@
  * restoring v1.3.0 slide transitions, pin/position behaviour, auto-focus rules,
  * CRUD auto-edit lookaheads, water adjustment workflow, Config folder sync,
  * and legacy CronometerSummaryFolderDB compatibility.
+ * Docs:
+ * - Chrome Storage API: https://developer.chrome.com/docs/extensions/reference/api/storage
+ * - MDN MutationObserver: https://developer.mozilla.org/en-US/docs/Web/API/MutationObserver
+ * - MDN requestAnimationFrame: https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame
  */
 
 import { DayEntriesCachePort } from '../infrastructure/dayEntriesCache.ts';
@@ -77,7 +81,6 @@ import {
   scrapeCronometerCalorieTarget,
 } from './diaryExporter.ts';
 import {
-  buildDayMealGroupOptions,
   computeFoodServingGrams,
   computeFoodServingPreview,
   CronometerDirectClientPort,
@@ -123,8 +126,11 @@ import {
 import { CloudPrefsCoordinator } from './sidebar/cloudPrefsCoordinator.ts';
 import { DayEntryCrudCoordinator } from './sidebar/dayEntryCrudCoordinator.ts';
 import {
+  buildDayMealGroupOptionsWithDom,
+  readDayEntryCaches,
   replaceTempEntryIdInCache,
   resolveMealGroupOptionByName,
+  writeDayEntryCaches,
 } from './sidebar/dayEntryHelpers.ts';
 import { DayTransferCoordinator } from './sidebar/dayTransferCoordinator.ts';
 import {
@@ -190,6 +196,24 @@ export { sanitizeSummaryPath };
 
 const SNIFFER_SOURCE = 'cronometer-sc-sniffer';
 const EXT_SOURCE = 'cronometer-sc-ext';
+const SYSTEM_UI_FONT_STACK =
+  'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+const WORKBENCH_OFFSET_ELEMENT_IDS = [
+  'cronometer-wb-tabbar',
+  'cronometer-wb-empty-canvas',
+  'cronometer-wb-day-view',
+  'cronometer-wb-preferences-panel',
+  'cronometer-wb-trends-view',
+  'cronometer-wb-nutrient-sheet',
+] as const;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function toSafeStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
 
 /**
  * Detects Cronometer's diary top-bar collapse chevron
@@ -341,7 +365,7 @@ export class CronometerSidebarController {
   private sidebarEl: HTMLDivElement | null = null;
   private rightSidebarEl: HTMLDivElement | null = null;
   private layoutStyleEl: HTMLStyleElement | null = null;
-  private fontLinkEl: HTMLLinkElement | null = null;
+  private toastStackEl: HTMLDivElement | null = null;
   private readonly cleanups: Array<() => void> = [];
   private readonly timers = new Set<number>();
 
@@ -656,7 +680,6 @@ export class CronometerSidebarController {
   }
 
   public async start(): Promise<void> {
-    this.loadFonts();
     this.createToggleButton();
     this.deps.preferencesView.mount({
       onSelectSubTab: (subTab) => {
@@ -746,6 +769,9 @@ export class CronometerSidebarController {
       },
       onCopyFoodRows: (isoDate, rowIndices, sourceGroupName) => {
         void this.copyFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName);
+      },
+      onCutFoodRows: (isoDate, rowIndices, sourceGroupName) => {
+        void this.cutFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName);
       },
       onPasteFoodClipboard: (isoDate, targetGroupName) => {
         void this.pasteFoodClipboard(isoDate, targetGroupName);
@@ -847,6 +873,7 @@ export class CronometerSidebarController {
       onOpenPreferences: () => this.openPreferencesTab('general'),
       onOpenCronometerPage: () => this.openCronometerPageTab(),
       onSelectMainTab: (tabId) => this.selectMainTab(tabId),
+      onReorderMainTabs: (nextTabs) => this.reorderMainTabs(nextTabs),
       onCloseMainTab: (tabId) => this.closeMainTab(tabId),
       onCloseActiveMainTab: () => this.closeActiveMainTab(),
       onCloseAllMainTabs: () => this.closeAllMainTabs(),
@@ -915,6 +942,12 @@ export class CronometerSidebarController {
         const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
         if (selected && selected.rowIndices.length > 0) {
           void this.copyFoodRowsToClipboard(selected.isoDate, selected.rowIndices);
+        }
+      },
+      onCutSelectedFoods: () => {
+        const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
+        if (selected && selected.rowIndices.length > 0) {
+          void this.cutFoodRowsToClipboard(selected.isoDate, selected.rowIndices);
         }
       },
       onPasteFoods: () => {
@@ -1116,13 +1149,19 @@ export class CronometerSidebarController {
     );
 
     this.cleanups.push(
-      this.deps.daySync.observeDiaryChanges(() => {
-        this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document));
-        const outcome = refreshActiveDayViewFromDom();
-        if (outcome?.foodsChanged && this.dayLoadingIso === null) {
-          void this.loadDayNutrients(outcome.activeDay, { forceFetchDayInfo: true });
-        }
-      })
+      this.deps.daySync.observeDiaryChanges(
+        () => {
+          this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document));
+          const outcome = refreshActiveDayViewFromDom();
+          if (outcome?.foodsChanged && this.dayLoadingIso === null) {
+            void this.loadDayNutrients(outcome.activeDay, { forceFetchDayInfo: true });
+          }
+        },
+        () =>
+          this.viewMode === 'classic' ||
+          this.activeMainTab === 'cronometer' ||
+          this.detectedCalorieTargetKcal === null
+      )
     );
 
     if (this.deps.daySync.onDayCompleteUpdated) {
@@ -1143,229 +1182,34 @@ export class CronometerSidebarController {
     await this.hydrateFromStorage();
 
     if (this.deps.dayEntriesCache.getAllCompletedIsoDates) {
-      void this.deps.dayEntriesCache.getAllCompletedIsoDates().then((isoDates) => {
-        let changed = false;
-        for (const iso of isoDates) {
-          if (!this.completedIsoDates.has(iso)) {
-            this.completedIsoDates.add(iso);
-            changed = true;
+      void this.deps.dayEntriesCache
+        .getAllCompletedIsoDates()
+        .then((isoDates) => {
+          let changed = false;
+          for (const iso of isoDates) {
+            if (!this.completedIsoDates.has(iso)) {
+              this.completedIsoDates.add(iso);
+              changed = true;
+            }
           }
-        }
-        if (changed) {
-          this.renderCalendarPanel();
-          this.renderDayView();
-          this.deps.workbenchShell.render(this.getLayoutState());
-        }
-      });
+          if (changed) {
+            this.renderCalendarPanel();
+            this.renderDayView();
+            this.deps.workbenchShell.render(this.getLayoutState());
+          }
+        })
+        .catch((err) => {
+          console.warn('[CronometerSidebar] Failed to load completed day dates from cache:', err);
+        });
     }
 
     this.cleanups.push(
       this.deps.storage.onChange((changes) => {
-        if (changes.shortcodes) this.shortcodes = (changes.shortcodes.newValue as ShortcodesMap) || {};
-        if (changes.mappings) this.mappings = (changes.mappings.newValue as MappingsMap) || {};
-        if (changes.drinks) this.drinks = (changes.drinks.newValue as string[]) || [];
-        if (changes.endings) this.endings = (changes.endings.newValue as string[]) || [];
-        if (changes.exclusions) this.exclusions = (changes.exclusions.newValue as string[]) || [];
-        if (changes.sc_pinned !== undefined) this.isPinned = Boolean(changes.sc_pinned.newValue);
-        if (changes.sc_position !== undefined) {
-          this.position = changes.sc_position.newValue === 'left' ? 'left' : 'right';
+        const flat: Record<string, unknown> = {};
+        for (const [key, change] of Object.entries(changes)) {
+          flat[key] = change?.newValue;
         }
-        if (changes.sc_width !== undefined) {
-          this.width = Number(changes.sc_width.newValue) || 350;
-        }
-        if (changes.sc_view_mode !== undefined) {
-          this.viewMode = changes.sc_view_mode.newValue === 'workbench' ? 'workbench' : 'classic';
-          if (this.viewMode === 'workbench') {
-            this.ensureSidebarBuilt();
-          }
-        }
-        if (changes.sc_theme !== undefined) {
-          this.theme = changes.sc_theme.newValue === 'dark' ? 'dark' : 'light';
-        }
-        if (changes.sc_workbench_side_open !== undefined) {
-          this.workbenchSideOpen = Boolean(changes.sc_workbench_side_open.newValue);
-        }
-        if (changes.sc_workbench_side_width !== undefined) {
-          this.workbenchSideWidth = clampWorkbenchSideWidth(
-            Number(changes.sc_workbench_side_width.newValue)
-          );
-        }
-        if (changes.sc_workbench_right_open !== undefined) {
-          this.workbenchRightOpen = Boolean(changes.sc_workbench_right_open.newValue);
-        }
-        if (changes.sc_workbench_right_width !== undefined) {
-          this.workbenchRightWidth = clampWorkbenchSideWidth(
-            Number(changes.sc_workbench_right_width.newValue)
-          );
-        }
-        if (changes.sc_workbench_right_tab !== undefined) {
-          const nextRightTab = changes.sc_workbench_right_tab.newValue as string;
-          if (
-            nextRightTab === 'log' ||
-            nextRightTab === 'manage' ||
-            nextRightTab === 'spreadsheet' ||
-            nextRightTab === 'calendar'
-          ) {
-            this.rightActivePrimaryTab =
-              nextRightTab !== this.activePrimaryTab
-                ? nextRightTab
-                : pickDistinctPrimaryTab(this.activePrimaryTab);
-          }
-        }
-        if (changes.sc_active_tab !== undefined) {
-          const nextTab = changes.sc_active_tab.newValue as string;
-          if (
-            nextTab === 'log' ||
-            nextTab === 'manage' ||
-            nextTab === 'spreadsheet' ||
-            nextTab === 'calendar'
-          ) {
-            this.activePrimaryTab = nextTab;
-            if (this.rightActivePrimaryTab === nextTab) {
-              this.rightActivePrimaryTab = pickDistinctPrimaryTab(nextTab);
-            }
-            if (this.sidebarEl) this.switchPrimaryTab(nextTab, false);
-          }
-        }
-        if (changes.detail_format !== undefined) {
-          this.formsExportCoordinator.setDetailFormatFromStorage(
-            changes.detail_format.newValue === 'pdf' ? 'pdf' : 'html'
-          );
-          this.updateDetailFormatUI();
-        }
-        if (changes.sc_direct_mode !== undefined) {
-          this.directMode = Boolean(changes.sc_direct_mode.newValue);
-        }
-        if (changes.sc_direct_autorefresh !== undefined) {
-          this.directAutoRefresh = Boolean(changes.sc_direct_autorefresh.newValue);
-        }
-        if (changes.sc_only_show_errors !== undefined) {
-          this.onlyShowErrorMessages = Boolean(changes.sc_only_show_errors.newValue);
-        }
-        if (changes.sc_hide_cookie_button !== undefined) {
-          this.hideCookiePreferencesButton = Boolean(changes.sc_hide_cookie_button.newValue);
-        }
-        if (changes.sc_hide_support_button !== undefined) {
-          this.hideSupportButton = Boolean(changes.sc_hide_support_button.newValue);
-        }
-        if (changes.sc_cal_pinned_mode !== undefined) {
-          this.calendarPinnedMode =
-            changes.sc_cal_pinned_mode.newValue === 'fixed' ? 'fixed' : 'relativeYear';
-        }
-        if (changes.sc_cal_pinned_year_offset !== undefined) {
-          const val = Number(changes.sc_cal_pinned_year_offset.newValue);
-          this.calendarPinnedYearOffset = Number.isFinite(val)
-            ? Math.max(1, Math.min(20, Math.trunc(val)))
-            : 1;
-        }
-        if (changes.sc_cal_pinned_fixed_month !== undefined) {
-          const val = Number(changes.sc_cal_pinned_fixed_month.newValue);
-          this.calendarPinnedFixedMonth = Number.isFinite(val)
-            ? Math.max(1, Math.min(12, Math.trunc(val)))
-            : 1;
-        }
-        if (changes.sc_cal_pinned_fixed_year !== undefined) {
-          const val = Number(changes.sc_cal_pinned_fixed_year.newValue);
-          this.calendarPinnedFixedYear = Number.isFinite(val)
-            ? Math.max(2020, Math.min(2099, Math.trunc(val)))
-            : 2030;
-        }
-        if (changes.sc_day_view_colors !== undefined) {
-          this.dayViewColors = normalizeDayViewColors(changes.sc_day_view_colors.newValue);
-        }
-        if (changes.sc_day_view_column_widths !== undefined) {
-          this.dayViewColumnWidths = normalizeDayViewColumnWidths(
-            changes.sc_day_view_column_widths.newValue
-          );
-        }
-        if (changes.sc_day_view_icons !== undefined) {
-          this.dayViewIcons = normalizeDayViewIcons(changes.sc_day_view_icons.newValue);
-          this.preloadConfiguredLucideIcons();
-        }
-        if (changes.sc_day_view_nutrients !== undefined) {
-          this.dayViewNutrients = normalizeDayViewNutrients(
-            changes.sc_day_view_nutrients.newValue
-          );
-          this.invalidateAndRecomputeNutrients();
-        }
-        if (changes.sc_day_view_nutrient_group_order !== undefined) {
-          this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
-            changes.sc_day_view_nutrient_group_order.newValue
-          );
-          this.invalidateAndRecomputeNutrients();
-        }
-        if (changes.sc_google_sheets_folder_path !== undefined) {
-          this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
-            String(changes.sc_google_sheets_folder_path.newValue ?? '')
-          );
-        }
-        if (changes.sc_google_sheets_folder_id !== undefined) {
-          const rawId = String(changes.sc_google_sheets_folder_id.newValue ?? '').trim();
-          this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(rawId) ? rawId : '';
-        }
-        if (changes.sc_daily_calorie_target_override !== undefined) {
-          this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
-            changes.sc_daily_calorie_target_override.newValue,
-            null
-          );
-        }
-        if (changes.sc_detected_calorie_target_kcal !== undefined) {
-          this.detectedCalorieTargetKcal = normalizeOptionalCalorieTarget(
-            changes.sc_detected_calorie_target_kcal.newValue,
-            null
-          );
-        }
-        if (changes.sc_excluded_food_sources !== undefined) {
-          this.excludedFoodSources = normalizeExcludedFoodSources(
-            changes.sc_excluded_food_sources.newValue,
-            []
-          );
-        }
-        if (changes.sc_override_diary_chevron !== undefined) {
-          this.overrideDiaryChevronToDayView = Boolean(changes.sc_override_diary_chevron.newValue);
-          this.syncAllDiaryChevronTooltips();
-        }
-        if (changes.sc_known_diary_groups !== undefined) {
-          this.knownDiaryGroups = this.normalizeKnownGroupList(
-            changes.sc_known_diary_groups.newValue
-          );
-        }
-        if (changes.sc_known_diary_group_offset !== undefined) {
-          const val = changes.sc_known_diary_group_offset.newValue;
-          this.knownDiaryGroupOffset = val === 0 || val === 1 ? val : null;
-        }
-        if (changes.sc_use_cloud_drive !== undefined) {
-          this.useCloudDriveExplicit =
-            typeof changes.sc_use_cloud_drive.newValue === 'boolean'
-              ? changes.sc_use_cloud_drive.newValue
-              : null;
-        }
-        if (changes.sc_cloud_drive_provider !== undefined) {
-          const val = changes.sc_cloud_drive_provider.newValue;
-          this.cloudDriveProvider = isCloudDriveProvider(val) ? val : '';
-        }
-        if (changes.sc_cloud_prefs_path !== undefined) {
-          const rawPath = String(changes.sc_cloud_prefs_path.newValue ?? '').trim();
-          this.cloudPrefsPath = rawPath || DEFAULT_CLOUD_PREFS_PATH;
-        }
-        if (changes.sc_cloud_export_provider !== undefined) {
-          const val = changes.sc_cloud_export_provider.newValue;
-          this.cloudExportProvider = isCloudDriveProvider(val) ? val : '';
-        }
-        if (changes.sc_cloud_export_path !== undefined) {
-          this.cloudExportPath = String(changes.sc_cloud_export_path.newValue ?? '').trim();
-        }
-        if (changes.sc_cloud_import_provider !== undefined) {
-          const val = changes.sc_cloud_import_provider.newValue;
-          this.cloudImportProvider = isCloudDriveProvider(val) ? val : '';
-        }
-        if (changes.sc_cloud_import_path !== undefined) {
-          this.cloudImportPath = String(changes.sc_cloud_import_path.newValue ?? '').trim();
-        }
-        if (changes.sc_api_profiles !== undefined) {
-          this.apiProfiles = mergeStoredApiProfiles(changes.sc_api_profiles.newValue);
-          this.deps.directClient.setApiProfiles(this.apiProfiles);
-        }
+        this.applyStoragePreferenceValues(flat, 'change');
         this.updatePinnedUI();
         this.renderAllViews();
       })
@@ -1426,7 +1270,8 @@ export class CronometerSidebarController {
     this.rightSidebarEl?.remove();
     this.rightSidebarEl = null;
     this.layoutStyleEl?.remove();
-    this.fontLinkEl?.remove();
+    this.toastStackEl?.remove();
+    this.toastStackEl = null;
   }
 
   private schedule(fn: () => void, ms: number): void {
@@ -1437,14 +1282,273 @@ export class CronometerSidebarController {
     this.timers.add(id);
   }
 
-  private loadFonts(): void {
-    if (this.fontLinkEl) return;
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href =
-      'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap';
-    document.head.appendChild(link);
-    this.fontLinkEl = link;
+  /**
+   * Single source of truth applying persisted preference & config values both during
+   * initial `hydrateFromStorage` and live `storage.onChange` events, with runtime type guards.
+   */
+  private applyStoragePreferenceValues(
+    values: Record<string, unknown>,
+    mode: 'hydrate' | 'change'
+  ): void {
+    const has = (key: string): boolean =>
+      mode === 'hydrate' || Object.prototype.hasOwnProperty.call(values, key);
+
+    if (has('shortcodes')) {
+      this.shortcodes = isPlainRecord(values.shortcodes)
+        ? (values.shortcodes as ShortcodesMap)
+        : {};
+    }
+    if (has('mappings')) {
+      this.mappings = isPlainRecord(values.mappings) ? (values.mappings as MappingsMap) : {};
+    }
+    if (has('drinks')) {
+      this.drinks = toSafeStringArray(values.drinks);
+    }
+    if (has('endings')) {
+      this.endings = toSafeStringArray(values.endings);
+    }
+    if (mode === 'change' && has('exclusions')) {
+      this.exclusions = toSafeStringArray(values.exclusions);
+    }
+    if (has('sc_pinned')) {
+      this.isPinned = Boolean(values.sc_pinned);
+    }
+    if (has('sc_position')) {
+      this.position = values.sc_position === 'left' ? 'left' : 'right';
+    }
+    if (has('sc_width')) {
+      this.width = Number(values.sc_width) || 350;
+    }
+    if (has('sc_view_mode')) {
+      this.viewMode = values.sc_view_mode === 'workbench' ? 'workbench' : 'classic';
+      if (mode === 'change' && this.viewMode === 'workbench') {
+        this.ensureSidebarBuilt();
+      }
+    }
+    if (has('sc_theme')) {
+      this.theme = values.sc_theme === 'dark' ? 'dark' : 'light';
+    }
+    if (has('sc_workbench_side_open')) {
+      this.workbenchSideOpen =
+        values.sc_workbench_side_open !== undefined ? Boolean(values.sc_workbench_side_open) : true;
+    }
+    if (has('sc_workbench_side_width')) {
+      this.workbenchSideWidth = clampWorkbenchSideWidth(
+        values.sc_workbench_side_width !== undefined
+          ? Number(values.sc_workbench_side_width)
+          : DEFAULT_WORKBENCH_SIDE_WIDTH
+      );
+    }
+    if (has('sc_workbench_right_open')) {
+      this.workbenchRightOpen =
+        values.sc_workbench_right_open !== undefined
+          ? Boolean(values.sc_workbench_right_open)
+          : false;
+    }
+    if (has('sc_workbench_right_width')) {
+      this.workbenchRightWidth = clampWorkbenchSideWidth(
+        values.sc_workbench_right_width !== undefined
+          ? Number(values.sc_workbench_right_width)
+          : DEFAULT_WORKBENCH_SIDE_WIDTH
+      );
+    }
+    if (has('sc_active_tab')) {
+      const nextTab = values.sc_active_tab;
+      if (
+        nextTab === 'log' ||
+        nextTab === 'manage' ||
+        nextTab === 'spreadsheet' ||
+        nextTab === 'calendar'
+      ) {
+        this.activePrimaryTab = nextTab;
+        if (mode === 'change') {
+          if (this.rightActivePrimaryTab === nextTab) {
+            this.rightActivePrimaryTab = pickDistinctPrimaryTab(nextTab);
+          }
+          if (this.sidebarEl) this.switchPrimaryTab(nextTab, false);
+        }
+      } else if (mode === 'hydrate') {
+        this.activePrimaryTab = 'log';
+      }
+    }
+    if (has('sc_workbench_right_tab')) {
+      const nextRightTab = values.sc_workbench_right_tab;
+      if (
+        nextRightTab === 'log' ||
+        nextRightTab === 'manage' ||
+        nextRightTab === 'spreadsheet' ||
+        nextRightTab === 'calendar'
+      ) {
+        this.rightActivePrimaryTab =
+          nextRightTab !== this.activePrimaryTab
+            ? nextRightTab
+            : pickDistinctPrimaryTab(this.activePrimaryTab);
+      } else if (mode === 'hydrate') {
+        this.rightActivePrimaryTab =
+          this.activePrimaryTab !== 'calendar'
+            ? 'calendar'
+            : pickDistinctPrimaryTab(this.activePrimaryTab);
+      }
+    }
+    if (mode === 'change' && has('detail_format')) {
+      this.formsExportCoordinator.setDetailFormatFromStorage(
+        values.detail_format === 'pdf' ? 'pdf' : 'html'
+      );
+      this.updateDetailFormatUI();
+    }
+    if (has('sc_direct_mode')) {
+      this.directMode = Boolean(values.sc_direct_mode);
+    }
+    if (has('sc_direct_autorefresh')) {
+      this.directAutoRefresh =
+        values.sc_direct_autorefresh !== undefined ? Boolean(values.sc_direct_autorefresh) : true;
+    }
+    if (has('sc_only_show_errors')) {
+      this.onlyShowErrorMessages = Boolean(values.sc_only_show_errors);
+    }
+    if (has('sc_hide_cookie_button')) {
+      this.hideCookiePreferencesButton =
+        values.sc_hide_cookie_button !== undefined ? Boolean(values.sc_hide_cookie_button) : true;
+    }
+    if (has('sc_hide_support_button')) {
+      this.hideSupportButton =
+        values.sc_hide_support_button !== undefined ? Boolean(values.sc_hide_support_button) : true;
+    }
+    if (has('sc_cal_pinned_mode')) {
+      this.calendarPinnedMode = values.sc_cal_pinned_mode === 'fixed' ? 'fixed' : 'relativeYear';
+    }
+    if (has('sc_cal_pinned_year_offset')) {
+      const val = Number(values.sc_cal_pinned_year_offset);
+      this.calendarPinnedYearOffset =
+        values.sc_cal_pinned_year_offset !== undefined && Number.isFinite(val)
+          ? Math.max(1, Math.min(20, Math.trunc(val)))
+          : 1;
+    }
+    if (has('sc_cal_pinned_fixed_month')) {
+      const val = Number(values.sc_cal_pinned_fixed_month);
+      this.calendarPinnedFixedMonth =
+        values.sc_cal_pinned_fixed_month !== undefined && Number.isFinite(val)
+          ? Math.max(1, Math.min(12, Math.trunc(val)))
+          : 1;
+    }
+    if (has('sc_cal_pinned_fixed_year')) {
+      const val = Number(values.sc_cal_pinned_fixed_year);
+      this.calendarPinnedFixedYear =
+        values.sc_cal_pinned_fixed_year !== undefined && Number.isFinite(val)
+          ? Math.max(2020, Math.min(2099, Math.trunc(val)))
+          : 2030;
+    }
+    if (has('sc_day_view_colors')) {
+      this.dayViewColors = normalizeDayViewColors(values.sc_day_view_colors);
+    }
+    if (has('sc_day_view_column_widths')) {
+      this.dayViewColumnWidths = normalizeDayViewColumnWidths(values.sc_day_view_column_widths);
+    }
+    if (has('sc_day_view_icons')) {
+      this.dayViewIcons = normalizeDayViewIcons(values.sc_day_view_icons);
+      this.preloadConfiguredLucideIcons();
+    }
+    let nutrientsChanged = false;
+    if (has('sc_day_view_nutrients')) {
+      this.dayViewNutrients = normalizeDayViewNutrients(values.sc_day_view_nutrients);
+      nutrientsChanged = true;
+    }
+    if (has('sc_day_view_nutrient_group_order')) {
+      this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
+        values.sc_day_view_nutrient_group_order
+      );
+      nutrientsChanged = true;
+    }
+    if (mode === 'change' && nutrientsChanged) {
+      this.invalidateAndRecomputeNutrients();
+    }
+    if (has('sc_google_sheets_folder_path')) {
+      this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
+        typeof values.sc_google_sheets_folder_path === 'string'
+          ? values.sc_google_sheets_folder_path
+          : String(values.sc_google_sheets_folder_path ?? '')
+      );
+    }
+    if (has('sc_google_sheets_folder_id')) {
+      const rawId =
+        typeof values.sc_google_sheets_folder_id === 'string'
+          ? values.sc_google_sheets_folder_id.trim()
+          : String(values.sc_google_sheets_folder_id ?? '').trim();
+      this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(rawId) ? rawId : '';
+    }
+    if (has('sc_daily_calorie_target_override')) {
+      this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
+        values.sc_daily_calorie_target_override,
+        null
+      );
+    }
+    if (has('sc_detected_calorie_target_kcal')) {
+      this.detectedCalorieTargetKcal = normalizeOptionalCalorieTarget(
+        values.sc_detected_calorie_target_kcal,
+        null
+      );
+    }
+    if (has('sc_excluded_food_sources')) {
+      this.excludedFoodSources = normalizeExcludedFoodSources(values.sc_excluded_food_sources, []);
+    }
+    if (has('sc_override_diary_chevron')) {
+      this.overrideDiaryChevronToDayView =
+        values.sc_override_diary_chevron !== undefined
+          ? Boolean(values.sc_override_diary_chevron)
+          : true;
+      this.syncAllDiaryChevronTooltips();
+    }
+    if (has('sc_known_diary_groups')) {
+      this.knownDiaryGroups = this.normalizeKnownGroupList(values.sc_known_diary_groups);
+    }
+    if (has('sc_known_diary_group_offset')) {
+      const val = values.sc_known_diary_group_offset;
+      this.knownDiaryGroupOffset = val === 0 || val === 1 ? val : null;
+    }
+    if (has('sc_use_cloud_drive')) {
+      this.useCloudDriveExplicit =
+        typeof values.sc_use_cloud_drive === 'boolean' ? values.sc_use_cloud_drive : null;
+    }
+    if (has('sc_cloud_drive_provider')) {
+      this.cloudDriveProvider = isCloudDriveProvider(values.sc_cloud_drive_provider)
+        ? values.sc_cloud_drive_provider
+        : '';
+    }
+    if (has('sc_cloud_prefs_path')) {
+      const rawPath =
+        typeof values.sc_cloud_prefs_path === 'string'
+          ? values.sc_cloud_prefs_path.trim()
+          : String(values.sc_cloud_prefs_path ?? '').trim();
+      this.cloudPrefsPath = rawPath || DEFAULT_CLOUD_PREFS_PATH;
+    }
+    if (has('sc_cloud_export_provider')) {
+      this.cloudExportProvider = isCloudDriveProvider(values.sc_cloud_export_provider)
+        ? values.sc_cloud_export_provider
+        : mode === 'hydrate'
+          ? this.cloudDriveProvider
+          : '';
+    }
+    if (has('sc_cloud_export_path')) {
+      this.cloudExportPath =
+        typeof values.sc_cloud_export_path === 'string'
+          ? values.sc_cloud_export_path.trim()
+          : String(values.sc_cloud_export_path ?? '').trim();
+    }
+    if (has('sc_cloud_import_provider')) {
+      this.cloudImportProvider = isCloudDriveProvider(values.sc_cloud_import_provider)
+        ? values.sc_cloud_import_provider
+        : '';
+    }
+    if (has('sc_cloud_import_path')) {
+      this.cloudImportPath =
+        typeof values.sc_cloud_import_path === 'string'
+          ? values.sc_cloud_import_path.trim()
+          : String(values.sc_cloud_import_path ?? '').trim();
+    }
+    if (has('sc_api_profiles')) {
+      this.apiProfiles = mergeStoredApiProfiles(values.sc_api_profiles);
+      this.deps.directClient.setApiProfiles(this.apiProfiles);
+    }
   }
 
   private async hydrateFromStorage(): Promise<void> {
@@ -1548,141 +1652,10 @@ export class CronometerSidebarController {
       'summary_folder_path',
     ]);
 
-    this.shortcodes = data.shortcodes || {};
-    this.mappings = data.mappings || {};
-    this.drinks = Array.isArray(data.drinks) ? data.drinks : [];
-    this.endings = Array.isArray(data.endings) ? data.endings : [];
+    this.applyStoragePreferenceValues(data as Record<string, unknown>, 'hydrate');
     this.exclusions = await this.deps.storage.loadOrMigrateExclusions();
-
-    this.isPinned = Boolean(data.sc_pinned);
-    this.position = data.sc_position === 'left' ? 'left' : 'right';
-    this.width = Number(data.sc_width) || 350;
-    this.viewMode = data.sc_view_mode === 'workbench' ? 'workbench' : 'classic';
-    this.theme = data.sc_theme === 'dark' ? 'dark' : 'light';
-    this.workbenchSideOpen =
-      data.sc_workbench_side_open !== undefined ? Boolean(data.sc_workbench_side_open) : true;
-    this.workbenchSideWidth = clampWorkbenchSideWidth(
-      data.sc_workbench_side_width !== undefined
-        ? Number(data.sc_workbench_side_width)
-        : DEFAULT_WORKBENCH_SIDE_WIDTH
-    );
-    this.workbenchRightOpen =
-      data.sc_workbench_right_open !== undefined ? Boolean(data.sc_workbench_right_open) : false;
-    this.workbenchRightWidth = clampWorkbenchSideWidth(
-      data.sc_workbench_right_width !== undefined
-        ? Number(data.sc_workbench_right_width)
-        : DEFAULT_WORKBENCH_SIDE_WIDTH
-    );
-    if (
-      data.sc_active_tab === 'log' ||
-      data.sc_active_tab === 'manage' ||
-      data.sc_active_tab === 'spreadsheet' ||
-      data.sc_active_tab === 'calendar'
-    ) {
-      this.activePrimaryTab = data.sc_active_tab;
-    } else {
-      this.activePrimaryTab = 'log';
-    }
-    const storedRightTab = data.sc_workbench_right_tab;
-    if (
-      storedRightTab === 'log' ||
-      storedRightTab === 'manage' ||
-      storedRightTab === 'spreadsheet' ||
-      storedRightTab === 'calendar'
-    ) {
-      this.rightActivePrimaryTab =
-        storedRightTab !== this.activePrimaryTab
-          ? storedRightTab
-          : pickDistinctPrimaryTab(this.activePrimaryTab);
-    } else {
-      this.rightActivePrimaryTab =
-        this.activePrimaryTab !== 'calendar'
-          ? 'calendar'
-          : pickDistinctPrimaryTab(this.activePrimaryTab);
-    }
-    this.directMode = Boolean(data.sc_direct_mode);
-    this.directAutoRefresh =
-      data.sc_direct_autorefresh !== undefined ? Boolean(data.sc_direct_autorefresh) : true;
-    this.onlyShowErrorMessages = Boolean(data.sc_only_show_errors);
-    this.hideCookiePreferencesButton =
-      data.sc_hide_cookie_button !== undefined ? Boolean(data.sc_hide_cookie_button) : true;
-    this.hideSupportButton =
-      data.sc_hide_support_button !== undefined ? Boolean(data.sc_hide_support_button) : true;
-    this.calendarPinnedMode = data.sc_cal_pinned_mode === 'fixed' ? 'fixed' : 'relativeYear';
-    this.calendarPinnedYearOffset =
-      data.sc_cal_pinned_year_offset !== undefined && Number.isFinite(Number(data.sc_cal_pinned_year_offset))
-        ? Math.max(1, Math.min(20, Math.trunc(Number(data.sc_cal_pinned_year_offset))))
-        : 1;
-    this.calendarPinnedFixedMonth =
-      data.sc_cal_pinned_fixed_month !== undefined && Number.isFinite(Number(data.sc_cal_pinned_fixed_month))
-        ? Math.max(1, Math.min(12, Math.trunc(Number(data.sc_cal_pinned_fixed_month))))
-        : 1;
-    this.calendarPinnedFixedYear =
-      data.sc_cal_pinned_fixed_year !== undefined && Number.isFinite(Number(data.sc_cal_pinned_fixed_year))
-        ? Math.max(2020, Math.min(2099, Math.trunc(Number(data.sc_cal_pinned_fixed_year))))
-        : 2030;
-    this.dayViewColors = normalizeDayViewColors(data.sc_day_view_colors);
-    this.dayViewColumnWidths = normalizeDayViewColumnWidths(data.sc_day_view_column_widths);
-    this.dayViewIcons = normalizeDayViewIcons(data.sc_day_view_icons);
-    this.dayViewNutrients = normalizeDayViewNutrients(data.sc_day_view_nutrients);
-    this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
-      data.sc_day_view_nutrient_group_order
-    );
-    this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
-      typeof data.sc_google_sheets_folder_path === 'string' ? data.sc_google_sheets_folder_path : ''
-    );
-    const storedFolderId =
-      typeof data.sc_google_sheets_folder_id === 'string'
-        ? data.sc_google_sheets_folder_id.trim()
-        : '';
-    this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(storedFolderId)
-      ? storedFolderId
-      : '';
-    this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
-      data.sc_daily_calorie_target_override,
-      null
-    );
-    this.detectedCalorieTargetKcal = normalizeOptionalCalorieTarget(
-      data.sc_detected_calorie_target_kcal,
-      null
-    );
-    this.excludedFoodSources = normalizeExcludedFoodSources(data.sc_excluded_food_sources, []);
-    this.overrideDiaryChevronToDayView =
-      data.sc_override_diary_chevron !== undefined ? Boolean(data.sc_override_diary_chevron) : true;
-    this.syncAllDiaryChevronTooltips();
-    this.knownDiaryGroups = this.normalizeKnownGroupList(data.sc_known_diary_groups);
-    this.knownDiaryGroupOffset =
-      data.sc_known_diary_group_offset === 0 || data.sc_known_diary_group_offset === 1
-        ? data.sc_known_diary_group_offset
-        : null;
     this.captureKnownDiaryGroups(scrapeDomMealGroupNames(document), false);
     this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document), false);
-    this.preloadConfiguredLucideIcons();
-    this.useCloudDriveExplicit =
-      typeof data.sc_use_cloud_drive === 'boolean' ? data.sc_use_cloud_drive : null;
-    this.cloudDriveProvider = isCloudDriveProvider(data.sc_cloud_drive_provider)
-      ? data.sc_cloud_drive_provider
-      : '';
-    this.cloudPrefsPath =
-      typeof data.sc_cloud_prefs_path === 'string' && data.sc_cloud_prefs_path.trim()
-        ? data.sc_cloud_prefs_path.trim()
-        : DEFAULT_CLOUD_PREFS_PATH;
-    this.cloudExportProvider = isCloudDriveProvider(data.sc_cloud_export_provider)
-      ? data.sc_cloud_export_provider
-      : this.cloudDriveProvider;
-    this.cloudExportPath =
-      typeof data.sc_cloud_export_path === 'string' && data.sc_cloud_export_path.trim()
-        ? data.sc_cloud_export_path.trim()
-        : '';
-    this.cloudImportProvider = isCloudDriveProvider(data.sc_cloud_import_provider)
-      ? data.sc_cloud_import_provider
-      : '';
-    this.cloudImportPath =
-      typeof data.sc_cloud_import_path === 'string' && data.sc_cloud_import_path.trim()
-        ? data.sc_cloud_import_path.trim()
-        : '';
-    this.apiProfiles = mergeStoredApiProfiles(data.sc_api_profiles);
-    this.deps.directClient.setApiProfiles(this.apiProfiles);
     await this.formsExportCoordinator.hydrateFolderAndFormat(data);
 
     if (this.viewMode === 'workbench') {
@@ -1703,6 +1676,8 @@ export class CronometerSidebarController {
     btn.id = 'cronometer-sc-toggle';
     btn.type = 'button';
     btn.title = 'Toggle Cronometer Shortcodes';
+    btn.setAttribute('aria-label', 'Toggle Cronometer Shortcodes');
+    btn.setAttribute('aria-expanded', 'false');
     btn.textContent = '⌨️';
     Object.assign(btn.style, {
       position: 'fixed',
@@ -1753,7 +1728,7 @@ export class CronometerSidebarController {
       transition: 'transform 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
       display: 'flex',
       flexDirection: 'column',
-      fontFamily: "'Inter', sans-serif",
+      fontFamily: SYSTEM_UI_FONT_STACK,
       transform: this.position === 'left' ? 'translateX(-150%)' : 'translateX(150%)',
     });
 
@@ -1774,7 +1749,7 @@ export class CronometerSidebarController {
       zIndex: '999998',
       display: 'none',
       flexDirection: 'column',
-      fontFamily: "'Inter', sans-serif",
+      fontFamily: SYSTEM_UI_FONT_STACK,
       boxSizing: 'border-box',
     });
     rightSidebar.innerHTML = buildCronometerRightSidebarHtml();
@@ -1940,25 +1915,63 @@ export class CronometerSidebarController {
     });
   }
 
+  /**
+   * Lightweight layout-only update used during active sidebar resize drags so
+   * `mousemove` stays smooth at 60fps without rebuilding all 6 Workbench views.
+   */
+  private applyWorkbenchResizeGeometry(): void {
+    const layoutState = this.getLayoutState();
+    if (this.layoutStyleEl) {
+      this.layoutStyleEl.textContent = buildWorkbenchLayoutCss(layoutState);
+    }
+    if (this.sidebarEl) {
+      this.sidebarEl.style.width = `${layoutState.workbenchSideWidth}px`;
+    }
+    if (this.rightSidebarEl) {
+      this.rightSidebarEl.style.width = `${layoutState.workbenchRightWidth ?? DEFAULT_WORKBENCH_SIDE_WIDTH}px`;
+    }
+    const leftOffset = getWorkbenchLeftOffset(
+      layoutState.workbenchSideOpen,
+      layoutState.workbenchSideWidth
+    );
+    const rightOffset = getWorkbenchRightOffset(
+      layoutState.workbenchRightOpen,
+      layoutState.workbenchRightWidth
+    );
+    for (const id of WORKBENCH_OFFSET_ELEMENT_IDS) {
+      const el = document.getElementById(id);
+      if (el) {
+        el.style.left = `${leftOffset}px`;
+        el.style.right = `${rightOffset}px`;
+      }
+    }
+  }
+
   private bindResizeHandle(sidebar: HTMLDivElement): void {
     const resizer = sidebar.querySelector<HTMLElement>('#cronometer-sc-resizer');
     if (!resizer) return;
+    resizer.setAttribute('role', 'separator');
+    resizer.setAttribute('aria-orientation', 'vertical');
+    resizer.setAttribute('aria-label', 'Resize sidebar');
 
     let isResizing = false;
     let resizeStartX = 0;
     let resizeStartWidth = 350;
+    let pendingRafId: number | null = null;
+    let latestClientX = 0;
 
-    const onMove = (ev: MouseEvent): void => {
+    const flushResizeFrame = (): void => {
+      pendingRafId = null;
       if (!isResizing) return;
       if (this.viewMode === 'workbench') {
-        const delta = ev.clientX - resizeStartX;
+        const delta = latestClientX - resizeStartX;
         this.workbenchSideWidth = clampWorkbenchSideWidth(resizeStartWidth + delta);
-        this.updatePinnedUI();
+        this.applyWorkbenchResizeGeometry();
         return;
       }
 
       const delta =
-        this.position === 'left' ? ev.clientX - resizeStartX : resizeStartX - ev.clientX;
+        this.position === 'left' ? latestClientX - resizeStartX : resizeStartX - latestClientX;
       const newWidth = Math.max(200, Math.min(800, resizeStartWidth + delta));
       this.width = newWidth;
       sidebar.style.width = `${newWidth}px`;
@@ -1968,8 +1981,21 @@ export class CronometerSidebarController {
       }
     };
 
+    const onMove = (ev: MouseEvent): void => {
+      if (!isResizing) return;
+      latestClientX = ev.clientX;
+      if (pendingRafId === null) {
+        pendingRafId = window.requestAnimationFrame(flushResizeFrame);
+      }
+    };
+
     const onUp = (): void => {
       if (!isResizing) return;
+      if (pendingRafId !== null) {
+        window.cancelAnimationFrame(pendingRafId);
+        pendingRafId = null;
+        flushResizeFrame();
+      }
       isResizing = false;
       document.body.style.cursor = '';
       if (this.viewMode === 'workbench') {
@@ -1991,6 +2017,7 @@ export class CronometerSidebarController {
     resizer.addEventListener('mousedown', (ev) => {
       isResizing = true;
       resizeStartX = ev.clientX;
+      latestClientX = ev.clientX;
       resizeStartWidth =
         parseInt(getComputedStyle(sidebar).width, 10) ||
         (this.viewMode === 'workbench' ? this.workbenchSideWidth : this.width);
@@ -2003,6 +2030,10 @@ export class CronometerSidebarController {
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
     this.cleanups.push(() => {
+      if (pendingRafId !== null) {
+        window.cancelAnimationFrame(pendingRafId);
+        pendingRafId = null;
+      }
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
     });
@@ -2011,20 +2042,39 @@ export class CronometerSidebarController {
   private bindRightResizeHandle(rightSidebar: HTMLDivElement): void {
     const resizer = rightSidebar.querySelector<HTMLElement>('#cronometer-sc-right-resizer');
     if (!resizer) return;
+    resizer.setAttribute('role', 'separator');
+    resizer.setAttribute('aria-orientation', 'vertical');
+    resizer.setAttribute('aria-label', 'Resize right sidebar');
 
     let isResizing = false;
     let resizeStartX = 0;
     let resizeStartWidth = DEFAULT_WORKBENCH_SIDE_WIDTH;
+    let pendingRafId: number | null = null;
+    let latestClientX = 0;
+
+    const flushResizeFrame = (): void => {
+      pendingRafId = null;
+      if (!isResizing || this.viewMode !== 'workbench') return;
+      const delta = resizeStartX - latestClientX;
+      this.workbenchRightWidth = clampWorkbenchSideWidth(resizeStartWidth + delta);
+      this.applyWorkbenchResizeGeometry();
+    };
 
     const onMove = (ev: MouseEvent): void => {
       if (!isResizing || this.viewMode !== 'workbench') return;
-      const delta = resizeStartX - ev.clientX;
-      this.workbenchRightWidth = clampWorkbenchSideWidth(resizeStartWidth + delta);
-      this.updatePinnedUI();
+      latestClientX = ev.clientX;
+      if (pendingRafId === null) {
+        pendingRafId = window.requestAnimationFrame(flushResizeFrame);
+      }
     };
 
     const onUp = (): void => {
       if (!isResizing) return;
+      if (pendingRafId !== null) {
+        window.cancelAnimationFrame(pendingRafId);
+        pendingRafId = null;
+        flushResizeFrame();
+      }
       isResizing = false;
       document.body.style.cursor = '';
       const finalWidth = clampWorkbenchSideWidth(
@@ -2040,6 +2090,7 @@ export class CronometerSidebarController {
       if (this.viewMode !== 'workbench') return;
       isResizing = true;
       resizeStartX = ev.clientX;
+      latestClientX = ev.clientX;
       resizeStartWidth =
         parseInt(getComputedStyle(rightSidebar).width, 10) || this.workbenchRightWidth;
       document.body.style.cursor = 'col-resize';
@@ -2048,6 +2099,10 @@ export class CronometerSidebarController {
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
     this.cleanups.push(() => {
+      if (pendingRafId !== null) {
+        window.cancelAnimationFrame(pendingRafId);
+        pendingRafId = null;
+      }
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
     });
@@ -2078,6 +2133,8 @@ export class CronometerSidebarController {
     this.deps.dayTimestampModal.setTheme(this.theme);
     this.deps.dayTransferFoodModal.setTheme(this.theme);
     this.deps.dayFoodInspectorModal.setTheme(this.theme);
+    this.deps.nutrientBreakdownModal.setTheme(this.theme);
+    this.deps.cloudFileModal.setTheme(this.theme);
     this.updatePinnedUI();
   }
 
@@ -2750,10 +2807,12 @@ export class CronometerSidebarController {
       const fetchedEntries = await this.deps.directClient.fetchDayInfoEntries(date);
       if (this.deps.syncQueue.hasPendingWork(iso)) continue;
       if (fetchedEntries !== null) {
-        this.deps.daySync.setCapturedServings(iso, fetchedEntries.servings);
-        this.deps.daySync.setCapturedExercises(iso, fetchedEntries.exercises);
-        this.deps.daySync.setCapturedBiometrics(iso, fetchedEntries.biometrics);
-        this.deps.daySync.setCapturedNotes(iso, fetchedEntries.notes);
+        writeDayEntryCaches(this.deps.daySync, iso, {
+          servings: fetchedEntries.servings,
+          exercises: fetchedEntries.exercises,
+          biometrics: fetchedEntries.biometrics,
+          notes: fetchedEntries.notes,
+        });
         if (typeof fetchedEntries.isComplete === 'boolean') {
           this.recordDayCompleteStatus(iso, fetchedEntries.isComplete, true);
         }
@@ -2773,6 +2832,57 @@ export class CronometerSidebarController {
 
       if (isVisibleIso || this.daySnapshots.has(iso)) {
         await this.loadDayNutrients(date, { forceFetchDayInfo: false, silent: true });
+        if (fetchedEntries !== null && !this.deps.syncQueue.hasPendingWork(iso)) {
+          const profiles = new Map(this.dayNutrientProfiles.get(iso) ?? []);
+          const missingMeasures = findFoodIdsNeedingProfileOrMeasures(
+            fetchedEntries.servings,
+            profiles
+          );
+          if (missingMeasures.length > 0) {
+            const newlyHydrated: CachedFoodNutrientProfile[] = [];
+            for (const foodId of missingMeasures) {
+              if (this.deps.syncQueue.hasPendingWork(iso)) break;
+              try {
+                const bundle = await this.deps.directClient.fetchFoodDetailBundle(foodId);
+                if (bundle?.nutrientProfile) {
+                  profiles.set(bundle.nutrientProfile.foodId, bundle.nutrientProfile);
+                  newlyHydrated.push(bundle.nutrientProfile);
+                }
+              } catch {
+                // Non-fatal: keep existing profile or fallback display
+              }
+            }
+            if (newlyHydrated.length > 0) {
+              try {
+                await this.deps.foodNutrientCache.putMany(newlyHydrated);
+              } catch (cacheErr) {
+                console.warn('[CronometerSidebar] Failed to persist reconciled profiles:', cacheErr);
+              }
+              this.dayNutrientProfiles.set(iso, profiles);
+            }
+          }
+          if (!this.deps.syncQueue.hasPendingWork(iso)) {
+            const existing = this.daySnapshots.get(iso);
+            const biometricCatalog =
+              fetchedEntries.biometrics.length > 0
+                ? await this.ensureBiometricCatalogLoaded()
+                : this.biometricCatalogCache;
+            if (!this.deps.syncQueue.hasPendingWork(iso)) {
+              const reconciledSnapshot = buildDaySnapshotFromRpc({
+                date,
+                dayInfo: fetchedEntries,
+                profilesById: profiles,
+                knownDiaryGroups: this.knownDiaryGroups,
+                groupBaseOffset: this.knownDiaryGroupOffset,
+                biometricCatalog,
+                calorieTargetKcal: existing?.calorieTargetKcal ?? this.detectedCalorieTargetKcal,
+                defaultCalorieUnit: existing?.calorieType || 'kcal',
+              });
+              this.daySnapshots.set(iso, reconciledSnapshot);
+              this.renderDayView();
+            }
+          }
+        }
       }
     }
   }
@@ -2896,6 +3006,18 @@ export class CronometerSidebarController {
     );
   }
 
+  private cutFoodRowsToClipboard(
+    isoDate: string,
+    rowIndices: number[],
+    sourceGroupName?: string
+  ): Promise<void> {
+    return this.dayTransferCoordinator.cutFoodRowsToClipboard(
+      isoDate,
+      rowIndices,
+      sourceGroupName
+    );
+  }
+
   private pasteFoodClipboard(isoDate: string, targetGroupName?: string): Promise<void> {
     return this.dayTransferCoordinator.pasteFoodClipboard(isoDate, targetGroupName);
   }
@@ -2981,6 +3103,20 @@ export class CronometerSidebarController {
     } else if (trendsInfo) {
       this.trendsCoordinator.ensureTabLoaded(tabId as TrendsMainTabId);
     }
+  }
+
+  private reorderMainTabs(nextTabs: MainTabId[]): void {
+    if (nextTabs.length !== this.openMainTabs.length) return;
+    const currentSet = new Set(this.openMainTabs);
+    const seen = new Set<MainTabId>();
+    for (const id of nextTabs) {
+      if (!currentSet.has(id) || seen.has(id)) return;
+      seen.add(id);
+    }
+    const unchanged = nextTabs.every((id, idx) => id === this.openMainTabs[idx]);
+    if (unchanged) return;
+    this.openMainTabs = [...nextTabs];
+    this.deps.workbenchShell.render(this.getLayoutState());
   }
 
   private closeMainTab(tabId: MainTabId): void {
@@ -3073,10 +3209,12 @@ export class CronometerSidebarController {
       calorieTargetKcal: effectiveTarget.targetKcal,
       calorieTargetIsOverride: effectiveTarget.isOverride,
       clipboardCount: this.dayTransferCoordinator.getClipboardCount(),
+      clipboardMode: this.dayTransferCoordinator.getClipboardMode(),
       clipboardSummary: this.dayTransferCoordinator.getClipboardSummary(),
       clipboardPreservesGroups: iso
         ? this.dayTransferCoordinator.shouldPreserveOriginalGroupsOnPaste(iso)
         : false,
+      cutRowIndices: iso ? this.dayTransferCoordinator.getCutRowIndicesForIso(iso) : undefined,
       isComplete: iso ? this.isDayComplete(iso) : false,
       resolveLucideSvg: (name) => this.deps.iconCatalog.getLucideInnerSvg(name),
     });
@@ -3548,6 +3686,7 @@ export class CronometerSidebarController {
       daySingleNoteSelected: this.daySingleNoteSelected,
       daySelectedEditableCount: this.daySelectedEditableCount,
       dayClipboardCount: this.dayTransferCoordinator.getClipboardCount(),
+      dayClipboardMode: this.dayTransferCoordinator.getClipboardMode(),
       dayClipboardSummary: this.dayTransferCoordinator.getClipboardSummary(),
       dayClipboardPreservesGroups: activeDayIso
         ? this.dayTransferCoordinator.shouldPreserveOriginalGroupsOnPaste(activeDayIso)
@@ -3576,15 +3715,16 @@ export class CronometerSidebarController {
 
     if (this.toggleBtn) {
       this.toggleBtn.textContent = this.isOpen ? '❌' : '⌨️';
+      this.toggleBtn.setAttribute('aria-expanded', this.isOpen ? 'true' : 'false');
     }
 
     this.updatePinnedUI();
 
     if (this.isOpen) {
+      this.renderAllViews();
       this.schedule(() => {
         this.querySidebar<HTMLInputElement>('#cronometer-sc-input')?.focus();
       }, 150);
-      void this.hydrateFromStorage();
     }
   }
 
@@ -3927,7 +4067,7 @@ export class CronometerSidebarController {
     let anyDirectLogged = false;
     for (let i = 0; i < commands.length; i++) {
       const cmd = commands[i];
-      const usedDirect = await this.runAutomation(cmd.data, cmd.quantity, i);
+      const usedDirect = await this.runAutomation(cmd.data, cmd.quantity);
       if (usedDirect) anyDirectLogged = true;
     }
 
@@ -3941,7 +4081,7 @@ export class CronometerSidebarController {
     if (!sc) return;
     const qty = sc.defaultQuantity ?? sc.baseQuantity ?? 1;
     this.showToast(`Logging ${code}...`, 'info');
-    const usedDirect = await this.runAutomation(sc, qty, 0);
+    const usedDirect = await this.runAutomation(sc, qty);
     if (usedDirect) {
       await this.maybeSoftRefreshAfterDirect();
     }
@@ -3949,8 +4089,7 @@ export class CronometerSidebarController {
 
   private async runAutomation(
     foodData: { foodName: string; unit: string },
-    quantity: number,
-    orderOffset = 0
+    quantity: number
   ): Promise<boolean> {
     const banner = this.querySidebar<HTMLElement>('#cronometer-sc-active-automation');
     const titleEl = this.querySidebar<HTMLElement>('#cronometer-sc-active-title');
@@ -3963,20 +4102,28 @@ export class CronometerSidebarController {
         const activeDayDate = parseDayMainTabId(this.activeMainTab);
         if (activeDayDate) {
           const iso = toIsoDateKey(activeDayDate);
-          const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
-          const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-          const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-          const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
-          const domGroupNames = scrapeDomMealGroupNames(document);
-          if (domGroupNames.length > 0) {
-            this.captureKnownDiaryGroups(domGroupNames, false);
+          if (this.isDayComplete(iso)) {
+            if (banner) banner.style.display = 'none';
+            this.showToast(
+              'This day is marked complete. Mark it incomplete to make edits.',
+              'info',
+              3000
+            );
+            return false;
           }
-          const mealGroups = buildDayMealGroupOptions(
+          const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
+          const {
+            servings: currentServings,
+            exercises: currentExercises,
+            biometrics: currentBiometrics,
+            notes: currentNotes,
+          } = readDayEntryCaches(this.deps.daySync, iso);
+          const mealGroups = buildDayMealGroupOptionsWithDom(
+            activeDayDate,
             currentSnapshot,
             currentServings,
-            domGroupNames,
             this.knownDiaryGroups,
+            (groups, persist) => this.captureKnownDiaryGroups(groups, persist),
             this.knownDiaryGroupOffset
           );
 
@@ -4114,16 +4261,11 @@ export class CronometerSidebarController {
           return false;
         }
 
-        const result = await this.deps.directClient.logFoodItem(
-          foodData,
-          quantity,
-          {
-            onStep: (text) => {
-              if (stepEl) stepEl.textContent = text;
-            },
+        const result = await this.deps.directClient.logFoodItem(foodData, quantity, {
+          onStep: (text) => {
+            if (stepEl) stepEl.textContent = text;
           },
-          orderOffset
-        );
+        });
         this.showToast(`Logged (Direct): ${result.quantity} ${foodData.unit} ${result.foodName}`, 'success');
         if (banner) banner.style.display = 'none';
         this.querySidebar<HTMLInputElement>('#cronometer-sc-input')?.focus();
@@ -4257,6 +4399,29 @@ export class CronometerSidebarController {
     }
   }
 
+  private ensureToastStackContainer(): HTMLDivElement {
+    if (this.toastStackEl && this.toastStackEl.isConnected) {
+      return this.toastStackEl;
+    }
+    const stack = document.createElement('div');
+    stack.id = 'cronometer-sc-toast-stack';
+    Object.assign(stack.style, {
+      position: 'fixed',
+      bottom: '80px',
+      right: '20px',
+      display: 'flex',
+      flexDirection: 'column-reverse',
+      alignItems: 'flex-end',
+      gap: '8px',
+      zIndex: '1000012',
+      pointerEvents: 'none',
+      maxWidth: '420px',
+    });
+    document.body.appendChild(stack);
+    this.toastStackEl = stack;
+    return stack;
+  }
+
   private showToast(
     message: string,
     tone: ToastTone = 'info',
@@ -4265,35 +4430,44 @@ export class CronometerSidebarController {
   ): void {
     if (!shouldDisplayToast(tone, this.onlyShowErrorMessages)) return;
 
+    const stack = this.ensureToastStackContainer();
+    if (stack.childElementCount === 0) {
+      stack.style.bottom = bottomOffset;
+    }
+
     const toast = document.createElement('div');
+    const isUrgent = tone === 'warning' || tone === 'error';
+    toast.setAttribute('role', isUrgent ? 'alert' : 'status');
+    toast.setAttribute('aria-live', isUrgent ? 'assertive' : 'polite');
+
     let bg = '#0284c7';
     if (tone === 'success') bg = '#16a34a';
-    if (tone === 'warning' || tone === 'error') bg = '#dc2626';
+    if (isUrgent) bg = '#dc2626';
 
     Object.assign(toast.style, {
-      position: 'fixed',
-      bottom: bottomOffset,
-      right: '20px',
       padding: '12px 18px',
       backgroundColor: bg,
       color: '#ffffff',
       borderRadius: '6px',
       boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-      zIndex: '1000012',
       fontSize: '13px',
-      fontFamily: "'Inter', sans-serif",
+      fontFamily: SYSTEM_UI_FONT_STACK,
       fontWeight: '500',
+      pointerEvents: 'auto',
       transition: 'opacity 0.2s ease, transform 0.2s ease',
     });
 
     toast.textContent = message;
-    document.body.appendChild(toast);
+    stack.appendChild(toast);
 
     this.schedule(() => {
       toast.style.opacity = '0';
       toast.style.transform = 'translateY(10px)';
       this.schedule(() => {
         toast.remove();
+        if (this.toastStackEl && this.toastStackEl.childElementCount === 0) {
+          this.toastStackEl.style.bottom = '80px';
+        }
       }, 200);
     }, duration);
   }

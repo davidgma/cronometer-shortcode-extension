@@ -14,7 +14,10 @@
 import { CachedFoodNutrientProfile } from '../infrastructure/foodNutrientCache.ts';
 import { escapeHtml } from '../shared/validation.ts';
 import { CalendarDate, parseIsoDateKey, toIsoDateKey } from './calendarPanel.ts';
-import { computeNutrientMasonryColumnCount } from './dayViewNutrients.ts';
+import {
+  computeNutrientMasonryColumnCount,
+  packNutrientCardsIntoColumns,
+} from './dayViewNutrients.ts';
 import {
   formatNutrientPercent,
   formatNutrientQuantity,
@@ -35,7 +38,6 @@ import {
   extractBiometricTrendSeries,
 } from './trendsCharts.ts';
 import {
-  ComputedRangeNutrientGroupCard,
   ComputedRangeNutrientRow,
   computeRangeNutrientContributors,
   RangeNutrientDrilldownResult,
@@ -128,41 +130,25 @@ function formatDayRowDate(date: CalendarDate): string {
   return `${wd}, ${date.day} ${monthLabel}`;
 }
 
+const WHOLE_NUMBER_FMT = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 0 });
+const ONE_DEC_INT_FMT = new Intl.NumberFormat('en-GB', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+});
+const ONE_DEC_FMT = new Intl.NumberFormat('en-GB', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 1,
+});
+
 function formatWholeNumber(value: number): string {
   if (!Number.isFinite(value)) return '0';
-  return new Intl.NumberFormat('en-GB', { maximumFractionDigits: 0 }).format(Math.round(value));
+  return WHOLE_NUMBER_FMT.format(Math.round(value));
 }
 
 function formatOneDecimal(value: number): string {
   if (!Number.isFinite(value)) return '0';
   const rounded = Math.round(value * 10) / 10;
-  return new Intl.NumberFormat('en-GB', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1,
-  }).format(rounded);
-}
-
-function packRangeCardsIntoColumns(
-  groups: readonly ComputedRangeNutrientGroupCard[],
-  columnCount: number
-): ComputedRangeNutrientGroupCard[][] {
-  if (groups.length === 0) return [];
-  const cols = Math.max(1, Math.min(Math.floor(columnCount) || 1, groups.length));
-  const columns: ComputedRangeNutrientGroupCard[][] = Array.from({ length: cols }, () => []);
-  const heights: number[] = Array.from({ length: cols }, () => 0);
-
-  for (const group of groups) {
-    let bestIdx = 0;
-    for (let i = 1; i < cols; i += 1) {
-      if (heights[i] < heights[bestIdx]) {
-        bestIdx = i;
-      }
-    }
-    columns[bestIdx].push(group);
-    heights[bestIdx] += 2.4 + group.rows.length;
-  }
-
-  return columns.filter((col) => col.length > 0);
+  return Number.isInteger(rounded) ? ONE_DEC_INT_FMT.format(rounded) : ONE_DEC_FMT.format(rounded);
 }
 
 function buildTrendsViewCss(): string {
@@ -366,6 +352,12 @@ function buildTrendsViewCss(): string {
     .sc-tr-btn:disabled {
       opacity: 0.5;
       cursor: default;
+    }
+
+    .sc-tr-preset-btn:focus-visible,
+    .sc-tr-btn:focus-visible {
+      outline: 2px solid var(--tr-blue);
+      outline-offset: 2px;
     }
 
     .sc-tr-btn.is-danger {
@@ -572,6 +564,11 @@ function buildTrendsViewCss(): string {
       background-color: var(--tr-row-hover);
     }
 
+    .sc-tr-nutrient-table tbody tr:focus-visible {
+      outline: 2px solid var(--tr-blue);
+      outline-offset: -2px;
+    }
+
     .sc-tr-nut-name {
       padding: 4px 8px 4px 10px;
       white-space: nowrap;
@@ -731,6 +728,11 @@ function buildTrendsViewCss(): string {
       background-color: var(--tr-row-hover);
     }
 
+    .sc-tr-data-table tbody tr.is-clickable:focus-visible {
+      outline: 2px solid var(--tr-blue);
+      outline-offset: -2px;
+    }
+
     .sc-tr-data-table tbody tr.is-empty-day td {
       color: var(--tr-muted);
       opacity: 0.78;
@@ -764,6 +766,7 @@ export class CronometerTrendsView implements TrendsViewPort {
   private readonly caloriesModeByTab = new Map<string, CaloriesChartMode>();
   private readonly showRollingAvgByTab = new Map<string, boolean>();
   private readonly selectedBiometricByTab = new Map<string, string>();
+  private readonly creatingGoogleSheetByTab = new Set<string>();
 
   public mount(callbacks: TrendsViewCallbacks): void {
     this.callbacks = callbacks;
@@ -796,6 +799,7 @@ export class CronometerTrendsView implements TrendsViewPort {
       });
 
       root.addEventListener('click', (ev) => this.handleClick(ev));
+      root.addEventListener('keydown', (ev) => this.handleKeyDown(ev));
       root.addEventListener('change', (ev) => this.handleChange(ev));
 
       document.body.appendChild(root);
@@ -823,6 +827,7 @@ export class CronometerTrendsView implements TrendsViewPort {
     this.caloriesModeByTab.delete(tabId);
     this.showRollingAvgByTab.delete(tabId);
     this.selectedBiometricByTab.delete(tabId);
+    this.creatingGoogleSheetByTab.delete(tabId);
   }
 
   public clearAllTabStates(): void {
@@ -832,6 +837,7 @@ export class CronometerTrendsView implements TrendsViewPort {
     this.caloriesModeByTab.clear();
     this.showRollingAvgByTab.clear();
     this.selectedBiometricByTab.clear();
+    this.creatingGoogleSheetByTab.clear();
   }
 
   public dispose(): void {
@@ -984,6 +990,39 @@ export class CronometerTrendsView implements TrendsViewPort {
     }
   }
 
+  private handleKeyDown(ev: KeyboardEvent): void {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    const target = ev.target as Element | null;
+    if (!target || !this.lastState?.tabId) return;
+    const tabId = this.lastState.tabId;
+
+    const nutrientRowEl = target.closest('[data-tr-nutrient-key]');
+    if (nutrientRowEl) {
+      ev.preventDefault();
+      const key = nutrientRowEl.getAttribute('data-tr-nutrient-key');
+      if (key) {
+        const current = this.selectedNutrientByTab.get(tabId);
+        if (current === key) {
+          this.selectedNutrientByTab.delete(tabId);
+        } else {
+          this.selectedNutrientByTab.set(tabId, key);
+        }
+        this.render(this.lastState);
+      }
+      return;
+    }
+
+    const dayRowEl = target.closest('[data-tr-open-day]');
+    if (dayRowEl) {
+      ev.preventDefault();
+      const iso = dayRowEl.getAttribute('data-tr-open-day');
+      const parsed = iso ? parseIsoDateKey(iso) : null;
+      if (parsed) {
+        this.callbacks?.onOpenDayView(parsed);
+      }
+    }
+  }
+
   private getCurrentBiometricSeries(state: TrendsViewRenderState): BiometricTrendSeries[] {
     if (!state.computation || state.computation.totalBiometrics <= 0) return [];
     return extractBiometricTrendSeries({
@@ -1033,7 +1072,17 @@ export class CronometerTrendsView implements TrendsViewPort {
 
   private async handleCreateGoogleSheet(): Promise<void> {
     const state = this.lastState;
-    if (!state?.computation || !this.callbacks?.onCreateGoogleSheet) return;
+    const tabId = state?.tabId;
+    if (
+      !tabId ||
+      !state?.computation ||
+      !this.callbacks?.onCreateGoogleSheet ||
+      this.creatingGoogleSheetByTab.has(tabId)
+    ) {
+      return;
+    }
+    this.creatingGoogleSheetByTab.add(tabId);
+    this.render(state);
     const biometricSeries = this.getCurrentBiometricSeries(state);
     const xlsxBytes = buildTrendsWorkbookXlsx({
       computation: state.computation,
@@ -1043,10 +1092,15 @@ export class CronometerTrendsView implements TrendsViewPort {
     const title = formatTrendsGoogleSheetTitle(state.computation.start, state.computation.end);
     try {
       const result = await this.callbacks.onCreateGoogleSheet({ title, xlsxBytes, tsv });
-      this.callbacks.onShowToast?.(result.message, 'success', 4200);
+      this.callbacks?.onShowToast?.(result.message, 'success', 4200);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sheet export failed.';
-      this.callbacks.onShowToast?.(msg, 'error', 4200);
+      this.callbacks?.onShowToast?.(msg, 'error', 4200);
+    } finally {
+      this.creatingGoogleSheetByTab.delete(tabId);
+      if (this.rootEl && this.lastState?.tabId === tabId && this.lastState.visible) {
+        this.render(this.lastState);
+      }
     }
   }
 
@@ -1130,8 +1184,9 @@ export class CronometerTrendsView implements TrendsViewPort {
         `<button type="button" class="sc-tr-btn" data-tr-action="copy-tsv" title="Copy summary and nutrient averages as tab-separated text">📋 TSV</button>`
       );
       if (this.callbacks?.onCreateGoogleSheet) {
+        const creatingSheet = this.creatingGoogleSheetByTab.has(tabId);
         parts.push(
-          `<button type="button" class="sc-tr-btn" data-tr-action="create-google-sheet" title="Create Google Sheet via Clockie H2 Bridge or clipboard fallback">📊 Sheets</button>`
+          `<button type="button" class="sc-tr-btn" data-tr-action="create-google-sheet"${creatingSheet ? ' disabled' : ''} title="Create Google Sheet via Clockie H2 Bridge or clipboard fallback">${creatingSheet ? 'Creating…' : '📊 Sheets'}</button>`
         );
       }
     }
@@ -1258,8 +1313,8 @@ export class CronometerTrendsView implements TrendsViewPort {
       '<h3 class="sc-tr-section-title">Calories &amp; Macros Trend</h3>' +
       '<div class="sc-tr-chart-controls">' +
       '<div class="sc-tr-seg-group" role="group" aria-label="Calories chart mode">' +
-      `<button type="button" class="sc-tr-seg-btn${mode === 'macros' ? ' is-active' : ''}" data-tr-action="set-calories-mode" data-tr-mode="macros">Stacked Macros</button>` +
-      `<button type="button" class="sc-tr-seg-btn${mode === 'net' ? ' is-active' : ''}" data-tr-action="set-calories-mode" data-tr-mode="net">Intake vs. Net</button>` +
+      `<button type="button" class="sc-tr-seg-btn${mode === 'macros' ? ' is-active' : ''}" aria-pressed="${mode === 'macros' ? 'true' : 'false'}" data-tr-action="set-calories-mode" data-tr-mode="macros">Stacked Macros</button>` +
+      `<button type="button" class="sc-tr-seg-btn${mode === 'net' ? ' is-active' : ''}" aria-pressed="${mode === 'net' ? 'true' : 'false'}" data-tr-action="set-calories-mode" data-tr-mode="net">Intake vs. Net</button>` +
       '</div>' +
       `<label class="sc-tr-toggle-label"><input type="checkbox" data-tr-action="toggle-rolling-avg"${showRollingAvg ? ' checked' : ''} /><span>7d avg</span></label>` +
       '</div>' +
@@ -1357,7 +1412,7 @@ export class CronometerTrendsView implements TrendsViewPort {
       Math.max(320, this.availableWidthPx - 64),
       comp.groups.length
     );
-    const columns = packRangeCardsIntoColumns(comp.groups, colCount);
+    const columns = packNutrientCardsIntoColumns(comp.groups, colCount);
 
     const hint =
       comp.divisorDays === 0
@@ -1432,7 +1487,7 @@ export class CronometerTrendsView implements TrendsViewPort {
     if (row.max !== null) tooltipParts.push(`Max: ${formatNutrientQuantity(row.max)} ${row.unit}`);
 
     return (
-      `<tr class="${isSelected ? 'is-selected' : ''}" data-tr-nutrient-key="${escapeHtml(row.key)}" title="${escapeHtml(tooltipParts.join(' · '))}">` +
+      `<tr class="${isSelected ? 'is-selected' : ''}" tabindex="0" aria-label="Inspect ${escapeHtml(row.name)} range breakdown" data-tr-nutrient-key="${escapeHtml(row.key)}" title="${escapeHtml(tooltipParts.join(' · '))}">` +
       `<td class="sc-tr-nut-name${row.indent === 0 ? ' is-root' : ''}" style="padding-left:${padLeft}px">${escapeHtml(row.name)}</td>` +
       `<td class="sc-tr-nut-qty">${escapeHtml(formatNutrientQuantity(row.avgAmount))} ${escapeHtml(row.unit)}</td>` +
       `<td class="sc-tr-nut-bar-cell"><div class="sc-tr-nut-bar-track"><div class="sc-tr-nut-bar-fill ${fillClass}" style="width:${Math.round(row.barPercent)}%"></div></div></td>` +
@@ -1516,7 +1571,7 @@ export class CronometerTrendsView implements TrendsViewPort {
       const pctCls =
         pt.status === 'overMax' ? 'is-over' : pt.status === 'met' ? 'is-met' : 'is-under';
       parts.push(
-        `<tr class="is-clickable${pt.isLogged ? '' : ' is-empty-day'}" data-tr-open-day="${escapeHtml(pt.isoDate)}" title="Open ${escapeHtml(pt.isoDate)} in Day View">` +
+        `<tr class="is-clickable${pt.isLogged ? '' : ' is-empty-day'}" tabindex="0" aria-label="Open ${escapeHtml(pt.isoDate)} in Day View" data-tr-open-day="${escapeHtml(pt.isoDate)}" title="Open ${escapeHtml(pt.isoDate)} in Day View">` +
           `<td><span class="sc-tr-day-link">${escapeHtml(formatDayRowDate(pt.date))}</span>${pt.isLogged ? '' : ' (empty)'}</td>` +
           `<td class="is-num">${escapeHtml(formatNutrientQuantity(pt.amount))} ${escapeHtml(n.unit)}</td>` +
           `<td class="is-num sc-tr-nut-pct ${pctCls}">${escapeHtml(formatNutrientPercent(pt.percentRda))}</td>` +
@@ -1557,7 +1612,7 @@ export class CronometerTrendsView implements TrendsViewPort {
 
       for (const day of comp.days) {
         parts.push(
-          `<tr class="is-clickable${day.isLogged ? '' : ' is-empty-day'}" data-tr-open-day="${escapeHtml(day.isoDate)}" title="Open ${escapeHtml(day.isoDate)} in Day View">` +
+          `<tr class="is-clickable${day.isLogged ? '' : ' is-empty-day'}" tabindex="0" aria-label="Open ${escapeHtml(day.isoDate)} in Day View" data-tr-open-day="${escapeHtml(day.isoDate)}" title="Open ${escapeHtml(day.isoDate)} in Day View">` +
             `<td><span class="sc-tr-day-link">${escapeHtml(formatDayRowDate(day.date))}</span></td>` +
             `<td class="is-num">${day.foodCount}</td>` +
             `<td class="is-num">${formatWholeNumber(day.intakeCalories)} kcal</td>` +

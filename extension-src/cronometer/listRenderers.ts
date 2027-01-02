@@ -65,6 +65,7 @@ export function renderGlossaryList(params: {
     return;
   }
 
+  const frag = document.createDocumentFragment();
   for (const code of codes) {
     const data = shortcodes[code];
     const qty = data.defaultQuantity ?? data.baseQuantity ?? 1;
@@ -92,7 +93,7 @@ export function renderGlossaryList(params: {
         ${escapeHtml(data.foodName)}
       </div>
       <div class="sc-glossary-footer" style="display: flex; gap: 8px; justify-content: space-between; margin-top: 2px; border-top: 1px solid #475569; padding-top: 3px;">
-        <button type="button" class="cronometer-sc-inject-btn" style="background: none; border: none; color: #4caf50; padding: 0; cursor: pointer; font-size: 10px; text-align: left; font-weight: 600;">⚡ Autolog</button>
+        <button type="button" class="cronometer-sc-inject-btn" aria-label="Autolog ${escapeHtml(code)} (${escapeHtml(data.foodName)})" style="background: none; border: none; color: #4caf50; padding: 0; cursor: pointer; font-size: 10px; text-align: left; font-weight: 600;">⚡ Autolog</button>
       </div>
     `;
 
@@ -100,8 +101,9 @@ export function renderGlossaryList(params: {
       onRunCode(code);
     });
 
-    container.appendChild(itemEl);
+    frag.appendChild(itemEl);
   }
+  container.appendChild(frag);
 }
 
 /**
@@ -109,6 +111,7 @@ export function renderGlossaryList(params: {
  * so the list stays uncluttered without using native window.confirm() popups.
  */
 function createCompactRowActions(
+  itemLabel: string,
   isConfirmingDelete: boolean,
   onEdit: () => void,
   onRequestDelete: () => void,
@@ -120,6 +123,7 @@ function createCompactRowActions(
   const editBtn = document.createElement('button');
   editBtn.type = 'button';
   editBtn.title = 'Edit';
+  editBtn.setAttribute('aria-label', `Edit ${itemLabel}`);
   editBtn.textContent = '✏️';
   editBtn.style.cssText =
     'background: none; border: none; color: #38bdf8; cursor: pointer; font-size: 12px; padding: 4px; line-height: 1;';
@@ -129,12 +133,14 @@ function createCompactRowActions(
   delBtn.type = 'button';
   if (isConfirmingDelete) {
     delBtn.title = 'Click again to confirm delete';
+    delBtn.setAttribute('aria-label', `Confirm delete ${itemLabel}`);
     delBtn.textContent = 'Del?';
     delBtn.style.cssText =
       'background: #dc2626; border: none; color: #ffffff; cursor: pointer; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 3px; line-height: 1.3;';
     delBtn.addEventListener('click', onConfirmDelete);
   } else {
     delBtn.title = 'Delete';
+    delBtn.setAttribute('aria-label', `Delete ${itemLabel}`);
     delBtn.innerHTML = '&times;';
     delBtn.style.cssText =
       'background: none; border: none; color: #ef4444; cursor: pointer; font-size: 15px; padding: 4px; line-height: 1;';
@@ -187,6 +193,7 @@ export function renderManageShortcodesList(params: {
     return;
   }
 
+  const frag = document.createDocumentFragment();
   for (const code of codes) {
     const data = shortcodes[code];
     const qty = data.defaultQuantity ?? data.baseQuantity ?? 1;
@@ -217,14 +224,16 @@ export function renderManageShortcodesList(params: {
     div.appendChild(info);
     div.appendChild(
       createCompactRowActions(
+        code,
         pendingDeleteKey === code,
         () => onEdit(code),
         () => onRequestDelete(code),
         () => onConfirmDelete(code)
       )
     );
-    container.appendChild(div);
+    frag.appendChild(div);
   }
+  container.appendChild(frag);
 }
 
 export function renderMappingsList(params: {
@@ -261,6 +270,7 @@ export function renderMappingsList(params: {
     return;
   }
 
+  const frag = document.createDocumentFragment();
   for (const sourceKey of sourceKeys) {
     const targetName = mappings[sourceKey];
     const div = document.createElement('div');
@@ -281,20 +291,22 @@ export function renderMappingsList(params: {
     info.style.cssText = 'min-width: 0; flex: 1;';
     info.innerHTML = `
       <div class="sc-list-title" style="font-size: 11px; color: #cbd5e1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="${escapeHtml(sourceKey)}">${escapeHtml(sourceKey)}</div>
-      <div class="sc-list-sub" style="color: #94a3b8; font-size: 10px; margin-top: 2px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">&rarr; ${escapeHtml(targetName)}</div>
+      <div class="sc-list-sub" style="color: #94a3b8; font-size: 10px; margin-top: 2px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="${escapeHtml(targetName)}">&rarr; ${escapeHtml(targetName)}</div>
     `;
 
     div.appendChild(info);
     div.appendChild(
       createCompactRowActions(
+        sourceKey,
         pendingDeleteKey === sourceKey,
         () => onEdit(sourceKey),
         () => onRequestDelete(sourceKey),
         () => onConfirmDelete(sourceKey)
       )
     );
-    container.appendChild(div);
+    frag.appendChild(div);
   }
+  container.appendChild(frag);
 }
 
 export function renderSimpleStringList(params: {
@@ -338,6 +350,7 @@ export function renderSimpleStringList(params: {
     return;
   }
 
+  const frag = document.createDocumentFragment();
   for (const val of filtered) {
     const div = document.createElement('div');
     div.className = 'sc-list-card';
@@ -362,17 +375,20 @@ export function renderSimpleStringList(params: {
       ? "font-size: 11px; color: #cbd5e1; font-family: 'JetBrains Mono', monospace; background: #0f172a; padding: 2px 4px; border-radius: 3px; white-space: pre; overflow: hidden; text-overflow: ellipsis;"
       : 'font-size: 11px; color: #cbd5e1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;';
     label.textContent = val;
+    label.title = val;
     wrap.appendChild(label);
 
     div.appendChild(wrap);
     div.appendChild(
       createCompactRowActions(
+        val,
         pendingDeleteValue === val,
         () => onEdit(val),
         () => onRequestDelete(val),
         () => onConfirmDelete(val)
       )
     );
-    container.appendChild(div);
+    frag.appendChild(div);
   }
+  container.appendChild(frag);
 }

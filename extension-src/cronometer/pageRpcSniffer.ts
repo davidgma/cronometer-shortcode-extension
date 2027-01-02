@@ -46,6 +46,40 @@ interface TrackedXhr extends XMLHttpRequest {
 }
 
 const MAX_DAY_INFO_CACHE_ENTRIES = 20;
+const MAX_DAY_INFO_CACHE_ENTRY_CHARS = 512 * 1024;
+const SENSITIVE_FORM_FIELD_RE =
+  /((?:^|[&\n\r])\s*(?:nonce|auth|authtoken|auth_token|token|session|sessionid|csrf|xsrf)\s*=)([^&\n\r]*)/gi;
+
+/**
+ * Redacts sensitive session credentials (GWT-RPC hex authTokens and form/query
+ * nonces/tokens) from Watch Mode trace previews while preserving GWT strong names
+ * and type descriptors used for API profile learning.
+ */
+export function redactTraceRequestBody(rawBody: string | undefined): string | undefined {
+  if (typeof rawBody !== 'string' || rawBody.length === 0) return rawBody;
+
+  let sanitized = rawBody;
+
+  // GWT-RPC v7 request frames: 7|0|<tableLen>|<moduleBase>|<gwtStrongName>|<entries...>|
+  if (/^7\|0\|\d+\|/.test(sanitized)) {
+    const parts = sanitized.split('|');
+    const tableLen = Number.parseInt(parts[2] ?? '', 10);
+    if (Number.isInteger(tableLen) && tableLen > 0 && parts.length >= 3 + tableLen) {
+      // Index 3 = moduleBase, index 4 = gwtStrongName; redact hex auth tokens from index 5 onward
+      const endIdx = Math.min(parts.length, 3 + tableLen);
+      for (let i = 5; i < endIdx; i += 1) {
+        if (/^[0-9a-f]{24,64}$/i.test(parts[i])) {
+          parts[i] = '[REDACTED]';
+        }
+      }
+      sanitized = parts.join('|');
+    }
+  }
+
+  // Redact sensitive key=value fields in FormData serialization or URL-encoded bodies
+  sanitized = sanitized.replace(SENSITIVE_FORM_FIELD_RE, '$1[REDACTED]');
+  return sanitized;
+}
 
 interface CachedDayInfoEntry {
   requestBody?: string;
@@ -225,6 +259,9 @@ class CronometerPageRpcSniffer {
   }
 
   private rememberDayInfoResponse(rpcBody: string | undefined, responseText: string): void {
+    if (responseText.length > MAX_DAY_INFO_CACHE_ENTRY_CHARS) {
+      return;
+    }
     const key = this.deriveDayInfoCacheKey(rpcBody);
     if (this.dayInfoCache.has(key)) {
       this.dayInfoCache.delete(key);
@@ -410,7 +447,9 @@ class CronometerPageRpcSniffer {
         const absoluteUrl = new URL(rawAction, window.location.origin).toString();
         if (!isCronometerApiUrl(absoluteUrl)) return;
         const method = (form.method || 'POST').toUpperCase();
-        const requestBody = self.serializeRequestBody(new FormData(form));
+        const requestBody = redactTraceRequestBody(
+          self.serializeRequestBody(new FormData(form))
+        );
         self.broadcastTrace({
           id: self.nextTraceId(),
           timestamp: new Date().toISOString(),
@@ -538,6 +577,10 @@ class CronometerPageRpcSniffer {
           // Keep original URL string if origin resolution fails
         }
         const rpcMethod = requestBody ? extractGwtRpcMethodName(requestBody) : undefined;
+        const safeTraceBody = redactTraceRequestBody(requestBody)?.slice(
+          0,
+          MAX_SNIFFER_PREVIEW_CHARS
+        );
         promise
           .then((res) => {
             const status = res.status;
@@ -553,7 +596,7 @@ class CronometerPageRpcSniffer {
                   url: absoluteUrl,
                   status,
                   requestHeaders: capturedHeaders,
-                  requestBody: requestBody?.slice(0, MAX_SNIFFER_PREVIEW_CHARS),
+                  requestBody: safeTraceBody,
                   responsePreview: text.slice(0, MAX_SNIFFER_PREVIEW_CHARS),
                   rpcMethod,
                 });
@@ -567,7 +610,7 @@ class CronometerPageRpcSniffer {
                   url: absoluteUrl,
                   status,
                   requestHeaders: capturedHeaders,
-                  requestBody: requestBody?.slice(0, MAX_SNIFFER_PREVIEW_CHARS),
+                  requestBody: safeTraceBody,
                   rpcMethod,
                 });
               });
@@ -602,11 +645,20 @@ class CronometerPageRpcSniffer {
       this.__scUrl = typeof url === 'string' ? url : String(url?.href ?? '');
       this.__scHeaders = {};
       this.__scPermutation = undefined;
+      if (arguments.length <= 2) {
+        return originalOpen.call(this, method, url, true);
+      }
+      if (arguments.length === 3) {
+        return originalOpen.call(this, method, url, Boolean(async));
+      }
+      if (arguments.length === 4) {
+        return originalOpen.call(this, method, url, Boolean(async), username ?? null);
+      }
       return originalOpen.call(
         this,
         method,
         url,
-        async !== undefined ? async : true,
+        Boolean(async),
         username ?? null,
         password ?? null
       );
@@ -686,6 +738,11 @@ class CronometerPageRpcSniffer {
           const requestBody = rawBody;
           const rpcMethod = xhrRpcMethod ?? (requestBody ? extractGwtRpcMethodName(requestBody) : undefined);
 
+          const safeTraceBody = redactTraceRequestBody(requestBody)?.slice(
+            0,
+            MAX_SNIFFER_PREVIEW_CHARS
+          );
+
           const onLoadEnd = (): void => {
             try {
               const responsePreview =
@@ -700,7 +757,7 @@ class CronometerPageRpcSniffer {
                 url: absoluteUrl,
                 status: this.status,
                 requestHeaders: headers,
-                requestBody: requestBody?.slice(0, MAX_SNIFFER_PREVIEW_CHARS),
+                requestBody: safeTraceBody,
                 responsePreview,
                 rpcMethod,
               });
@@ -717,4 +774,6 @@ class CronometerPageRpcSniffer {
   }
 }
 
-new CronometerPageRpcSniffer().install();
+if (typeof window !== 'undefined') {
+  new CronometerPageRpcSniffer().install();
+}

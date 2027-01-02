@@ -131,6 +131,27 @@
     "x-gwt-permutation"
   ]);
   var MAX_DAY_INFO_CACHE_ENTRIES = 20;
+  var MAX_DAY_INFO_CACHE_ENTRY_CHARS = 512 * 1024;
+  var SENSITIVE_FORM_FIELD_RE = /((?:^|[&\n\r])\s*(?:nonce|auth|authtoken|auth_token|token|session|sessionid|csrf|xsrf)\s*=)([^&\n\r]*)/gi;
+  function redactTraceRequestBody(rawBody) {
+    if (typeof rawBody !== "string" || rawBody.length === 0) return rawBody;
+    let sanitized = rawBody;
+    if (/^7\|0\|\d+\|/.test(sanitized)) {
+      const parts = sanitized.split("|");
+      const tableLen = Number.parseInt(parts[2] ?? "", 10);
+      if (Number.isInteger(tableLen) && tableLen > 0 && parts.length >= 3 + tableLen) {
+        const endIdx = Math.min(parts.length, 3 + tableLen);
+        for (let i = 5; i < endIdx; i += 1) {
+          if (/^[0-9a-f]{24,64}$/i.test(parts[i])) {
+            parts[i] = "[REDACTED]";
+          }
+        }
+        sanitized = parts.join("|");
+      }
+    }
+    sanitized = sanitized.replace(SENSITIVE_FORM_FIELD_RE, "$1[REDACTED]");
+    return sanitized;
+  }
   var CronometerPageRpcSniffer = class {
     constructor() {
       this.context = {};
@@ -285,6 +306,9 @@
       return tail || "latest";
     }
     rememberDayInfoResponse(rpcBody, responseText) {
+      if (responseText.length > MAX_DAY_INFO_CACHE_ENTRY_CHARS) {
+        return;
+      }
       const key = this.deriveDayInfoCacheKey(rpcBody);
       if (this.dayInfoCache.has(key)) {
         this.dayInfoCache.delete(key);
@@ -438,7 +462,9 @@
           const absoluteUrl = new URL(rawAction, window.location.origin).toString();
           if (!isCronometerApiUrl(absoluteUrl)) return;
           const method = (form.method || "POST").toUpperCase();
-          const requestBody = self.serializeRequestBody(new FormData(form));
+          const requestBody = redactTraceRequestBody(
+            self.serializeRequestBody(new FormData(form))
+          );
           self.broadcastTrace({
             id: self.nextTraceId(),
             timestamp: (/* @__PURE__ */ new Date()).toISOString(),
@@ -520,6 +546,10 @@
           } catch {
           }
           const rpcMethod = requestBody ? extractGwtRpcMethodName(requestBody) : void 0;
+          const safeTraceBody = redactTraceRequestBody(requestBody)?.slice(
+            0,
+            MAX_SNIFFER_PREVIEW_CHARS
+          );
           promise.then((res) => {
             const status = res.status;
             return res.clone().text().then((text) => {
@@ -531,7 +561,7 @@
                 url: absoluteUrl,
                 status,
                 requestHeaders: capturedHeaders,
-                requestBody: requestBody?.slice(0, MAX_SNIFFER_PREVIEW_CHARS),
+                requestBody: safeTraceBody,
                 responsePreview: text.slice(0, MAX_SNIFFER_PREVIEW_CHARS),
                 rpcMethod
               });
@@ -544,7 +574,7 @@
                 url: absoluteUrl,
                 status,
                 requestHeaders: capturedHeaders,
-                requestBody: requestBody?.slice(0, MAX_SNIFFER_PREVIEW_CHARS),
+                requestBody: safeTraceBody,
                 rpcMethod
               });
             });
@@ -567,11 +597,20 @@
         this.__scUrl = typeof url === "string" ? url : String(url?.href ?? "");
         this.__scHeaders = {};
         this.__scPermutation = void 0;
+        if (arguments.length <= 2) {
+          return originalOpen.call(this, method, url, true);
+        }
+        if (arguments.length === 3) {
+          return originalOpen.call(this, method, url, Boolean(async));
+        }
+        if (arguments.length === 4) {
+          return originalOpen.call(this, method, url, Boolean(async), username ?? null);
+        }
         return originalOpen.call(
           this,
           method,
           url,
-          async !== void 0 ? async : true,
+          Boolean(async),
           username ?? null,
           password ?? null
         );
@@ -633,6 +672,10 @@
             const headers = { ...this.__scHeaders || {} };
             const requestBody = rawBody;
             const rpcMethod = xhrRpcMethod ?? (requestBody ? extractGwtRpcMethodName(requestBody) : void 0);
+            const safeTraceBody = redactTraceRequestBody(requestBody)?.slice(
+              0,
+              MAX_SNIFFER_PREVIEW_CHARS
+            );
             const onLoadEnd = () => {
               try {
                 const responsePreview = typeof this.responseText === "string" ? this.responseText.slice(0, MAX_SNIFFER_PREVIEW_CHARS) : void 0;
@@ -644,7 +687,7 @@
                   url: absoluteUrl,
                   status: this.status,
                   requestHeaders: headers,
-                  requestBody: requestBody?.slice(0, MAX_SNIFFER_PREVIEW_CHARS),
+                  requestBody: safeTraceBody,
                   responsePreview,
                   rpcMethod
                 });
@@ -658,5 +701,7 @@
       };
     }
   };
-  new CronometerPageRpcSniffer().install();
+  if (typeof window !== "undefined") {
+    new CronometerPageRpcSniffer().install();
+  }
 })();

@@ -604,6 +604,16 @@
       color: var(--cal-text);
     }
 
+    .sc-cal-nav-btn:focus-visible,
+    .sc-cal-day:focus-visible,
+    .sc-cal-trends-btn:focus-visible,
+    .sc-cal-range-trends-btn:focus-visible,
+    .sc-cal-range-clear-btn:focus-visible {
+      outline: 2px solid var(--cal-sel-border);
+      outline-offset: 1px;
+      z-index: 1;
+    }
+
     @container sc-calendar (max-width: 239px) {
       .sc-cal-root {
         padding: 4px;
@@ -669,6 +679,93 @@
       this.rangeDiff = null;
       this.completedIsoDates = /* @__PURE__ */ new Set();
       this.midnightIntervalId = null;
+      this.lastRenderSignature = "";
+      this.handleRootClick = (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        if (!target) return;
+        const navBtn = target.closest("[data-cal-nav]");
+        if (navBtn) {
+          const nav = navBtn.dataset.calNav;
+          if (nav === "prev-year") {
+            const next = addMonths(this.centerYear, this.centerMonth, -12);
+            this.centerYear = next.year;
+            this.centerMonth = next.month;
+          } else if (nav === "prev-month") {
+            const next = addMonths(this.centerYear, this.centerMonth, -1);
+            this.centerYear = next.year;
+            this.centerMonth = next.month;
+          } else if (nav === "next-month") {
+            const next = addMonths(this.centerYear, this.centerMonth, 1);
+            this.centerYear = next.year;
+            this.centerMonth = next.month;
+          } else if (nav === "next-year") {
+            const next = addMonths(this.centerYear, this.centerMonth, 12);
+            this.centerYear = next.year;
+            this.centerMonth = next.month;
+          } else if (nav === "today") {
+            this.today = fromLocalJsDate();
+            this.centerYear = this.today.year;
+            this.centerMonth = this.today.month;
+          }
+          this.renderCalendarDom();
+          return;
+        }
+        const dayBtn = target.closest("[data-cal-date]");
+        if (dayBtn) {
+          const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? "");
+          if (!parsed) return;
+          if (ev.shiftKey && this.selectedPrimary) {
+            const range = normalizeDateRange(this.selectedPrimary, parsed);
+            this.rangeStart = range.start;
+            this.rangeEnd = range.end;
+            this.rangeDiff = range.dayDiff;
+            this.syncSelectionInPlace();
+            this.callbacks?.onSelectRange?.(range.start, range.end, range.dayDiff);
+            return;
+          }
+          this.selectedPrimary = parsed;
+          this.rangeStart = null;
+          this.rangeEnd = null;
+          this.rangeDiff = null;
+          this.syncSelectionInPlace();
+          return;
+        }
+        const actionBtn = target.closest("[data-cal-action]");
+        if (actionBtn) {
+          const action = actionBtn.dataset.calAction;
+          if (action === "open-range-trends") {
+            if (this.rangeStart && this.rangeEnd) {
+              this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
+            }
+          } else if (action === "clear-range") {
+            this.rangeStart = null;
+            this.rangeEnd = null;
+            this.rangeDiff = null;
+            this.syncSelectionInPlace();
+          }
+          return;
+        }
+        const presetBtn = target.closest("[data-cal-trends-preset]");
+        if (presetBtn) {
+          const preset = presetBtn.dataset.calTrendsPreset;
+          if (preset) {
+            this.callbacks?.onOpenTrendsPreset?.(preset);
+          }
+        }
+      };
+      this.handleRootDblClick = (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        const dayBtn = target?.closest("[data-cal-date]");
+        if (!dayBtn) return;
+        const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? "");
+        if (!parsed) return;
+        this.selectedPrimary = parsed;
+        this.rangeStart = null;
+        this.rangeEnd = null;
+        this.rangeDiff = null;
+        this.syncSelectionInPlace();
+        this.callbacks?.onSelectDate(parsed);
+      };
     }
     mount(hostEl, callbacks) {
       this.hostEl = hostEl;
@@ -679,9 +776,15 @@
         root.id = "cronometer-sc-calendar-root";
         root.className = "sc-cal-root";
         root.dataset.theme = this.theme;
+        root.addEventListener("click", this.handleRootClick);
+        root.addEventListener("dblclick", this.handleRootDblClick);
         this.hostEl.innerHTML = "";
         this.hostEl.appendChild(root);
         this.rootEl = root;
+        this.lastRenderSignature = "";
+      } else if (this.rootEl.parentElement !== hostEl) {
+        hostEl.innerHTML = "";
+        hostEl.appendChild(this.rootEl);
       }
       this.startMidnightWatch();
       this.renderCalendarDom();
@@ -694,7 +797,12 @@
       }
       if (this.rootEl) {
         this.rootEl.dataset.theme = this.theme;
-        this.renderCalendarDom();
+        const nextSig = this.computeRenderSignature();
+        if (nextSig === this.lastRenderSignature) {
+          this.syncSelectionInPlace();
+        } else {
+          this.renderCalendarDom();
+        }
       }
     }
     setSelectedDate(date) {
@@ -722,12 +830,31 @@
         window.clearInterval(this.midnightIntervalId);
         this.midnightIntervalId = null;
       }
-      this.rootEl?.remove();
+      if (this.rootEl) {
+        this.rootEl.removeEventListener("click", this.handleRootClick);
+        this.rootEl.removeEventListener("dblclick", this.handleRootDblClick);
+        this.rootEl.remove();
+      }
       this.styleEl?.remove();
       this.rootEl = null;
       this.styleEl = null;
       this.hostEl = null;
       this.callbacks = null;
+      this.lastRenderSignature = "";
+    }
+    computeRenderSignature() {
+      const completedKey = Array.from(this.completedIsoDates).sort().join(",");
+      return [
+        this.theme,
+        this.centerYear,
+        this.centerMonth,
+        toIsoDateKey(this.today),
+        this.pinnedConfig.mode,
+        this.pinnedConfig.yearOffset,
+        this.pinnedConfig.fixedMonth,
+        this.pinnedConfig.fixedYear,
+        completedKey
+      ].join("|");
     }
     ensureStyles() {
       if (this.styleEl && document.head.contains(this.styleEl)) return;
@@ -766,11 +893,12 @@
         }
         const canHighlight = cell.inCurrentMonth || highlightOverflowDates;
         const isComplete = this.completedIsoDates.has(cell.isoKey);
+        const isToday = canHighlight && isSameCalendarDate(cell.date, this.today);
         if (canHighlight) {
           if (isComplete) {
             classes.push("sc-cal-day-complete");
           }
-          if (isSameCalendarDate(cell.date, this.today)) {
+          if (isToday) {
             classes.push("sc-cal-day-today");
           }
           if (this.rangeStart && this.rangeEnd) {
@@ -789,7 +917,8 @@
         const ariaLabel = isComplete ? `${baseDateLabel} (Completed)` : baseDateLabel;
         const tooltip = `${baseDateLabel}${isComplete ? " \xB7 Completed" : ""} \xB7 Double-click to open Day View \xB7 Shift-click for range`;
         const isSelected = classes.includes("sc-cal-day-selected");
-        return `<button type="button" class="${classes.join(" ")}" data-cal-date="${cell.isoKey}" data-cal-highlightable="${canHighlight ? "1" : "0"}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? "true" : "false"}">${cell.date.day}</button>`;
+        const ariaCurrentAttr = isToday ? ' aria-current="date"' : "";
+        return `<button type="button" class="${classes.join(" ")}" data-cal-date="${cell.isoKey}" data-cal-highlightable="${canHighlight ? "1" : "0"}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? "true" : "false"}"${ariaCurrentAttr}>${cell.date.day}</button>`;
       }).join("");
       return `
       <section class="${cardClass}" aria-label="${escapeHtml(formatMonthHeading(year, month))}">
@@ -846,30 +975,6 @@
       const rangeSlot = this.rootEl.querySelector("[data-cal-range-slot]");
       if (rangeSlot) {
         rangeSlot.innerHTML = this.buildRangeActionHtml();
-        this.bindRangeActionEvents(rangeSlot);
-      }
-    }
-    bindRangeActionEvents(container) {
-      const rangeTrendsBtn = container.querySelector(
-        '[data-cal-action="open-range-trends"]'
-      );
-      if (rangeTrendsBtn) {
-        rangeTrendsBtn.addEventListener("click", () => {
-          if (this.rangeStart && this.rangeEnd) {
-            this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
-          }
-        });
-      }
-      const clearRangeBtn = container.querySelector(
-        '[data-cal-action="clear-range"]'
-      );
-      if (clearRangeBtn) {
-        clearRangeBtn.addEventListener("click", () => {
-          this.rangeStart = null;
-          this.rangeEnd = null;
-          this.rangeDiff = null;
-          this.syncSelectionInPlace();
-        });
       }
     }
     renderCalendarDom() {
@@ -913,80 +1018,7 @@
         </div>
       </div>
     `;
-      this.bindRenderedEvents();
-    }
-    bindRenderedEvents() {
-      if (!this.rootEl) return;
-      for (const btn of Array.from(this.rootEl.querySelectorAll("[data-cal-nav]"))) {
-        btn.addEventListener("click", () => {
-          const nav = btn.dataset.calNav;
-          if (nav === "prev-year") {
-            const next = addMonths(this.centerYear, this.centerMonth, -12);
-            this.centerYear = next.year;
-            this.centerMonth = next.month;
-          } else if (nav === "prev-month") {
-            const next = addMonths(this.centerYear, this.centerMonth, -1);
-            this.centerYear = next.year;
-            this.centerMonth = next.month;
-          } else if (nav === "next-month") {
-            const next = addMonths(this.centerYear, this.centerMonth, 1);
-            this.centerYear = next.year;
-            this.centerMonth = next.month;
-          } else if (nav === "next-year") {
-            const next = addMonths(this.centerYear, this.centerMonth, 12);
-            this.centerYear = next.year;
-            this.centerMonth = next.month;
-          } else if (nav === "today") {
-            this.today = fromLocalJsDate();
-            this.centerYear = this.today.year;
-            this.centerMonth = this.today.month;
-          }
-          this.renderCalendarDom();
-        });
-      }
-      for (const dayBtn of Array.from(
-        this.rootEl.querySelectorAll("[data-cal-date]")
-      )) {
-        dayBtn.addEventListener("click", (ev) => {
-          const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? "");
-          if (!parsed) return;
-          if (ev.shiftKey && this.selectedPrimary) {
-            const range = normalizeDateRange(this.selectedPrimary, parsed);
-            this.rangeStart = range.start;
-            this.rangeEnd = range.end;
-            this.rangeDiff = range.dayDiff;
-            this.syncSelectionInPlace();
-            this.callbacks?.onSelectRange?.(range.start, range.end, range.dayDiff);
-            return;
-          }
-          this.selectedPrimary = parsed;
-          this.rangeStart = null;
-          this.rangeEnd = null;
-          this.rangeDiff = null;
-          this.syncSelectionInPlace();
-        });
-        dayBtn.addEventListener("dblclick", () => {
-          const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? "");
-          if (!parsed) return;
-          this.selectedPrimary = parsed;
-          this.rangeStart = null;
-          this.rangeEnd = null;
-          this.rangeDiff = null;
-          this.syncSelectionInPlace();
-          this.callbacks?.onSelectDate(parsed);
-        });
-      }
-      this.bindRangeActionEvents(this.rootEl);
-      for (const presetBtn of Array.from(
-        this.rootEl.querySelectorAll("[data-cal-trends-preset]")
-      )) {
-        presetBtn.addEventListener("click", () => {
-          const preset = presetBtn.dataset.calTrendsPreset;
-          if (preset) {
-            this.callbacks?.onOpenTrendsPreset?.(preset);
-          }
-        });
-      }
+      this.lastRenderSignature = this.computeRenderSignature();
     }
   };
 
@@ -1731,7 +1763,7 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.370";
+  var APP_VERSION = "1.374";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
@@ -2218,6 +2250,52 @@
     }
   };
 
+  // extension-src/cronometer/modalShared.ts
+  var MODAL_SYSTEM_FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  var MODAL_Z_INDEX = {
+    nutrientBreakdown: 1000010,
+    foodInspector: 1000014,
+    addFood: 1000014,
+    transferFood: 1000018,
+    timestamp: 1000019,
+    crudDialog: 2147483642,
+    cloudFile: 2147483644,
+    deleteConfirm: 2147483646
+  };
+  function formatCurrentLocalTimeHm(now = /* @__PURE__ */ new Date()) {
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+  function normalizeTimeToHm(raw) {
+    const trimmed = String(raw ?? "").trim();
+    const match = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (!match) return "";
+    const hh = Number.parseInt(match[1], 10);
+    const mm = Number.parseInt(match[2], 10);
+    const ss = match[3] ? Number.parseInt(match[3], 10) : 0;
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) return "";
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+  function capturePreviouslyFocusedElement() {
+    if (typeof document === "undefined" || typeof HTMLElement === "undefined") {
+      return null;
+    }
+    const active = document.activeElement;
+    return active instanceof HTMLElement ? active : null;
+  }
+  function restoreFocusSafely(el) {
+    if (!el || !el.isConnected) return;
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      try {
+        el.focus();
+      } catch {
+      }
+    }
+  }
+
   // extension-src/cronometer/cloudFileModal.ts
   var LIGHT_MODAL = {
     surface: "#ffffff",
@@ -2277,16 +2355,38 @@
       this.creatingFolder = false;
       this.pendingOverwrite = null;
       this.loadToken = 0;
+      this.openSessionId = 0;
+      this.visibleFiles = [];
+      this.previouslyFocusedEl = null;
       this.keydownHandler = null;
     }
+    isOpen() {
+      return this.overlayEl !== null;
+    }
+    setTheme(theme) {
+      if (!this.options) return;
+      if (this.options.theme === theme) return;
+      this.options = { ...this.options, theme };
+      if (this.overlayEl) {
+        this.render();
+      }
+    }
     open(options) {
-      this.closeWithResult(null);
-      this.options = options;
+      if (options.connectedDrives.length === 0) {
+        this.closeWithResult(null);
+        return Promise.resolve(null);
+      }
+      const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+      this.closeWithResult(null, false);
+      this.previouslyFocusedEl = prevFocus;
+      this.openSessionId += 1;
+      this.options = { ...options };
       this.provider = options.connectedDrives.includes(options.initialProvider) ? options.initialProvider : options.connectedDrives[0];
       this.currentPath = options.initialFolderPath || "";
       this.currentFolderId = options.initialFolderId || void 0;
       this.folders = [];
       this.files = [];
+      this.visibleFiles = [];
       this.loading = true;
       this.errorText = null;
       this.infoText = null;
@@ -2305,16 +2405,24 @@
       });
     }
     dispose() {
-      this.closeWithResult(null);
+      this.closeWithResult(null, false);
     }
-    closeWithResult(result) {
+    closeWithResult(result, restoreFocus = true) {
+      this.openSessionId += 1;
+      this.loadToken += 1;
       if (this.keydownHandler) {
-        document.removeEventListener("keydown", this.keydownHandler);
+        document.removeEventListener("keydown", this.keydownHandler, true);
         this.keydownHandler = null;
       }
       this.overlayEl?.remove();
       this.overlayEl = null;
       this.options = null;
+      this.visibleFiles = [];
+      const prevFocus = this.previouslyFocusedEl;
+      this.previouslyFocusedEl = null;
+      if (restoreFocus) {
+        restoreFocusSafely(prevFocus);
+      }
       const resolve = this.resolver;
       this.resolver = null;
       resolve?.(result);
@@ -2330,8 +2438,8 @@
         alignItems: "center",
         justifyContent: "center",
         padding: "16px",
-        zIndex: "1000002",
-        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+        zIndex: String(MODAL_Z_INDEX.cloudFile),
+        fontFamily: MODAL_SYSTEM_FONT_STACK,
         boxSizing: "border-box"
       });
       overlay.addEventListener("click", (ev) => {
@@ -2342,10 +2450,11 @@
       this.keydownHandler = (ev) => {
         if (ev.key === "Escape") {
           ev.preventDefault();
+          ev.stopPropagation();
           this.closeWithResult(null);
         }
       };
-      document.addEventListener("keydown", this.keydownHandler);
+      document.addEventListener("keydown", this.keydownHandler, true);
       document.body.appendChild(overlay);
       this.overlayEl = overlay;
     }
@@ -2455,17 +2564,20 @@
         this.render();
         return;
       }
+      const sessionId = this.openSessionId;
       this.creatingFolder = true;
       this.errorText = null;
       this.render();
       try {
         const created = await this.options.createFolder(this.provider, folderPath);
+        if (sessionId !== this.openSessionId || !this.overlayEl || !this.options) return;
         this.creatingFolder = false;
         this.showNewFolderRow = false;
         this.newFolderName = "";
         this.infoText = `Created folder "${created.folderName}".`;
         await this.loadDirectory(created.relativePath, created.folderId, false);
       } catch (err) {
+        if (sessionId !== this.openSessionId || !this.overlayEl) return;
         this.creatingFolder = false;
         this.errorText = err instanceof Error ? err.message : "Failed to create cloud folder.";
         this.render();
@@ -2482,7 +2594,7 @@
       const driveButtonsHtml = opts.connectedDrives.map((drv) => {
         const active = drv === this.provider;
         return `
-          <button type="button" data-h2-drive="${drv}" style="
+          <button type="button" data-h2-drive="${drv}" aria-pressed="${active ? "true" : "false"}" style="
             padding: 5px 11px;
             border-radius: 6px;
             border: 1px solid ${active ? palette.accentBlue : palette.border};
@@ -2507,6 +2619,7 @@
         })
       ].join("");
       const visibleFiles = isPickFolder ? [] : this.getVisibleFiles();
+      this.visibleFiles = visibleFiles;
       const listBodyHtml = this.loading ? `<div style="padding: 28px 16px; text-align: center; color: ${palette.textMuted}; font-size: 12px;">Loading ${escapeHtml(formatCloudDriveLabel(this.provider))} folder...</div>` : this.folders.length === 0 && visibleFiles.length === 0 ? `<div style="padding: 28px 16px; text-align: center; color: ${palette.textMuted}; font-size: 12px;">${isPickFolder ? 'No subfolders here \u2014 click "Select this folder" to use this location.' : this.files.length > 0 && this.jsonOnly ? 'No .json files in this folder. Uncheck "Show .json files only" to see all files.' : "This folder is empty."}</div>` : [
         ...this.folders.map(
           (folder, idx) => `
@@ -2569,7 +2682,7 @@
           </div>
         ` : "";
       const overwriteBannerHtml = this.pendingOverwrite ? `
-        <div style="padding: 10px 14px; background: rgba(220, 38, 38, 0.09); border-top: 1px solid rgba(220, 38, 38, 0.35); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+        <div role="alert" style="padding: 10px 14px; background: rgba(220, 38, 38, 0.09); border-top: 1px solid rgba(220, 38, 38, 0.35); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
           <span style="font-size: 12px; color: ${palette.accentRed}; font-weight: 500;">
             "${escapeHtml(this.pendingOverwrite.relativePath.split("/").pop() || "")}" already exists in this folder. Overwrite it?
           </span>
@@ -2613,7 +2726,7 @@
           </div>
         `;
       this.overlayEl.innerHTML = `
-      <div role="dialog" aria-modal="true" style="
+      <div role="dialog" aria-modal="true" aria-labelledby="h2-modal-title" style="
         width: 100%;
         max-width: 640px;
         max-height: 82vh;
@@ -2627,7 +2740,7 @@
         overflow: hidden;
       ">
         <div style="padding: 12px 14px; background: ${palette.headerBg}; border-bottom: 1px solid ${palette.border}; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-          <div style="font-size: 14px; font-weight: 600; color: ${palette.textPrimary};">${escapeHtml(title)}</div>
+          <div id="h2-modal-title" style="font-size: 14px; font-weight: 600; color: ${palette.textPrimary};">${escapeHtml(title)}</div>
           <button type="button" id="h2-modal-close-x" aria-label="Close" style="background: transparent; border: none; color: ${palette.textMuted}; font-size: 18px; line-height: 1; padding: 2px 6px; cursor: pointer;">&times;</button>
         </div>
 
@@ -2654,11 +2767,11 @@
 
         ${newFolderRowHtml}
 
-        ${this.infoText ? `<div style="padding: 7px 14px; font-size: 11.5px; color: ${palette.accentBlue}; background: rgba(37, 99, 235, 0.08); border-bottom: 1px solid ${palette.border};">${escapeHtml(this.infoText)}</div>` : ""}
+        ${this.infoText ? `<div role="status" aria-live="polite" style="padding: 7px 14px; font-size: 11.5px; color: ${palette.accentBlue}; background: rgba(37, 99, 235, 0.08); border-bottom: 1px solid ${palette.border};">${escapeHtml(this.infoText)}</div>` : ""}
 
-        ${this.errorText ? `<div style="padding: 7px 14px; font-size: 11.5px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border-bottom: 1px solid rgba(220, 38, 38, 0.3);">${escapeHtml(this.errorText)}</div>` : ""}
+        ${this.errorText ? `<div role="alert" style="padding: 7px 14px; font-size: 11.5px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border-bottom: 1px solid rgba(220, 38, 38, 0.3);">${escapeHtml(this.errorText)}</div>` : ""}
 
-        <div style="flex: 1; min-height: 220px; max-height: 360px; overflow-y: auto; background: ${palette.surface};">
+        <div id="h2-modal-list-body" style="flex: 1; min-height: 220px; max-height: 360px; overflow-y: auto; background: ${palette.surface};">
           ${listBodyHtml}
         </div>
 
@@ -2666,9 +2779,9 @@
         ${footerHtml}
       </div>
     `;
-      this.bindEvents(visibleFiles);
+      this.bindEvents();
     }
-    bindEvents(visibleFiles) {
+    bindEvents() {
       const root = this.overlayEl;
       if (!root || !this.options) return;
       root.querySelector("#h2-modal-close-x")?.addEventListener("click", () => {
@@ -2735,33 +2848,40 @@
         this.newFolderName = "";
         this.render();
       });
-      for (const btn of Array.from(root.querySelectorAll("[data-h2-folder-idx]"))) {
-        btn.addEventListener("click", () => {
-          const idx = Number.parseInt(btn.dataset.h2FolderIdx ?? "", 10);
+      const listBody = root.querySelector("#h2-modal-list-body");
+      listBody?.addEventListener("click", (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        const folderBtn = target?.closest("[data-h2-folder-idx]");
+        if (folderBtn) {
+          const idx = Number.parseInt(folderBtn.dataset.h2FolderIdx ?? "", 10);
           const folder = this.folders[idx];
           if (!folder) return;
           this.infoText = null;
           void this.loadDirectory(folder.relativePath, folder.folderId, false);
-        });
-      }
-      for (const btn of Array.from(root.querySelectorAll("[data-h2-file-idx]"))) {
-        const idx = Number.parseInt(btn.dataset.h2FileIdx ?? "", 10);
-        const file = visibleFiles[idx];
-        if (!file) continue;
-        btn.addEventListener("click", () => {
+          return;
+        }
+        const fileBtn = target?.closest("[data-h2-file-idx]");
+        if (fileBtn) {
+          const idx = Number.parseInt(fileBtn.dataset.h2FileIdx ?? "", 10);
+          const file = this.visibleFiles[idx];
+          if (!file) return;
           this.selectedFile = file;
           this.pendingOverwrite = null;
           if (this.options?.mode === "save") {
             this.fileNameInput = file.name;
           }
           this.render();
-        });
-        btn.addEventListener("dblclick", () => {
-          if (this.options?.mode === "open") {
-            this.handleSubmitOpen(file);
-          }
-        });
-      }
+        }
+      });
+      listBody?.addEventListener("dblclick", (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        const fileBtn = target?.closest("[data-h2-file-idx]");
+        if (!fileBtn || this.options?.mode !== "open") return;
+        const idx = Number.parseInt(fileBtn.dataset.h2FileIdx ?? "", 10);
+        const file = this.visibleFiles[idx];
+        if (!file) return;
+        this.handleSubmitOpen(file);
+      });
       const fileNameEl = root.querySelector("#h2-modal-filename");
       fileNameEl?.addEventListener("input", () => {
         this.fileNameInput = fileNameEl.value;
@@ -6159,7 +6279,7 @@
     const totalsByKey = new Map(activeEntries.map((e) => [e.key, 0]));
     let totalGrams = 0;
     const rows = buckets.map((bucket) => {
-      const isIncluded = !params.includedRowIds || params.includedRowIds.has(bucket.id);
+      const isIncluded = (!params.includedRowIds || params.includedRowIds.has(bucket.id)) && (!params.excludedRowIds || !params.excludedRowIds.has(bucket.id));
       if (isIncluded) {
         totalGrams += bucket.grams;
       }
@@ -6600,6 +6720,21 @@
   }
 
   // extension-src/cronometer/dayServingTransfer.ts
+  function isClipboardCutMode(clipboard) {
+    return clipboard?.mode === "cut" && clipboard.entries.length > 0;
+  }
+  function getClipboardCutSourceKeysForIso(clipboard, isoDate) {
+    const keys = /* @__PURE__ */ new Set();
+    if (!clipboard || clipboard.mode !== "cut" || clipboard.sourceIsoDate !== isoDate) {
+      return keys;
+    }
+    for (const entry of clipboard.entries) {
+      if (!entry.sourceEntryId) continue;
+      const kind = entry.kind ?? "food";
+      keys.add(`${kind}:${entry.sourceEntryId}`);
+    }
+    return keys;
+  }
   function parseServingTimeParts(timeStr, fallbackSeconds = 0) {
     const trimmed = String(timeStr ?? "").trim();
     const match = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
@@ -8351,6 +8486,75 @@ ${clone.outerHTML}`;
       nextOrder: (maxOrderByGroup.get(index) ?? 0) + 1
     }));
   }
+  var GWT_TYPE_DESCRIPTOR_RE = /^[A-Za-z0-9_.$]+\/\d{1,15}$/;
+  var HEX_32_RE = /^[0-9A-Fa-f]{32}$/;
+  var AUTH_TOKEN_RE = /^[0-9a-f]{24,64}$/i;
+  var DATE_HEADER_LABEL_SELECTOR = ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date";
+  var GWT_TYPE_CONTEXT_KEYS = [
+    "addEntryChangeType",
+    "servingType",
+    "exerciseType",
+    "biometricType",
+    "noteType",
+    "dayType",
+    "timeType",
+    "shortType"
+  ];
+  function sanitizeRpcContextPatch(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const src = raw;
+    const patch = {};
+    if (typeof src.userId === "number" && Number.isSafeInteger(src.userId) && src.userId > 0) {
+      patch.userId = src.userId;
+    }
+    if (typeof src.authToken === "string") {
+      const token = src.authToken.trim();
+      if (AUTH_TOKEN_RE.test(token)) {
+        patch.authToken = token;
+      }
+    }
+    if (typeof src.gwtStrongName === "string") {
+      const strongName = src.gwtStrongName.trim();
+      if (HEX_32_RE.test(strongName)) {
+        patch.gwtStrongName = strongName;
+      }
+    }
+    if (typeof src.gwtPermutation === "string") {
+      const perm = src.gwtPermutation.trim();
+      if (HEX_32_RE.test(perm)) {
+        patch.gwtPermutation = perm;
+      }
+    }
+    if (typeof src.moduleBase === "string") {
+      const safeBase = sanitizeCronometerUrl(src.moduleBase.trim(), "");
+      if (safeBase && !safeBase.includes("|")) {
+        patch.moduleBase = safeBase;
+      }
+    }
+    for (const key of GWT_TYPE_CONTEXT_KEYS) {
+      const val = src[key];
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (GWT_TYPE_DESCRIPTOR_RE.test(trimmed)) {
+          patch[key] = trimmed;
+        }
+      }
+    }
+    if (typeof src.lastGroup === "number" && Number.isSafeInteger(src.lastGroup) && src.lastGroup >= 0 && src.lastGroup <= 65535) {
+      patch.lastGroup = src.lastGroup;
+    }
+    if (typeof src.lastOrder === "number" && Number.isSafeInteger(src.lastOrder) && src.lastOrder >= 0 && src.lastOrder <= 65535) {
+      patch.lastOrder = src.lastOrder;
+    }
+    return patch;
+  }
+  function dispatchGwtMouseClick(el) {
+    const opts = { bubbles: true, cancelable: true, view: window };
+    el.dispatchEvent(new MouseEvent("mouseover", opts));
+    el.dispatchEvent(new MouseEvent("mousedown", opts));
+    el.dispatchEvent(new MouseEvent("mouseup", opts));
+    el.dispatchEvent(new MouseEvent("click", opts));
+  }
   var CronometerDirectApiClient = class {
     constructor() {
       this.context = {};
@@ -8370,7 +8574,10 @@ ${clone.outerHTML}`;
         if (event.source !== window || event.origin !== window.location.origin) return;
         const payload = event.data;
         if (payload?.source === SNIFFER_SOURCE && payload.type === "rpc-context" && payload.context && typeof payload.context === "object") {
-          this.context = { ...this.context, ...payload.context };
+          const sanitized = sanitizeRpcContextPatch(payload.context);
+          if (Object.keys(sanitized).length > 0) {
+            this.context = { ...this.context, ...sanitized };
+          }
         }
       };
       window.addEventListener("message", this.handleWindowMessage);
@@ -8576,7 +8783,7 @@ ${clone.outerHTML}`;
         translationId: extractHitTranslationId(hit)
       };
     }
-    async logFoodItem(foodData, quantity, callbacks, orderOffset = 0, targetOverride) {
+    async logFoodItem(foodData, quantity, callbacks, targetOverride) {
       const resolved = await this.resolveShortcodeFoodSelection(foodData, callbacks);
       const session = await this.requireSessionContext();
       const { hit, measure, measureId, translationId } = resolved;
@@ -8584,7 +8791,6 @@ ${clone.outerHTML}`;
       const now = /* @__PURE__ */ new Date();
       const detected = targetOverride ? { group: targetOverride.group, order: targetOverride.order } : this.detectTargetGroupAndOrder();
       const { group, order } = detected;
-      void orderOffset;
       const baseGrams = computeFoodServingGrams(measure, quantity);
       const addProfile = this.profiles.addServing;
       const rpcBody = buildUpdateDiaryPayload({
@@ -9456,10 +9662,10 @@ ${clone.outerHTML}`;
       if (this.disposed) return false;
       const nav = findCronometerDateNavButtons(document);
       if (!nav) return false;
-      const readDateLabel = () => document.querySelector(".diary-date-btn")?.textContent?.trim() ?? "";
+      const readDateLabel = () => document.querySelector(DATE_HEADER_LABEL_SELECTOR)?.textContent?.trim() ?? "";
       try {
         const initialLabel = readDateLabel();
-        nav.prevBtn.click();
+        dispatchGwtMouseClick(nav.prevBtn);
         const deadline = Date.now() + Math.max(delayMs, 550);
         while (Date.now() < deadline) {
           if (this.disposed) return false;
@@ -9472,7 +9678,7 @@ ${clone.outerHTML}`;
         }
         if (this.disposed) return false;
         const navAfter = findCronometerDateNavButtons(document);
-        (navAfter?.nextBtn ?? nav.nextBtn).click();
+        dispatchGwtMouseClick(navAfter?.nextBtn ?? nav.nextBtn);
         return true;
       } catch {
         return false;
@@ -9777,7 +9983,7 @@ ${clone.outerHTML}`;
     "points",
     "fill"
   ]);
-  function normalizeHex(value, fallback) {
+  function normalizeHexColor(value, fallback) {
     if (typeof value !== "string") return fallback;
     const trimmed = value.trim();
     if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
@@ -9787,6 +9993,9 @@ ${clone.outerHTML}`;
       return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
     }
     return fallback;
+  }
+  function normalizeHex(value, fallback) {
+    return normalizeHexColor(value, fallback);
   }
   function isValidLucideIconName(name) {
     return typeof name === "string" && name.length > 0 && name.length <= 80 && LUCIDE_NAME_RE.test(name);
@@ -10040,18 +10249,74 @@ ${clone.outerHTML}`;
     if (spec.kind === "url") {
       const safeUrl = sanitizeIconUrl(spec.value);
       if (safeUrl) {
-        const fallbackHtml = options.fallbackSpec && options.fallbackSpec.kind !== "url" ? renderIconSpecHtml(options.fallbackSpec, {
-          ...options,
-          fallbackSpec: void 0
-        }) : "";
-        const encodedFallback = fallbackHtml ? escapeHtml(fallbackHtml) : "";
-        return `<span class="sc-entry-icon sc-entry-icon-url-wrap${extraClass}" style="width: ${size}px; height: ${size}px;" data-sc-icon-fallback-html="${encodedFallback}" aria-hidden="true"><img class="sc-entry-icon-img" src="${escapeHtml(safeUrl)}" width="${size}" height="${size}" alt="" referrerpolicy="no-referrer" loading="lazy" /></span>`;
+        const fb = options.fallbackSpec && options.fallbackSpec.kind !== "url" ? options.fallbackSpec : null;
+        const fbAttrs = fb ? ` data-sc-icon-fallback-kind="${escapeHtml(fb.kind)}" data-sc-icon-fallback-value="${escapeHtml(fb.value)}" data-sc-icon-fallback-color="${escapeHtml(fb.kind === "lucide" ? getLucideSpecColor(fb, options.theme) : "")}" data-sc-icon-fallback-size="${size}"` : "";
+        return `<span class="sc-entry-icon sc-entry-icon-url-wrap${extraClass}" style="width: ${size}px; height: ${size}px;"${fbAttrs} aria-hidden="true"><img class="sc-entry-icon-img" src="${escapeHtml(safeUrl)}" width="${size}" height="${size}" alt="" referrerpolicy="no-referrer" loading="lazy" /></span>`;
       }
     }
     const lucideName = spec.kind === "lucide" ? spec.value : "apple";
     const color = getLucideSpecColor(spec, options.theme);
     const resolvedInner = options.resolveLucideSvg(lucideName) ?? BUILTIN_LUCIDE_INNER_SVGS[lucideName] ?? BUILTIN_LUCIDE_INNER_SVGS.apple;
     return `<span class="sc-entry-icon sc-entry-icon-lucide${extraClass}" style="width: ${size}px; height: ${size}px; color: ${escapeHtml(color)};" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${resolvedInner}</svg></span>`;
+  }
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  function buildSafeFallbackIconElement(wrap, resolveLucideSvg) {
+    const kind = wrap.dataset.scIconFallbackKind;
+    const rawValue = wrap.dataset.scIconFallbackValue ?? "";
+    if (kind !== "emoji" && kind !== "lucide") return null;
+    const parsedSize = Number.parseInt(wrap.dataset.scIconFallbackSize ?? "16", 10);
+    const size = Number.isFinite(parsedSize) && parsedSize >= 10 && parsedSize <= 64 ? parsedSize : 16;
+    if (kind === "emoji") {
+      const emoji = rawValue.trim().slice(0, 16);
+      if (!emoji) return null;
+      const span2 = document.createElement("span");
+      span2.className = "sc-entry-icon sc-entry-icon-emoji";
+      span2.style.width = `${size}px`;
+      span2.style.height = `${size}px`;
+      span2.style.fontSize = `${Math.max(12, size - 1)}px`;
+      span2.style.lineHeight = "1";
+      span2.setAttribute("aria-hidden", "true");
+      span2.textContent = emoji;
+      return span2;
+    }
+    const lucideName = isValidLucideIconName(rawValue) ? rawValue : "apple";
+    const color = normalizeHexColor(wrap.dataset.scIconFallbackColor, "#16a34a");
+    const rawInner = resolveLucideSvg(lucideName) ?? BUILTIN_LUCIDE_INNER_SVGS[lucideName] ?? BUILTIN_LUCIDE_INNER_SVGS.apple;
+    const sanitizedInner = sanitizeLucideInnerSvg(rawInner) ?? BUILTIN_LUCIDE_INNER_SVGS.apple;
+    const span = document.createElement("span");
+    span.className = "sc-entry-icon sc-entry-icon-lucide";
+    span.style.width = `${size}px`;
+    span.style.height = `${size}px`;
+    span.style.color = color;
+    span.setAttribute("aria-hidden", "true");
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("xmlns", SVG_NS);
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    const tagRegex = /<([a-z]+)\b([^>]*?)\s*\/>/gi;
+    let tagMatch;
+    while ((tagMatch = tagRegex.exec(sanitizedInner)) !== null) {
+      const tag = tagMatch[1].toLowerCase();
+      if (!SAFE_SVG_TAGS.has(tag)) continue;
+      const node = document.createElementNS(SVG_NS, tag);
+      const attrRegex = /([a-z0-9-]+)="([^"]*)"/gi;
+      let attrMatch;
+      while ((attrMatch = attrRegex.exec(tagMatch[2])) !== null) {
+        const attrName = attrMatch[1].toLowerCase();
+        if (SAFE_SVG_ATTRS.has(attrName)) {
+          node.setAttribute(attrName, attrMatch[2]);
+        }
+      }
+      svg.appendChild(node);
+    }
+    span.appendChild(svg);
+    return span;
   }
 
   // extension-src/cronometer/configTransfer.ts
@@ -10307,7 +10572,7 @@ ${clone.outerHTML}`;
     }
     return fallback;
   }
-  function normalizeHexColor(value, fallback) {
+  function normalizeHexColor2(value, fallback) {
     if (typeof value !== "string") return fallback;
     const trimmed = value.trim();
     if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
@@ -10342,9 +10607,9 @@ ${clone.outerHTML}`;
     }
     const obj = raw;
     return {
-      groupHeaderBg: normalizeHexColor(obj.groupHeaderBg, fallback.groupHeaderBg),
-      noteRowBg: normalizeHexColor(obj.noteRowBg, fallback.noteRowBg),
-      exerciseRowBg: normalizeHexColor(obj.exerciseRowBg, fallback.exerciseRowBg)
+      groupHeaderBg: normalizeHexColor2(obj.groupHeaderBg, fallback.groupHeaderBg),
+      noteRowBg: normalizeHexColor2(obj.noteRowBg, fallback.noteRowBg),
+      exerciseRowBg: normalizeHexColor2(obj.exerciseRowBg, fallback.exerciseRowBg)
     };
   }
   function normalizeDayViewColors(raw, fallback = createDefaultDayViewColors()) {
@@ -10602,6 +10867,21 @@ ${clone.outerHTML}`;
   }
 
   // extension-src/cronometer/sidebar/cloudPrefsCoordinator.ts
+  function sanitizeGoogleSheetsWebViewLink(rawUrl, fileId) {
+    const candidate = typeof rawUrl === "string" ? rawUrl.trim() : "";
+    if (candidate) {
+      try {
+        const parsed = new URL(candidate);
+        const host = parsed.hostname.toLowerCase();
+        if (parsed.protocol === "https:" && (host === "google.com" || host.endsWith(".google.com"))) {
+          return parsed.toString();
+        }
+      } catch {
+      }
+    }
+    const cleanId = typeof fileId === "string" ? fileId.trim() : "";
+    return cleanId ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(cleanId)}/edit` : "";
+  }
   var CloudPrefsCoordinator = class {
     constructor(deps, host) {
       this.cloudSyncBusy = false;
@@ -10748,7 +11028,10 @@ ${clone.outerHTML}`;
             { reasonCode: res?.reasonCode }
           );
         }
-        const sheetUrl = res.result?.webViewLink || (res.result?.fileId ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(res.result.fileId)}/edit` : "");
+        const sheetUrl = sanitizeGoogleSheetsWebViewLink(
+          res.result?.webViewLink,
+          res.result?.fileId
+        );
         if (sheetUrl) {
           await this.deps.messageBus.sendRuntimeMessage({
             action: "open_tab_url",
@@ -11071,526 +11354,9 @@ ${clone.outerHTML}`;
     }
   };
 
-  // extension-src/cronometer/dayNoteModal.ts
-  var DAY_NOTE_MODAL_ID = "cronometer-sc-day-note-modal";
-  var DAY_NOTE_STYLE_ID = "cronometer-sc-day-note-style";
-  function formatLocalTimeHm(now = /* @__PURE__ */ new Date()) {
-    const hh = String(now.getHours()).padStart(2, "0");
-    const mm = String(now.getMinutes()).padStart(2, "0");
-    return `${hh}:${mm}`;
-  }
-  function normalizeTimeToHm(raw) {
-    const trimmed = String(raw ?? "").trim();
-    const match = trimmed.match(/^(\d{1,2}):(\d{2})/);
-    if (!match) return "";
-    const hh = Number.parseInt(match[1], 10);
-    const mm = Number.parseInt(match[2], 10);
-    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return "";
-    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
-  }
-  function buildNoteModalCss() {
-    return `
-    #${DAY_NOTE_MODAL_ID} {
-      position: fixed;
-      inset: 0;
-      z-index: 2147483644;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-      background: rgba(15, 23, 42, 0.56);
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      box-sizing: border-box;
-      user-select: text;
-    }
-
-    #${DAY_NOTE_MODAL_ID}[data-theme="light"] {
-      --dn-bg: #ffffff;
-      --dn-bg-subtle: #f8fafc;
-      --dn-border: #cbd5e1;
-      --dn-border-soft: #e2e8f0;
-      --dn-text: #0f172a;
-      --dn-text-muted: #475569;
-      --dn-accent: #2563eb;
-      --dn-accent-hover: #1d4ed8;
-      --dn-red: #dc2626;
-      --dn-red-bg: #fef2f2;
-      --dn-red-border: #fecaca;
-    }
-
-    #${DAY_NOTE_MODAL_ID}[data-theme="dark"] {
-      --dn-bg: #0f172a;
-      --dn-bg-subtle: #1e293b;
-      --dn-border: #334155;
-      --dn-border-soft: #1e293b;
-      --dn-text: #f8fafc;
-      --dn-text-muted: #94a3b8;
-      --dn-accent: #3b82f6;
-      --dn-accent-hover: #2563eb;
-      --dn-red: #ef4444;
-      --dn-red-bg: #450a0a;
-      --dn-red-border: #991b1b;
-    }
-
-    .sc-dn-dialog {
-      width: min(520px, 96vw);
-      max-height: 90vh;
-      display: flex;
-      flex-direction: column;
-      background: var(--dn-bg);
-      color: var(--dn-text);
-      border: 1px solid var(--dn-border);
-      border-radius: 10px;
-      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.34);
-      overflow: hidden;
-    }
-
-    .sc-dn-header {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 14px 18px;
-      border-bottom: 1px solid var(--dn-border-soft);
-      background: var(--dn-bg-subtle);
-    }
-
-    .sc-dn-title {
-      font-size: 15px;
-      font-weight: 600;
-      color: var(--dn-text);
-      line-height: 1.3;
-    }
-
-    .sc-dn-subtitle {
-      font-size: 12px;
-      color: var(--dn-text-muted);
-      margin-top: 2px;
-    }
-
-    .sc-dn-close {
-      background: transparent;
-      border: 1px solid var(--dn-border);
-      border-radius: 6px;
-      color: var(--dn-text-muted);
-      width: 28px;
-      height: 28px;
-      font-size: 16px;
-      line-height: 1;
-      cursor: pointer;
-      flex-shrink: 0;
-    }
-
-    .sc-dn-close:hover {
-      color: var(--dn-text);
-      border-color: var(--dn-accent);
-    }
-
-    .sc-dn-body {
-      padding: 16px 18px;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-
-    .sc-dn-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 12px;
-    }
-
-    .sc-dn-field {
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      min-width: 0;
-    }
-
-    .sc-dn-label {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--dn-text-muted);
-    }
-
-    .sc-dn-textarea,
-    .sc-dn-input,
-    .sc-dn-select {
-      width: 100%;
-      box-sizing: border-box;
-      padding: 8px 10px;
-      border: 1px solid var(--dn-border);
-      border-radius: 6px;
-      background: var(--dn-bg);
-      color: var(--dn-text);
-      font-size: 13px;
-      font-family: inherit;
-      outline: none;
-    }
-
-    .sc-dn-textarea {
-      min-height: 112px;
-      resize: vertical;
-      line-height: 1.45;
-    }
-
-    .sc-dn-textarea:focus,
-    .sc-dn-input:focus,
-    .sc-dn-select:focus {
-      border-color: var(--dn-accent);
-      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
-    }
-
-    .sc-dn-time-row {
-      display: flex;
-      gap: 6px;
-      align-items: center;
-    }
-
-    .sc-dn-hint {
-      font-size: 11.5px;
-      color: var(--dn-text-muted);
-    }
-
-    .sc-dn-error {
-      padding: 8px 10px;
-      border-radius: 6px;
-      border: 1px solid var(--dn-red-border);
-      background: var(--dn-red-bg);
-      color: var(--dn-red);
-      font-size: 12px;
-      line-height: 1.4;
-    }
-
-    .sc-dn-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 12px 18px;
-      border-top: 1px solid var(--dn-border-soft);
-      background: var(--dn-bg-subtle);
-      flex-wrap: wrap;
-    }
-
-    .sc-dn-footer-group {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .sc-dn-btn {
-      padding: 7px 13px;
-      border-radius: 6px;
-      border: 1px solid var(--dn-border);
-      background: var(--dn-bg);
-      color: var(--dn-text);
-      font-size: 12.5px;
-      font-weight: 500;
-      cursor: pointer;
-    }
-
-    .sc-dn-btn:hover:not(:disabled) {
-      border-color: var(--dn-accent);
-    }
-
-    .sc-dn-btn:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-
-    .sc-dn-btn-primary {
-      background: var(--dn-accent);
-      border-color: var(--dn-accent);
-      color: #ffffff;
-      font-weight: 600;
-    }
-
-    .sc-dn-btn-primary:hover:not(:disabled) {
-      background: var(--dn-accent-hover);
-      border-color: var(--dn-accent-hover);
-    }
-
-    .sc-dn-btn-danger-outline {
-      background: transparent;
-      border-color: var(--dn-red-border);
-      color: var(--dn-red);
-    }
-
-    .sc-dn-btn-danger-outline:hover:not(:disabled) {
-      background: var(--dn-red-bg);
-      border-color: var(--dn-red);
-    }
-  `;
-  }
-  function ensureNoteModalStyles() {
-    if (document.getElementById(DAY_NOTE_STYLE_ID)) return;
-    const style = document.createElement("style");
-    style.id = DAY_NOTE_STYLE_ID;
-    style.textContent = buildNoteModalCss();
-    document.head.appendChild(style);
-  }
-  var DayNoteModal = class {
-    constructor() {
-      this.overlayEl = null;
-      this.ctx = null;
-      this.noteText = "";
-      this.selectedGroupIndex = 0;
-      this.timeStr = "";
-      this.submitting = false;
-      this.errorText = null;
-      this.keydownHandler = null;
-    }
-    open(ctx) {
-      this.close();
-      ensureNoteModalStyles();
-      this.ctx = ctx;
-      this.noteText = ctx.initialText ?? "";
-      this.selectedGroupIndex = ctx.initialGroupIndex;
-      this.timeStr = ctx.initialTime !== void 0 ? normalizeTimeToHm(ctx.initialTime) : ctx.mode === "add" ? formatLocalTimeHm() : "";
-      this.submitting = false;
-      this.errorText = null;
-      const div = document.createElement("div");
-      div.id = DAY_NOTE_MODAL_ID;
-      div.dataset.theme = ctx.theme;
-      div.setAttribute("role", "dialog");
-      div.setAttribute("aria-modal", "true");
-      div.setAttribute("aria-label", ctx.mode === "edit" ? "Edit Diary Note" : "Add Diary Note");
-      div.addEventListener("click", (ev) => {
-        if (ev.target === div && !this.submitting) {
-          this.close();
-        }
-      });
-      document.body.appendChild(div);
-      this.overlayEl = div;
-      this.keydownHandler = (ev) => {
-        if (!this.isOpen()) return;
-        if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (!this.submitting) this.close();
-        } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          void this.handleSubmit();
-        }
-      };
-      window.addEventListener("keydown", this.keydownHandler, true);
-      this.render();
-      this.focusTextarea();
-    }
-    setTheme(theme) {
-      if (this.ctx) {
-        this.ctx = { ...this.ctx, theme };
-      }
-      if (this.overlayEl) {
-        this.overlayEl.dataset.theme = theme;
-      }
-    }
-    close() {
-      if (this.keydownHandler) {
-        window.removeEventListener("keydown", this.keydownHandler, true);
-        this.keydownHandler = null;
-      }
-      this.ctx = null;
-      this.submitting = false;
-      this.errorText = null;
-      if (this.overlayEl) {
-        this.overlayEl.remove();
-        this.overlayEl = null;
-      }
-    }
-    isOpen() {
-      return this.overlayEl !== null && this.ctx !== null;
-    }
-    dispose() {
-      this.close();
-      document.getElementById(DAY_NOTE_STYLE_ID)?.remove();
-    }
-    focusTextarea() {
-      const textarea = this.overlayEl?.querySelector("#sc-dn-text-input");
-      if (textarea) {
-        textarea.focus();
-        const end = textarea.value.length;
-        textarea.setSelectionRange(end, end);
-      }
-    }
-    render() {
-      if (!this.overlayEl || !this.ctx) return;
-      const ctx = this.ctx;
-      const isEdit = ctx.mode === "edit";
-      const title = isEdit ? "Edit Diary Note" : "Add Diary Note";
-      const groupOptions = ctx.mealGroups.some((g) => g.index === this.selectedGroupIndex) ? ctx.mealGroups : [
-        ...ctx.mealGroups,
-        {
-          index: this.selectedGroupIndex,
-          label: `Group ${this.selectedGroupIndex}`,
-          nextOrder: ctx.initialOrder
-        }
-      ];
-      const groupOptionsHtml = groupOptions.map(
-        (g) => `<option value="${g.index}" ${g.index === this.selectedGroupIndex ? "selected" : ""}>${escapeHtml(
-          g.label
-        )}</option>`
-      ).join("");
-      this.overlayEl.innerHTML = `
-      <div class="sc-dn-dialog">
-        <div class="sc-dn-header">
-          <div>
-            <div class="sc-dn-title">${escapeHtml(title)}</div>
-            <div class="sc-dn-subtitle">${escapeHtml(formatFullDisplayDate(ctx.date))}</div>
-          </div>
-          <button type="button" class="sc-dn-close" id="sc-dn-close-btn" aria-label="Close" ${this.submitting ? "disabled" : ""}>\xD7</button>
-        </div>
-
-        <form id="sc-dn-form" style="display: flex; flex-direction: column; min-height: 0;">
-          <div class="sc-dn-body">
-            <label class="sc-dn-field">
-              <span class="sc-dn-label">Note</span>
-              <textarea
-                id="sc-dn-text-input"
-                class="sc-dn-textarea"
-                placeholder="Write a diary note\u2026"
-                ${this.submitting ? "disabled" : ""}
-                required
-              >${escapeHtml(this.noteText)}</textarea>
-            </label>
-
-            <div class="sc-dn-grid">
-              <label class="sc-dn-field">
-                <span class="sc-dn-label">Meal Group</span>
-                <select id="sc-dn-group-select" class="sc-dn-select" ${this.submitting ? "disabled" : ""}>
-                  ${groupOptionsHtml}
-                </select>
-              </label>
-
-              <div class="sc-dn-field">
-                <label class="sc-dn-label" for="sc-dn-time-input">Time (optional)</label>
-                <div class="sc-dn-time-row">
-                  <input
-                    type="time"
-                    id="sc-dn-time-input"
-                    class="sc-dn-input"
-                    value="${escapeHtml(this.timeStr)}"
-                    ${this.submitting ? "disabled" : ""}
-                  />
-                  ${this.timeStr ? `<button type="button" class="sc-dn-btn" id="sc-dn-clear-time-btn" title="Clear timestamp" ${this.submitting ? "disabled" : ""}>Clear</button>` : ""}
-                </div>
-              </div>
-            </div>
-
-            <div class="sc-dn-hint">Press Ctrl+Enter to save or Esc to cancel.</div>
-            ${this.errorText ? `<div class="sc-dn-error">${escapeHtml(this.errorText)}</div>` : ""}
-          </div>
-
-          <div class="sc-dn-footer">
-            <div class="sc-dn-footer-group">
-              ${isEdit && ctx.onRequestDelete ? `<button type="button" class="sc-dn-btn sc-dn-btn-danger-outline" id="sc-dn-delete-btn" ${this.submitting ? "disabled" : ""}>Delete Note\u2026</button>` : ""}
-            </div>
-            <div class="sc-dn-footer-group">
-              <button type="button" class="sc-dn-btn" id="sc-dn-cancel-btn" ${this.submitting ? "disabled" : ""}>Cancel</button>
-              <button type="submit" class="sc-dn-btn sc-dn-btn-primary" id="sc-dn-save-btn" ${this.submitting ? "disabled" : ""}>
-                ${this.submitting ? "Saving\u2026" : isEdit ? "Save Changes" : "Add Note"}
-              </button>
-            </div>
-          </div>
-        </form>
-      </div>
-    `;
-      this.bindEvents();
-    }
-    bindEvents() {
-      const root = this.overlayEl;
-      if (!root || !this.ctx) return;
-      const ctx = this.ctx;
-      root.querySelector("#sc-dn-close-btn")?.addEventListener("click", () => {
-        if (!this.submitting) this.close();
-      });
-      root.querySelector("#sc-dn-cancel-btn")?.addEventListener("click", () => {
-        if (!this.submitting) this.close();
-      });
-      root.querySelector("#sc-dn-delete-btn")?.addEventListener("click", () => {
-        if (this.submitting || !ctx.onRequestDelete) return;
-        const onDelete = ctx.onRequestDelete;
-        this.close();
-        onDelete();
-      });
-      const textInput = root.querySelector("#sc-dn-text-input");
-      textInput?.addEventListener("input", () => {
-        this.noteText = textInput.value;
-      });
-      const groupSelect = root.querySelector("#sc-dn-group-select");
-      groupSelect?.addEventListener("change", () => {
-        const nextGroup = Number.parseInt(groupSelect.value, 10);
-        if (Number.isInteger(nextGroup) && nextGroup >= 0) {
-          this.selectedGroupIndex = nextGroup;
-        }
-      });
-      const timeInput = root.querySelector("#sc-dn-time-input");
-      timeInput?.addEventListener("input", () => {
-        const hadTime = this.timeStr.length > 0;
-        this.timeStr = timeInput.value;
-        if (hadTime !== this.timeStr.length > 0) {
-          this.render();
-        }
-      });
-      root.querySelector("#sc-dn-clear-time-btn")?.addEventListener("click", () => {
-        this.timeStr = "";
-        this.render();
-      });
-      const form = root.querySelector("#sc-dn-form");
-      form?.addEventListener("submit", (ev) => {
-        ev.preventDefault();
-        void this.handleSubmit();
-      });
-    }
-    async handleSubmit() {
-      if (!this.ctx || this.submitting) return;
-      const ctx = this.ctx;
-      const trimmed = this.noteText.trim();
-      if (!trimmed) {
-        this.errorText = "Please enter note text before saving.";
-        this.render();
-        this.focusTextarea();
-        return;
-      }
-      const movedGroup = ctx.mode === "add" || this.selectedGroupIndex !== ctx.initialGroupIndex;
-      const targetGroupMeta = ctx.mealGroups.find((g) => g.index === this.selectedGroupIndex);
-      const nextOrder = movedGroup ? targetGroupMeta?.nextOrder ?? 1 : ctx.initialOrder;
-      this.submitting = true;
-      this.errorText = null;
-      this.render();
-      try {
-        await ctx.onSubmit({
-          mode: ctx.mode,
-          entryId: ctx.mode === "edit" ? ctx.entryId ?? null : null,
-          text: trimmed,
-          group: this.selectedGroupIndex,
-          order: nextOrder,
-          time: normalizeTimeToHm(this.timeStr)
-        });
-        this.close();
-      } catch (err) {
-        this.submitting = false;
-        this.errorText = err instanceof Error ? err.message : "Could not save diary note in Cronometer.";
-        this.render();
-      }
-    }
-  };
-
   // extension-src/cronometer/dayBiometricModal.ts
   var DAY_BIOMETRIC_MODAL_ID = "cronometer-sc-day-biometric-modal";
   var DAY_BIOMETRIC_STYLE_ID = "cronometer-sc-day-biometric-style";
-  function normalizeTimeToHm2(raw) {
-    const trimmed = String(raw ?? "").trim();
-    const match = trimmed.match(/^(\d{1,2}):(\d{2})/);
-    if (!match) return "";
-    const hh = Number.parseInt(match[1], 10);
-    const mm = Number.parseInt(match[2], 10);
-    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return "";
-    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
-  }
   function formatBiometricDisplayAmount(amount) {
     if (!Number.isFinite(amount)) return "";
     const rounded = Math.round(amount * 1e4) / 1e4;
@@ -11656,13 +11422,13 @@ ${clone.outerHTML}`;
     #${DAY_BIOMETRIC_MODAL_ID} {
       position: fixed;
       inset: 0;
-      z-index: 2147483644;
+      z-index: ${MODAL_Z_INDEX.crudDialog};
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 20px;
       background: rgba(15, 23, 42, 0.56);
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       box-sizing: border-box;
       user-select: text;
     }
@@ -11982,6 +11748,13 @@ ${clone.outerHTML}`;
       background: var(--db-red-bg);
       border-color: var(--db-red);
     }
+
+    .sc-db-btn:focus-visible,
+    .sc-db-close:focus-visible,
+    .sc-db-list-item:focus-visible {
+      outline: 2px solid var(--db-accent);
+      outline-offset: 2px;
+    }
   `;
   }
   function ensureBiometricModalStyles() {
@@ -11998,7 +11771,9 @@ ${clone.outerHTML}`;
       this.openSessionId = 0;
       this.catalog = null;
       this.recent = [];
+      this.visibleRecent = [];
       this.loadingData = false;
+      this.catalogLoadError = null;
       this.searchQuery = "";
       this.selectedCategoryFilterId = null;
       this.selectedMetricId = 0;
@@ -12010,23 +11785,28 @@ ${clone.outerHTML}`;
       this.timeStr = "";
       this.submitting = false;
       this.errorText = null;
+      this.previouslyFocusedEl = null;
       this.keydownHandler = null;
     }
     open(ctx) {
-      this.close();
+      const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+      this.close(false);
+      this.previouslyFocusedEl = prevFocus;
       ensureBiometricModalStyles();
       this.openSessionId += 1;
       const sessionId = this.openSessionId;
       this.ctx = ctx;
       this.catalog = null;
       this.recent = [];
+      this.visibleRecent = [];
       this.loadingData = true;
+      this.catalogLoadError = null;
       this.searchQuery = "";
       this.selectedCategoryFilterId = null;
       this.submitting = false;
       this.errorText = null;
       this.selectedMealGroupIndex = ctx.initialGroupIndex;
-      this.timeStr = ctx.initialTime !== void 0 ? normalizeTimeToHm2(ctx.initialTime) : ctx.mode === "add" ? formatLocalTimeHm() : "";
+      this.timeStr = ctx.initialTime !== void 0 ? normalizeTimeToHm(ctx.initialTime) : ctx.mode === "add" ? formatCurrentLocalTimeHm() : "";
       if (ctx.mode === "edit") {
         this.selectedMetricId = ctx.initialMetricId ?? 0;
         this.selectedMetricName = (ctx.initialMetricName ?? "").trim();
@@ -12078,35 +11858,51 @@ ${clone.outerHTML}`;
         this.overlayEl.dataset.theme = theme;
       }
     }
-    close() {
+    close(restoreFocus = true) {
       this.openSessionId += 1;
       if (this.keydownHandler) {
         window.removeEventListener("keydown", this.keydownHandler, true);
         this.keydownHandler = null;
       }
       this.ctx = null;
+      this.visibleRecent = [];
       this.submitting = false;
       this.errorText = null;
+      this.catalogLoadError = null;
       if (this.overlayEl) {
         this.overlayEl.remove();
         this.overlayEl = null;
+      }
+      const prevFocus = this.previouslyFocusedEl;
+      this.previouslyFocusedEl = null;
+      if (restoreFocus) {
+        restoreFocusSafely(prevFocus);
       }
     }
     isOpen() {
       return this.overlayEl !== null && this.ctx !== null;
     }
     dispose() {
-      this.close();
+      this.close(false);
       document.getElementById(DAY_BIOMETRIC_STYLE_ID)?.remove();
     }
     async loadAsyncBiometricData(sessionId, ctx) {
       try {
+        let catalogError = null;
         const [catalog, recent] = await Promise.all([
-          ctx.loadCatalog().catch(() => null),
-          ctx.loadRecent().catch(() => [])
+          ctx.loadCatalog().catch((err) => {
+            console.warn("[Cronometer Shortcode] Failed to load biometric catalog:", err);
+            catalogError = err instanceof Error ? err.message : "Could not load the Cronometer biometric library.";
+            return null;
+          }),
+          ctx.loadRecent().catch((err) => {
+            console.warn("[Cronometer Shortcode] Failed to load recent biometrics:", err);
+            return [];
+          })
         ]);
         if (sessionId !== this.openSessionId || !this.isOpen()) return;
         this.catalog = catalog;
+        this.catalogLoadError = catalog ? null : catalogError;
         this.recent = deduplicateRecentBiometrics(recent);
         this.loadingData = false;
         if (ctx.mode === "edit" && this.selectedMetricId > 0 && this.catalog) {
@@ -12132,9 +11928,11 @@ ${clone.outerHTML}`;
             searchEl.setSelectionRange(len, len);
           }
         }
-      } catch {
+      } catch (err) {
         if (sessionId !== this.openSessionId || !this.isOpen()) return;
+        console.warn("[Cronometer Shortcode] Unexpected error loading biometric data:", err);
         this.loadingData = false;
+        this.catalogLoadError = err instanceof Error ? err.message : "Could not load Cronometer biometrics.";
         this.render();
       }
     }
@@ -12213,10 +12011,16 @@ ${clone.outerHTML}`;
     renderPickerListHtml() {
       const query = this.searchQuery.trim();
       const queryLower = query.toLowerCase();
+      this.visibleRecent = [];
       if (this.loadingData && !this.catalog && this.recent.length === 0) {
         return '<div class="sc-db-list-empty">Loading Cronometer biometrics\u2026</div>';
       }
       const sections = [];
+      if (!this.catalog && this.catalogLoadError) {
+        sections.push(
+          `<div class="sc-db-error" role="alert" style="margin: 8px;">Could not load the biometric library: ${escapeHtml(this.catalogLoadError)}</div>`
+        );
+      }
       if (this.selectedCategoryFilterId === null && this.recent.length > 0) {
         const matchingRecent = this.recent.filter((r) => {
           if (!queryLower) return true;
@@ -12224,12 +12028,14 @@ ${clone.outerHTML}`;
           return `${metricName} ${unitName}`.toLowerCase().includes(queryLower);
         });
         if (matchingRecent.length > 0) {
-          const itemsHtml = matchingRecent.slice(0, 10).map((item, idx) => {
+          const shownRecent = matchingRecent.slice(0, 10);
+          this.visibleRecent = shownRecent;
+          const itemsHtml = shownRecent.map((item, idx) => {
             const { metricName, unitName } = this.resolveRecentLabel(item);
             const isSelected = this.selectedMetricId === item.metricId && this.selectedUnitId === item.unitId;
             const amountLabel = `${formatBiometricDisplayAmount(item.amount)}${unitName ? ` ${unitName}` : ""}`;
             return `
-              <button type="button" class="sc-db-list-item ${isSelected ? "is-selected" : ""}" data-db-recent-idx="${idx}">
+              <button type="button" class="sc-db-list-item ${isSelected ? "is-selected" : ""}" data-db-recent-idx="${idx}" role="option" aria-selected="${isSelected ? "true" : "false"}">
                 <span>${escapeHtml(metricName)}</span>
                 <span class="sc-db-item-meta">${escapeHtml(amountLabel)}</span>
               </button>
@@ -12250,7 +12056,7 @@ ${clone.outerHTML}`;
             const unitsPreview = metric.units.map((u) => u.name).filter(Boolean).join(", ");
             const meta = [metric.categoryName, unitsPreview].filter(Boolean).join(" \xB7 ");
             return `
-              <button type="button" class="sc-db-list-item ${isSelected ? "is-selected" : ""}" data-db-metric-id="${metric.metricId}">
+              <button type="button" class="sc-db-list-item ${isSelected ? "is-selected" : ""}" data-db-metric-id="${metric.metricId}" role="option" aria-selected="${isSelected ? "true" : "false"}">
                 <span>${escapeHtml(metric.name)}</span>
                 <span class="sc-db-item-meta">${escapeHtml(meta)}</span>
               </button>
@@ -12315,7 +12121,7 @@ ${clone.outerHTML}`;
             ${categoryOptionsHtml}
           </select>
         </div>
-        <div class="sc-db-list-box" id="sc-db-picker-list">
+        <div class="sc-db-list-box" id="sc-db-picker-list" role="listbox" aria-label="Biometrics">
           ${this.renderPickerListHtml()}
         </div>
       `;
@@ -12384,13 +12190,13 @@ ${clone.outerHTML}`;
                     value="${escapeHtml(this.timeStr)}"
                     ${this.submitting ? "disabled" : ""}
                   />
-                  ${this.timeStr ? `<button type="button" class="sc-db-btn" id="sc-db-clear-time-btn" title="Clear timestamp" ${this.submitting ? "disabled" : ""}>Clear</button>` : ""}
+                  <button type="button" class="sc-db-btn" id="sc-db-clear-time-btn" title="Clear timestamp"${this.timeStr ? "" : " hidden"}${this.submitting ? " disabled" : ""}>Clear</button>
                 </div>
               </div>
             </div>
 
             <div class="sc-db-hint">Press Ctrl+Enter to save or Esc to cancel.</div>
-            ${this.errorText ? `<div class="sc-db-error">${escapeHtml(this.errorText)}</div>` : ""}
+            ${this.errorText ? `<div class="sc-db-error" role="alert">${escapeHtml(this.errorText)}</div>` : ""}
           </div>
 
           <div class="sc-db-footer">
@@ -12422,32 +12228,41 @@ ${clone.outerHTML}`;
       root.querySelector("#sc-db-delete-btn")?.addEventListener("click", () => {
         if (this.submitting || !ctx.onRequestDelete) return;
         const onDelete = ctx.onRequestDelete;
-        this.close();
+        this.close(false);
         onDelete();
+      });
+      const pickerBox = root.querySelector("#sc-db-picker-list");
+      pickerBox?.addEventListener("click", (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        const recentBtn = target?.closest("[data-db-recent-idx]");
+        if (recentBtn) {
+          const idx = Number.parseInt(recentBtn.dataset.dbRecentIdx ?? "", 10);
+          const item = this.visibleRecent[idx];
+          if (item) this.selectRecentBiometric(item);
+          return;
+        }
+        const metricBtn = target?.closest("[data-db-metric-id]");
+        if (metricBtn) {
+          const metricId = Number.parseInt(metricBtn.dataset.dbMetricId ?? "", 10);
+          const metric = this.catalog?.metricsById[metricId];
+          if (metric) this.selectCatalogMetric(metric);
+        }
       });
       const searchInput = root.querySelector("#sc-db-search-input");
       searchInput?.addEventListener("input", () => {
         this.searchQuery = searchInput.value;
-        const pickerBox2 = root.querySelector("#sc-db-picker-list");
-        if (pickerBox2) {
-          pickerBox2.innerHTML = this.renderPickerListHtml();
-          this.bindPickerItemClicks(pickerBox2);
+        if (pickerBox) {
+          pickerBox.innerHTML = this.renderPickerListHtml();
         }
       });
       const categoryFilter = root.querySelector("#sc-db-category-filter");
       categoryFilter?.addEventListener("change", () => {
         const val = Number.parseInt(categoryFilter.value, 10);
         this.selectedCategoryFilterId = Number.isInteger(val) && val > 0 ? val : null;
-        const pickerBox2 = root.querySelector("#sc-db-picker-list");
-        if (pickerBox2) {
-          pickerBox2.innerHTML = this.renderPickerListHtml();
-          this.bindPickerItemClicks(pickerBox2);
+        if (pickerBox) {
+          pickerBox.innerHTML = this.renderPickerListHtml();
         }
       });
-      const pickerBox = root.querySelector("#sc-db-picker-list");
-      if (pickerBox) {
-        this.bindPickerItemClicks(pickerBox);
-      }
       const amountInput = root.querySelector("#sc-db-amount-input");
       amountInput?.addEventListener("input", () => {
         this.amountStr = amountInput.value;
@@ -12472,16 +12287,20 @@ ${clone.outerHTML}`;
         }
       });
       const timeInput = root.querySelector("#sc-db-time-input");
+      const clearTimeBtn = root.querySelector("#sc-db-clear-time-btn");
       timeInput?.addEventListener("input", () => {
-        const hadTime = this.timeStr.length > 0;
         this.timeStr = timeInput.value;
-        if (hadTime !== this.timeStr.length > 0) {
-          this.render();
+        if (clearTimeBtn) {
+          clearTimeBtn.hidden = this.timeStr.length === 0;
         }
       });
-      root.querySelector("#sc-db-clear-time-btn")?.addEventListener("click", () => {
+      clearTimeBtn?.addEventListener("click", () => {
         this.timeStr = "";
-        this.render();
+        if (timeInput) {
+          timeInput.value = "";
+          timeInput.focus();
+        }
+        clearTimeBtn.hidden = true;
       });
       const form = root.querySelector("#sc-db-form");
       form?.addEventListener("submit", (ev) => {
@@ -12489,35 +12308,10 @@ ${clone.outerHTML}`;
         void this.handleSubmit();
       });
     }
-    bindPickerItemClicks(container) {
-      const queryLower = this.searchQuery.trim().toLowerCase();
-      const matchingRecent = this.recent.filter((r) => {
-        if (!queryLower) return true;
-        const { metricName, unitName } = this.resolveRecentLabel(r);
-        return `${metricName} ${unitName}`.toLowerCase().includes(queryLower);
-      });
-      for (const btn of Array.from(
-        container.querySelectorAll("[data-db-recent-idx]")
-      )) {
-        btn.addEventListener("click", () => {
-          const idx = Number.parseInt(btn.dataset.dbRecentIdx ?? "", 10);
-          const item = matchingRecent[idx];
-          if (item) this.selectRecentBiometric(item);
-        });
-      }
-      for (const btn of Array.from(
-        container.querySelectorAll("[data-db-metric-id]")
-      )) {
-        btn.addEventListener("click", () => {
-          const metricId = Number.parseInt(btn.dataset.dbMetricId ?? "", 10);
-          const metric = this.catalog?.metricsById[metricId];
-          if (metric) this.selectCatalogMetric(metric);
-        });
-      }
-    }
     async handleSubmit() {
       if (!this.ctx || this.submitting) return;
       const ctx = this.ctx;
+      const sessionId = this.openSessionId;
       if (this.selectedMetricId <= 0 || this.selectedUnitId <= 0) {
         this.errorText = "Please select a biometric metric before saving.";
         this.render();
@@ -12546,10 +12340,12 @@ ${clone.outerHTML}`;
           amount,
           group: this.selectedMealGroupIndex,
           order: nextOrder,
-          time: normalizeTimeToHm2(this.timeStr)
+          time: normalizeTimeToHm(this.timeStr)
         });
+        if (sessionId !== this.openSessionId || this.ctx !== ctx || !this.overlayEl) return;
         this.close();
       } catch (err) {
+        if (sessionId !== this.openSessionId || this.ctx !== ctx || !this.overlayEl) return;
         this.submitting = false;
         this.errorText = err instanceof Error ? err.message : "Could not save biometric in Cronometer.";
         this.render();
@@ -12561,15 +12357,6 @@ ${clone.outerHTML}`;
   var DAY_EXERCISE_MODAL_ID = "cronometer-sc-day-exercise-modal";
   var DAY_EXERCISE_STYLE_ID = "cronometer-sc-day-exercise-style";
   var FALLBACK_WEIGHT_LBS = 154.3235835;
-  function normalizeTimeToHm3(raw) {
-    const trimmed = String(raw ?? "").trim();
-    const match = trimmed.match(/^(\d{1,2}):(\d{2})/);
-    if (!match) return "";
-    const hh = Number.parseInt(match[1], 10);
-    const mm = Number.parseInt(match[2], 10);
-    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return "";
-    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
-  }
   function formatKcalInputValue(kcal) {
     if (!Number.isFinite(kcal) || kcal < 0) return "0";
     const rounded = Math.round(kcal * 10) / 10;
@@ -12636,13 +12423,13 @@ ${clone.outerHTML}`;
     #${DAY_EXERCISE_MODAL_ID} {
       position: fixed;
       inset: 0;
-      z-index: 2147483644;
+      z-index: ${MODAL_Z_INDEX.crudDialog};
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 20px;
       background: rgba(15, 23, 42, 0.56);
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       box-sizing: border-box;
       user-select: text;
     }
@@ -12972,6 +12759,13 @@ ${clone.outerHTML}`;
       background: var(--de-red-bg);
       border-color: var(--de-red);
     }
+
+    .sc-de-btn:focus-visible,
+    .sc-de-close:focus-visible,
+    .sc-de-list-item:focus-visible {
+      outline: 2px solid var(--de-accent);
+      outline-offset: 2px;
+    }
   `;
   }
   function ensureExerciseModalStyles() {
@@ -12988,7 +12782,9 @@ ${clone.outerHTML}`;
       this.openSessionId = 0;
       this.catalog = null;
       this.recent = [];
+      this.visibleRecent = [];
       this.loadingData = false;
+      this.catalogLoadError = null;
       this.searchQuery = "";
       this.selectedGroupFilterId = null;
       this.selectedActivityId = 0;
@@ -13006,17 +12802,22 @@ ${clone.outerHTML}`;
       this.timeStr = "";
       this.submitting = false;
       this.errorText = null;
+      this.previouslyFocusedEl = null;
       this.keydownHandler = null;
     }
     open(ctx) {
-      this.close();
+      const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+      this.close(false);
+      this.previouslyFocusedEl = prevFocus;
       ensureExerciseModalStyles();
       this.openSessionId += 1;
       const sessionId = this.openSessionId;
       this.ctx = ctx;
       this.catalog = null;
       this.recent = [];
+      this.visibleRecent = [];
       this.loadingData = true;
+      this.catalogLoadError = null;
       this.searchQuery = "";
       this.selectedGroupFilterId = null;
       this.submitting = false;
@@ -13024,7 +12825,7 @@ ${clone.outerHTML}`;
       this.hadAuthoritativeWeight = Number.isFinite(ctx.defaultWeightLbs) && ctx.defaultWeightLbs > 0;
       this.weightLbs = this.hadAuthoritativeWeight ? ctx.defaultWeightLbs : FALLBACK_WEIGHT_LBS;
       this.selectedMealGroupIndex = ctx.initialGroupIndex;
-      this.timeStr = ctx.initialTime !== void 0 ? normalizeTimeToHm3(ctx.initialTime) : ctx.mode === "add" ? formatLocalTimeHm() : "";
+      this.timeStr = ctx.initialTime !== void 0 ? normalizeTimeToHm(ctx.initialTime) : ctx.mode === "add" ? formatCurrentLocalTimeHm() : "";
       if (ctx.mode === "edit") {
         this.selectedActivityId = ctx.initialActivityId ?? 0;
         this.selectedSpecId = ctx.initialActivitySpecId ?? 0;
@@ -13084,35 +12885,51 @@ ${clone.outerHTML}`;
         this.overlayEl.dataset.theme = theme;
       }
     }
-    close() {
+    close(restoreFocus = true) {
       this.openSessionId += 1;
       if (this.keydownHandler) {
         window.removeEventListener("keydown", this.keydownHandler, true);
         this.keydownHandler = null;
       }
       this.ctx = null;
+      this.visibleRecent = [];
       this.submitting = false;
       this.errorText = null;
+      this.catalogLoadError = null;
       if (this.overlayEl) {
         this.overlayEl.remove();
         this.overlayEl = null;
+      }
+      const prevFocus = this.previouslyFocusedEl;
+      this.previouslyFocusedEl = null;
+      if (restoreFocus) {
+        restoreFocusSafely(prevFocus);
       }
     }
     isOpen() {
       return this.overlayEl !== null && this.ctx !== null;
     }
     dispose() {
-      this.close();
+      this.close(false);
       document.getElementById(DAY_EXERCISE_STYLE_ID)?.remove();
     }
     async loadAsyncExerciseData(sessionId, ctx) {
       try {
+        let catalogError = null;
         const [catalog, recent] = await Promise.all([
-          ctx.loadCatalog().catch(() => null),
-          ctx.loadRecent().catch(() => [])
+          ctx.loadCatalog().catch((err) => {
+            console.warn("[Cronometer Shortcode] Failed to load exercise catalog:", err);
+            catalogError = err instanceof Error ? err.message : "Could not load the Cronometer exercise library.";
+            return null;
+          }),
+          ctx.loadRecent().catch((err) => {
+            console.warn("[Cronometer Shortcode] Failed to load recent exercises:", err);
+            return [];
+          })
         ]);
         if (sessionId !== this.openSessionId || !this.isOpen()) return;
         this.catalog = catalog;
+        this.catalogLoadError = catalog ? null : catalogError;
         this.recent = deduplicateRecentExercises(recent);
         this.loadingData = false;
         if (!this.hadAuthoritativeWeight) {
@@ -13142,9 +12959,11 @@ ${clone.outerHTML}`;
             searchEl.setSelectionRange(len, len);
           }
         }
-      } catch {
+      } catch (err) {
         if (sessionId !== this.openSessionId || !this.isOpen()) return;
+        console.warn("[Cronometer Shortcode] Unexpected error loading exercise data:", err);
         this.loadingData = false;
+        this.catalogLoadError = err instanceof Error ? err.message : "Could not load Cronometer exercises.";
         this.render();
       }
     }
@@ -13245,17 +13064,25 @@ ${clone.outerHTML}`;
     renderPickerListHtml() {
       const query = this.searchQuery.trim();
       const queryLower = query.toLowerCase();
+      this.visibleRecent = [];
       if (this.loadingData && !this.catalog && this.recent.length === 0) {
         return '<div class="sc-de-list-empty">Loading Cronometer exercises\u2026</div>';
       }
       const sections = [];
+      if (!this.catalog && this.catalogLoadError) {
+        sections.push(
+          `<div class="sc-de-error" role="alert" style="margin: 8px;">Could not load the exercise library: ${escapeHtml(this.catalogLoadError)}</div>`
+        );
+      }
       if (this.selectedGroupFilterId === null && this.recent.length > 0) {
         const matchingRecent = queryLower ? this.recent.filter((r) => r.name.toLowerCase().includes(queryLower)) : this.recent;
         if (matchingRecent.length > 0) {
-          const itemsHtml = matchingRecent.slice(0, 12).map((item, idx) => {
+          const shownRecent = matchingRecent.slice(0, 12);
+          this.visibleRecent = shownRecent;
+          const itemsHtml = shownRecent.map((item, idx) => {
             const isSelected = this.selectedActivityId === item.activityId && this.selectedSpecId === item.activitySpecId && this.selectedDisplayName.toLowerCase() === item.name.toLowerCase();
             return `
-              <button type="button" class="sc-de-list-item ${isSelected ? "is-selected" : ""}" data-de-recent-idx="${idx}">
+              <button type="button" class="sc-de-list-item ${isSelected ? "is-selected" : ""}" data-de-recent-idx="${idx}" role="option" aria-selected="${isSelected ? "true" : "false"}">
                 <span>${escapeHtml(item.name)}</span>
                 <span class="sc-de-item-meta">${escapeHtml(String(Math.round(item.minutes * 10) / 10))} min \xB7 -${Math.round(item.burnedKcal)} kcal</span>
               </button>
@@ -13276,7 +13103,7 @@ ${clone.outerHTML}`;
             const isSelected = this.selectedActivityId === act.activityId;
             const meta = act.groupName || act.categoryName || `${act.specs.length} efforts`;
             return `
-              <button type="button" class="sc-de-list-item ${isSelected ? "is-selected" : ""}" data-de-activity-id="${act.activityId}">
+              <button type="button" class="sc-de-list-item ${isSelected ? "is-selected" : ""}" data-de-activity-id="${act.activityId}" role="option" aria-selected="${isSelected ? "true" : "false"}">
                 <span>${escapeHtml(act.name)}</span>
                 <span class="sc-de-item-meta">${escapeHtml(meta)}</span>
               </button>
@@ -13341,7 +13168,7 @@ ${clone.outerHTML}`;
             ${groupFilterOptionsHtml}
           </select>
         </div>
-        <div class="sc-de-list-box" id="sc-de-picker-list">
+        <div class="sc-de-list-box" id="sc-de-picker-list" role="listbox" aria-label="Exercises">
           ${this.renderPickerListHtml()}
         </div>
       `;
@@ -13442,13 +13269,13 @@ ${clone.outerHTML}`;
                     value="${escapeHtml(this.timeStr)}"
                     ${this.submitting ? "disabled" : ""}
                   />
-                  ${this.timeStr ? `<button type="button" class="sc-de-btn" id="sc-de-clear-time-btn" title="Clear timestamp" ${this.submitting ? "disabled" : ""}>Clear</button>` : ""}
+                  <button type="button" class="sc-de-btn" id="sc-de-clear-time-btn" title="Clear timestamp"${this.timeStr ? "" : " hidden"}${this.submitting ? " disabled" : ""}>Clear</button>
                 </div>
               </div>
             </div>
 
             <div class="sc-de-hint">Press Ctrl+Enter to save or Esc to cancel.</div>
-            ${this.errorText ? `<div class="sc-de-error">${escapeHtml(this.errorText)}</div>` : ""}
+            ${this.errorText ? `<div class="sc-de-error" role="alert">${escapeHtml(this.errorText)}</div>` : ""}
           </div>
 
           <div class="sc-de-footer">
@@ -13480,32 +13307,41 @@ ${clone.outerHTML}`;
       root.querySelector("#sc-de-delete-btn")?.addEventListener("click", () => {
         if (this.submitting || !ctx.onRequestDelete) return;
         const onDelete = ctx.onRequestDelete;
-        this.close();
+        this.close(false);
         onDelete();
+      });
+      const pickerBox = root.querySelector("#sc-de-picker-list");
+      pickerBox?.addEventListener("click", (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        const recentBtn = target?.closest("[data-de-recent-idx]");
+        if (recentBtn) {
+          const idx = Number.parseInt(recentBtn.dataset.deRecentIdx ?? "", 10);
+          const item = this.visibleRecent[idx];
+          if (item) this.selectRecentExercise(item);
+          return;
+        }
+        const actBtn = target?.closest("[data-de-activity-id]");
+        if (actBtn) {
+          const actId = Number.parseInt(actBtn.dataset.deActivityId ?? "", 10);
+          const act = this.catalog?.activitiesById[actId];
+          if (act) this.selectCatalogActivity(act);
+        }
       });
       const searchInput = root.querySelector("#sc-de-search-input");
       searchInput?.addEventListener("input", () => {
         this.searchQuery = searchInput.value;
-        const pickerBox2 = root.querySelector("#sc-de-picker-list");
-        if (pickerBox2) {
-          pickerBox2.innerHTML = this.renderPickerListHtml();
-          this.bindPickerItemClicks(pickerBox2);
+        if (pickerBox) {
+          pickerBox.innerHTML = this.renderPickerListHtml();
         }
       });
       const groupFilter = root.querySelector("#sc-de-group-filter");
       groupFilter?.addEventListener("change", () => {
         const val = Number.parseInt(groupFilter.value, 10);
         this.selectedGroupFilterId = Number.isInteger(val) && val > 0 ? val : null;
-        const pickerBox2 = root.querySelector("#sc-de-picker-list");
-        if (pickerBox2) {
-          pickerBox2.innerHTML = this.renderPickerListHtml();
-          this.bindPickerItemClicks(pickerBox2);
+        if (pickerBox) {
+          pickerBox.innerHTML = this.renderPickerListHtml();
         }
       });
-      const pickerBox = root.querySelector("#sc-de-picker-list");
-      if (pickerBox) {
-        this.bindPickerItemClicks(pickerBox);
-      }
       const effortSelect = root.querySelector("#sc-de-effort-select");
       effortSelect?.addEventListener("change", () => {
         const nextSpecId = Number.parseInt(effortSelect.value, 10);
@@ -13562,16 +13398,20 @@ ${clone.outerHTML}`;
         }
       });
       const timeInput = root.querySelector("#sc-de-time-input");
+      const clearTimeBtn = root.querySelector("#sc-de-clear-time-btn");
       timeInput?.addEventListener("input", () => {
-        const hadTime = this.timeStr.length > 0;
         this.timeStr = timeInput.value;
-        if (hadTime !== this.timeStr.length > 0) {
-          this.render();
+        if (clearTimeBtn) {
+          clearTimeBtn.hidden = this.timeStr.length === 0;
         }
       });
-      root.querySelector("#sc-de-clear-time-btn")?.addEventListener("click", () => {
+      clearTimeBtn?.addEventListener("click", () => {
         this.timeStr = "";
-        this.render();
+        if (timeInput) {
+          timeInput.value = "";
+          timeInput.focus();
+        }
+        clearTimeBtn.hidden = true;
       });
       const form = root.querySelector("#sc-de-form");
       form?.addEventListener("submit", (ev) => {
@@ -13579,27 +13419,10 @@ ${clone.outerHTML}`;
         void this.handleSubmit();
       });
     }
-    bindPickerItemClicks(container) {
-      const queryLower = this.searchQuery.trim().toLowerCase();
-      const matchingRecent = queryLower ? this.recent.filter((r) => r.name.toLowerCase().includes(queryLower)) : this.recent;
-      for (const btn of Array.from(container.querySelectorAll("[data-de-recent-idx]"))) {
-        btn.addEventListener("click", () => {
-          const idx = Number.parseInt(btn.dataset.deRecentIdx ?? "", 10);
-          const item = matchingRecent[idx];
-          if (item) this.selectRecentExercise(item);
-        });
-      }
-      for (const btn of Array.from(container.querySelectorAll("[data-de-activity-id]"))) {
-        btn.addEventListener("click", () => {
-          const actId = Number.parseInt(btn.dataset.deActivityId ?? "", 10);
-          const act = this.catalog?.activitiesById[actId];
-          if (act) this.selectCatalogActivity(act);
-        });
-      }
-    }
     async handleSubmit() {
       if (!this.ctx || this.submitting) return;
       const ctx = this.ctx;
+      const sessionId = this.openSessionId;
       if (this.selectedActivityId <= 0 || !this.selectedDisplayName.trim()) {
         this.errorText = "Please select an exercise before saving.";
         this.render();
@@ -13637,12 +13460,528 @@ ${clone.outerHTML}`;
           weightLbs: this.weightLbs,
           group: this.selectedMealGroupIndex,
           order: nextOrder,
-          time: normalizeTimeToHm3(this.timeStr)
+          time: normalizeTimeToHm(this.timeStr)
         });
+        if (sessionId !== this.openSessionId || this.ctx !== ctx || !this.overlayEl) return;
         this.close();
       } catch (err) {
+        if (sessionId !== this.openSessionId || this.ctx !== ctx || !this.overlayEl) return;
         this.submitting = false;
         this.errorText = err instanceof Error ? err.message : "Could not save exercise in Cronometer.";
+        this.render();
+      }
+    }
+  };
+
+  // extension-src/cronometer/dayNoteModal.ts
+  var DAY_NOTE_MODAL_ID = "cronometer-sc-day-note-modal";
+  var DAY_NOTE_STYLE_ID = "cronometer-sc-day-note-style";
+  function buildNoteModalCss() {
+    return `
+    #${DAY_NOTE_MODAL_ID} {
+      position: fixed;
+      inset: 0;
+      z-index: ${MODAL_Z_INDEX.crudDialog};
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(15, 23, 42, 0.56);
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
+      box-sizing: border-box;
+      user-select: text;
+    }
+
+    #${DAY_NOTE_MODAL_ID}[data-theme="light"] {
+      --dn-bg: #ffffff;
+      --dn-bg-subtle: #f8fafc;
+      --dn-border: #cbd5e1;
+      --dn-border-soft: #e2e8f0;
+      --dn-text: #0f172a;
+      --dn-text-muted: #475569;
+      --dn-accent: #2563eb;
+      --dn-accent-hover: #1d4ed8;
+      --dn-red: #dc2626;
+      --dn-red-bg: #fef2f2;
+      --dn-red-border: #fecaca;
+    }
+
+    #${DAY_NOTE_MODAL_ID}[data-theme="dark"] {
+      --dn-bg: #0f172a;
+      --dn-bg-subtle: #1e293b;
+      --dn-border: #334155;
+      --dn-border-soft: #1e293b;
+      --dn-text: #f8fafc;
+      --dn-text-muted: #94a3b8;
+      --dn-accent: #3b82f6;
+      --dn-accent-hover: #2563eb;
+      --dn-red: #ef4444;
+      --dn-red-bg: #450a0a;
+      --dn-red-border: #991b1b;
+    }
+
+    .sc-dn-dialog {
+      width: min(520px, 96vw);
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--dn-bg);
+      color: var(--dn-text);
+      border: 1px solid var(--dn-border);
+      border-radius: 10px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.34);
+      overflow: hidden;
+    }
+
+    .sc-dn-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--dn-border-soft);
+      background: var(--dn-bg-subtle);
+    }
+
+    .sc-dn-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--dn-text);
+      line-height: 1.3;
+    }
+
+    .sc-dn-subtitle {
+      font-size: 12px;
+      color: var(--dn-text-muted);
+      margin-top: 2px;
+    }
+
+    .sc-dn-close {
+      background: transparent;
+      border: 1px solid var(--dn-border);
+      border-radius: 6px;
+      color: var(--dn-text-muted);
+      width: 28px;
+      height: 28px;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .sc-dn-close:hover {
+      color: var(--dn-text);
+      border-color: var(--dn-accent);
+    }
+
+    .sc-dn-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .sc-dn-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .sc-dn-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .sc-dn-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--dn-text-muted);
+    }
+
+    .sc-dn-textarea,
+    .sc-dn-input,
+    .sc-dn-select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border: 1px solid var(--dn-border);
+      border-radius: 6px;
+      background: var(--dn-bg);
+      color: var(--dn-text);
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .sc-dn-textarea {
+      min-height: 112px;
+      resize: vertical;
+      line-height: 1.45;
+    }
+
+    .sc-dn-textarea:focus,
+    .sc-dn-input:focus,
+    .sc-dn-select:focus {
+      border-color: var(--dn-accent);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+    }
+
+    .sc-dn-time-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .sc-dn-hint {
+      font-size: 11.5px;
+      color: var(--dn-text-muted);
+    }
+
+    .sc-dn-error {
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--dn-red-border);
+      background: var(--dn-red-bg);
+      color: var(--dn-red);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .sc-dn-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--dn-border-soft);
+      background: var(--dn-bg-subtle);
+      flex-wrap: wrap;
+    }
+
+    .sc-dn-footer-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sc-dn-btn {
+      padding: 7px 13px;
+      border-radius: 6px;
+      border: 1px solid var(--dn-border);
+      background: var(--dn-bg);
+      color: var(--dn-text);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .sc-dn-btn:hover:not(:disabled) {
+      border-color: var(--dn-accent);
+    }
+
+    .sc-dn-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .sc-dn-btn-primary {
+      background: var(--dn-accent);
+      border-color: var(--dn-accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sc-dn-btn-primary:hover:not(:disabled) {
+      background: var(--dn-accent-hover);
+      border-color: var(--dn-accent-hover);
+    }
+
+    .sc-dn-btn-danger-outline {
+      background: transparent;
+      border-color: var(--dn-red-border);
+      color: var(--dn-red);
+    }
+
+    .sc-dn-btn-danger-outline:hover:not(:disabled) {
+      background: var(--dn-red-bg);
+      border-color: var(--dn-red);
+    }
+
+    .sc-dn-btn:focus-visible,
+    .sc-dn-close:focus-visible {
+      outline: 2px solid var(--dn-accent);
+      outline-offset: 2px;
+    }
+  `;
+  }
+  function ensureNoteModalStyles() {
+    if (document.getElementById(DAY_NOTE_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = DAY_NOTE_STYLE_ID;
+    style.textContent = buildNoteModalCss();
+    document.head.appendChild(style);
+  }
+  var DayNoteModal = class {
+    constructor() {
+      this.overlayEl = null;
+      this.ctx = null;
+      this.noteText = "";
+      this.selectedGroupIndex = 0;
+      this.timeStr = "";
+      this.submitting = false;
+      this.errorText = null;
+      this.previouslyFocusedEl = null;
+      this.keydownHandler = null;
+    }
+    open(ctx) {
+      const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+      this.close(false);
+      this.previouslyFocusedEl = prevFocus;
+      ensureNoteModalStyles();
+      this.ctx = ctx;
+      this.noteText = ctx.initialText ?? "";
+      this.selectedGroupIndex = ctx.initialGroupIndex;
+      this.timeStr = ctx.initialTime !== void 0 ? normalizeTimeToHm(ctx.initialTime) : ctx.mode === "add" ? formatCurrentLocalTimeHm() : "";
+      this.submitting = false;
+      this.errorText = null;
+      const div = document.createElement("div");
+      div.id = DAY_NOTE_MODAL_ID;
+      div.dataset.theme = ctx.theme;
+      div.setAttribute("role", "dialog");
+      div.setAttribute("aria-modal", "true");
+      div.setAttribute("aria-label", ctx.mode === "edit" ? "Edit Diary Note" : "Add Diary Note");
+      div.addEventListener("click", (ev) => {
+        if (ev.target === div && !this.submitting) {
+          this.close();
+        }
+      });
+      document.body.appendChild(div);
+      this.overlayEl = div;
+      this.keydownHandler = (ev) => {
+        if (!this.isOpen()) return;
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!this.submitting) this.close();
+        } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void this.handleSubmit();
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler, true);
+      this.render();
+      this.focusTextarea();
+    }
+    setTheme(theme) {
+      if (this.ctx) {
+        this.ctx = { ...this.ctx, theme };
+      }
+      if (this.overlayEl) {
+        this.overlayEl.dataset.theme = theme;
+      }
+    }
+    close(restoreFocus = true) {
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
+      this.ctx = null;
+      this.submitting = false;
+      this.errorText = null;
+      if (this.overlayEl) {
+        this.overlayEl.remove();
+        this.overlayEl = null;
+      }
+      const prevFocus = this.previouslyFocusedEl;
+      this.previouslyFocusedEl = null;
+      if (restoreFocus) {
+        restoreFocusSafely(prevFocus);
+      }
+    }
+    isOpen() {
+      return this.overlayEl !== null && this.ctx !== null;
+    }
+    dispose() {
+      this.close(false);
+      document.getElementById(DAY_NOTE_STYLE_ID)?.remove();
+    }
+    focusTextarea() {
+      const textarea = this.overlayEl?.querySelector("#sc-dn-text-input");
+      if (textarea) {
+        textarea.focus();
+        const end = textarea.value.length;
+        textarea.setSelectionRange(end, end);
+      }
+    }
+    render() {
+      if (!this.overlayEl || !this.ctx) return;
+      const ctx = this.ctx;
+      const isEdit = ctx.mode === "edit";
+      const title = isEdit ? "Edit Diary Note" : "Add Diary Note";
+      const groupOptions = ctx.mealGroups.some((g) => g.index === this.selectedGroupIndex) ? ctx.mealGroups : [
+        ...ctx.mealGroups,
+        {
+          index: this.selectedGroupIndex,
+          label: `Group ${this.selectedGroupIndex}`,
+          nextOrder: ctx.initialOrder
+        }
+      ];
+      const groupOptionsHtml = groupOptions.map(
+        (g) => `<option value="${g.index}" ${g.index === this.selectedGroupIndex ? "selected" : ""}>${escapeHtml(
+          g.label
+        )}</option>`
+      ).join("");
+      this.overlayEl.innerHTML = `
+      <div class="sc-dn-dialog">
+        <div class="sc-dn-header">
+          <div>
+            <div class="sc-dn-title">${escapeHtml(title)}</div>
+            <div class="sc-dn-subtitle">${escapeHtml(formatFullDisplayDate(ctx.date))}</div>
+          </div>
+          <button type="button" class="sc-dn-close" id="sc-dn-close-btn" aria-label="Close" ${this.submitting ? "disabled" : ""}>\xD7</button>
+        </div>
+
+        <form id="sc-dn-form" style="display: flex; flex-direction: column; min-height: 0;">
+          <div class="sc-dn-body">
+            <label class="sc-dn-field">
+              <span class="sc-dn-label">Note</span>
+              <textarea
+                id="sc-dn-text-input"
+                class="sc-dn-textarea"
+                placeholder="Write a diary note\u2026"
+                ${this.submitting ? "disabled" : ""}
+                required
+              >${escapeHtml(this.noteText)}</textarea>
+            </label>
+
+            <div class="sc-dn-grid">
+              <label class="sc-dn-field">
+                <span class="sc-dn-label">Meal Group</span>
+                <select id="sc-dn-group-select" class="sc-dn-select" ${this.submitting ? "disabled" : ""}>
+                  ${groupOptionsHtml}
+                </select>
+              </label>
+
+              <div class="sc-dn-field">
+                <label class="sc-dn-label" for="sc-dn-time-input">Time (optional)</label>
+                <div class="sc-dn-time-row">
+                  <input
+                    type="time"
+                    id="sc-dn-time-input"
+                    class="sc-dn-input"
+                    value="${escapeHtml(this.timeStr)}"
+                    ${this.submitting ? "disabled" : ""}
+                  />
+                  <button type="button" class="sc-dn-btn" id="sc-dn-clear-time-btn" title="Clear timestamp"${this.timeStr ? "" : " hidden"}${this.submitting ? " disabled" : ""}>Clear</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="sc-dn-hint">Press Ctrl+Enter to save or Esc to cancel.</div>
+            ${this.errorText ? `<div class="sc-dn-error" role="alert">${escapeHtml(this.errorText)}</div>` : ""}
+          </div>
+
+          <div class="sc-dn-footer">
+            <div class="sc-dn-footer-group">
+              ${isEdit && ctx.onRequestDelete ? `<button type="button" class="sc-dn-btn sc-dn-btn-danger-outline" id="sc-dn-delete-btn" ${this.submitting ? "disabled" : ""}>Delete Note\u2026</button>` : ""}
+            </div>
+            <div class="sc-dn-footer-group">
+              <button type="button" class="sc-dn-btn" id="sc-dn-cancel-btn" ${this.submitting ? "disabled" : ""}>Cancel</button>
+              <button type="submit" class="sc-dn-btn sc-dn-btn-primary" id="sc-dn-save-btn" ${this.submitting ? "disabled" : ""}>
+                ${this.submitting ? "Saving\u2026" : isEdit ? "Save Changes" : "Add Note"}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+      this.bindEvents();
+    }
+    bindEvents() {
+      const root = this.overlayEl;
+      if (!root || !this.ctx) return;
+      const ctx = this.ctx;
+      root.querySelector("#sc-dn-close-btn")?.addEventListener("click", () => {
+        if (!this.submitting) this.close();
+      });
+      root.querySelector("#sc-dn-cancel-btn")?.addEventListener("click", () => {
+        if (!this.submitting) this.close();
+      });
+      root.querySelector("#sc-dn-delete-btn")?.addEventListener("click", () => {
+        if (this.submitting || !ctx.onRequestDelete) return;
+        const onDelete = ctx.onRequestDelete;
+        this.close(false);
+        onDelete();
+      });
+      const textInput = root.querySelector("#sc-dn-text-input");
+      textInput?.addEventListener("input", () => {
+        this.noteText = textInput.value;
+      });
+      const groupSelect = root.querySelector("#sc-dn-group-select");
+      groupSelect?.addEventListener("change", () => {
+        const nextGroup = Number.parseInt(groupSelect.value, 10);
+        if (Number.isInteger(nextGroup) && nextGroup >= 0) {
+          this.selectedGroupIndex = nextGroup;
+        }
+      });
+      const timeInput = root.querySelector("#sc-dn-time-input");
+      const clearTimeBtn = root.querySelector("#sc-dn-clear-time-btn");
+      timeInput?.addEventListener("input", () => {
+        this.timeStr = timeInput.value;
+        if (clearTimeBtn) {
+          clearTimeBtn.hidden = this.timeStr.length === 0;
+        }
+      });
+      clearTimeBtn?.addEventListener("click", () => {
+        this.timeStr = "";
+        if (timeInput) {
+          timeInput.value = "";
+          timeInput.focus();
+        }
+        clearTimeBtn.hidden = true;
+      });
+      const form = root.querySelector("#sc-dn-form");
+      form?.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        void this.handleSubmit();
+      });
+    }
+    async handleSubmit() {
+      if (!this.ctx || this.submitting) return;
+      const ctx = this.ctx;
+      const trimmed = this.noteText.trim();
+      if (!trimmed) {
+        this.errorText = "Please enter note text before saving.";
+        this.render();
+        this.focusTextarea();
+        return;
+      }
+      const movedGroup = ctx.mode === "add" || this.selectedGroupIndex !== ctx.initialGroupIndex;
+      const targetGroupMeta = ctx.mealGroups.find((g) => g.index === this.selectedGroupIndex);
+      const nextOrder = movedGroup ? targetGroupMeta?.nextOrder ?? 1 : ctx.initialOrder;
+      this.submitting = true;
+      this.errorText = null;
+      this.render();
+      try {
+        await ctx.onSubmit({
+          mode: ctx.mode,
+          entryId: ctx.mode === "edit" ? ctx.entryId ?? null : null,
+          text: trimmed,
+          group: this.selectedGroupIndex,
+          order: nextOrder,
+          time: normalizeTimeToHm(this.timeStr)
+        });
+        if (this.ctx !== ctx || !this.overlayEl) return;
+        this.close();
+      } catch (err) {
+        if (this.ctx !== ctx || !this.overlayEl) return;
+        this.submitting = false;
+        this.errorText = err instanceof Error ? err.message : "Could not save diary note in Cronometer.";
         this.render();
       }
     }
@@ -13670,14 +14009,14 @@ ${clone.outerHTML}`;
       --dts-danger-soft: #fef2f2;
       position: fixed;
       inset: 0;
-      z-index: 1000019;
+      z-index: ${MODAL_Z_INDEX.timestamp};
       background: rgba(15, 23, 42, 0.54);
       backdrop-filter: blur(2px);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 18px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
     }
 
     #${DAY_TIMESTAMP_MODAL_ID}[data-theme="dark"] {
@@ -13792,7 +14131,14 @@ ${clone.outerHTML}`;
       background: var(--dts-blue-soft);
       border-color: var(--dts-blue);
       color: var(--dts-blue);
-      outline: none;
+      outline: 2px solid var(--dts-blue);
+      outline-offset: 1px;
+    }
+
+    .sc-dts-btn:focus-visible,
+    .sc-dts-close:focus-visible {
+      outline: 2px solid var(--dts-blue);
+      outline-offset: 1px;
     }
 
     .sc-dts-preset-empty {
@@ -13907,6 +14253,8 @@ ${clone.outerHTML}`;
     constructor() {
       this.overlayEl = null;
       this.keydownHandler = null;
+      this.focusRafId = null;
+      this.returnFocusEl = null;
       this.currentTheme = "light";
     }
     isOpen() {
@@ -13919,10 +14267,15 @@ ${clone.outerHTML}`;
       }
     }
     open(options) {
-      this.close();
+      const prevFocus = this.isOpen() ? this.returnFocusEl : capturePreviouslyFocusedElement();
+      this.close(false);
+      this.returnFocusEl = prevFocus;
       ensureTimestampModalStyles();
       this.currentTheme = options.theme;
-      const presets = computeTenMinuteTimestampPresets(options.now ?? /* @__PURE__ */ new Date(), 5);
+      const parsedInitial = options.initialTime ? parseFlexibleTimeInputToHms(options.initialTime) : null;
+      const presetAnchorDate = parsedInitial ? new Date(2e3, 0, 1, parsedInitial.hour, parsedInitial.minute, 0, 0) : options.now ?? /* @__PURE__ */ new Date();
+      const presets = computeTenMinuteTimestampPresets(presetAnchorDate, 5);
+      const initialInputValue = parsedInitial ? formatHmsHhMm(parsedInitial) : presets.defaultTime;
       const noun = options.itemCount === 1 ? options.itemNounSingular : options.itemNounPlural;
       const subtitle = `${options.itemCount} ${noun} \xB7 ${formatShortDisplayDate(options.date)}`;
       const renderPresetBand = (label, times) => {
@@ -13967,17 +14320,17 @@ ${clone.outerHTML}`;
               id="sc-dts-time-input"
               type="text"
               class="sc-dts-input"
-              value="${escapeHtml(presets.defaultTime)}"
+              value="${escapeHtml(initialInputValue)}"
               inputmode="numeric"
               autocomplete="off"
               spellcheck="false"
               maxlength="8"
               placeholder="HH:MM"
             />
-            <div class="sc-dts-hint">Press Enter to apply ${escapeHtml(presets.defaultTime)}, type a custom time, or click a quick-pick button.</div>
+            <div class="sc-dts-hint">Press Enter to apply ${escapeHtml(initialInputValue)}, type a custom time, or click a quick-pick button.</div>
           </div>
           ${renderPresetBand("Later (10-minute intervals)", presets.laterTimes)}
-          <div class="sc-dts-error" data-dts-error role="alert"></div>
+          <div class="sc-dts-error" data-dts-error role="alert" aria-live="assertive"></div>
         </div>
         <div class="sc-dts-footer">
           <button type="button" class="sc-dts-btn" data-dts-close>Cancel (Esc)</button>
@@ -14041,13 +14394,18 @@ ${clone.outerHTML}`;
       document.addEventListener("keydown", onKeydown, true);
       document.body.appendChild(overlay);
       this.overlayEl = overlay;
-      requestAnimationFrame(() => {
+      this.focusRafId = requestAnimationFrame(() => {
+        this.focusRafId = null;
         if (!this.overlayEl || !inputEl) return;
         inputEl.focus();
         inputEl.select();
       });
     }
-    close() {
+    close(restoreFocus = true) {
+      if (this.focusRafId !== null) {
+        cancelAnimationFrame(this.focusRafId);
+        this.focusRafId = null;
+      }
       if (this.keydownHandler) {
         document.removeEventListener("keydown", this.keydownHandler, true);
         this.keydownHandler = null;
@@ -14055,6 +14413,11 @@ ${clone.outerHTML}`;
       if (this.overlayEl) {
         this.overlayEl.remove();
         this.overlayEl = null;
+      }
+      const focusTarget = this.returnFocusEl;
+      this.returnFocusEl = null;
+      if (restoreFocus) {
+        restoreFocusSafely(focusTarget);
       }
     }
     dispose() {
@@ -14067,9 +14430,6 @@ ${clone.outerHTML}`;
   // extension-src/cronometer/dayTransferFoodModal.ts
   var DAY_TRANSFER_FOOD_MODAL_ID = "cronometer-sc-day-transfer-food-modal";
   var DAY_TRANSFER_FOOD_STYLE_ID = "cronometer-sc-day-transfer-food-styles";
-  function escapeHtml2(text) {
-    return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-  }
   function offsetCalendarDate(base, deltaDays) {
     const js = new Date(base.year, base.month - 1, base.day + deltaDays);
     return {
@@ -14099,14 +14459,14 @@ ${clone.outerHTML}`;
       --dtf-danger-soft: #fef2f2;
       position: fixed;
       inset: 0;
-      z-index: 1000018;
+      z-index: ${MODAL_Z_INDEX.transferFood};
       background: rgba(15, 23, 42, 0.54);
       backdrop-filter: blur(2px);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 18px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
     }
 
     #${DAY_TRANSFER_FOOD_MODAL_ID}[data-theme="dark"] {
@@ -14409,6 +14769,13 @@ ${clone.outerHTML}`;
       background: var(--dtf-green-hover);
       border-color: var(--dtf-green-hover);
     }
+
+    .sc-dtf-btn:focus-visible,
+    .sc-dtf-close:focus-visible,
+    .sc-dtf-preset-btn:focus-visible {
+      outline: 2px solid var(--dtf-accent);
+      outline-offset: 2px;
+    }
   `;
     document.head.appendChild(style);
   }
@@ -14417,6 +14784,7 @@ ${clone.outerHTML}`;
       this.overlayEl = null;
       this.keydownHandler = null;
       this.submitting = false;
+      this.previouslyFocusedEl = null;
     }
     isOpen() {
       return this.overlayEl !== null;
@@ -14427,7 +14795,9 @@ ${clone.outerHTML}`;
       }
     }
     openMoveToGroup(options) {
-      this.close();
+      const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+      this.close(false);
+      this.previouslyFocusedEl = prevFocus;
       ensureTransferModalStyles();
       const groups = options.mealGroups;
       const defaultGroup = groups.find((g) => g.index !== options.currentGroupIndex) ?? groups[0] ?? null;
@@ -14449,18 +14819,18 @@ ${clone.outerHTML}`;
             <label class="sc-dtf-group-option" data-group-option="${g.index}" data-selected="${isSelected ? "true" : "false"}">
               <span class="sc-dtf-group-radio-wrap">
                 <input type="radio" name="sc-dtf-move-group" value="${g.index}" ${isSelected ? "checked" : ""} />
-                <span>${escapeHtml2(g.label)}</span>
+                <span>${escapeHtml(g.label)}</span>
               </span>
               ${isCurrent ? '<span class="sc-dtf-current-tag">Current group</span>' : ""}
             </label>
           `;
       }).join("");
       overlay.innerHTML = `
-      <div class="sc-dtf-card" role="dialog" aria-modal="true" aria-label="${escapeHtml2(title)}">
+      <div class="sc-dtf-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
         <div class="sc-dtf-header">
           <div>
-            <h3 class="sc-dtf-title">${escapeHtml2(title)}</h3>
-            <div class="sc-dtf-subtitle">${escapeHtml2(formatShortDisplayDate(options.date))}</div>
+            <h3 class="sc-dtf-title">${escapeHtml(title)}</h3>
+            <div class="sc-dtf-subtitle">${escapeHtml(formatShortDisplayDate(options.date))}</div>
           </div>
           <button type="button" class="sc-dtf-close" data-dtf-close aria-label="Close">\xD7</button>
         </div>
@@ -14473,7 +14843,7 @@ ${clone.outerHTML}`;
               ${renderGroupOptions()}
             </div>
           </div>
-          <div class="sc-dtf-error" data-dtf-error style="display: none;"></div>
+          <div class="sc-dtf-error" data-dtf-error role="alert" aria-live="assertive" style="display: none;"></div>
         </div>
 
         <div class="sc-dtf-footer">
@@ -14519,8 +14889,10 @@ ${clone.outerHTML}`;
         }
         try {
           await options.onConfirm(chosen.index, chosen.label);
+          if (this.overlayEl !== overlay) return;
           this.close();
         } catch (err) {
+          if (this.overlayEl !== overlay) return;
           this.submitting = false;
           if (confirmBtn) {
             confirmBtn.disabled = false;
@@ -14544,7 +14916,9 @@ ${clone.outerHTML}`;
       overlay.querySelector('input[type="radio"]:checked')?.focus();
     }
     openCopyToDate(options) {
-      this.close();
+      const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+      this.close(false);
+      this.previouslyFocusedEl = prevFocus;
       ensureTransferModalStyles();
       const today = fromLocalJsDate();
       const yesterday = offsetCalendarDate(today, -1);
@@ -14562,18 +14936,18 @@ ${clone.outerHTML}`;
       const groupOptionsHtml = [
         `<option value="__keep__" ${options.defaultTargetGroupIndex === null ? "selected" : ""}>Keep original meal group(s)</option>`,
         ...options.mealGroups.map(
-          (g) => `<option value="${g.index}" ${options.defaultTargetGroupIndex === g.index ? "selected" : ""}>${escapeHtml2(g.label)}</option>`
+          (g) => `<option value="${g.index}" ${options.defaultTargetGroupIndex === g.index ? "selected" : ""}>${escapeHtml(g.label)}</option>`
         )
       ].join("");
       const overlay = document.createElement("div");
       overlay.id = DAY_TRANSFER_FOOD_MODAL_ID;
       overlay.dataset.theme = options.theme;
       overlay.innerHTML = `
-      <div class="sc-dtf-card" role="dialog" aria-modal="true" aria-label="${escapeHtml2(title)}">
+      <div class="sc-dtf-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
         <div class="sc-dtf-header">
           <div>
-            <h3 class="sc-dtf-title">${escapeHtml2(title)}</h3>
-            <div class="sc-dtf-subtitle">From ${escapeHtml2(formatShortDisplayDate(options.sourceDate))} \xB7 ${count} ${count === 1 ? singular : plural}</div>
+            <h3 class="sc-dtf-title">${escapeHtml(title)}</h3>
+            <div class="sc-dtf-subtitle">From ${escapeHtml(formatShortDisplayDate(options.sourceDate))} \xB7 ${count} ${count === 1 ? singular : plural}</div>
           </div>
           <button type="button" class="sc-dtf-close" data-dtf-close aria-label="Close">\xD7</button>
         </div>
@@ -14588,12 +14962,12 @@ ${clone.outerHTML}`;
               type="date"
               class="sc-dtf-input"
               data-dtf-date
-              value="${escapeHtml2(toIsoDateKey(initialDate))}"
+              value="${escapeHtml(toIsoDateKey(initialDate))}"
             />
             <div class="sc-dtf-date-presets">
-              <button type="button" class="sc-dtf-preset-btn" data-dtf-date-preset="${escapeHtml2(toIsoDateKey(yesterday))}">Yesterday (${escapeHtml2(formatShortDisplayDate(yesterday))})</button>
-              <button type="button" class="sc-dtf-preset-btn" data-dtf-date-preset="${escapeHtml2(todayIso)}">Today (${escapeHtml2(formatShortDisplayDate(today))})</button>
-              <button type="button" class="sc-dtf-preset-btn" data-dtf-date-preset="${escapeHtml2(toIsoDateKey(tomorrow))}">Tomorrow (${escapeHtml2(formatShortDisplayDate(tomorrow))})</button>
+              <button type="button" class="sc-dtf-preset-btn" data-dtf-date-preset="${escapeHtml(toIsoDateKey(yesterday))}">Yesterday (${escapeHtml(formatShortDisplayDate(yesterday))})</button>
+              <button type="button" class="sc-dtf-preset-btn" data-dtf-date-preset="${escapeHtml(todayIso)}">Today (${escapeHtml(formatShortDisplayDate(today))})</button>
+              <button type="button" class="sc-dtf-preset-btn" data-dtf-date-preset="${escapeHtml(toIsoDateKey(tomorrow))}">Tomorrow (${escapeHtml(formatShortDisplayDate(tomorrow))})</button>
             </div>
           </div>
 
@@ -14612,7 +14986,7 @@ ${clone.outerHTML}`;
             </div>
           </label>
 
-          <div class="sc-dtf-error" data-dtf-error style="display: none;"></div>
+          <div class="sc-dtf-error" data-dtf-error role="alert" aria-live="assertive" style="display: none;"></div>
         </div>
 
         <div class="sc-dtf-footer">
@@ -14673,8 +15047,10 @@ ${clone.outerHTML}`;
             targetGroupLabel,
             preserveOriginalTime
           });
+          if (this.overlayEl !== overlay) return;
           this.close();
         } catch (err) {
+          if (this.overlayEl !== overlay) return;
           this.submitting = false;
           if (confirmBtn) {
             confirmBtn.disabled = false;
@@ -14697,7 +15073,7 @@ ${clone.outerHTML}`;
       );
       dateInput?.focus();
     }
-    close() {
+    close(restoreFocus = true) {
       this.submitting = false;
       if (this.keydownHandler) {
         window.removeEventListener("keydown", this.keydownHandler, true);
@@ -14707,9 +15083,14 @@ ${clone.outerHTML}`;
         this.overlayEl.remove();
         this.overlayEl = null;
       }
+      const prevFocus = this.previouslyFocusedEl;
+      this.previouslyFocusedEl = null;
+      if (restoreFocus) {
+        restoreFocusSafely(prevFocus);
+      }
     }
     dispose() {
-      this.close();
+      this.close(false);
       document.getElementById(DAY_TRANSFER_FOOD_STYLE_ID)?.remove();
     }
     mountOverlay(overlay) {
@@ -14752,8 +15133,8 @@ ${clone.outerHTML}`;
         const metaParts = [item.amountLabel, item.groupLabel].filter((p) => p.length > 0);
         return `
           <div class="sc-dtf-preview-row">
-            <span class="sc-dtf-preview-name">${escapeHtml2(item.foodName)}</span>
-            <span class="sc-dtf-preview-meta">${escapeHtml2(metaParts.join(" \xB7 "))}</span>
+            <span class="sc-dtf-preview-name">${escapeHtml(item.foodName)}</span>
+            <span class="sc-dtf-preview-meta">${escapeHtml(metaParts.join(" \xB7 "))}</span>
           </div>
         `;
       }).join("");
@@ -14787,13 +15168,20 @@ ${clone.outerHTML}`;
     const monthName = MONTH_NAMES[d.month - 1] ?? "January";
     return `${dow}, ${d.day} ${monthName} ${d.year}`;
   }
+  var COMPACT_INT_FORMATTER = new Intl.NumberFormat("en-GB", {
+    maximumFractionDigits: 0,
+    minimumFractionDigits: 0
+  });
+  var COMPACT_ONE_DEC_FORMATTER = new Intl.NumberFormat("en-GB", {
+    maximumFractionDigits: 1,
+    minimumFractionDigits: 0
+  });
   function formatCompactMetric(value) {
     if (!Number.isFinite(value)) return "0";
     const rounded = Math.round(value * 10) / 10;
-    return new Intl.NumberFormat("en-GB", {
-      maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1,
-      minimumFractionDigits: 0
-    }).format(rounded);
+    return (Number.isInteger(rounded) ? COMPACT_INT_FORMATTER : COMPACT_ONE_DEC_FORMATTER).format(
+      rounded
+    );
   }
   function getEntryKind(item) {
     return item.kind ?? "food";
@@ -14888,6 +15276,47 @@ ${clone.outerHTML}`;
     return items.filter(
       (item) => item.name.toLowerCase().includes(needle) || item.meal.toLowerCase().includes(needle) || item.weightType.toLowerCase().includes(needle) || item.time.toLowerCase().includes(needle) || getEntryKind(item).includes(needle)
     );
+  }
+  function compareDayFoodItems(a, b, sortKey, sortDir) {
+    const factor = sortDir === "asc" ? 1 : -1;
+    let cmp = 0;
+    if (sortKey === "time") {
+      if (!a.time && !b.time) {
+        cmp = 0;
+      } else if (!a.time) {
+        return 1;
+      } else if (!b.time) {
+        return -1;
+      } else {
+        cmp = a.time.localeCompare(b.time);
+      }
+    } else if (sortKey === "name") {
+      cmp = a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
+    } else if (sortKey === "weight") {
+      if (a.weight === null && b.weight === null) {
+        cmp = 0;
+      } else if (a.weight === null) {
+        return 1;
+      } else if (b.weight === null) {
+        return -1;
+      } else {
+        cmp = a.weight - b.weight;
+      }
+    } else if (sortKey === "calories") {
+      if (a.calories === null && b.calories === null) {
+        cmp = 0;
+      } else if (a.calories === null) {
+        return 1;
+      } else if (b.calories === null) {
+        return -1;
+      } else {
+        cmp = a.calories - b.calories;
+      }
+    }
+    if (cmp === 0) {
+      return a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
+    }
+    return cmp * factor;
   }
 
   // extension-src/cronometer/dayViewNutrients.ts
@@ -15019,6 +15448,11 @@ ${clone.outerHTML}`;
       border-color: var(--dv-blue);
     }
 
+    .sc-dv-nutrient-breakdown-btn:focus-visible {
+      outline: 2px solid var(--dv-blue);
+      outline-offset: 2px;
+    }
+
     .sc-dv-nutrient-table {
       width: 100%;
       border-collapse: collapse;
@@ -15041,7 +15475,14 @@ ${clone.outerHTML}`;
       background-color: var(--dv-row-hover);
     }
 
-    .sc-dv-nutrient-table tbody tr:hover .sc-dv-nut-name {
+    .sc-dv-nutrient-table tbody tr:focus-visible {
+      outline: 2px solid var(--dv-blue);
+      outline-offset: -2px;
+      background-color: var(--dv-row-hover);
+    }
+
+    .sc-dv-nutrient-table tbody tr:hover .sc-dv-nut-name,
+    .sc-dv-nutrient-table tbody tr:focus-visible .sc-dv-nut-name {
       color: var(--dv-blue);
     }
 
@@ -15162,7 +15603,7 @@ ${clone.outerHTML}`;
     const trackCls = row.status === "noTarget" ? "sc-dv-nut-bar-track is-no-target" : "sc-dv-nut-bar-track";
     const fillHtml = row.status === "noTarget" ? "" : `<div class="sc-dv-nut-bar-fill ${statusCls}" style="width: ${clampedBar}%;"></div>`;
     return `
-    <tr title="${escapeHtml(tooltip)}" data-dv-nutrient-row="${escapeHtml(row.key)}" data-dv-nutrient-row-group="${escapeHtml(row.group)}">
+    <tr tabindex="0" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}" data-dv-nutrient-row="${escapeHtml(row.key)}" data-dv-nutrient-row-group="${escapeHtml(row.group)}">
       <td class="${nameCls}" style="padding-left: ${indentPx}px;">${escapeHtml(row.name)}</td>
       <td class="sc-dv-nut-qty">${escapeHtml(formatNutrientQuantity(row.amount))} <span class="sc-dv-nut-unit">${escapeHtml(row.unit)}</span></td>
       <td class="sc-dv-nut-bar-cell">
@@ -15413,6 +15854,11 @@ ${clone.outerHTML}`;
       background-color: var(--dv-row-hover);
     }
 
+    .sc-dv-btn:focus-visible {
+      outline: 2px solid var(--dv-blue);
+      outline-offset: 2px;
+    }
+
     .sc-dv-btn:disabled {
       opacity: 0.5;
       cursor: not-allowed;
@@ -15436,6 +15882,71 @@ ${clone.outerHTML}`;
     .sc-dv-btn-icon svg {
       width: 14px;
       height: 14px;
+      display: block;
+      pointer-events: none;
+    }
+
+    .sc-dv-btn-add-entry {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      height: 30px;
+      box-sizing: border-box;
+    }
+
+    .sc-dv-plus-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--dv-blue);
+      flex-shrink: 0;
+    }
+
+    .sc-dv-plus-icon svg {
+      width: 15px;
+      height: 15px;
+      display: block;
+      pointer-events: none;
+    }
+
+    .sc-dv-btn-hdr-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      flex-shrink: 0;
+      box-sizing: border-box;
+    }
+
+    .sc-dv-btn-hdr-icon svg {
+      width: 16px;
+      height: 16px;
+      display: block;
+      pointer-events: none;
+    }
+
+    .sc-dv-hdr-green {
+      color: var(--dv-green);
+    }
+
+    .sc-dv-hdr-red {
+      color: var(--dv-red);
+    }
+
+    .sc-dv-hdr-close {
+      color: #0f172a;
+    }
+
+    #cronometer-wb-day-view[data-theme="dark"] .sc-dv-hdr-close {
+      color: #f8fafc;
+    }
+
+    .sc-dv-hdr-emoji {
+      font-size: 15px;
+      line-height: 1;
       display: block;
       pointer-events: none;
     }
@@ -15569,10 +16080,11 @@ ${clone.outerHTML}`;
       width: 210px;
       max-width: 100%;
       box-sizing: border-box;
-      outline: none;
     }
 
-    .sc-dv-filter-input:focus {
+    .sc-dv-filter-input:focus-visible {
+      outline: 2px solid var(--dv-blue);
+      outline-offset: 1px;
       border-color: var(--dv-blue);
     }
 
@@ -15749,6 +16261,12 @@ ${clone.outerHTML}`;
 
     .sc-dv-sort-btn:hover {
       color: var(--dv-blue);
+    }
+
+    .sc-dv-sort-btn:focus-visible {
+      outline: 2px solid var(--dv-blue);
+      outline-offset: 2px;
+      border-radius: 3px;
     }
 
     .sc-dv-table tbody tr.sc-dv-food-row {
@@ -16025,10 +16543,11 @@ ${clone.outerHTML}`;
       border-radius: 6px;
       padding: 8px 10px;
       font-size: 13px;
-      outline: none;
     }
 
-    .sc-dvp-input:focus {
+    .sc-dvp-input:focus-visible {
+      outline: 2px solid var(--dvp-blue);
+      outline-offset: 1px;
       border-color: var(--dvp-blue);
     }
 
@@ -16063,6 +16582,11 @@ ${clone.outerHTML}`;
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
+    }
+
+    .sc-dvp-btn:focus-visible {
+      outline: 2px solid var(--dvp-blue);
+      outline-offset: 2px;
     }
 
     .sc-dvp-btn-primary {
@@ -16255,6 +16779,60 @@ ${clone.outerHTML}`;
       background-color: #334155;
     }
 
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-subwrap {
+      position: relative;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-subwrap.is-open > .sc-dv-ctx-item:not(:disabled) {
+      background-color: #2563eb;
+      color: #ffffff;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-subarrow {
+      margin-left: 16px;
+      font-size: 11px;
+      opacity: 0.72;
+      flex-shrink: 0;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-submenu {
+      display: none;
+      position: absolute;
+      top: -5px;
+      left: calc(100% - 2px);
+      min-width: 224px;
+      max-width: 310px;
+      padding: 5px;
+      border-radius: 7px;
+      background-color: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
+      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
+      box-sizing: border-box;
+      z-index: 1000014;
+    }
+
+    #cronometer-wb-dv-context-menu[data-theme="dark"] .sc-dv-ctx-submenu {
+      background-color: #1e293b;
+      border-color: #334155;
+      color: #f1f5f9;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-subwrap.is-open > .sc-dv-ctx-submenu {
+      display: block;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-submenu.is-flip-left {
+      left: auto;
+      right: calc(100% - 2px);
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-submenu.is-flip-up {
+      top: auto;
+      bottom: -5px;
+    }
+
     .sc-dv-macro-row {
       display: flex;
       flex-wrap: wrap;
@@ -16296,6 +16874,13 @@ ${clone.outerHTML}`;
     }
     .sc-dv-food-row.is-dragging {
       opacity: 0.45;
+    }
+    .sc-dv-food-row.is-cut-pending {
+      opacity: 0.52;
+    }
+    .sc-dv-food-row.is-cut-pending td {
+      border-top: 1px dashed var(--dv-blue);
+      border-bottom: 1px dashed var(--dv-blue);
     }
     .sc-dv-food-row.is-drop-before td {
       box-shadow: inset 0 4px 0 0 var(--dv-blue);
@@ -16465,6 +17050,18 @@ ${clone.outerHTML}`;
     }
     const fallbackIndex = Math.min(idx, nextTabs.length - 1);
     return { openMainTabs: nextTabs, activeMainTab: nextTabs[fallbackIndex] };
+  }
+  function reorderMainTabsState(openMainTabs, draggedTabId, targetTabId, insertBefore) {
+    if (draggedTabId === targetTabId) return [...openMainTabs];
+    const fromIdx = openMainTabs.indexOf(draggedTabId);
+    const targetIdx = openMainTabs.indexOf(targetTabId);
+    if (fromIdx === -1 || targetIdx === -1) return [...openMainTabs];
+    const remaining = openMainTabs.filter((id) => id !== draggedTabId);
+    const adjustedTargetIdx = remaining.indexOf(targetTabId);
+    if (adjustedTargetIdx === -1) return [...openMainTabs];
+    const insertIdx = insertBefore ? adjustedTargetIdx : adjustedTargetIdx + 1;
+    remaining.splice(insertIdx, 0, draggedTabId);
+    return remaining;
   }
   function clampWorkbenchSideWidth(width) {
     const numeric = Number.isFinite(width) ? Math.round(width) : DEFAULT_WORKBENCH_SIDE_WIDTH;
@@ -16984,6 +17581,7 @@ ${clone.outerHTML}`;
     }
     return `.row:has(> .calendar-sidebar) > .calendar-sidebar { display: none !important; }.row:has(> .calendar-sidebar) .d-xxl-none.d-xl-block { display: block !important; }.row:has(> .calendar-sidebar) .d-xxl-none.d-xl-flex { display: flex !important; }`;
   }
+  var WORKBENCH_FOCUS_VISIBLE_CSS = `#cronometer-sc-sidebar button:focus-visible, #cronometer-sc-right-sidebar button:focus-visible, #cronometer-sc-sidebar input:focus-visible, #cronometer-sc-sidebar textarea:focus-visible, #cronometer-wb-tab-bar [role="tab"]:focus-visible, #cronometer-wb-tab-bar button:focus-visible { outline: 2px solid #2563eb !important; outline-offset: 1px !important; }`;
   function buildWorkbenchLayoutCss(state) {
     const themeCss = buildSidebarThemeCss(state.theme);
     const overlayCss = buildPageOverlayHideCss(
@@ -17006,7 +17604,7 @@ ${clone.outerHTML}`;
       const modalCss2 = buildCronometerModalViewportCss(insets2);
       const fixedChromeCss2 = buildCronometerFixedChromeCss(insets2);
       const compactDiaryCss = buildCronometerCompactDiaryCss(availableMainWidth);
-      return `html { width: calc(100% - ${leftOffset + rightOffset}px) !important; margin-left: ${leftOffset}px !important; margin-right: ${rightOffset}px !important; margin-top: ${topOffset}px !important; padding-bottom: ${bottomOffset}px !important; min-height: calc(100vh - ${topOffset + bottomOffset}px) !important; box-sizing: border-box !important; ` + (hidePageScroll ? `overflow: hidden !important; ` : "") + `}body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + compactDiaryCss + modalCss2 + themeCss + overlayCss;
+      return `html { width: calc(100% - ${leftOffset + rightOffset}px) !important; margin-left: ${leftOffset}px !important; margin-right: ${rightOffset}px !important; margin-top: ${topOffset}px !important; padding-bottom: ${bottomOffset}px !important; min-height: calc(100vh - ${topOffset + bottomOffset}px) !important; box-sizing: border-box !important; ` + (hidePageScroll ? `overflow: hidden !important; ` : "") + `}body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + compactDiaryCss + modalCss2 + themeCss + WORKBENCH_FOCUS_VISIBLE_CSS + overlayCss;
     }
     const classicBottom = state.watchTarget ? STATUS_BAR_HEIGHT : 0;
     if (state.classicOpen && state.classicPinned) {
@@ -17022,7 +17620,7 @@ ${clone.outerHTML}`;
       const modalCss2 = buildCronometerModalViewportCss(insets2);
       const fixedChromeCss2 = buildCronometerFixedChromeCss(insets2);
       const compactDiaryCss = buildCronometerCompactDiaryCss(availableMainWidth);
-      return `html { width: calc(100% - ${state.classicWidth}px) !important; ${marginProp}: ${state.classicWidth}px !important; ${clearProp}: 0px !important; margin-top: ${MENU_BAR_HEIGHT}px !important; padding-bottom: ${classicBottom}px !important; transition: width 0.3s, margin 0.3s; }body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + compactDiaryCss + modalCss2 + themeCss + overlayCss;
+      return `html { width: calc(100% - ${state.classicWidth}px) !important; ${marginProp}: ${state.classicWidth}px !important; ${clearProp}: 0px !important; margin-top: ${MENU_BAR_HEIGHT}px !important; padding-bottom: ${classicBottom}px !important; transition: width 0.3s, margin 0.3s; }body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + compactDiaryCss + modalCss2 + themeCss + WORKBENCH_FOCUS_VISIBLE_CSS + overlayCss;
     }
     const insets = {
       left: 0,
@@ -17032,7 +17630,7 @@ ${clone.outerHTML}`;
     };
     const modalCss = buildCronometerModalViewportCss(insets);
     const fixedChromeCss = buildCronometerFixedChromeCss(insets);
-    return `html { width: 100% !important; margin-left: 0px !important; margin-right: 0px !important; margin-top: ${MENU_BAR_HEIGHT}px !important; padding-bottom: ${classicBottom}px !important; transition: width 0.3s, margin 0.3s; }` + fixedChromeCss + modalCss + themeCss + overlayCss;
+    return `html { width: 100% !important; margin-left: 0px !important; margin-right: 0px !important; margin-top: ${MENU_BAR_HEIGHT}px !important; padding-bottom: ${classicBottom}px !important; transition: width 0.3s, margin 0.3s; }` + fixedChromeCss + modalCss + themeCss + WORKBENCH_FOCUS_VISIBLE_CSS + overlayCss;
   }
   var CronometerWorkbenchShell = class {
     constructor() {
@@ -17050,6 +17648,7 @@ ${clone.outerHTML}`;
       this.editFoodLabelEl = null;
       this.deleteFoodItemEl = null;
       this.addTimestampItemEl = null;
+      this.cutFoodItemEl = null;
       this.copyFoodItemEl = null;
       this.pasteFoodItemEl = null;
       this.pasteFoodLabelEl = null;
@@ -17073,6 +17672,7 @@ ${clone.outerHTML}`;
       this.helpMenuBtn = null;
       this.helpDropdownEl = null;
       this.aboutModalEl = null;
+      this.aboutReturnFocusEl = null;
       this.watchSubmenuEl = null;
       this.watchParentCheckEl = null;
       this.themeHintEl = null;
@@ -17082,6 +17682,10 @@ ${clone.outerHTML}`;
       this.tabBarEl = null;
       this.emptyCanvasEl = null;
       this.statusBarEl = null;
+      this.lastMainTabsSignature = "";
+      this.lastOpenMainTabs = [];
+      this.draggedTabId = null;
+      this.lastStatusBarSignature = "";
       this.openMenu = null;
       this.isWatchSubmenuOpen = false;
       this.isTabsSubmenuOpen = false;
@@ -17276,12 +17880,15 @@ ${clone.outerHTML}`;
       }
       setMenuBtnEnabled(this.deleteFoodItemEl, hasSelectedEditable && !dayIsComplete);
       setMenuBtnEnabled(this.addTimestampItemEl, hasSelectedEditable && !dayIsComplete);
+      setMenuBtnEnabled(this.cutFoodItemEl, hasSelectedEditable && !dayIsComplete);
       setMenuBtnEnabled(this.copyFoodItemEl, hasSelectedEditable);
       setMenuBtnEnabled(this.pasteFoodItemEl, canMutateDay && clipboardCount > 0);
       const preservesGroups = Boolean(state.dayClipboardPreservesGroups);
+      const isCutClipboard = state.dayClipboardMode === "cut";
       if (this.pasteFoodLabelEl) {
         const baseSummary = state.dayClipboardSummary || `${clipboardCount} ${clipboardCount === 1 ? "Item" : "Items"}`;
-        this.pasteFoodLabelEl.textContent = clipboardCount > 0 ? `Paste ${baseSummary}${preservesGroups ? " (original groups)" : ""}` : "Paste Item(s)";
+        const pasteVerb = isCutClipboard ? "Move" : "Paste";
+        this.pasteFoodLabelEl.textContent = clipboardCount > 0 ? `${pasteVerb} ${baseSummary}${preservesGroups ? " (original groups)" : ""}` : "Paste Item(s)";
       }
       if (this.pasteFoodItemEl) {
         this.pasteFoodItemEl.title = dayIsComplete ? "Day is marked complete \u2014 mark incomplete to paste" : clipboardCount > 0 && state.dayClipboardSummary ? `Paste ${state.dayClipboardSummary}${preservesGroups ? " into original groups" : ""}` : "Copy food, exercise, biometric, or note rows first to paste";
@@ -17387,6 +17994,7 @@ ${clone.outerHTML}`;
       this.editFoodLabelEl = null;
       this.deleteFoodItemEl = null;
       this.addTimestampItemEl = null;
+      this.cutFoodItemEl = null;
       this.copyFoodItemEl = null;
       this.pasteFoodItemEl = null;
       this.pasteFoodLabelEl = null;
@@ -17418,11 +18026,36 @@ ${clone.outerHTML}`;
       this.tabBarEl = null;
       this.emptyCanvasEl = null;
       this.statusBarEl = null;
+      this.aboutReturnFocusEl = null;
+      this.lastMainTabsSignature = "";
+      this.lastOpenMainTabs = [];
+      this.draggedTabId = null;
+      this.lastStatusBarSignature = "";
       this.callbacks = null;
+    }
+    clearTabDropIndicators() {
+      if (!this.tabBarEl) return;
+      for (const child of Array.from(this.tabBarEl.children)) {
+        if (child instanceof HTMLElement) {
+          child.style.boxShadow = "";
+          child.style.opacity = "";
+        }
+      }
     }
     renderMainTabs(state, palette) {
       if (!this.tabBarEl) return;
+      this.lastOpenMainTabs = [...state.openMainTabs];
+      const signature = [
+        state.theme,
+        state.activeMainTab ?? "",
+        state.openMainTabs.join(",")
+      ].join("|");
+      if (signature === this.lastMainTabsSignature && this.tabBarEl.childElementCount === state.openMainTabs.length) {
+        return;
+      }
+      this.lastMainTabsSignature = signature;
       this.tabBarEl.innerHTML = "";
+      const canDragTabs = state.openMainTabs.length > 1;
       for (const tabId of state.openMainTabs) {
         const meta = getMainTabMeta(tabId);
         const isActive = state.activeMainTab === tabId;
@@ -17431,6 +18064,8 @@ ${clone.outerHTML}`;
         tabEl.dataset.wbTabId = tabId;
         tabEl.setAttribute("role", "tab");
         tabEl.setAttribute("aria-selected", isActive ? "true" : "false");
+        tabEl.tabIndex = 0;
+        tabEl.draggable = canDragTabs;
         Object.assign(tabEl.style, {
           display: "inline-flex",
           alignItems: "center",
@@ -17464,6 +18099,7 @@ ${clone.outerHTML}`;
         closeBtn.title = `Close ${meta.label}`;
         closeBtn.setAttribute("aria-label", `Close ${meta.label}`);
         closeBtn.textContent = "\xD7";
+        closeBtn.draggable = false;
         Object.assign(closeBtn.style, {
           width: "20px",
           height: "20px",
@@ -17487,6 +18123,9 @@ ${clone.outerHTML}`;
           closeBtn.style.backgroundColor = "transparent";
           closeBtn.style.color = palette.barTextMuted;
         });
+        closeBtn.addEventListener("mousedown", (ev) => {
+          ev.stopPropagation();
+        });
         closeBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           this.callbacks?.onCloseMainTab(tabId);
@@ -17494,6 +18133,67 @@ ${clone.outerHTML}`;
         tabEl.addEventListener("click", () => {
           this.callbacks?.onSelectMainTab(tabId);
         });
+        tabEl.addEventListener("keydown", (ev) => {
+          if (ev.target !== tabEl) return;
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            this.callbacks?.onSelectMainTab(tabId);
+          }
+        });
+        if (canDragTabs) {
+          tabEl.addEventListener("dragstart", (ev) => {
+            const targetEl = ev.target;
+            if (targetEl?.closest("[data-wb-close-tab]")) {
+              ev.preventDefault();
+              return;
+            }
+            this.draggedTabId = tabId;
+            tabEl.style.opacity = "0.55";
+            if (ev.dataTransfer) {
+              ev.dataTransfer.effectAllowed = "move";
+              ev.dataTransfer.setData("text/plain", tabId);
+            }
+          });
+          tabEl.addEventListener("dragend", () => {
+            this.draggedTabId = null;
+            this.clearTabDropIndicators();
+          });
+          tabEl.addEventListener("dragover", (ev) => {
+            if (!this.draggedTabId || this.draggedTabId === tabId) return;
+            ev.preventDefault();
+            if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+            const rect = tabEl.getBoundingClientRect();
+            const insertBefore = ev.clientX < rect.left + rect.width / 2;
+            for (const child of Array.from(this.tabBarEl?.children ?? [])) {
+              if (child instanceof HTMLElement && child !== tabEl) {
+                child.style.boxShadow = "";
+              }
+            }
+            tabEl.style.boxShadow = insertBefore ? `inset 2px 0 0 ${this.currentPalette.accentBlue}` : `inset -2px 0 0 ${this.currentPalette.accentBlue}`;
+          });
+          tabEl.addEventListener("dragleave", () => {
+            tabEl.style.boxShadow = "";
+          });
+          tabEl.addEventListener("drop", (ev) => {
+            if (!this.draggedTabId || this.draggedTabId === tabId) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            const rect = tabEl.getBoundingClientRect();
+            const insertBefore = ev.clientX < rect.left + rect.width / 2;
+            const dragged = this.draggedTabId;
+            this.draggedTabId = null;
+            this.clearTabDropIndicators();
+            const nextOrder = reorderMainTabsState(
+              this.lastOpenMainTabs,
+              dragged,
+              tabId,
+              insertBefore
+            );
+            if (nextOrder.join(",") !== this.lastOpenMainTabs.join(",")) {
+              this.callbacks?.onReorderMainTabs?.(nextOrder);
+            }
+          });
+        }
         tabEl.appendChild(labelWrap);
         tabEl.appendChild(closeBtn);
         this.tabBarEl.appendChild(tabEl);
@@ -17564,8 +18264,21 @@ ${clone.outerHTML}`;
     }
     renderStatusBarContent(state, palette) {
       if (!this.statusBarEl) return;
-      this.statusBarEl.innerHTML = "";
       const syncStatus = state.syncStatus;
+      const signature = [
+        state.theme,
+        state.watchTarget ?? "",
+        String(state.watchCaptureCount),
+        syncStatus?.state ?? "idle",
+        syncStatus?.activeLabel ?? "",
+        String(syncStatus?.pendingCount ?? 0),
+        syncStatus?.lastError ?? ""
+      ].join("|");
+      if (signature === this.lastStatusBarSignature) {
+        return;
+      }
+      this.lastStatusBarSignature = signature;
+      this.statusBarEl.innerHTML = "";
       const formatSyncText = (st) => {
         if (!st || st.state === "idle") return "";
         if (st.state === "syncing") {
@@ -17862,6 +18575,17 @@ ${clone.outerHTML}`;
       });
       editGroup.dropdown.appendChild(addTimestampItem);
       editGroup.dropdown.appendChild(this.createDivider());
+      const cutFoodItem = this.createMenuItem({
+        id: "cronometer-wb-menu-cut-food",
+        label: "Cut Item(s)",
+        hint: "Ctrl+X",
+        onClick: () => {
+          if (cutFoodItem.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onCutSelectedFoods?.();
+        }
+      });
+      editGroup.dropdown.appendChild(cutFoodItem);
       const copyFoodItem = this.createMenuItem({
         id: "cronometer-wb-menu-copy-food",
         label: "Copy Item(s)",
@@ -17944,7 +18668,9 @@ ${clone.outerHTML}`;
           this.callbacks?.onToggleDayComplete?.();
         }
       });
-      const toggleDayCompleteLabel = toggleDayCompleteItem.querySelector("span");
+      const toggleDayCompleteLabel = toggleDayCompleteItem.querySelector(
+        "span > span:last-child"
+      );
       editGroup.dropdown.appendChild(toggleDayCompleteItem);
       editGroup.dropdown.appendChild(this.createDivider());
       const inspectFoodItem = this.createMenuItem({
@@ -18193,6 +18919,7 @@ ${clone.outerHTML}`;
       this.editFoodLabelEl = editFoodLabel;
       this.deleteFoodItemEl = deleteFoodItem;
       this.addTimestampItemEl = addTimestampItem;
+      this.cutFoodItemEl = cutFoodItem;
       this.copyFoodItemEl = copyFoodItem;
       this.pasteFoodItemEl = pasteFoodItem;
       this.pasteFoodLabelEl = pasteFoodLabel;
@@ -18432,6 +19159,7 @@ ${clone.outerHTML}`;
         this.applyAboutModalTheme(this.currentPalette);
         return;
       }
+      this.aboutReturnFocusEl = capturePreviouslyFocusedElement();
       const overlay = document.createElement("div");
       overlay.id = "cronometer-wb-about-modal";
       overlay.setAttribute("role", "dialog");
@@ -18583,6 +19311,9 @@ ${clone.outerHTML}`;
       if (!this.aboutModalEl) return;
       this.aboutModalEl.remove();
       this.aboutModalEl = null;
+      const returnFocus = this.aboutReturnFocusEl;
+      this.aboutReturnFocusEl = null;
+      restoreFocusSafely(returnFocus);
     }
     createActivityBar() {
       const bar = document.createElement("div");
@@ -18825,9 +19556,11 @@ ${clone.outerHTML}`;
       this.lastBannersHtml = "";
       this.lastSelectionToolbarHtml = "";
       this.lastTableHtml = "";
+      this.lastTableStructureKey = null;
       this.lastSummaryHtml = "";
       this.lastNutrientsHtml = "";
       this.draggedRowIndices = null;
+      this.patternReturnFocusEl = null;
     }
     static {
       this.ICON_CLOCK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>';
@@ -18843,6 +19576,21 @@ ${clone.outerHTML}`;
     }
     static {
       this.ICON_RESET_COLS_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg>';
+    }
+    static {
+      this.ICON_PLUS_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>';
+    }
+    static {
+      this.ICON_SHIELD_CHECK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>';
+    }
+    static {
+      this.ICON_SHIELD_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 2 20 20"/><path d="M5 5a1 1 0 0 0-1 1v7c0 5 3.5 7.5 7.67 8.94a1 1 0 0 0 .67.01c2.35-.82 4.48-1.97 5.9-3.71"/><path d="M9.309 3.652A12.3 12.3 0 0 0 11.24 2.28a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1v7a10 10 0 0 1-.08 1.264"/></svg>';
+    }
+    static {
+      this.ICON_REFRESH_CW_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>';
+    }
+    static {
+      this.ICON_CLOSE_X_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
     }
     mount(callbacks) {
       this.callbacks = callbacks;
@@ -19077,8 +19825,49 @@ ${clone.outerHTML}`;
       this.lastBannersHtml = "";
       this.lastSelectionToolbarHtml = "";
       this.lastTableHtml = "";
+      this.lastTableStructureKey = null;
       this.lastSummaryHtml = "";
       this.lastNutrientsHtml = "";
+    }
+    computeResolvedIconProbeCount(state) {
+      let count = 0;
+      const defaults = state.icons.defaults;
+      for (const spec of [defaults.food, defaults.exercise, defaults.biometric, defaults.note]) {
+        if (spec.kind === "lucide" && state.resolveLucideSvg(spec.value) !== null) {
+          count += 1;
+        }
+      }
+      for (const rule of state.icons.rules) {
+        if (rule.icon.kind === "lucide" && state.resolveLucideSvg(rule.icon.value) !== null) {
+          count += 1;
+        }
+      }
+      return count;
+    }
+    captureTableStructureKey(state) {
+      return {
+        snapshot: state.snapshot,
+        foodCount: state.snapshot?.foods.length ?? -1,
+        loading: state.loading,
+        theme: state.theme,
+        isComplete: Boolean(state.isComplete),
+        filterQuery: this.filterQuery,
+        sortKey: this.sortKey,
+        sortDir: this.sortDir,
+        widthsKey: DAY_VIEW_COLUMN_KEYS.map((k) => state.columnWidths[k]).join(","),
+        knownGroupsKey: (state.knownGroups ?? []).join(""),
+        iconsRef: state.icons,
+        iconProbeCount: this.computeResolvedIconProbeCount(state),
+        drinksRef: state.drinks,
+        mappingsRef: state.mappings,
+        endingsRef: state.endings
+      };
+    }
+    isTableStructureUnchanged(state) {
+      const prev = this.lastTableStructureKey;
+      if (!prev) return false;
+      const next = this.captureTableStructureKey(state);
+      return prev.snapshot === next.snapshot && prev.foodCount === next.foodCount && prev.loading === next.loading && prev.theme === next.theme && prev.isComplete === next.isComplete && prev.filterQuery === next.filterQuery && prev.sortKey === next.sortKey && prev.sortDir === next.sortDir && prev.widthsKey === next.widthsKey && prev.knownGroupsKey === next.knownGroupsKey && prev.iconsRef === next.iconsRef && prev.iconProbeCount === next.iconProbeCount && prev.drinksRef === next.drinksRef && prev.mappingsRef === next.mappingsRef && prev.endingsRef === next.endingsRef;
     }
     clearTabState(isoDate) {
       this.scrollPositions.delete(isoDate);
@@ -19197,49 +19986,10 @@ ${clone.outerHTML}`;
       }
       if (!this.sortKey) return indexed;
       const sortKey = this.sortKey;
-      const factor = this.sortDir === "asc" ? 1 : -1;
-      return [...indexed].sort((aWrap, bWrap) => {
-        const a = aWrap.item;
-        const b = bWrap.item;
-        let cmp = 0;
-        if (sortKey === "time") {
-          if (!a.time && !b.time) {
-            cmp = 0;
-          } else if (!a.time) {
-            return 1;
-          } else if (!b.time) {
-            return -1;
-          } else {
-            cmp = a.time.localeCompare(b.time);
-          }
-        } else if (sortKey === "name") {
-          cmp = a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
-        } else if (sortKey === "weight") {
-          if (a.weight === null && b.weight === null) {
-            cmp = 0;
-          } else if (a.weight === null) {
-            return 1;
-          } else if (b.weight === null) {
-            return -1;
-          } else {
-            cmp = a.weight - b.weight;
-          }
-        } else if (sortKey === "calories") {
-          if (a.calories === null && b.calories === null) {
-            cmp = 0;
-          } else if (a.calories === null) {
-            return 1;
-          } else if (b.calories === null) {
-            return -1;
-          } else {
-            cmp = a.calories - b.calories;
-          }
-        }
-        if (cmp === 0) {
-          return a.name.localeCompare(b.name, void 0, { sensitivity: "base" });
-        }
-        return cmp * factor;
-      });
+      const sortDir = this.sortDir;
+      return [...indexed].sort(
+        (aWrap, bWrap) => compareDayFoodItems(aWrap.item, bWrap.item, sortKey, sortDir)
+      );
     }
     resolveSelectionScope(state) {
       const snapshot = state.snapshot;
@@ -19408,9 +20158,13 @@ ${clone.outerHTML}`;
           '[data-dv-action="toggle-complete"]'
         );
         if (toggleCompleteBtn) {
-          toggleCompleteBtn.textContent = isComplete ? "Mark Incomplete" : "Mark Complete";
+          const nextLabel = isComplete ? "Mark Incomplete" : "Mark Complete";
+          toggleCompleteBtn.innerHTML = isComplete ? _CronometerDayView.ICON_SHIELD_OFF_SVG : _CronometerDayView.ICON_SHIELD_CHECK_SVG;
           toggleCompleteBtn.classList.toggle("is-complete", isComplete);
-          toggleCompleteBtn.title = isComplete ? "Mark day incomplete to unlock editing" : "Mark day complete to lock editing";
+          toggleCompleteBtn.classList.toggle("sc-dv-hdr-red", isComplete);
+          toggleCompleteBtn.classList.toggle("sc-dv-hdr-green", !isComplete);
+          toggleCompleteBtn.title = nextLabel;
+          toggleCompleteBtn.setAttribute("aria-label", nextLabel);
         }
         for (const addAction of ["add-food", "add-exercise", "add-biometric", "add-note"]) {
           const addBtn = this.containerEl.querySelector(
@@ -19466,15 +20220,21 @@ ${clone.outerHTML}`;
           this.lastSelectionToolbarHtml = nextSelectionToolbarHtml;
           this.bindSelectionToolbarEvents();
         }
-        const nextTableHtml = this.buildFoodsTableHtml(state, scope);
         const tableWrap = this.containerEl.querySelector("[data-dv-table-wrap]");
-        if (tableWrap && nextTableHtml !== this.lastTableHtml) {
-          const prevLeft = tableWrap.scrollLeft;
-          tableWrap.innerHTML = nextTableHtml;
-          this.lastTableHtml = nextTableHtml;
-          this.bindTableEvents();
-          const savedLeft = this.scrollPositions.get(isoDate)?.tableScrollLeft ?? prevLeft;
-          tableWrap.scrollLeft = savedLeft;
+        if (tableWrap) {
+          const canSyncInPlace = this.isTableStructureUnchanged(state) && this.syncTableSelectionInPlace(state, scope);
+          if (!canSyncInPlace) {
+            const nextTableHtml = this.buildFoodsTableHtml(state, scope);
+            if (nextTableHtml !== this.lastTableHtml) {
+              const prevLeft = tableWrap.scrollLeft;
+              tableWrap.innerHTML = nextTableHtml;
+              this.lastTableHtml = nextTableHtml;
+              this.bindTableEvents();
+              const savedLeft = this.scrollPositions.get(isoDate)?.tableScrollLeft ?? prevLeft;
+              tableWrap.scrollLeft = savedLeft;
+            }
+            this.lastTableStructureKey = this.captureTableStructureKey(state);
+          }
         }
         const nextSummaryHtml = this.buildSummarySectionHtml(state, scope);
         const summaryWrap = this.containerEl.querySelector("[data-dv-summary-wrap]");
@@ -19523,6 +20283,7 @@ ${clone.outerHTML}`;
       this.lastBannersHtml = bannersHtml;
       this.lastSelectionToolbarHtml = initialSelectionToolbarHtml;
       this.lastTableHtml = initialTableHtml;
+      this.lastTableStructureKey = this.captureTableStructureKey(state);
       this.lastSummaryHtml = initialSummaryHtml;
       this.lastNutrientsHtml = initialNutrientsHtml;
       const copyDayTitle = `Copy all items on ${escapeHtml(formatShortDisplayDate(date))} to clipboard`;
@@ -19539,14 +20300,14 @@ ${clone.outerHTML}`;
           <div class="sc-dv-subtitle" data-dv-subtitle>${escapeHtml(subtitleText)}</div>
         </div>
         <div class="sc-dv-actions">
-          <button type="button" class="sc-dv-btn sc-dv-btn-add" data-dv-action="add-food" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Food to ${escapeHtml(formatShortDisplayDate(date))} (A)`}" ${isComplete ? "disabled" : ""}>+ Add Food</button>
-          <button type="button" class="sc-dv-btn" data-dv-action="add-exercise" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Exercise to ${escapeHtml(formatShortDisplayDate(date))} (E)`}" ${isComplete ? "disabled" : ""}>+ Add Exercise</button>
-          <button type="button" class="sc-dv-btn" data-dv-action="add-biometric" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Biometric to ${escapeHtml(formatShortDisplayDate(date))} (B)`}" ${isComplete ? "disabled" : ""}>+ Add Biometric</button>
-          <button type="button" class="sc-dv-btn" data-dv-action="add-note" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Note to ${escapeHtml(formatShortDisplayDate(date))} (N)`}" ${isComplete ? "disabled" : ""}>+ Add Note</button>
-          <button type="button" class="sc-dv-btn sc-dv-btn-complete${isComplete ? " is-complete" : ""}" data-dv-action="toggle-complete" title="${isComplete ? "Mark day incomplete to unlock editing" : "Mark day complete to lock editing"}">${isComplete ? "Mark Incomplete" : "Mark Complete"}</button>
-          <button type="button" class="sc-dv-btn" data-dv-action="refresh" ${state.loading ? "disabled" : ""}>Refresh</button>
-          <button type="button" class="sc-dv-btn sc-dv-btn-primary" data-dv-action="open-cronometer">Cronometer Page</button>
-          <button type="button" class="sc-dv-btn" data-dv-action="close" title="Close ${escapeHtml(formatShortDisplayDate(date))}">Close</button>
+          <button type="button" class="sc-dv-btn sc-dv-btn-add-entry" data-dv-action="add-food" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Food to ${escapeHtml(formatShortDisplayDate(date))} (A)`}" ${isComplete ? "disabled" : ""}><span class="sc-dv-plus-icon">${_CronometerDayView.ICON_PLUS_SVG}</span><span>Food</span></button>
+          <button type="button" class="sc-dv-btn sc-dv-btn-add-entry" data-dv-action="add-exercise" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Exercise to ${escapeHtml(formatShortDisplayDate(date))} (E)`}" ${isComplete ? "disabled" : ""}><span class="sc-dv-plus-icon">${_CronometerDayView.ICON_PLUS_SVG}</span><span>Exercise</span></button>
+          <button type="button" class="sc-dv-btn sc-dv-btn-add-entry" data-dv-action="add-biometric" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Biometric to ${escapeHtml(formatShortDisplayDate(date))} (B)`}" ${isComplete ? "disabled" : ""}><span class="sc-dv-plus-icon">${_CronometerDayView.ICON_PLUS_SVG}</span><span>Biometric</span></button>
+          <button type="button" class="sc-dv-btn sc-dv-btn-add-entry" data-dv-action="add-note" title="${isComplete ? "Day is marked complete \u2014 mark incomplete to edit" : `Add Note to ${escapeHtml(formatShortDisplayDate(date))} (N)`}" ${isComplete ? "disabled" : ""}><span class="sc-dv-plus-icon">${_CronometerDayView.ICON_PLUS_SVG}</span><span>Note</span></button>
+          <button type="button" class="sc-dv-btn sc-dv-btn-hdr-icon ${isComplete ? "sc-dv-hdr-red is-complete" : "sc-dv-hdr-green"}" data-dv-action="toggle-complete" title="${isComplete ? "Mark Incomplete" : "Mark Complete"}" aria-label="${isComplete ? "Mark Incomplete" : "Mark Complete"}">${isComplete ? _CronometerDayView.ICON_SHIELD_OFF_SVG : _CronometerDayView.ICON_SHIELD_CHECK_SVG}</button>
+          <button type="button" class="sc-dv-btn sc-dv-btn-hdr-icon sc-dv-hdr-green" data-dv-action="refresh" title="Refresh" aria-label="Refresh" ${state.loading ? "disabled" : ""}>${_CronometerDayView.ICON_REFRESH_CW_SVG}</button>
+          <button type="button" class="sc-dv-btn sc-dv-btn-hdr-icon" data-dv-action="open-cronometer" title="Open Cronometer Tab" aria-label="Open Cronometer Tab"><span class="sc-dv-hdr-emoji" aria-hidden="true">\u{1F34E}</span></button>
+          <button type="button" class="sc-dv-btn sc-dv-btn-hdr-icon sc-dv-hdr-close" data-dv-action="close" title="Close Tab" aria-label="Close Tab">${_CronometerDayView.ICON_CLOSE_X_SVG}</button>
         </div>
       </header>
 
@@ -19981,7 +20742,8 @@ ${clone.outerHTML}`;
       const { id, item } = entry;
       const isSelected = selection.selectedIds.has(id);
       const isCursor = selection.cursorId === id && selection.selectedIds.size > 0;
-      const stateClasses = `${isSelected ? " is-selected" : ""}${isCursor ? " is-cursor" : ""}`;
+      const isCutPending = Boolean(state.cutRowIndices?.has(entry.originalIndex));
+      const stateClasses = `${isSelected ? " is-selected" : ""}${isCursor ? " is-cursor" : ""}${isCutPending ? " is-cut-pending" : ""}`;
       const rowAttrs = `data-dv-row-id="${escapeHtml(id)}" aria-selected="${isSelected ? "true" : "false"}"`;
       const kind = getEntryKind(item);
       const resolvedIcon = resolveEntryIcon({ kind, name: item.name }, state.icons);
@@ -20139,19 +20901,11 @@ ${clone.outerHTML}`;
         });
       }
     }
-    bindNutrientEvents(isoDate) {
+    bindNutrientEvents(_isoDate) {
       if (!this.containerEl) return;
       const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
-      if (!nutrientsWrap) return;
-      const configBtn = nutrientsWrap.querySelector(
-        '[data-dv-action="open-nutrient-prefs"]'
-      );
-      if (configBtn && !configBtn.dataset.dvBound) {
-        configBtn.dataset.dvBound = "1";
-        configBtn.addEventListener("click", () => {
-          this.callbacks?.onOpenNutrientPreferences?.();
-        });
-      }
+      if (!nutrientsWrap || nutrientsWrap.dataset.dvNutrientsDelegated === "1") return;
+      nutrientsWrap.dataset.dvNutrientsDelegated = "1";
       const getSelectionContext = () => {
         if (!this.lastState) return void 0;
         const scope = this.resolveSelectionScope(this.lastState);
@@ -20161,36 +20915,53 @@ ${clone.outerHTML}`;
           label: scope.selectionLabel
         };
       };
-      for (const btn of Array.from(
-        nutrientsWrap.querySelectorAll("[data-dv-nutrient-breakdown-group]")
-      )) {
-        btn.addEventListener("click", (ev) => {
+      const activateRow = (rowEl) => {
+        const iso = this.activeIsoDate;
+        const nutrientKey = rowEl.dataset.dvNutrientRow;
+        const groupId = rowEl.dataset.dvNutrientRowGroup;
+        if (!iso || !groupId || !nutrientKey) return;
+        this.callbacks?.onOpenNutrientBreakdown?.(
+          iso,
+          groupId,
+          nutrientKey,
+          getSelectionContext()
+        );
+      };
+      nutrientsWrap.addEventListener("click", (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        if (!target) return;
+        const configBtn = target.closest('[data-dv-action="open-nutrient-prefs"]');
+        if (configBtn) {
+          this.callbacks?.onOpenNutrientPreferences?.();
+          return;
+        }
+        const breakdownBtn = target.closest("[data-dv-nutrient-breakdown-group]");
+        if (breakdownBtn) {
           ev.stopPropagation();
-          const groupId = btn.dataset.dvNutrientBreakdownGroup;
-          if (!groupId) return;
+          const iso = this.activeIsoDate;
+          const groupId = breakdownBtn.dataset.dvNutrientBreakdownGroup;
+          if (!iso || !groupId) return;
           this.callbacks?.onOpenNutrientBreakdown?.(
-            isoDate,
+            iso,
             groupId,
             void 0,
             getSelectionContext()
           );
-        });
-      }
-      for (const rowEl of Array.from(
-        nutrientsWrap.querySelectorAll("tr[data-dv-nutrient-row]")
-      )) {
-        rowEl.addEventListener("click", () => {
-          const nutrientKey = rowEl.dataset.dvNutrientRow;
-          const groupId = rowEl.dataset.dvNutrientRowGroup;
-          if (!groupId || !nutrientKey) return;
-          this.callbacks?.onOpenNutrientBreakdown?.(
-            isoDate,
-            groupId,
-            nutrientKey,
-            getSelectionContext()
-          );
-        });
-      }
+          return;
+        }
+        const rowEl = target.closest("tr[data-dv-nutrient-row]");
+        if (rowEl) {
+          activateRow(rowEl);
+        }
+      });
+      nutrientsWrap.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Enter" && ev.key !== " ") return;
+        const target = ev.target instanceof Element ? ev.target : null;
+        const rowEl = target?.closest("tr[data-dv-nutrient-row]");
+        if (!rowEl) return;
+        ev.preventDefault();
+        activateRow(rowEl);
+      });
     }
     bindTableEvents() {
       if (!this.containerEl) return;
@@ -20249,6 +21020,13 @@ ${clone.outerHTML}`;
           if (!Number.isInteger(idx) || idx < 0 || idx >= this.lastState.snapshot.foods.length) return;
           const entry = this.lastState.snapshot.foods[idx];
           const kind = getEntryKind(entry);
+          const targetEl = ev.target instanceof HTMLElement ? ev.target : null;
+          if (targetEl?.closest("td.sc-dv-col-time") && this.callbacks?.onAddRoundedTimestamp) {
+            const selected = this.getSelectedEditableRowIndices();
+            const targetIndices = selected && selected.isoDate === this.activeIsoDate && selected.rowIndices.length > 1 && selected.rowIndices.includes(idx) ? selected.rowIndices : [idx];
+            this.callbacks.onAddRoundedTimestamp(this.activeIsoDate, targetIndices);
+            return;
+          }
           if (kind === "food") {
             if (this.callbacks?.onEditFoodRow) {
               this.callbacks.onEditFoodRow(this.activeIsoDate, idx);
@@ -20420,10 +21198,12 @@ ${clone.outerHTML}`;
         this.containerEl.querySelectorAll("img.sc-entry-icon-img")
       )) {
         img.addEventListener("error", () => {
-          const wrap = img.closest("[data-sc-icon-fallback-html]");
-          const fallbackHtml = wrap?.dataset.scIconFallbackHtml;
-          if (wrap && fallbackHtml) {
-            wrap.innerHTML = fallbackHtml;
+          const wrap = img.closest("[data-sc-icon-fallback-kind]");
+          if (!wrap) return;
+          const resolver = this.lastState?.resolveLucideSvg ?? (() => null);
+          const fallbackEl = buildSafeFallbackIconElement(wrap, resolver);
+          if (fallbackEl) {
+            wrap.replaceWith(fallbackEl);
           }
         });
       }
@@ -20511,7 +21291,7 @@ ${clone.outerHTML}`;
       if (!this.lastState?.visible || !this.lastState.date || !this.lastState.snapshot || !this.activeIsoDate) {
         return;
       }
-      if (document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal") || document.getElementById("cronometer-sc-day-add-food-modal") || document.getElementById("cronometer-sc-day-edit-food-modal") || document.getElementById("cronometer-sc-day-delete-confirm-modal") || document.getElementById(DAY_EXERCISE_MODAL_ID) || document.getElementById(DAY_BIOMETRIC_MODAL_ID) || document.getElementById(DAY_NOTE_MODAL_ID) || document.getElementById(DAY_TIMESTAMP_MODAL_ID) || document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) || document.getElementById("cronometer-sc-day-food-inspector-modal")) {
+      if (this.hasVisibleModalDialog() || document.getElementById("cronometer-wb-about-modal") || document.getElementById("cronometer-sc-nutrient-breakdown-modal") || document.getElementById("cronometer-sc-day-add-food-modal") || document.getElementById("cronometer-sc-day-edit-food-modal") || document.getElementById("cronometer-sc-day-delete-confirm-modal") || document.getElementById(DAY_EXERCISE_MODAL_ID) || document.getElementById(DAY_BIOMETRIC_MODAL_ID) || document.getElementById(DAY_NOTE_MODAL_ID) || document.getElementById(DAY_TIMESTAMP_MODAL_ID) || document.getElementById(DAY_TRANSFER_FOOD_MODAL_ID) || document.getElementById("cronometer-sc-day-food-inspector-modal")) {
         return;
       }
       const activeEl = document.activeElement;
@@ -20537,6 +21317,18 @@ ${clone.outerHTML}`;
         }
       }
       const isDayComplete = Boolean(this.lastState.isComplete);
+      if (!isDayComplete && (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "x") {
+        const highlighted = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
+        if (!highlighted) {
+          const selectedItems = this.getSelectedEditableRowIndices();
+          if (selectedItems && selectedItems.rowIndices.length > 0 && this.callbacks?.onCutFoodRows) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.callbacks.onCutFoodRows(selectedItems.isoDate, selectedItems.rowIndices);
+            return;
+          }
+        }
+      }
       if (!isDayComplete && (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "v") {
         const clipboardCount = this.lastState.clipboardCount ?? 0;
         if (clipboardCount > 0 && this.callbacks?.onPasteFoodClipboard) {
@@ -20601,7 +21393,7 @@ ${clone.outerHTML}`;
           return;
         }
       }
-      if (!isDayComplete && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === "Delete" || ev.key === "Backspace")) {
+      if (!isDayComplete && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && (ev.key === "Delete" || ev.key === "Del" || ev.code === "Delete" || ev.key === "Backspace")) {
         const selectedItems = this.getSelectedEditableRowIndices();
         if (selectedItems && selectedItems.rowIndices.length > 0 && this.callbacks?.onDeleteFoodRows) {
           ev.preventDefault();
@@ -20650,6 +21442,27 @@ ${clone.outerHTML}`;
       }
     }
     /**
+     * Returns true only when an actually visible modal dialog with `role="dialog"` and
+     * `aria-modal="true"` is present, preventing hidden host-page elements from blocking shortcuts.
+     */
+    hasVisibleModalDialog() {
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      for (const dialog of Array.from(dialogs)) {
+        if (!dialog.isConnected) continue;
+        if (dialog.hasAttribute("hidden") || dialog.getAttribute("aria-hidden") === "true") continue;
+        const computed = typeof window !== "undefined" ? window.getComputedStyle(dialog) : null;
+        if (computed) {
+          if (computed.display === "none" || computed.visibility === "hidden" || computed.opacity === "0") {
+            continue;
+          }
+        } else if (dialog.style.display === "none" || dialog.style.visibility === "hidden") {
+          continue;
+        }
+        return true;
+      }
+      return false;
+    }
+    /**
      * Returns true only when `activeEl` is an editable control belonging to our visible
      * extension UI (such as the Day View filter box, sidebar forms, or extension modals).
      * Hidden Cronometer GWT inputs sitting behind the Day View overlay must NOT block keyboard navigation.
@@ -20668,6 +21481,7 @@ ${clone.outerHTML}`;
       const state = this.lastState;
       if (!state?.visible || !state.snapshot || !this.activeIsoDate) return;
       this.closePatternModal();
+      this.patternReturnFocusEl = capturePreviouslyFocusedElement();
       const isoDate = this.activeIsoDate;
       const snapshot = state.snapshot;
       const visibleItems = this.getVisibleIndexedItems(snapshot);
@@ -20750,6 +21564,9 @@ ${clone.outerHTML}`;
       if (!this.patternModalEl) return;
       this.patternModalEl.remove();
       this.patternModalEl = null;
+      const returnFocus = this.patternReturnFocusEl;
+      this.patternReturnFocusEl = null;
+      restoreFocusSafely(returnFocus);
     }
     openContextMenu(clientX, clientY, isoDate, entry, rowIndex) {
       this.closeContextMenu();
@@ -20801,46 +21618,61 @@ ${clone.outerHTML}`;
           <span>Inspect Nutrients</span>
         </button>
       ` : "";
+      const singleCutLabel = isExercise ? "Cut Exercise" : isBiometric ? "Cut Biometric" : isNote ? "Cut Note" : "Cut Food";
       const singleCopyLabel = isExercise ? "Copy Exercise" : isBiometric ? "Copy Biometric" : isNote ? "Copy Note" : "Copy Food";
       const singleDeleteLabel = isExercise ? "Delete Exercise\u2026" : isBiometric ? "Delete Biometric\u2026" : isNote ? "Delete Note\u2026" : "Delete Serving\u2026";
       const preservesGroupsOnPaste = Boolean(this.lastState?.clipboardPreservesGroups);
-      const pasteRowLabel = preservesGroupsOnPaste ? `Paste ${escapeHtml(clipboardLabel)} (original groups)` : groupLabel ? `Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupLabel)}` : `Paste ${escapeHtml(clipboardLabel)}`;
-      const transferActionsHtml = isEditable ? `
+      const pasteVerb = this.lastState?.clipboardMode === "cut" ? "Move" : "Paste";
+      const pasteRowLabel = preservesGroupsOnPaste ? `${pasteVerb} ${escapeHtml(clipboardLabel)} (original groups)` : groupLabel ? `${pasteVerb} ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupLabel)}` : `${pasteVerb} ${escapeHtml(clipboardLabel)}`;
+      const pasteBtnHtml = clipboardCount > 0 ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food"${lockAttr}>
+          <span>${pasteRowLabel}</span>
+          <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
+        </button>
+      ` : "";
+      const deleteBtnHtml = activeEditableIndices.length > 0 ? `
         <div class="sc-dv-ctx-sep"></div>
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-timestamp"${lockAttr}>
-          <span>${multiCount > 1 ? `Add Timestamp to ${multiCount} Selected\u2026` : "Add Timestamp\u2026"}</span>
+        <button type="button" class="sc-dv-ctx-item sc-dv-ctx-danger" role="menuitem" data-dv-ctx-action="delete-serving"${lockAttr}>
+          <span>${activeEditableIndices.length > 1 ? `Delete ${activeEditableIndices.length} Selected Items\u2026` : singleDeleteLabel}</span>
+          <span class="sc-dv-ctx-shortcut">Del</span>
+        </button>
+      ` : "";
+      const editSubmenuBodyHtml = isEditable ? `
+        ${editBtnHtml}
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="cut-food"${lockAttr}>
+          <span>${multiCount > 1 ? `Cut ${multiCount} Selected Items` : singleCutLabel}</span>
+          <span class="sc-dv-ctx-shortcut">Ctrl+X</span>
         </button>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-food">
           <span>${multiCount > 1 ? `Copy ${multiCount} Selected Items` : singleCopyLabel}</span>
           <span class="sc-dv-ctx-shortcut">Ctrl+C</span>
         </button>
-        ${clipboardCount > 0 ? `
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food"${lockAttr}>
-          <span>${pasteRowLabel}</span>
-          <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
-        </button>
-            ` : ""}
+        ${pasteBtnHtml}
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="move-group"${lockAttr}>
           <span>${multiCount > 1 ? `Move ${multiCount} Selected to Group\u2026` : "Move to Group\u2026"}</span>
         </button>
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-to-date">
           <span>${multiCount > 1 ? `Copy ${multiCount} Selected to Date\u2026` : "Copy to Date / Group\u2026"}</span>
         </button>
-      ` : clipboardCount > 0 ? `
-        <div class="sc-dv-ctx-sep"></div>
-        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food"${lockAttr}>
-          <span>${pasteRowLabel}</span>
-          <span class="sc-dv-ctx-shortcut">Ctrl+V</span>
-        </button>
-        ` : "";
-      const deleteBtnHtml = activeEditableIndices.length > 0 ? `
-        <button type="button" class="sc-dv-ctx-item sc-dv-ctx-danger" role="menuitem" data-dv-ctx-action="delete-serving"${lockAttr}>
-          <span>${activeEditableIndices.length > 1 ? `Delete ${activeEditableIndices.length} Selected Items\u2026` : singleDeleteLabel}</span>
-          <span class="sc-dv-ctx-shortcut">Del</span>
+        ${deleteBtnHtml}
+      ` : pasteBtnHtml;
+      const editSubmenuHtml = editSubmenuBodyHtml.trim() ? `
+        <div class="sc-dv-ctx-subwrap" data-dv-ctx-subwrap="edit">
+          <button type="button" class="sc-dv-ctx-item" role="menuitem" aria-haspopup="menu" aria-expanded="false" data-dv-ctx-subtrigger="edit">
+            <span>Edit\u2026</span>
+            <span class="sc-dv-ctx-subarrow" aria-hidden="true">\u25B8</span>
+          </button>
+          <div class="sc-dv-ctx-submenu" role="menu" data-dv-ctx-submenu="edit">
+            ${editSubmenuBodyHtml}
+          </div>
+        </div>
+      ` : "";
+      const addTimestampBtnHtml = isEditable ? `
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-timestamp"${lockAttr}>
+          <span>${multiCount > 1 ? `Add Timestamp to ${multiCount} Selected\u2026` : "Add Timestamp\u2026"}</span>
         </button>
       ` : "";
-      const addEntriesHtml = activeDate ? `
-        <div class="sc-dv-ctx-sep"></div>
+      const addEntriesItemsHtml = activeDate ? `
         <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food"${lockAttr}>
           <span>${groupLabel ? `Add Food to ${escapeHtml(groupLabel)}\u2026` : "Add Food\u2026"}</span>
         </button>
@@ -20854,16 +21686,27 @@ ${clone.outerHTML}`;
           <span>${groupLabel ? `Add Note to ${escapeHtml(groupLabel)}\u2026` : "Add Note\u2026"}</span>
         </button>
       ` : "";
+      const addSubmenuBodyHtml = `${addTimestampBtnHtml}${addTimestampBtnHtml && addEntriesItemsHtml ? '<div class="sc-dv-ctx-sep"></div>' : ""}${addEntriesItemsHtml}`;
+      const addSubmenuHtml = addSubmenuBodyHtml.trim() ? `
+        <div class="sc-dv-ctx-subwrap" data-dv-ctx-subwrap="add">
+          <button type="button" class="sc-dv-ctx-item" role="menuitem" aria-haspopup="menu" aria-expanded="false" data-dv-ctx-subtrigger="add">
+            <span>Add\u2026</span>
+            <span class="sc-dv-ctx-subarrow" aria-hidden="true">\u25B8</span>
+          </button>
+          <div class="sc-dv-ctx-submenu" role="menu" data-dv-ctx-submenu="add">
+            ${addSubmenuBodyHtml}
+          </div>
+        </div>
+      ` : "";
       menu.innerHTML = `
       <div class="sc-dv-ctx-header" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</div>
-      ${editBtnHtml}
+      ${editSubmenuHtml}
+      ${addSubmenuHtml}
+      ${editSubmenuHtml || addSubmenuHtml ? '<div class="sc-dv-ctx-sep"></div>' : ""}
       ${inspectBtnHtml}
       <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="define-icon">
         <span>Define Icon</span>
       </button>
-      ${transferActionsHtml}
-      ${addEntriesHtml}
-      ${deleteBtnHtml ? `<div class="sc-dv-ctx-sep"></div>${deleteBtnHtml}` : ""}
     `;
       const bindAction = (action, fn) => {
         const btn = menu.querySelector(`[data-dv-ctx-action="${action}"]`);
@@ -20884,6 +21727,11 @@ ${clone.outerHTML}`;
       bindAction("add-timestamp", () => {
         if (activeEditableIndices.length > 0) {
           this.callbacks?.onAddRoundedTimestamp?.(isoDate, activeEditableIndices);
+        }
+      });
+      bindAction("cut-food", () => {
+        if (activeEditableIndices.length > 0) {
+          this.callbacks?.onCutFoodRows?.(isoDate, activeEditableIndices, groupLabel || void 0);
         }
       });
       bindAction("copy-food", () => {
@@ -20963,7 +21811,8 @@ ${clone.outerHTML}`;
       const lockAttr = isComplete ? ' disabled title="Day is marked complete \u2014 mark incomplete to edit"' : "";
       const hasGroupItems = groupEditableIndices.length > 0;
       const preservesGroupsOnPaste = Boolean(this.lastState?.clipboardPreservesGroups);
-      const pasteGroupLabel = preservesGroupsOnPaste ? `Paste ${escapeHtml(clipboardLabel)} (original groups)` : `Paste ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupName)}`;
+      const pasteVerb = this.lastState?.clipboardMode === "cut" ? "Move" : "Paste";
+      const pasteGroupLabel = preservesGroupsOnPaste ? `${pasteVerb} ${escapeHtml(clipboardLabel)} (original groups)` : `${pasteVerb} ${escapeHtml(clipboardLabel)} into ${escapeHtml(groupName)}`;
       const pasteHtml = clipboardCount > 0 ? `
       <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="paste-food-group"${lockAttr}>
         <span>${pasteGroupLabel}</span>
@@ -20972,20 +21821,31 @@ ${clone.outerHTML}`;
     ` : "";
       menu.innerHTML = `
       <div class="sc-dv-ctx-header" title="${escapeHtml(groupName)}">${escapeHtml(groupName)}</div>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food-group"${lockAttr}>
-        <span>Add Food to ${escapeHtml(groupName)}\u2026</span>
-      </button>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-exercise-group"${lockAttr}>
-        <span>Add Exercise to ${escapeHtml(groupName)}\u2026</span>
-      </button>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-biometric-group"${lockAttr}>
-        <span>Add Biometric to ${escapeHtml(groupName)}\u2026</span>
-      </button>
-      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note-group"${lockAttr}>
-        <span>Add Note to ${escapeHtml(groupName)}\u2026</span>
-      </button>
+      <div class="sc-dv-ctx-subwrap" data-dv-ctx-subwrap="add-group">
+        <button type="button" class="sc-dv-ctx-item" role="menuitem" aria-haspopup="menu" aria-expanded="false" data-dv-ctx-subtrigger="add-group">
+          <span>Add\u2026</span>
+          <span class="sc-dv-ctx-subarrow" aria-hidden="true">\u25B8</span>
+        </button>
+        <div class="sc-dv-ctx-submenu" role="menu" data-dv-ctx-submenu="add-group">
+          <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-food-group"${lockAttr}>
+            <span>Add Food to ${escapeHtml(groupName)}\u2026</span>
+          </button>
+          <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-exercise-group"${lockAttr}>
+            <span>Add Exercise to ${escapeHtml(groupName)}\u2026</span>
+          </button>
+          <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-biometric-group"${lockAttr}>
+            <span>Add Biometric to ${escapeHtml(groupName)}\u2026</span>
+          </button>
+          <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="add-note-group"${lockAttr}>
+            <span>Add Note to ${escapeHtml(groupName)}\u2026</span>
+          </button>
+        </div>
+      </div>
       ${pasteHtml}
       <div class="sc-dv-ctx-sep"></div>
+      <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="cut-group-foods" ${hasGroupItems && !isComplete ? "" : "disabled"}>
+        <span>Cut All Items in ${escapeHtml(groupName)}${hasGroupItems ? ` (${groupEditableIndices.length})` : ""}</span>
+      </button>
       <button type="button" class="sc-dv-ctx-item" role="menuitem" data-dv-ctx-action="copy-group-foods" ${hasGroupItems ? "" : "disabled"}>
         <span>Copy All Items in ${escapeHtml(groupName)}${hasGroupItems ? ` (${groupEditableIndices.length})` : ""}</span>
       </button>
@@ -21018,6 +21878,11 @@ ${clone.outerHTML}`;
       bindGroupAction("paste-food-group", () => {
         this.callbacks?.onPasteFoodClipboard?.(isoDate, groupName);
       });
+      bindGroupAction("cut-group-foods", () => {
+        if (groupEditableIndices.length > 0) {
+          this.callbacks?.onCutFoodRows?.(isoDate, groupEditableIndices, groupName);
+        }
+      });
       bindGroupAction("copy-group-foods", () => {
         if (groupEditableIndices.length > 0) {
           this.callbacks?.onCopyFoodRows?.(isoDate, groupEditableIndices, groupName);
@@ -21044,6 +21909,93 @@ ${clone.outerHTML}`;
         el.classList.remove("is-drop-before", "is-drop-after", "is-drop-target");
       }
     }
+    wireContextSubmenus(menu) {
+      const subwraps = Array.from(menu.querySelectorAll("[data-dv-ctx-subwrap]"));
+      let closeTimer = null;
+      const clearTimer = () => {
+        if (closeTimer !== null) {
+          window.clearTimeout(closeTimer);
+          closeTimer = null;
+        }
+      };
+      const closeAllExcept = (keepWrap) => {
+        for (const wrap of subwraps) {
+          if (wrap === keepWrap) continue;
+          wrap.classList.remove("is-open");
+          const trigger = wrap.querySelector("[data-dv-ctx-subtrigger]");
+          trigger?.setAttribute("aria-expanded", "false");
+        }
+      };
+      const openSubmenu = (wrap) => {
+        clearTimer();
+        closeAllExcept(wrap);
+        const trigger = wrap.querySelector("[data-dv-ctx-subtrigger]");
+        const submenu = wrap.querySelector("[data-dv-ctx-submenu]");
+        if (!submenu) return;
+        submenu.classList.remove("is-flip-left", "is-flip-up");
+        wrap.classList.add("is-open");
+        trigger?.setAttribute("aria-expanded", "true");
+        const subRect = submenu.getBoundingClientRect();
+        if (subRect.right > window.innerWidth - 8) {
+          submenu.classList.add("is-flip-left");
+        }
+        if (subRect.bottom > window.innerHeight - 8) {
+          submenu.classList.add("is-flip-up");
+        }
+      };
+      for (const wrap of subwraps) {
+        const trigger = wrap.querySelector("[data-dv-ctx-subtrigger]");
+        const submenu = wrap.querySelector("[data-dv-ctx-submenu]");
+        wrap.addEventListener("mouseenter", () => {
+          openSubmenu(wrap);
+        });
+        wrap.addEventListener("mouseleave", () => {
+          clearTimer();
+          closeTimer = window.setTimeout(() => {
+            closeAllExcept(null);
+          }, 120);
+        });
+        trigger?.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (wrap.classList.contains("is-open")) {
+            closeAllExcept(null);
+          } else {
+            openSubmenu(wrap);
+          }
+        });
+        trigger?.addEventListener("keydown", (ev) => {
+          if (ev.key === "ArrowRight" || ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            openSubmenu(wrap);
+            const firstItem = submenu?.querySelector(
+              ".sc-dv-ctx-item:not(:disabled)"
+            );
+            firstItem?.focus();
+          }
+        });
+        submenu?.addEventListener("keydown", (ev) => {
+          if (ev.key === "ArrowLeft") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeAllExcept(null);
+            trigger?.focus();
+          }
+        });
+      }
+      for (const item of Array.from(
+        menu.querySelectorAll(":scope > .sc-dv-ctx-item")
+      )) {
+        item.addEventListener("mouseenter", () => {
+          clearTimer();
+          closeAllExcept(null);
+        });
+      }
+      return () => {
+        clearTimer();
+      };
+    }
     mountContextMenu(menu, clientX, clientY) {
       document.body.appendChild(menu);
       this.contextMenuEl = menu;
@@ -21052,6 +22004,7 @@ ${clone.outerHTML}`;
       const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
       menu.style.left = `${Math.max(8, Math.min(clientX, maxLeft))}px`;
       menu.style.top = `${Math.max(8, Math.min(clientY, maxTop))}px`;
+      const cleanupSubmenus = this.wireContextSubmenus(menu);
       const onOutsideMouseDown = (ev) => {
         if (this.contextMenuEl && !this.contextMenuEl.contains(ev.target)) {
           this.closeContextMenu();
@@ -21064,6 +22017,7 @@ ${clone.outerHTML}`;
       document.addEventListener("scroll", onScrollOrResize, true);
       window.addEventListener("resize", onScrollOrResize);
       this.contextMenuCleanup = () => {
+        cleanupSubmenus();
         document.removeEventListener("mousedown", onOutsideMouseDown, true);
         document.removeEventListener("scroll", onScrollOrResize, true);
         window.removeEventListener("resize", onScrollOrResize);
@@ -21094,10 +22048,13 @@ ${clone.outerHTML}`;
       const selectedEmptyGroup = this.selectedGroupByIso.get(this.activeIsoDate) ?? null;
       for (const rowEl of Array.from(tableEl.querySelectorAll("tr[data-dv-row-id]"))) {
         const rowId = rowEl.dataset.dvRowId ?? "";
+        const rowIndex = Number.parseInt(rowId, 10);
         const isSelected = selection.selectedIds.has(rowId);
         const isCursor = selection.cursorId === rowId && selection.selectedIds.size > 0;
+        const isCutPending = Number.isInteger(rowIndex) && Boolean(state.cutRowIndices?.has(rowIndex));
         rowEl.classList.toggle("is-selected", isSelected);
         rowEl.classList.toggle("is-cursor", isCursor);
+        rowEl.classList.toggle("is-cut-pending", isCutPending);
         rowEl.setAttribute("aria-selected", isSelected ? "true" : "false");
       }
       for (const groupEl of Array.from(
@@ -21117,7 +22074,6 @@ ${clone.outerHTML}`;
           tfootEl.innerHTML = nextFooterHtml;
         }
       }
-      this.lastTableHtml = this.buildFoodsTableHtml(state, scope);
       return true;
     }
     rerenderSelectionDependentSections(options = {}) {
@@ -21145,6 +22101,7 @@ ${clone.outerHTML}`;
         if (tableWrap && nextTableHtml !== this.lastTableHtml) {
           tableWrap.innerHTML = nextTableHtml;
           this.lastTableHtml = nextTableHtml;
+          this.lastTableStructureKey = this.captureTableStructureKey(state);
           this.bindTableEvents();
           if (this.activeIsoDate) {
             const saved = this.scrollPositions.get(this.activeIsoDate);
@@ -21225,12 +22182,14 @@ ${clone.outerHTML}`;
       const nutrientsWrap = this.containerEl.querySelector("[data-dv-nutrients-wrap]");
       if (!nutrientsWrap) return;
       this.captureCurrentScroll();
-      nutrientsWrap.innerHTML = buildDayViewNutrientsSectionHtml(
+      const nextNutrientsHtml = buildDayViewNutrientsSectionHtml(
         scope.nutrientsState,
         Boolean(this.lastState.snapshot && this.lastState.snapshot.foodCount > 0),
         nextCols,
         scope.selectionLabel
       );
+      nutrientsWrap.innerHTML = nextNutrientsHtml;
+      this.lastNutrientsHtml = nextNutrientsHtml;
       if (this.activeIsoDate) {
         this.bindNutrientEvents(this.activeIsoDate);
         this.restoreScroll(this.activeIsoDate);
@@ -21322,6 +22281,53 @@ ${clone.outerHTML}`;
   };
 
   // extension-src/cronometer/sidebar/dayEntryHelpers.ts
+  function readDayEntryCaches(daySync, isoDate, fallback) {
+    return {
+      servings: daySync.getCapturedServings(isoDate) ?? (fallback?.servings ? [...fallback.servings] : []),
+      exercises: daySync.getCapturedExercises(isoDate) ?? (fallback?.exercises ? [...fallback.exercises] : []),
+      biometrics: daySync.getCapturedBiometrics(isoDate) ?? (fallback?.biometrics ? [...fallback.biometrics] : []),
+      notes: daySync.getCapturedNotes(isoDate) ?? (fallback?.notes ? [...fallback.notes] : [])
+    };
+  }
+  function writeDayEntryCaches(daySync, isoDate, entries) {
+    if (entries.servings !== void 0) {
+      daySync.setCapturedServings(isoDate, entries.servings);
+    }
+    if (entries.exercises !== void 0) {
+      daySync.setCapturedExercises(isoDate, entries.exercises);
+    }
+    if (entries.biometrics !== void 0) {
+      daySync.setCapturedBiometrics(isoDate, entries.biometrics);
+    }
+    if (entries.notes !== void 0) {
+      daySync.setCapturedNotes(isoDate, entries.notes);
+    }
+  }
+  function mapLiveRowIndicesByEntryKey(params) {
+    const { snapshot, entries, profilesById, biometricCatalog, mealGroups } = params;
+    const out = /* @__PURE__ */ new Map();
+    if (snapshot.foods.length === 0) return out;
+    const allIndices = snapshot.foods.map((_, idx) => idx);
+    const matched = matchDayRowsToOrderedEntries({
+      foods: snapshot.foods,
+      rowIndices: allIndices,
+      servings: entries.servings,
+      exercises: entries.exercises,
+      biometrics: entries.biometrics,
+      notes: entries.notes,
+      profilesById: profilesById ?? /* @__PURE__ */ new Map(),
+      biometricCatalog,
+      mealGroupIndexByName: buildMealGroupIndexByName(mealGroups)
+    });
+    for (const [rowIdx, ref] of matched.entries()) {
+      out.set(ref.key, rowIdx);
+    }
+    return out;
+  }
+  function resolveLiveRowIndexForEntryKey(params) {
+    const map = mapLiveRowIndicesByEntryKey(params);
+    return map.get(params.targetKey) ?? -1;
+  }
   function formatOptimisticTime(hour, minute) {
     if (hour === null || minute === null || !Number.isFinite(hour) || !Number.isFinite(minute)) {
       return "";
@@ -21361,9 +22367,12 @@ ${clone.outerHTML}`;
     return map;
   }
   function buildDayMealGroupOptionsWithDom(date, snapshot, servings, knownDiaryGroups, captureKnownDiaryGroups, groupBaseOffset) {
-    const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
-    const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
-    const domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+    let domGroupNames = [];
+    if (typeof document !== "undefined") {
+      const pageParts = parseYyyyMmDdParts(getCronometerPageDateStr());
+      const isSamePageDate = pageParts.year === date.year && pageParts.month === date.month && pageParts.day === date.day;
+      domGroupNames = isSamePageDate ? scrapeDomMealGroupNames(document) : [];
+    }
     captureKnownDiaryGroups(domGroupNames, false);
     return buildDayMealGroupOptions(
       snapshot,
@@ -21756,15 +22765,45 @@ ${clone.outerHTML}`;
           return bundle;
         },
         onInspectNutrients: () => {
-          void this.host.openFoodInspectorForRow(isoDate, rowIndex);
+          const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+          const liveRowIdx = currentSnapshot === snapshot ? rowIndex : resolveLiveRowIndexForEntryKey({
+            snapshot: currentSnapshot,
+            entries: readDayEntryCaches(this.deps.daySync, isoDate, { servings }),
+            profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+            mealGroups,
+            targetKey: `food:${matchedServing.servingId}`
+          });
+          if (liveRowIdx >= 0) {
+            void this.host.openFoodInspectorForRow(isoDate, liveRowIdx);
+          }
         },
         onRequestDelete: () => {
-          void this.host.requestDeleteFoodRows(isoDate, [rowIndex]);
+          const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+          const liveRowIdx = currentSnapshot === snapshot ? rowIndex : resolveLiveRowIndexForEntryKey({
+            snapshot: currentSnapshot,
+            entries: readDayEntryCaches(this.deps.daySync, isoDate, { servings }),
+            profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+            mealGroups,
+            targetKey: `food:${matchedServing.servingId}`
+          });
+          if (liveRowIdx >= 0) {
+            void this.host.requestDeleteFoodRows(isoDate, [liveRowIdx]);
+          }
         },
         onSubmit: async (payload) => {
+          if (!this.guardEditableDay(isoDate)) return;
           const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
-          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-          const profile = loadedProfiles.get(payload.foodId) ?? this.host.getDayNutrientProfiles().get(isoDate)?.get(payload.foodId) ?? profilesById.get(payload.foodId) ?? null;
+          const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, { servings });
+          const currentServings = currentEntries.servings;
+          const liveProfiles = this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById;
+          const liveRowIndex = currentSnapshot === snapshot ? rowIndex : resolveLiveRowIndexForEntryKey({
+            snapshot: currentSnapshot,
+            entries: currentEntries,
+            profilesById: liveProfiles,
+            mealGroups,
+            targetKey: `food:${payload.servingId}`
+          });
+          const profile = loadedProfiles.get(payload.foodId) ?? liveProfiles.get(payload.foodId) ?? null;
           const baseGrams = computeFoodServingGrams(payload.measure, payload.quantity);
           const effectiveGrams = baseGrams > 0 ? baseGrams : payload.quantity;
           const preview = computeFoodServingPreview(
@@ -21777,7 +22816,7 @@ ${clone.outerHTML}`;
           const timeStr = formatOptimisticTime(payload.hour, payload.minute);
           const scaledCalories = profile ? Math.round(preview.calories * 10) / 10 : item.calories !== null && matchedServing.quantity > 0 ? Math.round(item.calories * (effectiveGrams / matchedServing.quantity) * 10) / 10 : item.calories;
           const next = applyOptimisticEditFood(currentSnapshot, currentServings, {
-            rowIndex,
+            rowIndex: liveRowIndex,
             servingId: payload.servingId,
             updatedItem: {
               time: timeStr,
@@ -21834,10 +22873,7 @@ ${clone.outerHTML}`;
       const iso = toIsoDateKey(date);
       if (!this.guardEditableDay(iso)) return;
       const snapshot = this.host.getDaySnapshot(iso) ?? null;
-      const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
-      const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-      const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-      const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+      const { servings, exercises, biometrics, notes } = readDayEntryCaches(this.deps.daySync, iso);
       const mealGroups = buildDayMealGroupOptionsWithDom(
         date,
         snapshot,
@@ -21868,11 +22904,14 @@ ${clone.outerHTML}`;
         initialGroupIndex: defaultGroupIndex,
         initialOrder,
         onSubmit: async (payload) => {
+          if (!this.guardEditableDay(iso)) return;
           const currentSnapshot = this.host.getDaySnapshot(iso) ?? this.host.buildEmptyDaySnapshot(iso);
-          const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-          const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-          const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+          const {
+            servings: currentServings,
+            exercises: currentExercises,
+            biometrics: currentBiometrics,
+            notes: currentNotes
+          } = readDayEntryCaches(this.deps.daySync, iso);
           const targetOrder = computeNextGroupOrderForAllEntries(
             currentServings,
             currentExercises,
@@ -21983,14 +23022,46 @@ ${clone.outerHTML}`;
         initialTime: matchedNote.time || item.time || "",
         entryId: matchedNote.entryId,
         onRequestDelete: () => {
-          void this.host.requestDeleteFoodRows(isoDate, [rowIndex]);
+          const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+          const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+            servings,
+            exercises,
+            biometrics,
+            notes
+          });
+          const liveRowIdx = currentSnapshot === snapshot ? rowIndex : resolveLiveRowIndexForEntryKey({
+            snapshot: currentSnapshot,
+            entries: currentEntries,
+            profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+            mealGroups,
+            targetKey: `note:${matchedNote.entryId}`
+          });
+          if (liveRowIdx >= 0) {
+            void this.host.requestDeleteFoodRows(isoDate, [liveRowIdx]);
+          }
         },
         onSubmit: async (payload) => {
+          if (!this.guardEditableDay(isoDate)) return;
           const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
-          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-          const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
-          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
-          const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
+          const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+            servings,
+            exercises,
+            biometrics,
+            notes
+          });
+          const {
+            servings: currentServings,
+            exercises: currentExercises,
+            biometrics: currentBiometrics,
+            notes: currentNotes
+          } = currentEntries;
+          const liveRowIndex = currentSnapshot === snapshot ? rowIndex : resolveLiveRowIndexForEntryKey({
+            snapshot: currentSnapshot,
+            entries: currentEntries,
+            profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+            mealGroups,
+            targetKey: `note:${matchedNote.entryId}`
+          });
           const groupChanged = payload.group !== matchedNote.group;
           const targetOrder = groupChanged ? computeNextGroupOrderForAllEntries(
             currentServings,
@@ -22003,7 +23074,7 @@ ${clone.outerHTML}`;
           const groupLabel = mealGroups.find((g) => g.index === payload.group)?.label ?? item.meal;
           const parsedTime = parseServingTimeParts(payload.time, matchedNote.seconds ?? 0);
           const next = applyOptimisticEditNote(currentSnapshot, currentNotes, {
-            rowIndex,
+            rowIndex: liveRowIndex,
             entryId: matchedNote.entryId,
             updatedItem: {
               time: payload.time,
@@ -22046,10 +23117,7 @@ ${clone.outerHTML}`;
       const iso = toIsoDateKey(date);
       if (!this.guardEditableDay(iso)) return;
       const snapshot = this.host.getDaySnapshot(iso) ?? null;
-      const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
-      const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-      const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-      const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+      const { servings, exercises, biometrics, notes } = readDayEntryCaches(this.deps.daySync, iso);
       const mealGroups = buildDayMealGroupOptionsWithDom(
         date,
         snapshot,
@@ -22083,11 +23151,14 @@ ${clone.outerHTML}`;
         loadCatalog: () => this.deps.directClient.fetchExerciseCatalog(),
         loadRecent: () => this.deps.directClient.fetchRecentExercises(),
         onSubmit: async (payload) => {
+          if (!this.guardEditableDay(iso)) return;
           const currentSnapshot = this.host.getDaySnapshot(iso) ?? this.host.buildEmptyDaySnapshot(iso);
-          const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-          const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-          const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+          const {
+            servings: currentServings,
+            exercises: currentExercises,
+            biometrics: currentBiometrics,
+            notes: currentNotes
+          } = readDayEntryCaches(this.deps.daySync, iso);
           const targetOrder = computeNextGroupOrderForAllEntries(
             currentServings,
             currentExercises,
@@ -22234,14 +23305,46 @@ ${clone.outerHTML}`;
         initialCalorieOverride: matchedExercise.extraInt !== 0,
         initialTime: matchedExercise.time || item.time || "",
         onRequestDelete: () => {
-          void this.host.requestDeleteFoodRows(isoDate, [rowIndex]);
+          const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+          const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+            servings,
+            exercises,
+            biometrics,
+            notes
+          });
+          const liveRowIdx = currentSnapshot === snapshot ? rowIndex : resolveLiveRowIndexForEntryKey({
+            snapshot: currentSnapshot,
+            entries: currentEntries,
+            profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+            mealGroups,
+            targetKey: `exercise:${matchedExercise.entryId}`
+          });
+          if (liveRowIdx >= 0) {
+            void this.host.requestDeleteFoodRows(isoDate, [liveRowIdx]);
+          }
         },
         onSubmit: async (payload) => {
+          if (!this.guardEditableDay(isoDate)) return;
           const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
-          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-          const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
-          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
-          const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
+          const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+            servings,
+            exercises,
+            biometrics,
+            notes
+          });
+          const {
+            servings: currentServings,
+            exercises: currentExercises,
+            biometrics: currentBiometrics,
+            notes: currentNotes
+          } = currentEntries;
+          const liveRowIndex = currentSnapshot === snapshot ? rowIndex : resolveLiveRowIndexForEntryKey({
+            snapshot: currentSnapshot,
+            entries: currentEntries,
+            profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+            mealGroups,
+            targetKey: `exercise:${matchedExercise.entryId}`
+          });
           const groupChanged = payload.group !== matchedExercise.group;
           const targetOrder = groupChanged ? computeNextGroupOrderForAllEntries(
             currentServings,
@@ -22260,7 +23363,7 @@ ${clone.outerHTML}`;
             this.host.setLastKnownWeightLbs(weightLbs);
           }
           const next = applyOptimisticEditExercise(currentSnapshot, currentExercises, {
-            rowIndex,
+            rowIndex: liveRowIndex,
             entryId: matchedExercise.entryId,
             updatedItem: {
               time: payload.time,
@@ -22322,10 +23425,7 @@ ${clone.outerHTML}`;
       const iso = toIsoDateKey(date);
       if (!this.guardEditableDay(iso)) return;
       const snapshot = this.host.getDaySnapshot(iso) ?? null;
-      const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
-      const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-      const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-      const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+      const { servings, exercises, biometrics, notes } = readDayEntryCaches(this.deps.daySync, iso);
       const mealGroups = buildDayMealGroupOptionsWithDom(
         date,
         snapshot,
@@ -22358,11 +23458,14 @@ ${clone.outerHTML}`;
         loadCatalog: () => this.host.ensureBiometricCatalogLoaded(),
         loadRecent: () => this.deps.directClient.fetchRecentBiometrics(),
         onSubmit: async (payload) => {
+          if (!this.guardEditableDay(iso)) return;
           const currentSnapshot = this.host.getDaySnapshot(iso) ?? this.host.buildEmptyDaySnapshot(iso);
-          const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-          const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-          const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+          const {
+            servings: currentServings,
+            exercises: currentExercises,
+            biometrics: currentBiometrics,
+            notes: currentNotes
+          } = readDayEntryCaches(this.deps.daySync, iso);
           const targetOrder = computeNextGroupOrderForAllEntries(
             currentServings,
             currentExercises,
@@ -22504,14 +23607,48 @@ ${clone.outerHTML}`;
         initialAmount: matchedBiometric.amount,
         initialTime: matchedBiometric.time || item.time || "",
         onRequestDelete: () => {
-          void this.host.requestDeleteFoodRows(isoDate, [rowIndex]);
+          const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+          const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+            servings,
+            exercises,
+            biometrics,
+            notes
+          });
+          const liveRowIdx = currentSnapshot === snapshot ? rowIndex : resolveLiveRowIndexForEntryKey({
+            snapshot: currentSnapshot,
+            entries: currentEntries,
+            profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+            biometricCatalog,
+            mealGroups,
+            targetKey: `biometric:${matchedBiometric.entryId}`
+          });
+          if (liveRowIdx >= 0) {
+            void this.host.requestDeleteFoodRows(isoDate, [liveRowIdx]);
+          }
         },
         onSubmit: async (payload) => {
+          if (!this.guardEditableDay(isoDate)) return;
           const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
-          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-          const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
-          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
-          const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
+          const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+            servings,
+            exercises,
+            biometrics,
+            notes
+          });
+          const {
+            servings: currentServings,
+            exercises: currentExercises,
+            biometrics: currentBiometrics,
+            notes: currentNotes
+          } = currentEntries;
+          const liveRowIndex = currentSnapshot === snapshot ? rowIndex : resolveLiveRowIndexForEntryKey({
+            snapshot: currentSnapshot,
+            entries: currentEntries,
+            profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+            biometricCatalog,
+            mealGroups,
+            targetKey: `biometric:${matchedBiometric.entryId}`
+          });
           const groupChanged = payload.group !== matchedBiometric.group;
           const targetOrder = groupChanged ? computeNextGroupOrderForAllEntries(
             currentServings,
@@ -22525,7 +23662,7 @@ ${clone.outerHTML}`;
           const parsedTime = parseServingTimeParts(payload.time, matchedBiometric.seconds ?? 0);
           const displayUnit = normalizeBiometricUnitLabel(payload.unitName);
           const next = applyOptimisticEditBiometric(currentSnapshot, currentBiometrics, {
-            rowIndex,
+            rowIndex: liveRowIndex,
             entryId: matchedBiometric.entryId,
             updatedItem: {
               time: payload.time,
@@ -22578,7 +23715,41 @@ ${clone.outerHTML}`;
     }
   };
 
+  // extension-src/shared/concurrency.ts
+  async function runWithConcurrency(items, concurrency, worker, onProgress) {
+    const total = items.length;
+    if (total === 0) return [];
+    const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, total));
+    const results = new Array(total);
+    let nextIndex = 0;
+    let completed = 0;
+    async function runWorker() {
+      while (nextIndex < total) {
+        const current = nextIndex++;
+        let outcome;
+        try {
+          const value = await worker(items[current], current);
+          outcome = { index: current, status: "fulfilled", value };
+        } catch (reason) {
+          outcome = { index: current, status: "rejected", reason };
+        }
+        results[current] = outcome;
+        completed++;
+        if (onProgress) {
+          onProgress(completed, total, outcome);
+        }
+      }
+    }
+    const workers = [];
+    for (let i = 0; i < limit; i++) {
+      workers.push(runWorker());
+    }
+    await Promise.all(workers);
+    return results;
+  }
+
   // extension-src/cronometer/sidebar/dayTransferCoordinator.ts
+  var BULK_RPC_CONCURRENCY = 3;
   var DayTransferCoordinator = class {
     constructor(deps, host) {
       this.foodClipboard = null;
@@ -22588,11 +23759,48 @@ ${clone.outerHTML}`;
     getClipboardCount() {
       return this.foodClipboard?.entries.length ?? 0;
     }
+    getClipboardMode() {
+      return isClipboardCutMode(this.foodClipboard) ? "cut" : "copy";
+    }
     getClipboardSummary() {
       return buildClipboardSummaryLabel(this.foodClipboard);
     }
     shouldPreserveOriginalGroupsOnPaste(targetIsoDate) {
       return shouldPreserveOriginalGroupsOnPaste(this.foodClipboard, targetIsoDate);
+    }
+    /**
+     * Resolves live Day View row indices currently armed for a Cut operation on `isoDate`
+     * so Day View can render a subtle dimmed/dashed visual indicator.
+     */
+    getCutRowIndicesForIso(isoDate) {
+      const cutKeys = getClipboardCutSourceKeysForIso(this.foodClipboard, isoDate);
+      if (cutKeys.size === 0) return /* @__PURE__ */ new Set();
+      const snapshot = this.host.getDaySnapshot(isoDate);
+      const date = parseIsoDateKey(isoDate);
+      if (!snapshot || !date || snapshot.foods.length === 0) return /* @__PURE__ */ new Set();
+      const entries = readDayEntryCaches(this.deps.daySync, isoDate);
+      const mealGroups = buildDayMealGroupOptionsWithDom(
+        date,
+        snapshot,
+        entries.servings,
+        this.host.getKnownDiaryGroups(),
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+        this.host.getKnownDiaryGroupOffset?.()
+      );
+      const liveIndexByKey = mapLiveRowIndicesByEntryKey({
+        snapshot,
+        entries,
+        profilesById: this.host.getDayNutrientProfiles().get(isoDate),
+        mealGroups
+      });
+      const indices = /* @__PURE__ */ new Set();
+      for (const key of cutKeys) {
+        const idx = liveIndexByKey.get(key);
+        if (idx !== void 0) {
+          indices.add(idx);
+        }
+      }
+      return indices;
     }
     isDayMarkedComplete(isoDate) {
       return Boolean(this.host.isDayComplete?.(isoDate)) || this.deps.daySync.getCapturedComplete?.(isoDate) === true;
@@ -22732,21 +23940,34 @@ ${clone.outerHTML}`;
         deletingLabel: options?.deletingLabel,
         items: confirmItems,
         onConfirm: async () => {
+          if (!this.guardEditableDay(isoDate)) return;
           const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
-          const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
-          const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
-          const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
-          const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
+          const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+            servings: resolved.servings,
+            exercises: resolved.exercises,
+            biometrics: resolved.biometrics,
+            notes: resolved.notes
+          });
+          const liveRowIndices = currentSnapshot === snapshot ? deleteRowIndices : (() => {
+            const liveMap = mapLiveRowIndicesByEntryKey({
+              snapshot: currentSnapshot,
+              entries: currentEntries,
+              profilesById: this.host.getDayNutrientProfiles().get(isoDate),
+              biometricCatalog: resolved.biometricCatalog,
+              mealGroups: resolved.mealGroups
+            });
+            const matched = [];
+            for (const { entry } of resolved.paired) {
+              const idx = liveMap.get(entry.key);
+              if (idx !== void 0) matched.push(idx);
+            }
+            return matched;
+          })();
           const next = applyOptimisticDeleteEntries(
             currentSnapshot,
+            currentEntries,
             {
-              servings: currentServings,
-              exercises: currentExercises,
-              biometrics: currentBiometrics,
-              notes: currentNotes
-            },
-            {
-              rowIndices: deleteRowIndices,
+              rowIndices: liveRowIndices,
               servingIds: foodsToDelete.map((s) => s.servingId),
               exerciseIds: exercisesToDelete.map((ex) => ex.entryId),
               biometricIds: biometricsToDelete.map((b) => b.entryId),
@@ -22754,29 +23975,55 @@ ${clone.outerHTML}`;
             }
           );
           this.deps.dayView.runSelectCommand?.("none");
-          this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
-          this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
-          this.deps.daySync.setCapturedNotes(isoDate, next.notes);
+          if (this.foodClipboard && this.foodClipboard.sourceIsoDate === isoDate && isClipboardCutMode(this.foodClipboard)) {
+            const deletedKeys = /* @__PURE__ */ new Set([
+              ...foodsToDelete.map((s) => `food:${s.servingId}`),
+              ...exercisesToDelete.map((ex) => `exercise:${ex.entryId}`),
+              ...biometricsToDelete.map((b) => `biometric:${b.entryId}`),
+              ...notesToDelete.map((n) => `note:${n.entryId}`)
+            ]);
+            const remainingEntries = this.foodClipboard.entries.filter((entry) => {
+              if (!entry.sourceEntryId) return true;
+              return !deletedKeys.has(`${entry.kind ?? "food"}:${entry.sourceEntryId}`);
+            });
+            this.foodClipboard = remainingEntries.length > 0 ? { ...this.foodClipboard, entries: remainingEntries } : null;
+          }
+          writeDayEntryCaches(this.deps.daySync, isoDate, {
+            exercises: next.exercises,
+            biometrics: next.biometrics,
+            notes: next.notes
+          });
           this.host.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
           this.deps.syncQueue.enqueue({
             isoDate,
             label: totalCount === 1 ? `Deleting ${confirmItems[0].foodName}\u2026` : onlyFoods ? `Deleting ${totalCount} servings\u2026` : onlyExercises ? `Deleting ${totalCount} exercises\u2026` : onlyBiometrics ? `Deleting ${totalCount} biometrics\u2026` : onlyNotes ? `Deleting ${totalCount} notes\u2026` : `Deleting ${totalCount} items\u2026`,
             run: async (ctx) => {
-              for (const serving of foodsToDelete) {
-                const realId = ctx.resolveServingId(serving.servingId);
-                await this.deps.directClient.removeFoodServing(realId);
-              }
-              for (const exercise of exercisesToDelete) {
-                const realId = ctx.resolveServingId(exercise.entryId);
-                await this.deps.directClient.removeExercise(realId);
-              }
-              for (const biometric of biometricsToDelete) {
-                const realId = ctx.resolveServingId(biometric.entryId);
-                await this.deps.directClient.removeMeasurement(realId);
-              }
-              for (const note of notesToDelete) {
-                const realId = ctx.resolveServingId(note.entryId);
-                await this.deps.directClient.removeDiaryNote(realId);
+              const deleteTasks = [
+                ...foodsToDelete.map((serving) => async () => {
+                  const realId = ctx.resolveServingId(serving.servingId);
+                  await this.deps.directClient.removeFoodServing(realId);
+                }),
+                ...exercisesToDelete.map((exercise) => async () => {
+                  const realId = ctx.resolveServingId(exercise.entryId);
+                  await this.deps.directClient.removeExercise(realId);
+                }),
+                ...biometricsToDelete.map((biometric) => async () => {
+                  const realId = ctx.resolveServingId(biometric.entryId);
+                  await this.deps.directClient.removeMeasurement(realId);
+                }),
+                ...notesToDelete.map((note) => async () => {
+                  const realId = ctx.resolveServingId(note.entryId);
+                  await this.deps.directClient.removeDiaryNote(realId);
+                })
+              ];
+              const settled = await runWithConcurrency(
+                deleteTasks,
+                BULK_RPC_CONCURRENCY,
+                (task) => task()
+              );
+              const firstRejected = settled.find((r) => r.status === "rejected");
+              if (firstRejected) {
+                throw firstRejected.reason;
               }
             }
           });
@@ -22837,6 +24084,7 @@ ${clone.outerHTML}`;
       const { itemNounSingular, itemNounPlural } = describeMatchedEntryKinds(
         resolved.paired.map((p) => p.entry)
       );
+      const singleExistingTime = resolved.paired.length === 1 ? (resolved.paired[0].item.time || "").trim() : "";
       this.deps.dayTimestampModal.open({
         date,
         theme: this.host.getTheme(),
@@ -22844,6 +24092,7 @@ ${clone.outerHTML}`;
         itemNounSingular,
         itemNounPlural,
         now,
+        initialTime: singleExistingTime || void 0,
         onConfirm: (hms) => {
           this.applyTimestampToMatchedEntries(isoDate, date, snapshot, resolved, hms);
         }
@@ -22853,14 +24102,28 @@ ${clone.outerHTML}`;
       if (!this.guardEditableDay(isoDate)) return;
       const timeStr = formatHmsHhMm(hms);
       let workingSnapshot = this.host.getDaySnapshot(isoDate) ?? fallbackSnapshot;
-      let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
-      let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
-      let workingBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
-      let workingNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
+      const initialEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+        servings: resolved.servings,
+        exercises: resolved.exercises,
+        biometrics: resolved.biometrics,
+        notes: resolved.notes
+      });
+      let workingServings = initialEntries.servings;
+      let workingExercises = initialEntries.exercises;
+      let workingBiometrics = initialEntries.biometrics;
+      let workingNotes = initialEntries.notes;
+      const liveIndexByKey = workingSnapshot === fallbackSnapshot ? null : mapLiveRowIndicesByEntryKey({
+        snapshot: workingSnapshot,
+        entries: initialEntries,
+        profilesById: this.host.getDayNutrientProfiles().get(isoDate),
+        biometricCatalog: resolved.biometricCatalog,
+        mealGroups: resolved.mealGroups
+      });
       for (const { rowIndex, entry } of resolved.paired) {
+        const liveRowIndex = liveIndexByKey ? liveIndexByKey.get(entry.key) ?? -1 : rowIndex;
         if (entry.kind === "food") {
           const next = applyOptimisticEditFood(workingSnapshot, workingServings, {
-            rowIndex,
+            rowIndex: liveRowIndex,
             servingId: entry.serving.servingId,
             updatedItem: { time: timeStr },
             updatedServing: { time: timeStr, seconds: hms.second }
@@ -22869,7 +24132,7 @@ ${clone.outerHTML}`;
           workingServings = next.servings;
         } else if (entry.kind === "exercise") {
           const next = applyOptimisticEditExercise(workingSnapshot, workingExercises, {
-            rowIndex,
+            rowIndex: liveRowIndex,
             entryId: entry.exercise.entryId,
             updatedItem: { time: timeStr },
             updatedExercise: { time: timeStr, seconds: hms.second }
@@ -22878,7 +24141,7 @@ ${clone.outerHTML}`;
           workingExercises = next.exercises;
         } else if (entry.kind === "biometric") {
           const next = applyOptimisticEditBiometric(workingSnapshot, workingBiometrics, {
-            rowIndex,
+            rowIndex: liveRowIndex,
             entryId: entry.biometric.entryId,
             updatedItem: { time: timeStr },
             updatedBiometric: { time: timeStr, seconds: hms.second }
@@ -22887,7 +24150,7 @@ ${clone.outerHTML}`;
           workingBiometrics = next.biometrics;
         } else {
           const next = applyOptimisticEditNote(workingSnapshot, workingNotes, {
-            rowIndex,
+            rowIndex: liveRowIndex,
             entryId: entry.note.entryId,
             updatedItem: { time: timeStr },
             updatedNote: { time: timeStr, seconds: hms.second }
@@ -22896,9 +24159,11 @@ ${clone.outerHTML}`;
           workingNotes = next.notes;
         }
       }
-      this.deps.daySync.setCapturedExercises(isoDate, workingExercises);
-      this.deps.daySync.setCapturedBiometrics(isoDate, workingBiometrics);
-      this.deps.daySync.setCapturedNotes(isoDate, workingNotes);
+      writeDayEntryCaches(this.deps.daySync, isoDate, {
+        exercises: workingExercises,
+        biometrics: workingBiometrics,
+        notes: workingNotes
+      });
       this.host.commitOptimisticDayState(isoDate, workingSnapshot, workingServings);
       const paired = resolved.paired;
       const { itemNounSingular, itemNounPlural } = describeMatchedEntryKinds(
@@ -22909,88 +24174,96 @@ ${clone.outerHTML}`;
         isoDate,
         label: `Setting timestamp ${timeStr} on ${paired.length} ${noun}\u2026`,
         run: async (ctx) => {
-          for (const { item, entry } of paired) {
-            if (entry.kind === "food") {
-              const s = entry.serving;
-              const realServingId = ctx.resolveServingId(s.servingId);
-              await this.deps.directClient.editFoodServing({
-                date,
-                servingId: realServingId,
-                foodId: s.foodId,
-                foodName: item.name || `Food #${s.foodId}`,
-                measure: null,
-                measureId: s.measureId,
-                quantity: s.quantity,
-                hour: hms.hour,
-                minute: hms.minute,
-                second: hms.second,
-                group: s.group,
-                order: s.order,
-                translationId: s.translationId ?? 0,
-                shortVal: s.shortVal,
-                flag1: s.flag1,
-                flag2: s.flag2
-              });
-            } else if (entry.kind === "exercise") {
-              const ex = entry.exercise;
-              const realEntryId = ctx.resolveServingId(ex.entryId);
-              await this.deps.directClient.editExercise({
-                date,
-                entryId: realEntryId,
-                activityId: ex.activityId,
-                activitySpecId: ex.categoryId,
-                calorieOverride: ex.extraInt !== 0,
-                calories: ex.calories,
-                minutes: ex.minutes,
-                name: ex.name,
-                group: ex.group,
-                order: ex.order,
-                hour: hms.hour,
-                minute: hms.minute,
-                second: hms.second,
-                weightLbs: ex.weight,
-                field7: ex.field7,
-                field8: ex.field8,
-                source: ex.source,
-                shortVal: ex.shortVal ?? 0
-              });
-            } else if (entry.kind === "biometric") {
-              const bio = entry.biometric;
-              const realEntryId = ctx.resolveServingId(bio.entryId);
-              await this.deps.directClient.editBiometric({
-                date,
-                entryId: realEntryId,
-                metricId: bio.metricId,
-                unitId: bio.unitId,
-                amount: bio.amount,
-                group: bio.group,
-                order: bio.order,
-                hour: hms.hour,
-                minute: hms.minute,
-                second: hms.second,
-                meta: bio.meta,
-                externalId: bio.externalId,
-                source: bio.source,
-                shortVal: bio.shortVal ?? 0,
-                extraIntObj: bio.extraIntObj,
-                field9: bio.field9,
-                field10: bio.field10
-              });
-            } else {
-              const n = entry.note;
-              const realNoteId = ctx.resolveServingId(n.entryId);
-              await this.deps.directClient.saveDiaryNote({
-                date,
-                noteId: realNoteId,
-                text: n.text,
-                group: n.group,
-                order: n.order,
-                hour: hms.hour,
-                minute: hms.minute,
-                second: hms.second,
-                deleteExistingPhoto: false
-              });
+          const settled = await runWithConcurrency(
+            paired,
+            BULK_RPC_CONCURRENCY,
+            async ({ item, entry }) => {
+              if (entry.kind === "food") {
+                const s = entry.serving;
+                const realServingId = ctx.resolveServingId(s.servingId);
+                await this.deps.directClient.editFoodServing({
+                  date,
+                  servingId: realServingId,
+                  foodId: s.foodId,
+                  foodName: item.name || `Food #${s.foodId}`,
+                  measure: null,
+                  measureId: s.measureId,
+                  quantity: s.quantity,
+                  hour: hms.hour,
+                  minute: hms.minute,
+                  second: hms.second,
+                  group: s.group,
+                  order: s.order,
+                  translationId: s.translationId ?? 0,
+                  shortVal: s.shortVal,
+                  flag1: s.flag1,
+                  flag2: s.flag2
+                });
+              } else if (entry.kind === "exercise") {
+                const ex = entry.exercise;
+                const realEntryId = ctx.resolveServingId(ex.entryId);
+                await this.deps.directClient.editExercise({
+                  date,
+                  entryId: realEntryId,
+                  activityId: ex.activityId,
+                  activitySpecId: ex.categoryId,
+                  calorieOverride: ex.extraInt !== 0,
+                  calories: ex.calories,
+                  minutes: ex.minutes,
+                  name: ex.name,
+                  group: ex.group,
+                  order: ex.order,
+                  hour: hms.hour,
+                  minute: hms.minute,
+                  second: hms.second,
+                  weightLbs: ex.weight,
+                  field7: ex.field7,
+                  field8: ex.field8,
+                  source: ex.source,
+                  shortVal: ex.shortVal ?? 0
+                });
+              } else if (entry.kind === "biometric") {
+                const bio = entry.biometric;
+                const realEntryId = ctx.resolveServingId(bio.entryId);
+                await this.deps.directClient.editBiometric({
+                  date,
+                  entryId: realEntryId,
+                  metricId: bio.metricId,
+                  unitId: bio.unitId,
+                  amount: bio.amount,
+                  group: bio.group,
+                  order: bio.order,
+                  hour: hms.hour,
+                  minute: hms.minute,
+                  second: hms.second,
+                  meta: bio.meta,
+                  externalId: bio.externalId,
+                  source: bio.source,
+                  shortVal: bio.shortVal ?? 0,
+                  extraIntObj: bio.extraIntObj,
+                  field9: bio.field9,
+                  field10: bio.field10
+                });
+              } else {
+                const n = entry.note;
+                const realNoteId = ctx.resolveServingId(n.entryId);
+                await this.deps.directClient.saveDiaryNote({
+                  date,
+                  noteId: realNoteId,
+                  text: n.text,
+                  group: n.group,
+                  order: n.order,
+                  hour: hms.hour,
+                  minute: hms.minute,
+                  second: hms.second,
+                  deleteExistingPhoto: false
+                });
+              }
             }
+          );
+          const firstRejected = settled.find((r) => r.status === "rejected");
+          if (firstRejected) {
+            throw firstRejected.reason;
           }
         }
       });
@@ -23000,7 +24273,12 @@ ${clone.outerHTML}`;
         2400
       );
     }
-    async copyFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName) {
+    async cutFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName) {
+      if (!this.guardEditableDay(isoDate)) return;
+      await this.copyFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName, "cut");
+    }
+    async copyFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName, mode = "copy") {
+      if (mode === "cut" && !this.guardEditableDay(isoDate)) return;
       const date = parseIsoDateKey(isoDate);
       if (!date) return;
       const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
@@ -23014,7 +24292,8 @@ ${clone.outerHTML}`;
             group: entry.note.group,
             groupLabel: item.meal.trim() || sourceGroupName?.trim() || "",
             time: entry.note.time || item.time || "",
-            seconds: entry.note.seconds ?? 0
+            seconds: entry.note.seconds ?? 0,
+            sourceEntryId: entry.note.entryId
           };
           return noteEntry;
         }
@@ -23035,7 +24314,8 @@ ${clone.outerHTML}`;
             source: entry.exercise.source,
             shortVal: entry.exercise.shortVal ?? null,
             field7: entry.exercise.field7,
-            field8: entry.exercise.field8
+            field8: entry.exercise.field8,
+            sourceEntryId: entry.exercise.entryId
           };
           return exerciseEntry;
         }
@@ -23059,7 +24339,8 @@ ${clone.outerHTML}`;
             shortVal: entry.biometric.shortVal ?? null,
             extraIntObj: entry.biometric.extraIntObj ?? null,
             field9: entry.biometric.field9 ?? 0,
-            field10: entry.biometric.field10 ?? 0
+            field10: entry.biometric.field10 ?? 0,
+            sourceEntryId: entry.biometric.entryId
           };
           return bioEntry;
         }
@@ -23074,7 +24355,8 @@ ${clone.outerHTML}`;
           groupLabel: item.meal.trim() || sourceGroupName?.trim() || "",
           time: entry.serving.time || item.time || "",
           seconds: entry.serving.seconds ?? 0,
-          translationId: entry.serving.translationId ?? 0
+          translationId: entry.serving.translationId ?? 0,
+          sourceEntryId: entry.serving.servingId
         };
         return foodEntry;
       });
@@ -23082,6 +24364,7 @@ ${clone.outerHTML}`;
       const singleGroupIndex = distinctGroups.size === 1 ? entries[0].group : null;
       const singleGroupLabel = singleGroupIndex !== null ? entries[0].groupLabel || sourceGroupName?.trim() || "" : "";
       this.foodClipboard = {
+        mode,
         sourceIsoDate: isoDate,
         sourceGroupIndex: singleGroupIndex,
         sourceGroupLabel: singleGroupLabel,
@@ -23090,7 +24373,15 @@ ${clone.outerHTML}`;
       };
       this.host.renderWorkbenchAndDayView();
       const summary = buildClipboardSummaryLabel(this.foodClipboard);
-      this.host.showToast(`Copied ${summary}. Press Ctrl+V to paste.`, "success", 2600);
+      if (mode === "cut") {
+        this.host.showToast(
+          `Cut ${summary}. Press Ctrl+V to move (source items will be removed on paste).`,
+          "success",
+          3e3
+        );
+      } else {
+        this.host.showToast(`Copied ${summary}. Press Ctrl+V to paste.`, "success", 2600);
+      }
     }
     async pasteFoodClipboard(isoDate, targetGroupName) {
       if (!this.guardEditableDay(isoDate)) return;
@@ -23102,17 +24393,21 @@ ${clone.outerHTML}`;
       const targetDate = parseIsoDateKey(isoDate);
       if (!targetDate) return;
       let workingSnapshot = this.host.getDaySnapshot(isoDate) ?? this.host.buildEmptyDaySnapshot(isoDate);
-      let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
-      let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? [];
-      let workingBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? [];
-      let workingNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? [];
+      let {
+        servings: workingServings,
+        exercises: workingExercises,
+        biometrics: workingBiometrics,
+        notes: workingNotes
+      } = readDayEntryCaches(this.deps.daySync, isoDate);
       if (workingServings.length === 0 && workingSnapshot.foodCount > 0 || workingExercises.length === 0 && workingSnapshot.exerciseCount > 0 || workingBiometrics.length === 0 && (workingSnapshot.biometricCount ?? 0) > 0 || workingNotes.length === 0 && workingSnapshot.noteCount > 0) {
         const fetched = await this.deps.directClient.fetchDayInfoEntries(targetDate);
         if (fetched) {
-          this.deps.daySync.setCapturedServings(isoDate, fetched.servings);
-          this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
-          this.deps.daySync.setCapturedBiometrics(isoDate, fetched.biometrics);
-          this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
+          writeDayEntryCaches(this.deps.daySync, isoDate, {
+            servings: fetched.servings,
+            exercises: fetched.exercises,
+            biometrics: fetched.biometrics,
+            notes: fetched.notes
+          });
           if (typeof fetched.isComplete === "boolean") {
             this.deps.daySync.setCapturedComplete?.(isoDate, fetched.isComplete, true);
             if (fetched.isComplete) {
@@ -23126,11 +24421,12 @@ ${clone.outerHTML}`;
           workingNotes = fetched.notes;
         }
       }
-      const mealGroups = buildDayMealGroupOptions(
+      const mealGroups = buildDayMealGroupOptionsWithDom(
+        targetDate,
         workingSnapshot,
         workingServings,
         this.host.getKnownDiaryGroups(),
-        [],
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
         this.host.getKnownDiaryGroupOffset?.()
       );
       const explicitGroup = resolveMealGroupOptionByName(mealGroups, targetGroupName);
@@ -23406,119 +24702,241 @@ ${clone.outerHTML}`;
       this.host.commitOptimisticDayState(isoDate, workingSnapshot, workingServings, extraProfiles);
       const plannedFoods = plannedAdds.filter((a) => a.kind === "food");
       const pasteSummary = buildClipboardSummaryLabel(clipboard);
+      const isCutPaste = isClipboardCutMode(clipboard);
+      const sourceIsoDate = clipboard.sourceIsoDate;
+      if (isCutPaste) {
+        this.foodClipboard = null;
+        this.host.renderWorkbenchAndDayView();
+      }
       this.deps.syncQueue.enqueue({
         isoDate,
-        label: `Pasting ${pasteSummary}\u2026`,
+        label: `${isCutPaste ? "Moving" : "Pasting"} ${pasteSummary}\u2026`,
         run: async (ctx) => {
           const reconciledIds = new Set(knownRealIdsBeforePaste);
-          for (const add of plannedAdds) {
-            if (add.kind === "note") {
-              const saved = await this.deps.directClient.saveDiaryNote({
-                date: targetDate,
-                noteId: null,
-                text: add.entry.text,
-                group: add.targetGroupIndex,
-                order: add.order,
-                hour: add.hms?.hour ?? null,
-                minute: add.hms?.minute ?? null,
-                second: add.hms?.second ?? null,
-                deleteExistingPhoto: false
-              });
-              ctx.registerReconciledServingId(add.tempId, saved.entryId);
-              replaceTempEntryIdInCache(this.deps.daySync, "note", isoDate, add.tempId, saved.entryId);
-            } else if (add.kind === "exercise") {
-              const added = await this.deps.directClient.addExercise({
-                date: targetDate,
-                activityId: add.entry.activityId,
-                activitySpecId: add.entry.activitySpecId,
-                calorieOverride: add.entry.calorieOverride,
-                calories: add.entry.calories === 0 ? 0 : -Math.abs(add.entry.calories),
-                minutes: add.entry.minutes,
-                name: add.entry.name,
-                group: add.targetGroupIndex,
-                order: add.order,
-                hour: add.hms?.hour ?? null,
-                minute: add.hms?.minute ?? null,
-                second: add.hms?.second ?? null,
-                weightLbs: add.entry.weightLbs
-              });
-              ctx.registerReconciledServingId(add.tempId, added.entryId);
-              replaceTempEntryIdInCache(
-                this.deps.daySync,
-                "exercise",
-                isoDate,
-                add.tempId,
-                added.entryId
-              );
-            } else if (add.kind === "biometric") {
-              const added = await this.deps.directClient.addBiometric({
-                date: targetDate,
-                metricId: add.entry.metricId,
-                unitId: add.entry.unitId,
-                amount: add.entry.amount,
-                group: add.targetGroupIndex,
-                order: add.order,
-                hour: add.hms?.hour ?? null,
-                minute: add.hms?.minute ?? null,
-                second: add.hms?.second ?? null,
-                meta: add.entry.meta,
-                extraIntObj: add.entry.extraIntObj,
-                field9: add.entry.field9,
-                field10: add.entry.field10
-              });
-              ctx.registerReconciledServingId(add.tempId, added.entryId);
-              replaceTempEntryIdInCache(
-                this.deps.daySync,
-                "biometric",
-                isoDate,
-                add.tempId,
-                added.entryId
-              );
-            } else {
-              await this.deps.directClient.addFoodServing({
-                date: targetDate,
-                foodId: add.entry.foodId,
-                foodName: add.entry.foodName,
-                measure: null,
-                measureId: add.entry.measureId,
-                quantity: add.entry.quantity,
-                hour: add.hms.hour,
-                minute: add.hms.minute,
-                second: add.hms.second,
-                group: add.targetGroupIndex,
-                order: add.order,
-                translationId: add.entry.translationId
-              });
-            }
-          }
-          if (plannedFoods.length > 0) {
-            const serverServings = await this.deps.directClient.fetchDayInfoServings(targetDate);
-            if (serverServings) {
-              for (const add of plannedFoods) {
-                const realId = matchReconciledServerServingId(serverServings, reconciledIds, {
-                  foodId: add.entry.foodId,
-                  measureId: add.entry.measureId,
+          const succeededAdds = [];
+          let pasteError = null;
+          try {
+            for (const add of plannedAdds) {
+              if (add.kind === "note") {
+                const saved = await this.deps.directClient.saveDiaryNote({
+                  date: targetDate,
+                  noteId: null,
+                  text: add.entry.text,
                   group: add.targetGroupIndex,
-                  quantity: add.entry.quantity
+                  order: add.order,
+                  hour: add.hms?.hour ?? null,
+                  minute: add.hms?.minute ?? null,
+                  second: add.hms?.second ?? null,
+                  deleteExistingPhoto: false
                 });
-                if (realId) {
-                  reconciledIds.add(realId);
-                  ctx.registerReconciledServingId(add.tempId, realId);
-                  replaceTempEntryIdInCache(
-                    this.deps.daySync,
-                    "serving",
-                    isoDate,
-                    add.tempId,
-                    realId
-                  );
+                ctx.registerReconciledServingId(add.tempId, saved.entryId);
+                replaceTempEntryIdInCache(this.deps.daySync, "note", isoDate, add.tempId, saved.entryId);
+                succeededAdds.push(add);
+              } else if (add.kind === "exercise") {
+                const added = await this.deps.directClient.addExercise({
+                  date: targetDate,
+                  activityId: add.entry.activityId,
+                  activitySpecId: add.entry.activitySpecId,
+                  calorieOverride: add.entry.calorieOverride,
+                  calories: add.entry.calories === 0 ? 0 : -Math.abs(add.entry.calories),
+                  minutes: add.entry.minutes,
+                  name: add.entry.name,
+                  group: add.targetGroupIndex,
+                  order: add.order,
+                  hour: add.hms?.hour ?? null,
+                  minute: add.hms?.minute ?? null,
+                  second: add.hms?.second ?? null,
+                  weightLbs: add.entry.weightLbs
+                });
+                ctx.registerReconciledServingId(add.tempId, added.entryId);
+                replaceTempEntryIdInCache(
+                  this.deps.daySync,
+                  "exercise",
+                  isoDate,
+                  add.tempId,
+                  added.entryId
+                );
+                succeededAdds.push(add);
+              } else if (add.kind === "biometric") {
+                const added = await this.deps.directClient.addBiometric({
+                  date: targetDate,
+                  metricId: add.entry.metricId,
+                  unitId: add.entry.unitId,
+                  amount: add.entry.amount,
+                  group: add.targetGroupIndex,
+                  order: add.order,
+                  hour: add.hms?.hour ?? null,
+                  minute: add.hms?.minute ?? null,
+                  second: add.hms?.second ?? null,
+                  meta: add.entry.meta,
+                  extraIntObj: add.entry.extraIntObj,
+                  field9: add.entry.field9,
+                  field10: add.entry.field10
+                });
+                ctx.registerReconciledServingId(add.tempId, added.entryId);
+                replaceTempEntryIdInCache(
+                  this.deps.daySync,
+                  "biometric",
+                  isoDate,
+                  add.tempId,
+                  added.entryId
+                );
+                succeededAdds.push(add);
+              } else {
+                await this.deps.directClient.addFoodServing({
+                  date: targetDate,
+                  foodId: add.entry.foodId,
+                  foodName: add.entry.foodName,
+                  measure: null,
+                  measureId: add.entry.measureId,
+                  quantity: add.entry.quantity,
+                  hour: add.hms.hour,
+                  minute: add.hms.minute,
+                  second: add.hms.second,
+                  group: add.targetGroupIndex,
+                  order: add.order,
+                  translationId: add.entry.translationId
+                });
+                succeededAdds.push(add);
+              }
+            }
+            if (plannedFoods.length > 0) {
+              const serverServings = await this.deps.directClient.fetchDayInfoServings(targetDate);
+              if (serverServings) {
+                for (const add of plannedFoods) {
+                  const realId = matchReconciledServerServingId(serverServings, reconciledIds, {
+                    foodId: add.entry.foodId,
+                    measureId: add.entry.measureId,
+                    group: add.targetGroupIndex,
+                    quantity: add.entry.quantity
+                  });
+                  if (realId) {
+                    reconciledIds.add(realId);
+                    ctx.registerReconciledServingId(add.tempId, realId);
+                    replaceTempEntryIdInCache(
+                      this.deps.daySync,
+                      "serving",
+                      isoDate,
+                      add.tempId,
+                      realId
+                    );
+                  }
                 }
               }
             }
+          } catch (err) {
+            pasteError = err;
+          }
+          if (isCutPaste) {
+            if (succeededAdds.length === 0) {
+              if (!this.foodClipboard) {
+                this.foodClipboard = clipboard;
+                this.host.renderWorkbenchAndDayView();
+              }
+            } else if (this.isDayMarkedComplete(sourceIsoDate)) {
+              this.host.showToast(
+                "Pasted items, but source items were kept because the source day is marked complete.",
+                "info",
+                4200
+              );
+            } else {
+              const succeededSources = succeededAdds.filter((add) => Boolean(add.entry.sourceEntryId)).map((add) => ({
+                kind: add.kind,
+                rawId: add.entry.sourceEntryId,
+                realId: ctx.resolveServingId(add.entry.sourceEntryId)
+              }));
+              const deletedFoodIds = [];
+              const deletedExerciseIds = [];
+              const deletedBiometricIds = [];
+              const deletedNoteIds = [];
+              const deletedKeys = /* @__PURE__ */ new Set();
+              const deleteSettled = await runWithConcurrency(
+                succeededSources,
+                BULK_RPC_CONCURRENCY,
+                async (src) => {
+                  if (src.kind === "food") {
+                    await this.deps.directClient.removeFoodServing(src.realId);
+                    deletedFoodIds.push(src.rawId, src.realId);
+                  } else if (src.kind === "exercise") {
+                    await this.deps.directClient.removeExercise(src.realId);
+                    deletedExerciseIds.push(src.rawId, src.realId);
+                  } else if (src.kind === "biometric") {
+                    await this.deps.directClient.removeMeasurement(src.realId);
+                    deletedBiometricIds.push(src.rawId, src.realId);
+                  } else {
+                    await this.deps.directClient.removeDiaryNote(src.realId);
+                    deletedNoteIds.push(src.rawId, src.realId);
+                  }
+                  deletedKeys.add(`${src.kind}:${src.rawId}`);
+                  deletedKeys.add(`${src.kind}:${src.realId}`);
+                }
+              );
+              if (deletedKeys.size > 0) {
+                const sourceSnapshot = this.host.getDaySnapshot(sourceIsoDate);
+                const sourceDate = parseIsoDateKey(sourceIsoDate);
+                const sourceEntries = readDayEntryCaches(this.deps.daySync, sourceIsoDate);
+                if (sourceSnapshot && sourceDate) {
+                  const sourceMealGroups = buildDayMealGroupOptionsWithDom(
+                    sourceDate,
+                    sourceSnapshot,
+                    sourceEntries.servings,
+                    this.host.getKnownDiaryGroups(),
+                    (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+                    this.host.getKnownDiaryGroupOffset?.()
+                  );
+                  const liveMap = mapLiveRowIndicesByEntryKey({
+                    snapshot: sourceSnapshot,
+                    entries: sourceEntries,
+                    profilesById: this.host.getDayNutrientProfiles().get(sourceIsoDate),
+                    mealGroups: sourceMealGroups
+                  });
+                  const liveRowIndices = [];
+                  for (const key of deletedKeys) {
+                    const idx = liveMap.get(key);
+                    if (idx !== void 0 && !liveRowIndices.includes(idx)) {
+                      liveRowIndices.push(idx);
+                    }
+                  }
+                  const nextSource = applyOptimisticDeleteEntries(sourceSnapshot, sourceEntries, {
+                    rowIndices: liveRowIndices,
+                    servingIds: deletedFoodIds,
+                    exerciseIds: deletedExerciseIds,
+                    biometricIds: deletedBiometricIds,
+                    noteIds: deletedNoteIds
+                  });
+                  writeDayEntryCaches(this.deps.daySync, sourceIsoDate, {
+                    exercises: nextSource.exercises,
+                    biometrics: nextSource.biometrics,
+                    notes: nextSource.notes
+                  });
+                  this.host.commitOptimisticDayState(
+                    sourceIsoDate,
+                    nextSource.snapshot,
+                    nextSource.servings
+                  );
+                }
+              }
+              const firstDeleteRejected = deleteSettled.find((r) => r.status === "rejected");
+              if (firstDeleteRejected && !pasteError) {
+                this.host.showToast(
+                  "Pasted items, but one or more source items could not be deleted.",
+                  "error",
+                  4200
+                );
+              }
+            }
+          }
+          if (pasteError) {
+            throw pasteError;
           }
         }
       });
       const destLabel = preserveOriginalGroups ? ` into original groups on ${formatShortDisplayDate(targetDate)}` : explicitGroup ? ` into ${explicitGroup.label}` : ` on ${formatShortDisplayDate(targetDate)}`;
-      this.host.showToast(`Pasted ${pasteSummary}${destLabel}.`, "success", 2400);
+      this.host.showToast(
+        `${isCutPaste ? "Moved" : "Pasted"} ${pasteSummary}${destLabel}.`,
+        "success",
+        2400
+      );
     }
     async openMoveFoodRowsModal(isoDate, rowIndices) {
       if (!this.guardEditableDay(isoDate)) return;
@@ -24124,11 +25542,12 @@ ${clone.outerHTML}`;
         );
         return;
       }
-      const mealGroups = buildDayMealGroupOptions(
+      const mealGroups = buildDayMealGroupOptionsWithDom(
+        date,
         snapshot,
         servings,
         this.host.getKnownDiaryGroups(),
-        [],
+        (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
         this.host.getKnownDiaryGroupOffset?.()
       );
       const targetGroupOpt = resolveMealGroupOptionByName(mealGroups, targetGroupName);
@@ -24183,9 +25602,11 @@ ${clone.outerHTML}`;
         }
       );
       this.deps.dayView.runSelectCommand?.("none");
-      this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
-      this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
-      this.deps.daySync.setCapturedNotes(isoDate, next.notes);
+      writeDayEntryCaches(this.deps.daySync, isoDate, {
+        exercises: next.exercises,
+        biometrics: next.biometrics,
+        notes: next.notes
+      });
       this.host.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
       this.deps.syncQueue.enqueue({
         isoDate,
@@ -24225,6 +25646,7 @@ ${clone.outerHTML}`;
       container.appendChild(empty);
       return;
     }
+    const frag = document.createDocumentFragment();
     for (const code of codes) {
       const data = shortcodes[code];
       const qty = data.defaultQuantity ?? data.baseQuantity ?? 1;
@@ -24250,21 +25672,23 @@ ${clone.outerHTML}`;
         ${escapeHtml(data.foodName)}
       </div>
       <div class="sc-glossary-footer" style="display: flex; gap: 8px; justify-content: space-between; margin-top: 2px; border-top: 1px solid #475569; padding-top: 3px;">
-        <button type="button" class="cronometer-sc-inject-btn" style="background: none; border: none; color: #4caf50; padding: 0; cursor: pointer; font-size: 10px; text-align: left; font-weight: 600;">\u26A1 Autolog</button>
+        <button type="button" class="cronometer-sc-inject-btn" aria-label="Autolog ${escapeHtml(code)} (${escapeHtml(data.foodName)})" style="background: none; border: none; color: #4caf50; padding: 0; cursor: pointer; font-size: 10px; text-align: left; font-weight: 600;">\u26A1 Autolog</button>
       </div>
     `;
       itemEl.querySelector(".cronometer-sc-inject-btn")?.addEventListener("click", () => {
         onRunCode(code);
       });
-      container.appendChild(itemEl);
+      frag.appendChild(itemEl);
     }
+    container.appendChild(frag);
   }
-  function createCompactRowActions(isConfirmingDelete, onEdit, onRequestDelete, onConfirmDelete) {
+  function createCompactRowActions(itemLabel, isConfirmingDelete, onEdit, onRequestDelete, onConfirmDelete) {
     const wrap = document.createElement("div");
     wrap.style.cssText = "display: flex; gap: 4px; align-items: center; flex-shrink: 0;";
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.title = "Edit";
+    editBtn.setAttribute("aria-label", `Edit ${itemLabel}`);
     editBtn.textContent = "\u270F\uFE0F";
     editBtn.style.cssText = "background: none; border: none; color: #38bdf8; cursor: pointer; font-size: 12px; padding: 4px; line-height: 1;";
     editBtn.addEventListener("click", onEdit);
@@ -24272,11 +25696,13 @@ ${clone.outerHTML}`;
     delBtn.type = "button";
     if (isConfirmingDelete) {
       delBtn.title = "Click again to confirm delete";
+      delBtn.setAttribute("aria-label", `Confirm delete ${itemLabel}`);
       delBtn.textContent = "Del?";
       delBtn.style.cssText = "background: #dc2626; border: none; color: #ffffff; cursor: pointer; font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 3px; line-height: 1.3;";
       delBtn.addEventListener("click", onConfirmDelete);
     } else {
       delBtn.title = "Delete";
+      delBtn.setAttribute("aria-label", `Delete ${itemLabel}`);
       delBtn.innerHTML = "&times;";
       delBtn.style.cssText = "background: none; border: none; color: #ef4444; cursor: pointer; font-size: 15px; padding: 4px; line-height: 1;";
       delBtn.addEventListener("click", onRequestDelete);
@@ -24311,6 +25737,7 @@ ${clone.outerHTML}`;
       container.innerHTML = '<div class="sc-list-empty" style="color: #64748b; font-size: 11px; font-style: italic; text-align: center; padding: 12px;">No shortcuts saved yet.</div>';
       return;
     }
+    const frag = document.createDocumentFragment();
     for (const code of codes) {
       const data = shortcodes[code];
       const qty = data.defaultQuantity ?? data.baseQuantity ?? 1;
@@ -24339,14 +25766,16 @@ ${clone.outerHTML}`;
       div.appendChild(info);
       div.appendChild(
         createCompactRowActions(
+          code,
           pendingDeleteKey === code,
           () => onEdit(code),
           () => onRequestDelete(code),
           () => onConfirmDelete(code)
         )
       );
-      container.appendChild(div);
+      frag.appendChild(div);
     }
+    container.appendChild(frag);
   }
   function renderMappingsList(params) {
     const {
@@ -24369,6 +25798,7 @@ ${clone.outerHTML}`;
       container.innerHTML = '<div class="sc-list-empty" style="color: #64748b; font-size: 11px; font-style: italic; text-align: center; padding: 12px;">No mappings saved yet.</div>';
       return;
     }
+    const frag = document.createDocumentFragment();
     for (const sourceKey of sourceKeys) {
       const targetName = mappings[sourceKey];
       const div = document.createElement("div");
@@ -24388,19 +25818,21 @@ ${clone.outerHTML}`;
       info.style.cssText = "min-width: 0; flex: 1;";
       info.innerHTML = `
       <div class="sc-list-title" style="font-size: 11px; color: #cbd5e1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="${escapeHtml(sourceKey)}">${escapeHtml(sourceKey)}</div>
-      <div class="sc-list-sub" style="color: #94a3b8; font-size: 10px; margin-top: 2px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">&rarr; ${escapeHtml(targetName)}</div>
+      <div class="sc-list-sub" style="color: #94a3b8; font-size: 10px; margin-top: 2px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;" title="${escapeHtml(targetName)}">&rarr; ${escapeHtml(targetName)}</div>
     `;
       div.appendChild(info);
       div.appendChild(
         createCompactRowActions(
+          sourceKey,
           pendingDeleteKey === sourceKey,
           () => onEdit(sourceKey),
           () => onRequestDelete(sourceKey),
           () => onConfirmDelete(sourceKey)
         )
       );
-      container.appendChild(div);
+      frag.appendChild(div);
     }
+    container.appendChild(frag);
   }
   function renderSimpleStringList(params) {
     const {
@@ -24426,6 +25858,7 @@ ${clone.outerHTML}`;
       container.appendChild(empty);
       return;
     }
+    const frag = document.createDocumentFragment();
     for (const val of filtered) {
       const div = document.createElement("div");
       div.className = "sc-list-card";
@@ -24446,18 +25879,21 @@ ${clone.outerHTML}`;
       label.className = monospacePill ? "sc-list-pill" : "sc-list-title";
       label.style.cssText = monospacePill ? "font-size: 11px; color: #cbd5e1; font-family: 'JetBrains Mono', monospace; background: #0f172a; padding: 2px 4px; border-radius: 3px; white-space: pre; overflow: hidden; text-overflow: ellipsis;" : "font-size: 11px; color: #cbd5e1; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;";
       label.textContent = val;
+      label.title = val;
       wrap.appendChild(label);
       div.appendChild(wrap);
       div.appendChild(
         createCompactRowActions(
+          val,
           pendingDeleteValue === val,
           () => onEdit(val),
           () => onRequestDelete(val),
           () => onConfirmDelete(val)
         )
       );
-      container.appendChild(div);
+      frag.appendChild(div);
     }
+    container.appendChild(frag);
   }
 
   // extension-src/cronometer/sidebar/formsExportCoordinator.ts
@@ -25104,7 +26540,10 @@ ${clone.outerHTML}`;
       const htmlBtn = sidebarEl?.querySelector("#cronometer-sc-fmt-html");
       const pdfBtn = sidebarEl?.querySelector("#cronometer-sc-fmt-pdf");
       if (!htmlBtn || !pdfBtn) return;
-      if (this.detailFormat === "pdf") {
+      const isPdf = this.detailFormat === "pdf";
+      pdfBtn.setAttribute("aria-pressed", isPdf ? "true" : "false");
+      htmlBtn.setAttribute("aria-pressed", isPdf ? "false" : "true");
+      if (isPdf) {
         pdfBtn.style.backgroundColor = "#3b82f6";
         pdfBtn.style.color = "#ffffff";
         htmlBtn.style.backgroundColor = "transparent";
@@ -25259,8 +26698,9 @@ ${clone.outerHTML}`;
           await this.host.maybeSoftRefreshAfterDirect();
         }
         this.host.showToast(`Logged ${foodName}!`, "success");
-      } catch {
-        this.host.showToast("Failed to log", "error");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.host.showToast(`Failed to log ${foodName}: ${msg}`, "error");
       } finally {
         if (logBtn) logBtn.textContent = originalText;
       }
@@ -25390,8 +26830,12 @@ ${clone.outerHTML}`;
             const nextMap = new Map(profilesById);
             nextMap.set(fetchedProfile.foodId, fetchedProfile);
             this.host.getDayNutrientProfiles().set(isoDate, nextMap);
-            await this.deps.foodNutrientCache.putMany([fetchedProfile]);
-            void this.refreshNutrientCacheCount();
+            try {
+              await this.deps.foodNutrientCache.putMany([fetchedProfile]);
+              void this.refreshNutrientCacheCount();
+            } catch (cacheErr) {
+              console.warn("[NutrientsCoordinator] Failed to persist food profile cache:", cacheErr);
+            }
           }
         }
         this.deps.dayFoodInspectorModal.update({
@@ -25501,18 +26945,29 @@ ${clone.outerHTML}`;
             while (cursor < missingIds.length) {
               const idx = cursor++;
               const foodId = missingIds[idx];
-              const profile = await this.deps.directClient.fetchFoodNutrientProfile(foodId);
-              if (profile) {
-                profiles.set(profile.foodId, profile);
-                newlyFetched.push(profile);
+              try {
+                const profile = await this.deps.directClient.fetchFoodNutrientProfile(foodId);
+                if (profile) {
+                  profiles.set(profile.foodId, profile);
+                  newlyFetched.push(profile);
+                }
+              } catch (fetchErr) {
+                console.warn(
+                  `[NutrientsCoordinator] Skipping nutrient profile fetch for foodId ${foodId}:`,
+                  fetchErr
+                );
               }
             }
           };
           await Promise.all(Array.from({ length: concurrency }, () => worker()));
           if (this.dayNutrientsSeq.get(iso) !== seq) return;
           if (newlyFetched.length > 0) {
-            await this.deps.foodNutrientCache.putMany(newlyFetched);
-            void this.refreshNutrientCacheCount();
+            try {
+              await this.deps.foodNutrientCache.putMany(newlyFetched);
+              void this.refreshNutrientCacheCount();
+            } catch (cacheErr) {
+              console.warn("[NutrientsCoordinator] Failed to cache fetched food profiles:", cacheErr);
+            }
           }
         }
         if (this.dayNutrientsSeq.get(iso) !== seq) return;
@@ -25902,11 +27357,37 @@ ${clone.outerHTML}`;
   // extension-src/cronometer/sidebar/trendsCoordinator.ts
   var DAY_FETCH_CONCURRENCY = 4;
   var FOOD_PROFILE_FETCH_CONCURRENCY = 6;
+  var TRENDS_PROGRESS_RENDER_THROTTLE_MS = 100;
   var TrendsCoordinator = class {
     constructor(deps, host) {
       this.tabs = /* @__PURE__ */ new Map();
+      this.progressRenderTimer = null;
+      this.lastProgressRenderAt = 0;
       this.deps = deps;
       this.host = host;
+    }
+    clearPendingProgressRender() {
+      if (this.progressRenderTimer !== null) {
+        globalThis.clearTimeout(this.progressRenderTimer);
+        this.progressRenderTimer = null;
+      }
+    }
+    /** Throttles high-frequency loading-progress re-renders to ~10 Hz while keeping immediate flushes on transitions. */
+    scheduleProgressRender() {
+      const now = Date.now();
+      const elapsed = now - this.lastProgressRenderAt;
+      if (elapsed >= TRENDS_PROGRESS_RENDER_THROTTLE_MS) {
+        this.clearPendingProgressRender();
+        this.lastProgressRenderAt = now;
+        this.renderActiveTrendsView();
+        return;
+      }
+      if (this.progressRenderTimer !== null) return;
+      this.progressRenderTimer = globalThis.setTimeout(() => {
+        this.progressRenderTimer = null;
+        this.lastProgressRenderAt = Date.now();
+        this.renderActiveTrendsView();
+      }, TRENDS_PROGRESS_RENDER_THROTTLE_MS - elapsed);
     }
     async openTrendsRange(rawStart, rawEnd) {
       const enumerated = enumerateDateRange(rawStart, rawEnd, TRENDS_MAX_RANGE_DAYS);
@@ -26050,7 +27531,7 @@ ${clone.outerHTML}`;
                     total: state.dates.length,
                     cachedHits: state.cachedDayHits
                   };
-                  this.renderActiveTrendsView();
+                  this.scheduleProgressRender();
                 }
               }
             }
@@ -26059,7 +27540,11 @@ ${clone.outerHTML}`;
         }
         if (seq !== state.loadSeq) return;
         if (newlyCacheableRecords.length > 0) {
-          await this.deps.dayEntriesCache.putMany(newlyCacheableRecords);
+          try {
+            await this.deps.dayEntriesCache.putMany(newlyCacheableRecords);
+          } catch (cacheErr) {
+            console.warn("[TrendsCoordinator] Failed to persist day entries cache:", cacheErr);
+          }
         }
         if (seq !== state.loadSeq) return;
         const uniqueFoodIds = /* @__PURE__ */ new Set();
@@ -26105,7 +27590,7 @@ ${clone.outerHTML}`;
                     total: missingFoodIds.length,
                     cachedHits: state.cachedDayHits
                   };
-                  this.renderActiveTrendsView();
+                  this.scheduleProgressRender();
                 }
               }
             }
@@ -26113,8 +27598,12 @@ ${clone.outerHTML}`;
           await Promise.all(Array.from({ length: pWorkers }, () => profileWorker()));
           if (seq !== state.loadSeq) return;
           if (newlyFetchedProfiles.length > 0) {
-            await this.deps.foodNutrientCache.putMany(newlyFetchedProfiles);
-            this.host.onRefreshNutrientCacheCount();
+            try {
+              await this.deps.foodNutrientCache.putMany(newlyFetchedProfiles);
+              this.host.onRefreshNutrientCacheCount();
+            } catch (cacheErr) {
+              console.warn("[TrendsCoordinator] Failed to persist food profile cache:", cacheErr);
+            }
           }
         }
         if (seq !== state.loadSeq) return;
@@ -26182,6 +27671,8 @@ ${clone.outerHTML}`;
       this.renderActiveTrendsView();
     }
     renderActiveTrendsView() {
+      this.clearPendingProgressRender();
+      this.lastProgressRenderAt = Date.now();
       const layout = this.host.getLayoutSnapshot();
       const parsedActive = layout.viewMode === "workbench" ? parseTrendsMainTabId(layout.activeMainTab) : null;
       const leftOffset = getWorkbenchLeftOffset(layout.workbenchSideOpen, layout.workbenchSideWidth);
@@ -26256,6 +27747,7 @@ ${clone.outerHTML}`;
       this.deps.trendsView.clearAllTabStates();
     }
     dispose() {
+      this.clearPendingProgressRender();
       this.clearAllTabStates();
     }
     createInitialTabState(tabId, start, end, dates) {
@@ -26612,41 +28104,41 @@ ${clone.outerHTML}`;
           <span>\u2328\uFE0F</span><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Shortcode Input Sidebar</span>
         </h3>
         <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
-          <button id="cronometer-sc-position" type="button" style="background: none; border: none; display: flex; align-items: center; justify-content: center; padding: 4px; cursor: pointer; transition: background-color 0.2s; border-radius: 4px;" title="Toggle Sidebar Position">
-            <svg id="cronometer-sc-position-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 14px; height: 14px; color: #94a3b8; transition: transform 0.2s, color 0.2s;">
+          <button id="cronometer-sc-position" type="button" style="background: none; border: none; display: flex; align-items: center; justify-content: center; padding: 4px; cursor: pointer; transition: background-color 0.2s; border-radius: 4px;" title="Toggle Sidebar Position" aria-label="Toggle Sidebar Position">
+            <svg id="cronometer-sc-position-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 14px; height: 14px; color: #94a3b8; transition: transform 0.2s, color 0.2s;" aria-hidden="true">
               <line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline>
             </svg>
           </button>
-          <button id="cronometer-sc-pin" type="button" style="background: none; border: none; display: flex; align-items: center; justify-content: center; padding: 4px; cursor: pointer; transition: background-color 0.2s; border-radius: 4px;" title="Pin Sidebar">
-            <svg id="cronometer-sc-pin-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 14px; height: 14px; color: #94a3b8; transition: transform 0.2s, color 0.2s;">
+          <button id="cronometer-sc-pin" type="button" style="background: none; border: none; display: flex; align-items: center; justify-content: center; padding: 4px; cursor: pointer; transition: background-color 0.2s; border-radius: 4px;" title="Pin Sidebar" aria-label="Pin Sidebar">
+            <svg id="cronometer-sc-pin-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 14px; height: 14px; color: #94a3b8; transition: transform 0.2s, color 0.2s;" aria-hidden="true">
               <line x1="12" y1="17" x2="12" y2="22"></line>
               <path d="M5 17h14v-1.76a2 2 0 0 0-.44-1.24l-2.33-2.9A2 2 0 0 1 15.79 9.9V5a1 1 0 0 0-1-1H9.21a1 1 0 0 0-1 1v4.9a2 2 0 0 1-.44 1.21l-2.33 2.9a2 2 0 0 0-.44 1.24V17Z"></path>
             </svg>
           </button>
-          <button id="cronometer-sc-close" type="button" style="background: none; border: none; color: #94a3b8; font-size: 20px; cursor: pointer; padding: 4px; line-height: 1; display: flex; align-items: center; justify-content: center;" title="Close Panel">&times;</button>
+          <button id="cronometer-sc-close" type="button" style="background: none; border: none; color: #94a3b8; font-size: 20px; cursor: pointer; padding: 4px; line-height: 1; display: flex; align-items: center; justify-content: center;" title="Close Panel" aria-label="Close Panel">&times;</button>
         </div>
       </div>
 
       <!-- Compact Side Panel Title Header (Workbench View) -->
       <div id="cronometer-sc-workbench-panel-header" style="display: none; min-height: 36px; box-sizing: border-box; padding: 4px 12px; border-bottom: 1px solid #334155; justify-content: space-between; align-items: center; gap: 6px; background-color: #0f172a; flex-shrink: 0;">
         <span id="cronometer-sc-workbench-panel-title" style="font-size: 12px; font-weight: 600; color: #cbd5e1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;">Log Food</span>
-        <button id="cronometer-sc-workbench-collapse" type="button" title="Collapse side panel" style="background: none; border: none; color: #94a3b8; font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 4px; line-height: 1; flex-shrink: 0;">&laquo;</button>
+        <button id="cronometer-sc-workbench-collapse" type="button" title="Collapse side panel" aria-label="Collapse side panel" style="background: none; border: none; color: #94a3b8; font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 4px; line-height: 1; flex-shrink: 0;">&laquo;</button>
       </div>
 
       <!-- Primary Icon Navigation (Classic View) -->
       <div id="cronometer-sc-primary-nav-wrap" style="display: flex; flex-direction: column; background-color: #0f172a; border-bottom: 1px solid #334155; flex-shrink: 0;">
         <div id="cronometer-sc-primary-nav-row" style="display: flex; flex-wrap: wrap; width: 100%;">
-          <button id="cronometer-sc-tabbtn-log" type="button" title="Log Food" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid #4caf50; color: #4caf50; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+          <button id="cronometer-sc-tabbtn-log" type="button" title="Log Food" aria-label="Log Food" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid #4caf50; color: #4caf50; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
           </button>
-          <button id="cronometer-sc-tabbtn-manage" type="button" title="Manage" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
+          <button id="cronometer-sc-tabbtn-manage" type="button" title="Manage" aria-label="Manage" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;" aria-hidden="true"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
           </button>
-          <button id="cronometer-sc-tabbtn-spreadsheet" type="button" title="Spreadsheet output" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><line x1="3" x2="21" y1="9" y2="9" /><line x1="3" x2="21" y1="15" y2="15" /><line x1="9" x2="9" y1="9" y2="21" /><line x1="15" x2="15" y1="9" y2="21" /></svg>
+          <button id="cronometer-sc-tabbtn-spreadsheet" type="button" title="Spreadsheet output" aria-label="Spreadsheet output" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><line x1="3" x2="21" y1="9" y2="9" /><line x1="3" x2="21" y1="15" y2="15" /><line x1="9" x2="9" y1="9" y2="21" /><line x1="15" x2="15" y1="9" y2="21" /></svg>
           </button>
-          <button id="cronometer-sc-tabbtn-calendar" type="button" title="Calendar" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+          <button id="cronometer-sc-tabbtn-calendar" type="button" title="Calendar" aria-label="Calendar" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
           </button>
         </div>
       </div>
@@ -26659,7 +28151,7 @@ ${clone.outerHTML}`;
         <div style="padding: 12px; border-bottom: 1px solid #334155; background-color: rgba(15,23,42,0.15);">
           <label for="cronometer-sc-input" style="display: block; font-size: 10px; color: #94a3b8; margin-bottom: 6px; font-weight: 600;">Shortcode command</label>
           <div style="display: flex; flex-wrap: wrap; gap: 6px; min-width: 0;">
-            <input type="text" id="cronometer-sc-input" placeholder="e.g. 2e 1.5b pb" autocomplete="off" style="flex: 1 1 120px; min-width: 0; width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid #475569; background-color: #0f172a; color: white; font-family: 'JetBrains Mono', monospace; font-size: 13px; outline: none;" />
+            <input type="text" id="cronometer-sc-input" placeholder="e.g. 2e 1.5b pb" autocomplete="off" style="flex: 1 1 120px; min-width: 0; width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid #475569; background-color: #0f172a; color: white; font-family: 'JetBrains Mono', monospace; font-size: 13px;" />
             <button id="cronometer-sc-log-btn" type="button" style="flex: 0 1 auto; min-height: 34px; background-color: #4caf50; color: white; border: none; padding: 6px 14px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 12px;">Log</button>
           </div>
           <p style="margin: 6px 0 0 0; font-size: 10px; color: #64748b; font-style: italic; line-height: 1.35;">
@@ -26689,23 +28181,23 @@ ${clone.outerHTML}`;
 
           <div style="margin-bottom: 8px;">
             <label for="cronometer-sc-form-code" style="display: block; font-size: 9px; color: #64748b; margin-bottom: 2px; font-weight: 600;">Shortcode</label>
-            <input type="text" id="cronometer-sc-form-code" placeholder="e.g. e" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 12px; font-family: 'JetBrains Mono', monospace; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px; outline: none;" />
-            <div id="cronometer-sc-form-code-error" style="display: none; color: #ef4444; font-size: 9px; margin-top: 2px;">Shortcode must be alphabetic.</div>
+            <input type="text" id="cronometer-sc-form-code" placeholder="e.g. e" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 12px; font-family: 'JetBrains Mono', monospace; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px;" />
+            <div id="cronometer-sc-form-code-error" role="alert" style="display: none; color: #ef4444; font-size: 9px; margin-top: 2px;">Shortcode must be alphabetic.</div>
           </div>
 
           <div style="margin-bottom: 8px;">
             <label for="cronometer-sc-form-name" style="display: block; font-size: 9px; color: #64748b; margin-bottom: 2px; font-weight: 600;">Food Name Query</label>
-            <input type="text" id="cronometer-sc-form-name" placeholder="e.g. Eggs, Whole" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px; outline: none;" />
+            <input type="text" id="cronometer-sc-form-name" placeholder="e.g. Eggs, Whole" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px;" />
           </div>
 
           <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;">
             <div style="flex: 1 1 84px; min-width: 0;">
               <label for="cronometer-sc-form-qty" style="display: block; font-size: 9px; color: #64748b; margin-bottom: 2px; font-weight: 600;">Default Quantity</label>
-              <input type="number" id="cronometer-sc-form-qty" value="1" step="any" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px; outline: none; font-family: 'JetBrains Mono', monospace;" />
+              <input type="number" id="cronometer-sc-form-qty" value="1" step="any" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px; font-family: 'JetBrains Mono', monospace;" />
             </div>
             <div style="flex: 1 1 84px; min-width: 0;">
               <label for="cronometer-sc-form-unit" style="display: block; font-size: 9px; color: #64748b; margin-bottom: 2px; font-weight: 600;">Unit</label>
-              <input type="text" id="cronometer-sc-form-unit" placeholder="g" value="g" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px; outline: none; font-family: 'JetBrains Mono', monospace;" />
+              <input type="text" id="cronometer-sc-form-unit" placeholder="g" value="g" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px; font-family: 'JetBrains Mono', monospace;" />
             </div>
           </div>
 
@@ -26722,20 +28214,20 @@ ${clone.outerHTML}`;
       <!-- PRIMARY TAB: Spreadsheet Output Group (Secondary Nav + 5 Sub-Panes) -->
       <div id="cronometer-sc-pane-spreadsheet" style="display: none; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden;">
         <div id="cronometer-sc-secondary-nav" style="display: flex; flex-wrap: wrap; width: 100%; background-color: rgba(15,23,42,0.5); border-bottom: 1px solid #334155; flex-shrink: 0;">
-          <button id="cronometer-sc-tabbtn-mappings" type="button" title="Mappings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>
+          <button id="cronometer-sc-tabbtn-mappings" type="button" title="Mappings" aria-label="Mappings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;" aria-hidden="true"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>
           </button>
-          <button id="cronometer-sc-tabbtn-drinks" type="button" title="Drinks Excluded" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M17 8h1a4 4 0 1 1 0 8h-1"></path><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path><line x1="6" x2="6" y1="2" y2="4"></line><line x1="10" x2="10" y1="2" y2="4"></line><line x1="14" x2="14" y1="2" y2="4"></line></svg>
+          <button id="cronometer-sc-tabbtn-drinks" type="button" title="Drinks Excluded" aria-label="Drinks Excluded" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;" aria-hidden="true"><path d="M17 8h1a4 4 0 1 1 0 8h-1"></path><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path><line x1="6" x2="6" y1="2" y2="4"></line><line x1="10" x2="10" y1="2" y2="4"></line><line x1="14" x2="14" y1="2" y2="4"></line></svg>
           </button>
-          <button id="cronometer-sc-tabbtn-endings" type="button" title="Trim Endings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><circle cx="6" cy="6" r="3"></circle><path d="M8.12 8.12 12 12"></path><path d="M20 4 8.12 15.88"></path><circle cx="6" cy="18" r="3"></circle><path d="M14.8 14.8 20 20"></path></svg>
+          <button id="cronometer-sc-tabbtn-endings" type="button" title="Trim Endings" aria-label="Trim Endings" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;" aria-hidden="true"><circle cx="6" cy="6" r="3"></circle><path d="M8.12 8.12 12 12"></path><path d="M20 4 8.12 15.88"></path><circle cx="6" cy="18" r="3"></circle><path d="M14.8 14.8 20 20"></path></svg>
           </button>
-          <button id="cronometer-sc-tabbtn-water" type="button" title="Water Adjustment Calculation" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path></svg>
+          <button id="cronometer-sc-tabbtn-water" type="button" title="Water Adjustment Calculation" aria-label="Water Adjustment Calculation" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;" aria-hidden="true"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path></svg>
           </button>
-          <button id="cronometer-sc-tabbtn-summary" type="button" title="Generate summary" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+          <button id="cronometer-sc-tabbtn-summary" type="button" title="Generate summary" aria-label="Generate summary" style="flex: 1 1 36px; min-width: 34px; padding: 8px 4px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 16px; height: 16px;" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
           </button>
         </div>
 
@@ -26749,12 +28241,12 @@ ${clone.outerHTML}`;
 
           <div style="margin-bottom: 8px;">
             <label for="cronometer-sc-mapping-source" style="display: block; font-size: 9px; color: #64748b; margin-bottom: 2px; font-weight: 600;">Cronometer Food Name (Source)</label>
-            <input type="text" id="cronometer-sc-mapping-source" placeholder="e.g. Mung Beans, Mature Seeds" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px; outline: none;" />
+            <input type="text" id="cronometer-sc-mapping-source" placeholder="e.g. Mung Beans, Mature Seeds" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px;" />
           </div>
 
           <div style="margin-bottom: 8px;">
             <label for="cronometer-sc-mapping-target" style="display: block; font-size: 9px; color: #64748b; margin-bottom: 2px; font-weight: 600;">Preferred Food Name (Target)</label>
-            <input type="text" id="cronometer-sc-mapping-target" placeholder="e.g. Mung Beans" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px; outline: none;" />
+            <input type="text" id="cronometer-sc-mapping-target" placeholder="e.g. Mung Beans" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px;" />
           </div>
 
           <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px;">
@@ -26776,7 +28268,7 @@ ${clone.outerHTML}`;
           </div>
           <div style="margin-bottom: 8px;">
             <label for="cronometer-sc-drink-name" style="display: block; font-size: 9px; color: #64748b; margin-bottom: 2px; font-weight: 600;">Drink / Liquid Name</label>
-            <input type="text" id="cronometer-sc-drink-name" placeholder="e.g. Coffee" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px; outline: none;" />
+            <input type="text" id="cronometer-sc-drink-name" placeholder="e.g. Coffee" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px;" />
           </div>
           <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
             <button id="cronometer-sc-drink-save" type="button" style="flex: 2 1 100px; background-color: #4caf50; color: white; border: none; font-size: 11px; font-weight: 600; cursor: pointer; padding: 6px 12px; border-radius: 4px;">Add Drink</button>
@@ -26796,7 +28288,7 @@ ${clone.outerHTML}`;
           </div>
           <div style="margin-bottom: 8px;">
             <label for="cronometer-sc-ending-name" style="display: block; font-size: 9px; color: #64748b; margin-bottom: 2px; font-weight: 600;">Ending String</label>
-            <input type="text" id="cronometer-sc-ending-name" placeholder="e.g. , raw" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px; outline: none;" />
+            <input type="text" id="cronometer-sc-ending-name" placeholder="e.g. , raw" autocomplete="off" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 5px 8px; font-size: 11px; background-color: #1e293b; color: white; border: 1px solid #475569; border-radius: 4px;" />
           </div>
           <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
             <button id="cronometer-sc-ending-save" type="button" style="flex: 2 1 100px; background-color: #4caf50; color: white; border: none; font-size: 11px; font-weight: 600; cursor: pointer; padding: 6px 12px; border-radius: 4px;">Add Ending</button>
@@ -26817,10 +28309,10 @@ ${clone.outerHTML}`;
             <span style="font-size: 9px; color: #94a3b8; font-weight: 600;">Summary Output</span>
             <button id="cronometer-sc-btn-copy-water" type="button" style="background-color: #1e293b; color: #4caf50; border: 1px solid #334155; padding: 4px 8px; border-radius: 4px; font-size: 9px; font-weight: 600; cursor: pointer;">Copy</button>
           </div>
-          <textarea id="cronometer-sc-water-textarea" readonly style="width: 100%; flex: 1; min-height: 100px; box-sizing: border-box; background: transparent; color: #cbd5e1; border: none; font-family: 'JetBrains Mono', monospace; font-size: 10px; resize: none; outline: none; line-height: 1.4; margin-bottom: 10px;"></textarea>
+          <textarea id="cronometer-sc-water-textarea" readonly aria-label="Water adjustment summary output" style="width: 100%; flex: 1; min-height: 100px; box-sizing: border-box; background: transparent; color: #cbd5e1; border: none; font-family: 'JetBrains Mono', monospace; font-size: 10px; resize: none; line-height: 1.4; margin-bottom: 10px;"></textarea>
 
           <label for="cronometer-sc-water-input" style="font-size: 10px; color: #94a3b8; font-weight: 600; margin-bottom: 4px;">Actual finished weight (g):</label>
-          <input type="number" id="cronometer-sc-water-input" step="any" placeholder="e.g. 500" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 6px 8px; border-radius: 4px; border: 1px solid #475569; background-color: #1e293b; color: white; font-family: 'JetBrains Mono', monospace; font-size: 11px; outline: none; margin-bottom: 8px;" />
+          <input type="number" id="cronometer-sc-water-input" step="any" placeholder="e.g. 500" style="width: 100%; min-width: 0; box-sizing: border-box; padding: 6px 8px; border-radius: 4px; border: 1px solid #475569; background-color: #1e293b; color: white; font-family: 'JetBrains Mono', monospace; font-size: 11px; margin-bottom: 8px;" />
 
           <div style="display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 10px;">
             <div id="cronometer-sc-water-diff" style="font-size: 11px; color: #4caf50; font-weight: bold;"></div>
@@ -26844,13 +28336,13 @@ ${clone.outerHTML}`;
             <button id="cronometer-sc-fmt-pdf" type="button" style="padding: 3px 10px; border: none; border-radius: 3px; font-size: 10px; font-weight: 600; cursor: pointer; transition: all 0.2s;">PDF</button>
           </div>
         </div>
-        <div id="cronometer-sc-summary-folder-info" title="Click to edit or set folder path string" style="font-size: 10px; color: #94a3b8; font-family: 'JetBrains Mono', monospace; word-break: break-all; margin-bottom: 8px; background: rgba(15,23,42,0.5); padding: 6px 8px; border-radius: 4px; border: 1px solid #334155; cursor: pointer;">
+        <button id="cronometer-sc-summary-folder-info" type="button" title="Click to edit or set folder path string" aria-label="Edit summary folder path" style="display: block; width: 100%; box-sizing: border-box; text-align: left; font-size: 10px; color: #94a3b8; font-family: 'JetBrains Mono', monospace; word-break: break-all; margin-bottom: 8px; background: rgba(15,23,42,0.5); padding: 6px 8px; border-radius: 4px; border: 1px solid #334155; cursor: pointer;">
           Folder: <span id="cronometer-sc-summary-folder-name" style="color: #38bdf8;">No folder selected</span>
-        </div>
+        </button>
 
         <!-- Inline folder path editor (replaces native window.prompt) -->
         <div id="cronometer-sc-summary-path-editor" style="display: none; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px;">
-          <input id="cronometer-sc-summary-path-input" type="text" placeholder="Specify folder path string (optional)" style="flex: 1 1 110px; min-width: 0; background: #0f172a; border: 1px solid #475569; color: #f8fafc; padding: 5px 8px; border-radius: 4px; font-size: 10px; font-family: 'JetBrains Mono', monospace; outline: none;" />
+          <input id="cronometer-sc-summary-path-input" type="text" aria-label="Folder path string" placeholder="Specify folder path string (optional)" style="flex: 1 1 110px; min-width: 0; background: #0f172a; border: 1px solid #475569; color: #f8fafc; padding: 5px 8px; border-radius: 4px; font-size: 10px; font-family: 'JetBrains Mono', monospace;" />
           <button id="cronometer-sc-summary-path-save" type="button" style="flex: 0 1 auto; background: #4caf50; border: none; color: #ffffff; padding: 5px 8px; border-radius: 4px; font-size: 10px; font-weight: 600; cursor: pointer;">Save</button>
           <button id="cronometer-sc-summary-path-cancel" type="button" style="flex: 0 1 auto; background: #334155; border: none; color: #cbd5e1; padding: 5px 8px; border-radius: 4px; font-size: 10px; cursor: pointer;">Cancel</button>
         </div>
@@ -26860,7 +28352,7 @@ ${clone.outerHTML}`;
             <span style="font-size: 9px; color: #94a3b8; font-weight: 600;">Summary Output</span>
             <button id="cronometer-sc-btn-copy-summary" type="button" style="background-color: #1e293b; color: #4caf50; border: 1px solid #334155; padding: 4px 8px; border-radius: 4px; font-size: 9px; font-weight: 600; cursor: pointer;">Copy</button>
           </div>
-          <textarea id="cronometer-sc-summary-textarea" readonly style="width: 100%; flex: 1; min-height: 150px; box-sizing: border-box; background: transparent; color: #cbd5e1; border: none; font-family: 'JetBrains Mono', monospace; font-size: 10px; resize: none; outline: none; line-height: 1.4;"></textarea>
+          <textarea id="cronometer-sc-summary-textarea" readonly aria-label="Diary summary output" style="width: 100%; flex: 1; min-height: 150px; box-sizing: border-box; background: transparent; color: #cbd5e1; border: none; font-family: 'JetBrains Mono', monospace; font-size: 10px; resize: none; line-height: 1.4;"></textarea>
         </div>
       </div>
 
@@ -26884,7 +28376,7 @@ ${clone.outerHTML}`;
       <!-- Compact Right Side Panel Title Header (Workbench View) -->
       <div id="cronometer-sc-right-workbench-panel-header" style="display: flex; min-height: 36px; box-sizing: border-box; padding: 4px 12px; border-bottom: 1px solid #334155; justify-content: space-between; align-items: center; gap: 6px; background-color: #0f172a; flex-shrink: 0;">
         <span id="cronometer-sc-right-workbench-panel-title" style="font-size: 12px; font-weight: 600; color: #cbd5e1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;">Calendar</span>
-        <button id="cronometer-sc-right-workbench-collapse" type="button" title="Collapse right side panel" style="background: none; border: none; color: #94a3b8; font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 4px; line-height: 1; flex-shrink: 0;">&raquo;</button>
+        <button id="cronometer-sc-right-workbench-collapse" type="button" title="Collapse right side panel" aria-label="Collapse right side panel" style="background: none; border: none; color: #94a3b8; font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 4px; line-height: 1; flex-shrink: 0;">&raquo;</button>
       </div>
       <!-- Dockable Pane Host (Right Sidebar) -->
       <div id="cronometer-sc-right-pane-host" style="display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden;"></div>
@@ -26895,6 +28387,21 @@ ${clone.outerHTML}`;
   // extension-src/cronometer/cronometerSidebar.ts
   var SNIFFER_SOURCE2 = "cronometer-sc-sniffer";
   var EXT_SOURCE2 = "cronometer-sc-ext";
+  var SYSTEM_UI_FONT_STACK = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  var WORKBENCH_OFFSET_ELEMENT_IDS = [
+    "cronometer-wb-tabbar",
+    "cronometer-wb-empty-canvas",
+    "cronometer-wb-day-view",
+    "cronometer-wb-preferences-panel",
+    "cronometer-wb-trends-view",
+    "cronometer-wb-nutrient-sheet"
+  ];
+  function isPlainRecord(value) {
+    return Boolean(value && typeof value === "object" && !Array.isArray(value));
+  }
+  function toSafeStringArray(value) {
+    return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+  }
   function findCronometerDiaryTopBarChevron(target) {
     if (!target || typeof Element === "undefined") return null;
     const startEl = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
@@ -26995,7 +28502,7 @@ ${clone.outerHTML}`;
       this.sidebarEl = null;
       this.rightSidebarEl = null;
       this.layoutStyleEl = null;
-      this.fontLinkEl = null;
+      this.toastStackEl = null;
       this.cleanups = [];
       this.timers = /* @__PURE__ */ new Set();
       this.deps = deps;
@@ -27279,7 +28786,6 @@ ${clone.outerHTML}`;
       );
     }
     async start() {
-      this.loadFonts();
       this.createToggleButton();
       this.deps.preferencesView.mount({
         onSelectSubTab: (subTab) => {
@@ -27369,6 +28875,9 @@ ${clone.outerHTML}`;
         onCopyFoodRows: (isoDate, rowIndices, sourceGroupName) => {
           void this.copyFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName);
         },
+        onCutFoodRows: (isoDate, rowIndices, sourceGroupName) => {
+          void this.cutFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName);
+        },
         onPasteFoodClipboard: (isoDate, targetGroupName) => {
           void this.pasteFoodClipboard(isoDate, targetGroupName);
         },
@@ -27453,6 +28962,7 @@ ${clone.outerHTML}`;
         onOpenPreferences: () => this.openPreferencesTab("general"),
         onOpenCronometerPage: () => this.openCronometerPageTab(),
         onSelectMainTab: (tabId) => this.selectMainTab(tabId),
+        onReorderMainTabs: (nextTabs) => this.reorderMainTabs(nextTabs),
         onCloseMainTab: (tabId) => this.closeMainTab(tabId),
         onCloseActiveMainTab: () => this.closeActiveMainTab(),
         onCloseAllMainTabs: () => this.closeAllMainTabs(),
@@ -27521,6 +29031,12 @@ ${clone.outerHTML}`;
           const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
           if (selected && selected.rowIndices.length > 0) {
             void this.copyFoodRowsToClipboard(selected.isoDate, selected.rowIndices);
+          }
+        },
+        onCutSelectedFoods: () => {
+          const selected = this.deps.dayView.getSelectedEditableRowIndices?.();
+          if (selected && selected.rowIndices.length > 0) {
+            void this.cutFoodRowsToClipboard(selected.isoDate, selected.rowIndices);
           }
         },
         onPasteFoods: () => {
@@ -27694,13 +29210,16 @@ ${clone.outerHTML}`;
         })
       );
       this.cleanups.push(
-        this.deps.daySync.observeDiaryChanges(() => {
-          this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document));
-          const outcome = refreshActiveDayViewFromDom();
-          if (outcome?.foodsChanged && this.dayLoadingIso === null) {
-            void this.loadDayNutrients(outcome.activeDay, { forceFetchDayInfo: true });
-          }
-        })
+        this.deps.daySync.observeDiaryChanges(
+          () => {
+            this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document));
+            const outcome = refreshActiveDayViewFromDom();
+            if (outcome?.foodsChanged && this.dayLoadingIso === null) {
+              void this.loadDayNutrients(outcome.activeDay, { forceFetchDayInfo: true });
+            }
+          },
+          () => this.viewMode === "classic" || this.activeMainTab === "cronometer" || this.detectedCalorieTargetKcal === null
+        )
       );
       if (this.deps.daySync.onDayCompleteUpdated) {
         this.cleanups.push(
@@ -27730,192 +29249,17 @@ ${clone.outerHTML}`;
             this.renderDayView();
             this.deps.workbenchShell.render(this.getLayoutState());
           }
+        }).catch((err) => {
+          console.warn("[CronometerSidebar] Failed to load completed day dates from cache:", err);
         });
       }
       this.cleanups.push(
         this.deps.storage.onChange((changes) => {
-          if (changes.shortcodes) this.shortcodes = changes.shortcodes.newValue || {};
-          if (changes.mappings) this.mappings = changes.mappings.newValue || {};
-          if (changes.drinks) this.drinks = changes.drinks.newValue || [];
-          if (changes.endings) this.endings = changes.endings.newValue || [];
-          if (changes.exclusions) this.exclusions = changes.exclusions.newValue || [];
-          if (changes.sc_pinned !== void 0) this.isPinned = Boolean(changes.sc_pinned.newValue);
-          if (changes.sc_position !== void 0) {
-            this.position = changes.sc_position.newValue === "left" ? "left" : "right";
+          const flat = {};
+          for (const [key, change] of Object.entries(changes)) {
+            flat[key] = change?.newValue;
           }
-          if (changes.sc_width !== void 0) {
-            this.width = Number(changes.sc_width.newValue) || 350;
-          }
-          if (changes.sc_view_mode !== void 0) {
-            this.viewMode = changes.sc_view_mode.newValue === "workbench" ? "workbench" : "classic";
-            if (this.viewMode === "workbench") {
-              this.ensureSidebarBuilt();
-            }
-          }
-          if (changes.sc_theme !== void 0) {
-            this.theme = changes.sc_theme.newValue === "dark" ? "dark" : "light";
-          }
-          if (changes.sc_workbench_side_open !== void 0) {
-            this.workbenchSideOpen = Boolean(changes.sc_workbench_side_open.newValue);
-          }
-          if (changes.sc_workbench_side_width !== void 0) {
-            this.workbenchSideWidth = clampWorkbenchSideWidth(
-              Number(changes.sc_workbench_side_width.newValue)
-            );
-          }
-          if (changes.sc_workbench_right_open !== void 0) {
-            this.workbenchRightOpen = Boolean(changes.sc_workbench_right_open.newValue);
-          }
-          if (changes.sc_workbench_right_width !== void 0) {
-            this.workbenchRightWidth = clampWorkbenchSideWidth(
-              Number(changes.sc_workbench_right_width.newValue)
-            );
-          }
-          if (changes.sc_workbench_right_tab !== void 0) {
-            const nextRightTab = changes.sc_workbench_right_tab.newValue;
-            if (nextRightTab === "log" || nextRightTab === "manage" || nextRightTab === "spreadsheet" || nextRightTab === "calendar") {
-              this.rightActivePrimaryTab = nextRightTab !== this.activePrimaryTab ? nextRightTab : pickDistinctPrimaryTab(this.activePrimaryTab);
-            }
-          }
-          if (changes.sc_active_tab !== void 0) {
-            const nextTab = changes.sc_active_tab.newValue;
-            if (nextTab === "log" || nextTab === "manage" || nextTab === "spreadsheet" || nextTab === "calendar") {
-              this.activePrimaryTab = nextTab;
-              if (this.rightActivePrimaryTab === nextTab) {
-                this.rightActivePrimaryTab = pickDistinctPrimaryTab(nextTab);
-              }
-              if (this.sidebarEl) this.switchPrimaryTab(nextTab, false);
-            }
-          }
-          if (changes.detail_format !== void 0) {
-            this.formsExportCoordinator.setDetailFormatFromStorage(
-              changes.detail_format.newValue === "pdf" ? "pdf" : "html"
-            );
-            this.updateDetailFormatUI();
-          }
-          if (changes.sc_direct_mode !== void 0) {
-            this.directMode = Boolean(changes.sc_direct_mode.newValue);
-          }
-          if (changes.sc_direct_autorefresh !== void 0) {
-            this.directAutoRefresh = Boolean(changes.sc_direct_autorefresh.newValue);
-          }
-          if (changes.sc_only_show_errors !== void 0) {
-            this.onlyShowErrorMessages = Boolean(changes.sc_only_show_errors.newValue);
-          }
-          if (changes.sc_hide_cookie_button !== void 0) {
-            this.hideCookiePreferencesButton = Boolean(changes.sc_hide_cookie_button.newValue);
-          }
-          if (changes.sc_hide_support_button !== void 0) {
-            this.hideSupportButton = Boolean(changes.sc_hide_support_button.newValue);
-          }
-          if (changes.sc_cal_pinned_mode !== void 0) {
-            this.calendarPinnedMode = changes.sc_cal_pinned_mode.newValue === "fixed" ? "fixed" : "relativeYear";
-          }
-          if (changes.sc_cal_pinned_year_offset !== void 0) {
-            const val = Number(changes.sc_cal_pinned_year_offset.newValue);
-            this.calendarPinnedYearOffset = Number.isFinite(val) ? Math.max(1, Math.min(20, Math.trunc(val))) : 1;
-          }
-          if (changes.sc_cal_pinned_fixed_month !== void 0) {
-            const val = Number(changes.sc_cal_pinned_fixed_month.newValue);
-            this.calendarPinnedFixedMonth = Number.isFinite(val) ? Math.max(1, Math.min(12, Math.trunc(val))) : 1;
-          }
-          if (changes.sc_cal_pinned_fixed_year !== void 0) {
-            const val = Number(changes.sc_cal_pinned_fixed_year.newValue);
-            this.calendarPinnedFixedYear = Number.isFinite(val) ? Math.max(2020, Math.min(2099, Math.trunc(val))) : 2030;
-          }
-          if (changes.sc_day_view_colors !== void 0) {
-            this.dayViewColors = normalizeDayViewColors(changes.sc_day_view_colors.newValue);
-          }
-          if (changes.sc_day_view_column_widths !== void 0) {
-            this.dayViewColumnWidths = normalizeDayViewColumnWidths(
-              changes.sc_day_view_column_widths.newValue
-            );
-          }
-          if (changes.sc_day_view_icons !== void 0) {
-            this.dayViewIcons = normalizeDayViewIcons(changes.sc_day_view_icons.newValue);
-            this.preloadConfiguredLucideIcons();
-          }
-          if (changes.sc_day_view_nutrients !== void 0) {
-            this.dayViewNutrients = normalizeDayViewNutrients(
-              changes.sc_day_view_nutrients.newValue
-            );
-            this.invalidateAndRecomputeNutrients();
-          }
-          if (changes.sc_day_view_nutrient_group_order !== void 0) {
-            this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
-              changes.sc_day_view_nutrient_group_order.newValue
-            );
-            this.invalidateAndRecomputeNutrients();
-          }
-          if (changes.sc_google_sheets_folder_path !== void 0) {
-            this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
-              String(changes.sc_google_sheets_folder_path.newValue ?? "")
-            );
-          }
-          if (changes.sc_google_sheets_folder_id !== void 0) {
-            const rawId = String(changes.sc_google_sheets_folder_id.newValue ?? "").trim();
-            this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(rawId) ? rawId : "";
-          }
-          if (changes.sc_daily_calorie_target_override !== void 0) {
-            this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
-              changes.sc_daily_calorie_target_override.newValue,
-              null
-            );
-          }
-          if (changes.sc_detected_calorie_target_kcal !== void 0) {
-            this.detectedCalorieTargetKcal = normalizeOptionalCalorieTarget(
-              changes.sc_detected_calorie_target_kcal.newValue,
-              null
-            );
-          }
-          if (changes.sc_excluded_food_sources !== void 0) {
-            this.excludedFoodSources = normalizeExcludedFoodSources(
-              changes.sc_excluded_food_sources.newValue,
-              []
-            );
-          }
-          if (changes.sc_override_diary_chevron !== void 0) {
-            this.overrideDiaryChevronToDayView = Boolean(changes.sc_override_diary_chevron.newValue);
-            this.syncAllDiaryChevronTooltips();
-          }
-          if (changes.sc_known_diary_groups !== void 0) {
-            this.knownDiaryGroups = this.normalizeKnownGroupList(
-              changes.sc_known_diary_groups.newValue
-            );
-          }
-          if (changes.sc_known_diary_group_offset !== void 0) {
-            const val = changes.sc_known_diary_group_offset.newValue;
-            this.knownDiaryGroupOffset = val === 0 || val === 1 ? val : null;
-          }
-          if (changes.sc_use_cloud_drive !== void 0) {
-            this.useCloudDriveExplicit = typeof changes.sc_use_cloud_drive.newValue === "boolean" ? changes.sc_use_cloud_drive.newValue : null;
-          }
-          if (changes.sc_cloud_drive_provider !== void 0) {
-            const val = changes.sc_cloud_drive_provider.newValue;
-            this.cloudDriveProvider = isCloudDriveProvider(val) ? val : "";
-          }
-          if (changes.sc_cloud_prefs_path !== void 0) {
-            const rawPath = String(changes.sc_cloud_prefs_path.newValue ?? "").trim();
-            this.cloudPrefsPath = rawPath || DEFAULT_CLOUD_PREFS_PATH;
-          }
-          if (changes.sc_cloud_export_provider !== void 0) {
-            const val = changes.sc_cloud_export_provider.newValue;
-            this.cloudExportProvider = isCloudDriveProvider(val) ? val : "";
-          }
-          if (changes.sc_cloud_export_path !== void 0) {
-            this.cloudExportPath = String(changes.sc_cloud_export_path.newValue ?? "").trim();
-          }
-          if (changes.sc_cloud_import_provider !== void 0) {
-            const val = changes.sc_cloud_import_provider.newValue;
-            this.cloudImportProvider = isCloudDriveProvider(val) ? val : "";
-          }
-          if (changes.sc_cloud_import_path !== void 0) {
-            this.cloudImportPath = String(changes.sc_cloud_import_path.newValue ?? "").trim();
-          }
-          if (changes.sc_api_profiles !== void 0) {
-            this.apiProfiles = mergeStoredApiProfiles(changes.sc_api_profiles.newValue);
-            this.deps.directClient.setApiProfiles(this.apiProfiles);
-          }
+          this.applyStoragePreferenceValues(flat, "change");
           this.updatePinnedUI();
           this.renderAllViews();
         })
@@ -27974,7 +29318,8 @@ ${clone.outerHTML}`;
       this.rightSidebarEl?.remove();
       this.rightSidebarEl = null;
       this.layoutStyleEl?.remove();
-      this.fontLinkEl?.remove();
+      this.toastStackEl?.remove();
+      this.toastStackEl = null;
     }
     schedule(fn, ms) {
       const id = window.setTimeout(() => {
@@ -27983,13 +29328,204 @@ ${clone.outerHTML}`;
       }, ms);
       this.timers.add(id);
     }
-    loadFonts() {
-      if (this.fontLinkEl) return;
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap";
-      document.head.appendChild(link);
-      this.fontLinkEl = link;
+    /**
+     * Single source of truth applying persisted preference & config values both during
+     * initial `hydrateFromStorage` and live `storage.onChange` events, with runtime type guards.
+     */
+    applyStoragePreferenceValues(values, mode) {
+      const has = (key) => mode === "hydrate" || Object.prototype.hasOwnProperty.call(values, key);
+      if (has("shortcodes")) {
+        this.shortcodes = isPlainRecord(values.shortcodes) ? values.shortcodes : {};
+      }
+      if (has("mappings")) {
+        this.mappings = isPlainRecord(values.mappings) ? values.mappings : {};
+      }
+      if (has("drinks")) {
+        this.drinks = toSafeStringArray(values.drinks);
+      }
+      if (has("endings")) {
+        this.endings = toSafeStringArray(values.endings);
+      }
+      if (mode === "change" && has("exclusions")) {
+        this.exclusions = toSafeStringArray(values.exclusions);
+      }
+      if (has("sc_pinned")) {
+        this.isPinned = Boolean(values.sc_pinned);
+      }
+      if (has("sc_position")) {
+        this.position = values.sc_position === "left" ? "left" : "right";
+      }
+      if (has("sc_width")) {
+        this.width = Number(values.sc_width) || 350;
+      }
+      if (has("sc_view_mode")) {
+        this.viewMode = values.sc_view_mode === "workbench" ? "workbench" : "classic";
+        if (mode === "change" && this.viewMode === "workbench") {
+          this.ensureSidebarBuilt();
+        }
+      }
+      if (has("sc_theme")) {
+        this.theme = values.sc_theme === "dark" ? "dark" : "light";
+      }
+      if (has("sc_workbench_side_open")) {
+        this.workbenchSideOpen = values.sc_workbench_side_open !== void 0 ? Boolean(values.sc_workbench_side_open) : true;
+      }
+      if (has("sc_workbench_side_width")) {
+        this.workbenchSideWidth = clampWorkbenchSideWidth(
+          values.sc_workbench_side_width !== void 0 ? Number(values.sc_workbench_side_width) : DEFAULT_WORKBENCH_SIDE_WIDTH
+        );
+      }
+      if (has("sc_workbench_right_open")) {
+        this.workbenchRightOpen = values.sc_workbench_right_open !== void 0 ? Boolean(values.sc_workbench_right_open) : false;
+      }
+      if (has("sc_workbench_right_width")) {
+        this.workbenchRightWidth = clampWorkbenchSideWidth(
+          values.sc_workbench_right_width !== void 0 ? Number(values.sc_workbench_right_width) : DEFAULT_WORKBENCH_SIDE_WIDTH
+        );
+      }
+      if (has("sc_active_tab")) {
+        const nextTab = values.sc_active_tab;
+        if (nextTab === "log" || nextTab === "manage" || nextTab === "spreadsheet" || nextTab === "calendar") {
+          this.activePrimaryTab = nextTab;
+          if (mode === "change") {
+            if (this.rightActivePrimaryTab === nextTab) {
+              this.rightActivePrimaryTab = pickDistinctPrimaryTab(nextTab);
+            }
+            if (this.sidebarEl) this.switchPrimaryTab(nextTab, false);
+          }
+        } else if (mode === "hydrate") {
+          this.activePrimaryTab = "log";
+        }
+      }
+      if (has("sc_workbench_right_tab")) {
+        const nextRightTab = values.sc_workbench_right_tab;
+        if (nextRightTab === "log" || nextRightTab === "manage" || nextRightTab === "spreadsheet" || nextRightTab === "calendar") {
+          this.rightActivePrimaryTab = nextRightTab !== this.activePrimaryTab ? nextRightTab : pickDistinctPrimaryTab(this.activePrimaryTab);
+        } else if (mode === "hydrate") {
+          this.rightActivePrimaryTab = this.activePrimaryTab !== "calendar" ? "calendar" : pickDistinctPrimaryTab(this.activePrimaryTab);
+        }
+      }
+      if (mode === "change" && has("detail_format")) {
+        this.formsExportCoordinator.setDetailFormatFromStorage(
+          values.detail_format === "pdf" ? "pdf" : "html"
+        );
+        this.updateDetailFormatUI();
+      }
+      if (has("sc_direct_mode")) {
+        this.directMode = Boolean(values.sc_direct_mode);
+      }
+      if (has("sc_direct_autorefresh")) {
+        this.directAutoRefresh = values.sc_direct_autorefresh !== void 0 ? Boolean(values.sc_direct_autorefresh) : true;
+      }
+      if (has("sc_only_show_errors")) {
+        this.onlyShowErrorMessages = Boolean(values.sc_only_show_errors);
+      }
+      if (has("sc_hide_cookie_button")) {
+        this.hideCookiePreferencesButton = values.sc_hide_cookie_button !== void 0 ? Boolean(values.sc_hide_cookie_button) : true;
+      }
+      if (has("sc_hide_support_button")) {
+        this.hideSupportButton = values.sc_hide_support_button !== void 0 ? Boolean(values.sc_hide_support_button) : true;
+      }
+      if (has("sc_cal_pinned_mode")) {
+        this.calendarPinnedMode = values.sc_cal_pinned_mode === "fixed" ? "fixed" : "relativeYear";
+      }
+      if (has("sc_cal_pinned_year_offset")) {
+        const val = Number(values.sc_cal_pinned_year_offset);
+        this.calendarPinnedYearOffset = values.sc_cal_pinned_year_offset !== void 0 && Number.isFinite(val) ? Math.max(1, Math.min(20, Math.trunc(val))) : 1;
+      }
+      if (has("sc_cal_pinned_fixed_month")) {
+        const val = Number(values.sc_cal_pinned_fixed_month);
+        this.calendarPinnedFixedMonth = values.sc_cal_pinned_fixed_month !== void 0 && Number.isFinite(val) ? Math.max(1, Math.min(12, Math.trunc(val))) : 1;
+      }
+      if (has("sc_cal_pinned_fixed_year")) {
+        const val = Number(values.sc_cal_pinned_fixed_year);
+        this.calendarPinnedFixedYear = values.sc_cal_pinned_fixed_year !== void 0 && Number.isFinite(val) ? Math.max(2020, Math.min(2099, Math.trunc(val))) : 2030;
+      }
+      if (has("sc_day_view_colors")) {
+        this.dayViewColors = normalizeDayViewColors(values.sc_day_view_colors);
+      }
+      if (has("sc_day_view_column_widths")) {
+        this.dayViewColumnWidths = normalizeDayViewColumnWidths(values.sc_day_view_column_widths);
+      }
+      if (has("sc_day_view_icons")) {
+        this.dayViewIcons = normalizeDayViewIcons(values.sc_day_view_icons);
+        this.preloadConfiguredLucideIcons();
+      }
+      let nutrientsChanged = false;
+      if (has("sc_day_view_nutrients")) {
+        this.dayViewNutrients = normalizeDayViewNutrients(values.sc_day_view_nutrients);
+        nutrientsChanged = true;
+      }
+      if (has("sc_day_view_nutrient_group_order")) {
+        this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
+          values.sc_day_view_nutrient_group_order
+        );
+        nutrientsChanged = true;
+      }
+      if (mode === "change" && nutrientsChanged) {
+        this.invalidateAndRecomputeNutrients();
+      }
+      if (has("sc_google_sheets_folder_path")) {
+        this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
+          typeof values.sc_google_sheets_folder_path === "string" ? values.sc_google_sheets_folder_path : String(values.sc_google_sheets_folder_path ?? "")
+        );
+      }
+      if (has("sc_google_sheets_folder_id")) {
+        const rawId = typeof values.sc_google_sheets_folder_id === "string" ? values.sc_google_sheets_folder_id.trim() : String(values.sc_google_sheets_folder_id ?? "").trim();
+        this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(rawId) ? rawId : "";
+      }
+      if (has("sc_daily_calorie_target_override")) {
+        this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
+          values.sc_daily_calorie_target_override,
+          null
+        );
+      }
+      if (has("sc_detected_calorie_target_kcal")) {
+        this.detectedCalorieTargetKcal = normalizeOptionalCalorieTarget(
+          values.sc_detected_calorie_target_kcal,
+          null
+        );
+      }
+      if (has("sc_excluded_food_sources")) {
+        this.excludedFoodSources = normalizeExcludedFoodSources(values.sc_excluded_food_sources, []);
+      }
+      if (has("sc_override_diary_chevron")) {
+        this.overrideDiaryChevronToDayView = values.sc_override_diary_chevron !== void 0 ? Boolean(values.sc_override_diary_chevron) : true;
+        this.syncAllDiaryChevronTooltips();
+      }
+      if (has("sc_known_diary_groups")) {
+        this.knownDiaryGroups = this.normalizeKnownGroupList(values.sc_known_diary_groups);
+      }
+      if (has("sc_known_diary_group_offset")) {
+        const val = values.sc_known_diary_group_offset;
+        this.knownDiaryGroupOffset = val === 0 || val === 1 ? val : null;
+      }
+      if (has("sc_use_cloud_drive")) {
+        this.useCloudDriveExplicit = typeof values.sc_use_cloud_drive === "boolean" ? values.sc_use_cloud_drive : null;
+      }
+      if (has("sc_cloud_drive_provider")) {
+        this.cloudDriveProvider = isCloudDriveProvider(values.sc_cloud_drive_provider) ? values.sc_cloud_drive_provider : "";
+      }
+      if (has("sc_cloud_prefs_path")) {
+        const rawPath = typeof values.sc_cloud_prefs_path === "string" ? values.sc_cloud_prefs_path.trim() : String(values.sc_cloud_prefs_path ?? "").trim();
+        this.cloudPrefsPath = rawPath || DEFAULT_CLOUD_PREFS_PATH;
+      }
+      if (has("sc_cloud_export_provider")) {
+        this.cloudExportProvider = isCloudDriveProvider(values.sc_cloud_export_provider) ? values.sc_cloud_export_provider : mode === "hydrate" ? this.cloudDriveProvider : "";
+      }
+      if (has("sc_cloud_export_path")) {
+        this.cloudExportPath = typeof values.sc_cloud_export_path === "string" ? values.sc_cloud_export_path.trim() : String(values.sc_cloud_export_path ?? "").trim();
+      }
+      if (has("sc_cloud_import_provider")) {
+        this.cloudImportProvider = isCloudDriveProvider(values.sc_cloud_import_provider) ? values.sc_cloud_import_provider : "";
+      }
+      if (has("sc_cloud_import_path")) {
+        this.cloudImportPath = typeof values.sc_cloud_import_path === "string" ? values.sc_cloud_import_path.trim() : String(values.sc_cloud_import_path ?? "").trim();
+      }
+      if (has("sc_api_profiles")) {
+        this.apiProfiles = mergeStoredApiProfiles(values.sc_api_profiles);
+        this.deps.directClient.setApiProfiles(this.apiProfiles);
+      }
     }
     async hydrateFromStorage() {
       const data = await this.deps.storage.get([
@@ -28042,81 +29578,10 @@ ${clone.outerHTML}`;
         "summary_folder_name",
         "summary_folder_path"
       ]);
-      this.shortcodes = data.shortcodes || {};
-      this.mappings = data.mappings || {};
-      this.drinks = Array.isArray(data.drinks) ? data.drinks : [];
-      this.endings = Array.isArray(data.endings) ? data.endings : [];
+      this.applyStoragePreferenceValues(data, "hydrate");
       this.exclusions = await this.deps.storage.loadOrMigrateExclusions();
-      this.isPinned = Boolean(data.sc_pinned);
-      this.position = data.sc_position === "left" ? "left" : "right";
-      this.width = Number(data.sc_width) || 350;
-      this.viewMode = data.sc_view_mode === "workbench" ? "workbench" : "classic";
-      this.theme = data.sc_theme === "dark" ? "dark" : "light";
-      this.workbenchSideOpen = data.sc_workbench_side_open !== void 0 ? Boolean(data.sc_workbench_side_open) : true;
-      this.workbenchSideWidth = clampWorkbenchSideWidth(
-        data.sc_workbench_side_width !== void 0 ? Number(data.sc_workbench_side_width) : DEFAULT_WORKBENCH_SIDE_WIDTH
-      );
-      this.workbenchRightOpen = data.sc_workbench_right_open !== void 0 ? Boolean(data.sc_workbench_right_open) : false;
-      this.workbenchRightWidth = clampWorkbenchSideWidth(
-        data.sc_workbench_right_width !== void 0 ? Number(data.sc_workbench_right_width) : DEFAULT_WORKBENCH_SIDE_WIDTH
-      );
-      if (data.sc_active_tab === "log" || data.sc_active_tab === "manage" || data.sc_active_tab === "spreadsheet" || data.sc_active_tab === "calendar") {
-        this.activePrimaryTab = data.sc_active_tab;
-      } else {
-        this.activePrimaryTab = "log";
-      }
-      const storedRightTab = data.sc_workbench_right_tab;
-      if (storedRightTab === "log" || storedRightTab === "manage" || storedRightTab === "spreadsheet" || storedRightTab === "calendar") {
-        this.rightActivePrimaryTab = storedRightTab !== this.activePrimaryTab ? storedRightTab : pickDistinctPrimaryTab(this.activePrimaryTab);
-      } else {
-        this.rightActivePrimaryTab = this.activePrimaryTab !== "calendar" ? "calendar" : pickDistinctPrimaryTab(this.activePrimaryTab);
-      }
-      this.directMode = Boolean(data.sc_direct_mode);
-      this.directAutoRefresh = data.sc_direct_autorefresh !== void 0 ? Boolean(data.sc_direct_autorefresh) : true;
-      this.onlyShowErrorMessages = Boolean(data.sc_only_show_errors);
-      this.hideCookiePreferencesButton = data.sc_hide_cookie_button !== void 0 ? Boolean(data.sc_hide_cookie_button) : true;
-      this.hideSupportButton = data.sc_hide_support_button !== void 0 ? Boolean(data.sc_hide_support_button) : true;
-      this.calendarPinnedMode = data.sc_cal_pinned_mode === "fixed" ? "fixed" : "relativeYear";
-      this.calendarPinnedYearOffset = data.sc_cal_pinned_year_offset !== void 0 && Number.isFinite(Number(data.sc_cal_pinned_year_offset)) ? Math.max(1, Math.min(20, Math.trunc(Number(data.sc_cal_pinned_year_offset)))) : 1;
-      this.calendarPinnedFixedMonth = data.sc_cal_pinned_fixed_month !== void 0 && Number.isFinite(Number(data.sc_cal_pinned_fixed_month)) ? Math.max(1, Math.min(12, Math.trunc(Number(data.sc_cal_pinned_fixed_month)))) : 1;
-      this.calendarPinnedFixedYear = data.sc_cal_pinned_fixed_year !== void 0 && Number.isFinite(Number(data.sc_cal_pinned_fixed_year)) ? Math.max(2020, Math.min(2099, Math.trunc(Number(data.sc_cal_pinned_fixed_year)))) : 2030;
-      this.dayViewColors = normalizeDayViewColors(data.sc_day_view_colors);
-      this.dayViewColumnWidths = normalizeDayViewColumnWidths(data.sc_day_view_column_widths);
-      this.dayViewIcons = normalizeDayViewIcons(data.sc_day_view_icons);
-      this.dayViewNutrients = normalizeDayViewNutrients(data.sc_day_view_nutrients);
-      this.dayViewNutrientGroupOrder = normalizeNutrientGroupOrder(
-        data.sc_day_view_nutrient_group_order
-      );
-      this.googleSheetsExportFolderPath = normalizeCloudFolderPath(
-        typeof data.sc_google_sheets_folder_path === "string" ? data.sc_google_sheets_folder_path : ""
-      );
-      const storedFolderId = typeof data.sc_google_sheets_folder_id === "string" ? data.sc_google_sheets_folder_id.trim() : "";
-      this.googleSheetsExportFolderId = isValidGoogleDriveFolderId(storedFolderId) ? storedFolderId : "";
-      this.dailyCalorieTargetOverride = normalizeOptionalCalorieTarget(
-        data.sc_daily_calorie_target_override,
-        null
-      );
-      this.detectedCalorieTargetKcal = normalizeOptionalCalorieTarget(
-        data.sc_detected_calorie_target_kcal,
-        null
-      );
-      this.excludedFoodSources = normalizeExcludedFoodSources(data.sc_excluded_food_sources, []);
-      this.overrideDiaryChevronToDayView = data.sc_override_diary_chevron !== void 0 ? Boolean(data.sc_override_diary_chevron) : true;
-      this.syncAllDiaryChevronTooltips();
-      this.knownDiaryGroups = this.normalizeKnownGroupList(data.sc_known_diary_groups);
-      this.knownDiaryGroupOffset = data.sc_known_diary_group_offset === 0 || data.sc_known_diary_group_offset === 1 ? data.sc_known_diary_group_offset : null;
       this.captureKnownDiaryGroups(scrapeDomMealGroupNames(document), false);
       this.captureDetectedCalorieTarget(scrapeCronometerCalorieTarget(document), false);
-      this.preloadConfiguredLucideIcons();
-      this.useCloudDriveExplicit = typeof data.sc_use_cloud_drive === "boolean" ? data.sc_use_cloud_drive : null;
-      this.cloudDriveProvider = isCloudDriveProvider(data.sc_cloud_drive_provider) ? data.sc_cloud_drive_provider : "";
-      this.cloudPrefsPath = typeof data.sc_cloud_prefs_path === "string" && data.sc_cloud_prefs_path.trim() ? data.sc_cloud_prefs_path.trim() : DEFAULT_CLOUD_PREFS_PATH;
-      this.cloudExportProvider = isCloudDriveProvider(data.sc_cloud_export_provider) ? data.sc_cloud_export_provider : this.cloudDriveProvider;
-      this.cloudExportPath = typeof data.sc_cloud_export_path === "string" && data.sc_cloud_export_path.trim() ? data.sc_cloud_export_path.trim() : "";
-      this.cloudImportProvider = isCloudDriveProvider(data.sc_cloud_import_provider) ? data.sc_cloud_import_provider : "";
-      this.cloudImportPath = typeof data.sc_cloud_import_path === "string" && data.sc_cloud_import_path.trim() ? data.sc_cloud_import_path.trim() : "";
-      this.apiProfiles = mergeStoredApiProfiles(data.sc_api_profiles);
-      this.deps.directClient.setApiProfiles(this.apiProfiles);
       await this.formsExportCoordinator.hydrateFolderAndFormat(data);
       if (this.viewMode === "workbench") {
         this.ensureSidebarBuilt();
@@ -28134,6 +29599,8 @@ ${clone.outerHTML}`;
       btn.id = "cronometer-sc-toggle";
       btn.type = "button";
       btn.title = "Toggle Cronometer Shortcodes";
+      btn.setAttribute("aria-label", "Toggle Cronometer Shortcodes");
+      btn.setAttribute("aria-expanded", "false");
       btn.textContent = "\u2328\uFE0F";
       Object.assign(btn.style, {
         position: "fixed",
@@ -28181,7 +29648,7 @@ ${clone.outerHTML}`;
         transition: "transform 0.3s cubic-bezier(0.16, 1, 0.3, 1)",
         display: "flex",
         flexDirection: "column",
-        fontFamily: "'Inter', sans-serif",
+        fontFamily: SYSTEM_UI_FONT_STACK,
         transform: this.position === "left" ? "translateX(-150%)" : "translateX(150%)"
       });
       sidebar.innerHTML = buildCronometerSidebarHtml();
@@ -28200,7 +29667,7 @@ ${clone.outerHTML}`;
         zIndex: "999998",
         display: "none",
         flexDirection: "column",
-        fontFamily: "'Inter', sans-serif",
+        fontFamily: SYSTEM_UI_FONT_STACK,
         boxSizing: "border-box"
       });
       rightSidebar.innerHTML = buildCronometerRightSidebarHtml();
@@ -28331,21 +29798,58 @@ ${clone.outerHTML}`;
         }
       });
     }
+    /**
+     * Lightweight layout-only update used during active sidebar resize drags so
+     * `mousemove` stays smooth at 60fps without rebuilding all 6 Workbench views.
+     */
+    applyWorkbenchResizeGeometry() {
+      const layoutState = this.getLayoutState();
+      if (this.layoutStyleEl) {
+        this.layoutStyleEl.textContent = buildWorkbenchLayoutCss(layoutState);
+      }
+      if (this.sidebarEl) {
+        this.sidebarEl.style.width = `${layoutState.workbenchSideWidth}px`;
+      }
+      if (this.rightSidebarEl) {
+        this.rightSidebarEl.style.width = `${layoutState.workbenchRightWidth ?? DEFAULT_WORKBENCH_SIDE_WIDTH}px`;
+      }
+      const leftOffset = getWorkbenchLeftOffset(
+        layoutState.workbenchSideOpen,
+        layoutState.workbenchSideWidth
+      );
+      const rightOffset = getWorkbenchRightOffset(
+        layoutState.workbenchRightOpen,
+        layoutState.workbenchRightWidth
+      );
+      for (const id of WORKBENCH_OFFSET_ELEMENT_IDS) {
+        const el = document.getElementById(id);
+        if (el) {
+          el.style.left = `${leftOffset}px`;
+          el.style.right = `${rightOffset}px`;
+        }
+      }
+    }
     bindResizeHandle(sidebar) {
       const resizer = sidebar.querySelector("#cronometer-sc-resizer");
       if (!resizer) return;
+      resizer.setAttribute("role", "separator");
+      resizer.setAttribute("aria-orientation", "vertical");
+      resizer.setAttribute("aria-label", "Resize sidebar");
       let isResizing = false;
       let resizeStartX = 0;
       let resizeStartWidth = 350;
-      const onMove = (ev) => {
+      let pendingRafId = null;
+      let latestClientX = 0;
+      const flushResizeFrame = () => {
+        pendingRafId = null;
         if (!isResizing) return;
         if (this.viewMode === "workbench") {
-          const delta2 = ev.clientX - resizeStartX;
+          const delta2 = latestClientX - resizeStartX;
           this.workbenchSideWidth = clampWorkbenchSideWidth(resizeStartWidth + delta2);
-          this.updatePinnedUI();
+          this.applyWorkbenchResizeGeometry();
           return;
         }
-        const delta = this.position === "left" ? ev.clientX - resizeStartX : resizeStartX - ev.clientX;
+        const delta = this.position === "left" ? latestClientX - resizeStartX : resizeStartX - latestClientX;
         const newWidth = Math.max(200, Math.min(800, resizeStartWidth + delta));
         this.width = newWidth;
         sidebar.style.width = `${newWidth}px`;
@@ -28354,8 +29858,20 @@ ${clone.outerHTML}`;
           document.body.style.marginRight = this.position === "right" ? `${newWidth}px` : "0px";
         }
       };
+      const onMove = (ev) => {
+        if (!isResizing) return;
+        latestClientX = ev.clientX;
+        if (pendingRafId === null) {
+          pendingRafId = window.requestAnimationFrame(flushResizeFrame);
+        }
+      };
       const onUp = () => {
         if (!isResizing) return;
+        if (pendingRafId !== null) {
+          window.cancelAnimationFrame(pendingRafId);
+          pendingRafId = null;
+          flushResizeFrame();
+        }
         isResizing = false;
         document.body.style.cursor = "";
         if (this.viewMode === "workbench") {
@@ -28373,6 +29889,7 @@ ${clone.outerHTML}`;
       resizer.addEventListener("mousedown", (ev) => {
         isResizing = true;
         resizeStartX = ev.clientX;
+        latestClientX = ev.clientX;
         resizeStartWidth = parseInt(getComputedStyle(sidebar).width, 10) || (this.viewMode === "workbench" ? this.workbenchSideWidth : this.width);
         document.body.style.cursor = "col-resize";
         if (this.isPinned && this.viewMode === "classic") {
@@ -28382,6 +29899,10 @@ ${clone.outerHTML}`;
       document.addEventListener("mousemove", onMove);
       document.addEventListener("mouseup", onUp);
       this.cleanups.push(() => {
+        if (pendingRafId !== null) {
+          window.cancelAnimationFrame(pendingRafId);
+          pendingRafId = null;
+        }
         document.removeEventListener("mousemove", onMove);
         document.removeEventListener("mouseup", onUp);
       });
@@ -28389,17 +29910,35 @@ ${clone.outerHTML}`;
     bindRightResizeHandle(rightSidebar) {
       const resizer = rightSidebar.querySelector("#cronometer-sc-right-resizer");
       if (!resizer) return;
+      resizer.setAttribute("role", "separator");
+      resizer.setAttribute("aria-orientation", "vertical");
+      resizer.setAttribute("aria-label", "Resize right sidebar");
       let isResizing = false;
       let resizeStartX = 0;
       let resizeStartWidth = DEFAULT_WORKBENCH_SIDE_WIDTH;
+      let pendingRafId = null;
+      let latestClientX = 0;
+      const flushResizeFrame = () => {
+        pendingRafId = null;
+        if (!isResizing || this.viewMode !== "workbench") return;
+        const delta = resizeStartX - latestClientX;
+        this.workbenchRightWidth = clampWorkbenchSideWidth(resizeStartWidth + delta);
+        this.applyWorkbenchResizeGeometry();
+      };
       const onMove = (ev) => {
         if (!isResizing || this.viewMode !== "workbench") return;
-        const delta = resizeStartX - ev.clientX;
-        this.workbenchRightWidth = clampWorkbenchSideWidth(resizeStartWidth + delta);
-        this.updatePinnedUI();
+        latestClientX = ev.clientX;
+        if (pendingRafId === null) {
+          pendingRafId = window.requestAnimationFrame(flushResizeFrame);
+        }
       };
       const onUp = () => {
         if (!isResizing) return;
+        if (pendingRafId !== null) {
+          window.cancelAnimationFrame(pendingRafId);
+          pendingRafId = null;
+          flushResizeFrame();
+        }
         isResizing = false;
         document.body.style.cursor = "";
         const finalWidth = clampWorkbenchSideWidth(
@@ -28412,12 +29951,17 @@ ${clone.outerHTML}`;
         if (this.viewMode !== "workbench") return;
         isResizing = true;
         resizeStartX = ev.clientX;
+        latestClientX = ev.clientX;
         resizeStartWidth = parseInt(getComputedStyle(rightSidebar).width, 10) || this.workbenchRightWidth;
         document.body.style.cursor = "col-resize";
       });
       document.addEventListener("mousemove", onMove);
       document.addEventListener("mouseup", onUp);
       this.cleanups.push(() => {
+        if (pendingRafId !== null) {
+          window.cancelAnimationFrame(pendingRafId);
+          pendingRafId = null;
+        }
         document.removeEventListener("mousemove", onMove);
         document.removeEventListener("mouseup", onUp);
       });
@@ -28444,6 +29988,8 @@ ${clone.outerHTML}`;
       this.deps.dayTimestampModal.setTheme(this.theme);
       this.deps.dayTransferFoodModal.setTheme(this.theme);
       this.deps.dayFoodInspectorModal.setTheme(this.theme);
+      this.deps.nutrientBreakdownModal.setTheme(this.theme);
+      this.deps.cloudFileModal.setTheme(this.theme);
       this.updatePinnedUI();
     }
     syncDiaryChevronTooltip(chevron) {
@@ -28999,10 +30545,12 @@ ${clone.outerHTML}`;
         const fetchedEntries = await this.deps.directClient.fetchDayInfoEntries(date);
         if (this.deps.syncQueue.hasPendingWork(iso)) continue;
         if (fetchedEntries !== null) {
-          this.deps.daySync.setCapturedServings(iso, fetchedEntries.servings);
-          this.deps.daySync.setCapturedExercises(iso, fetchedEntries.exercises);
-          this.deps.daySync.setCapturedBiometrics(iso, fetchedEntries.biometrics);
-          this.deps.daySync.setCapturedNotes(iso, fetchedEntries.notes);
+          writeDayEntryCaches(this.deps.daySync, iso, {
+            servings: fetchedEntries.servings,
+            exercises: fetchedEntries.exercises,
+            biometrics: fetchedEntries.biometrics,
+            notes: fetchedEntries.notes
+          });
           if (typeof fetchedEntries.isComplete === "boolean") {
             this.recordDayCompleteStatus(iso, fetchedEntries.isComplete, true);
           }
@@ -29018,6 +30566,53 @@ ${clone.outerHTML}`;
         const isVisibleIso = activeDay && toIsoDateKey(activeDay) === iso || activeSheet && activeSheet.isoDate === iso;
         if (isVisibleIso || this.daySnapshots.has(iso)) {
           await this.loadDayNutrients(date, { forceFetchDayInfo: false, silent: true });
+          if (fetchedEntries !== null && !this.deps.syncQueue.hasPendingWork(iso)) {
+            const profiles = new Map(this.dayNutrientProfiles.get(iso) ?? []);
+            const missingMeasures = findFoodIdsNeedingProfileOrMeasures(
+              fetchedEntries.servings,
+              profiles
+            );
+            if (missingMeasures.length > 0) {
+              const newlyHydrated = [];
+              for (const foodId of missingMeasures) {
+                if (this.deps.syncQueue.hasPendingWork(iso)) break;
+                try {
+                  const bundle = await this.deps.directClient.fetchFoodDetailBundle(foodId);
+                  if (bundle?.nutrientProfile) {
+                    profiles.set(bundle.nutrientProfile.foodId, bundle.nutrientProfile);
+                    newlyHydrated.push(bundle.nutrientProfile);
+                  }
+                } catch {
+                }
+              }
+              if (newlyHydrated.length > 0) {
+                try {
+                  await this.deps.foodNutrientCache.putMany(newlyHydrated);
+                } catch (cacheErr) {
+                  console.warn("[CronometerSidebar] Failed to persist reconciled profiles:", cacheErr);
+                }
+                this.dayNutrientProfiles.set(iso, profiles);
+              }
+            }
+            if (!this.deps.syncQueue.hasPendingWork(iso)) {
+              const existing = this.daySnapshots.get(iso);
+              const biometricCatalog = fetchedEntries.biometrics.length > 0 ? await this.ensureBiometricCatalogLoaded() : this.biometricCatalogCache;
+              if (!this.deps.syncQueue.hasPendingWork(iso)) {
+                const reconciledSnapshot = buildDaySnapshotFromRpc({
+                  date,
+                  dayInfo: fetchedEntries,
+                  profilesById: profiles,
+                  knownDiaryGroups: this.knownDiaryGroups,
+                  groupBaseOffset: this.knownDiaryGroupOffset,
+                  biometricCatalog,
+                  calorieTargetKcal: existing?.calorieTargetKcal ?? this.detectedCalorieTargetKcal,
+                  defaultCalorieUnit: existing?.calorieType || "kcal"
+                });
+                this.daySnapshots.set(iso, reconciledSnapshot);
+                this.renderDayView();
+              }
+            }
+          }
         }
       }
     }
@@ -29099,6 +30694,13 @@ ${clone.outerHTML}`;
         sourceGroupName
       );
     }
+    cutFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName) {
+      return this.dayTransferCoordinator.cutFoodRowsToClipboard(
+        isoDate,
+        rowIndices,
+        sourceGroupName
+      );
+    }
     pasteFoodClipboard(isoDate, targetGroupName) {
       return this.dayTransferCoordinator.pasteFoodClipboard(isoDate, targetGroupName);
     }
@@ -29157,6 +30759,19 @@ ${clone.outerHTML}`;
       } else if (trendsInfo) {
         this.trendsCoordinator.ensureTabLoaded(tabId);
       }
+    }
+    reorderMainTabs(nextTabs) {
+      if (nextTabs.length !== this.openMainTabs.length) return;
+      const currentSet = new Set(this.openMainTabs);
+      const seen = /* @__PURE__ */ new Set();
+      for (const id of nextTabs) {
+        if (!currentSet.has(id) || seen.has(id)) return;
+        seen.add(id);
+      }
+      const unchanged = nextTabs.every((id, idx) => id === this.openMainTabs[idx]);
+      if (unchanged) return;
+      this.openMainTabs = [...nextTabs];
+      this.deps.workbenchShell.render(this.getLayoutState());
     }
     closeMainTab(tabId) {
       if (tabId === "preferences") {
@@ -29240,8 +30855,10 @@ ${clone.outerHTML}`;
         calorieTargetKcal: effectiveTarget.targetKcal,
         calorieTargetIsOverride: effectiveTarget.isOverride,
         clipboardCount: this.dayTransferCoordinator.getClipboardCount(),
+        clipboardMode: this.dayTransferCoordinator.getClipboardMode(),
         clipboardSummary: this.dayTransferCoordinator.getClipboardSummary(),
         clipboardPreservesGroups: iso ? this.dayTransferCoordinator.shouldPreserveOriginalGroupsOnPaste(iso) : false,
+        cutRowIndices: iso ? this.dayTransferCoordinator.getCutRowIndicesForIso(iso) : void 0,
         isComplete: iso ? this.isDayComplete(iso) : false,
         resolveLucideSvg: (name) => this.deps.iconCatalog.getLucideInnerSvg(name)
       });
@@ -29643,6 +31260,7 @@ ${clone.outerHTML}`;
         daySingleNoteSelected: this.daySingleNoteSelected,
         daySelectedEditableCount: this.daySelectedEditableCount,
         dayClipboardCount: this.dayTransferCoordinator.getClipboardCount(),
+        dayClipboardMode: this.dayTransferCoordinator.getClipboardMode(),
         dayClipboardSummary: this.dayTransferCoordinator.getClipboardSummary(),
         dayClipboardPreservesGroups: activeDayIso ? this.dayTransferCoordinator.shouldPreserveOriginalGroupsOnPaste(activeDayIso) : false,
         dayHasFoods: Boolean(activeSnapshot && activeSnapshot.foodCount > 0),
@@ -29662,13 +31280,14 @@ ${clone.outerHTML}`;
       }
       if (this.toggleBtn) {
         this.toggleBtn.textContent = this.isOpen ? "\u274C" : "\u2328\uFE0F";
+        this.toggleBtn.setAttribute("aria-expanded", this.isOpen ? "true" : "false");
       }
       this.updatePinnedUI();
       if (this.isOpen) {
+        this.renderAllViews();
         this.schedule(() => {
           this.querySidebar("#cronometer-sc-input")?.focus();
         }, 150);
-        void this.hydrateFromStorage();
       }
     }
     updatePinnedUI() {
@@ -29955,7 +31574,7 @@ ${clone.outerHTML}`;
       let anyDirectLogged = false;
       for (let i = 0; i < commands.length; i++) {
         const cmd = commands[i];
-        const usedDirect = await this.runAutomation(cmd.data, cmd.quantity, i);
+        const usedDirect = await this.runAutomation(cmd.data, cmd.quantity);
         if (usedDirect) anyDirectLogged = true;
       }
       if (anyDirectLogged) {
@@ -29967,12 +31586,12 @@ ${clone.outerHTML}`;
       if (!sc) return;
       const qty = sc.defaultQuantity ?? sc.baseQuantity ?? 1;
       this.showToast(`Logging ${code}...`, "info");
-      const usedDirect = await this.runAutomation(sc, qty, 0);
+      const usedDirect = await this.runAutomation(sc, qty);
       if (usedDirect) {
         await this.maybeSoftRefreshAfterDirect();
       }
     }
-    async runAutomation(foodData, quantity, orderOffset = 0) {
+    async runAutomation(foodData, quantity) {
       const banner = this.querySidebar("#cronometer-sc-active-automation");
       const titleEl = this.querySidebar("#cronometer-sc-active-title");
       const stepEl = this.querySidebar("#cronometer-sc-step");
@@ -29983,20 +31602,28 @@ ${clone.outerHTML}`;
           const activeDayDate = parseDayMainTabId(this.activeMainTab);
           if (activeDayDate) {
             const iso = toIsoDateKey(activeDayDate);
-            const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
-            const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-            const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-            const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-            const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
-            const domGroupNames = scrapeDomMealGroupNames(document);
-            if (domGroupNames.length > 0) {
-              this.captureKnownDiaryGroups(domGroupNames, false);
+            if (this.isDayComplete(iso)) {
+              if (banner) banner.style.display = "none";
+              this.showToast(
+                "This day is marked complete. Mark it incomplete to make edits.",
+                "info",
+                3e3
+              );
+              return false;
             }
-            const mealGroups = buildDayMealGroupOptions(
+            const currentSnapshot = this.daySnapshots.get(iso) ?? this.buildEmptyDaySnapshot(iso);
+            const {
+              servings: currentServings,
+              exercises: currentExercises,
+              biometrics: currentBiometrics,
+              notes: currentNotes
+            } = readDayEntryCaches(this.deps.daySync, iso);
+            const mealGroups = buildDayMealGroupOptionsWithDom(
+              activeDayDate,
               currentSnapshot,
               currentServings,
-              domGroupNames,
               this.knownDiaryGroups,
+              (groups, persist) => this.captureKnownDiaryGroups(groups, persist),
               this.knownDiaryGroupOffset
             );
             const preferredGroupName = this.deps.dayView.getPreferredAddFoodGroupName?.() ?? null;
@@ -30107,16 +31734,11 @@ ${clone.outerHTML}`;
             this.querySidebar("#cronometer-sc-input")?.focus();
             return false;
           }
-          const result = await this.deps.directClient.logFoodItem(
-            foodData,
-            quantity,
-            {
-              onStep: (text) => {
-                if (stepEl) stepEl.textContent = text;
-              }
-            },
-            orderOffset
-          );
+          const result = await this.deps.directClient.logFoodItem(foodData, quantity, {
+            onStep: (text) => {
+              if (stepEl) stepEl.textContent = text;
+            }
+          });
           this.showToast(`Logged (Direct): ${result.quantity} ${foodData.unit} ${result.foodName}`, "success");
           if (banner) banner.style.display = "none";
           this.querySidebar("#cronometer-sc-input")?.focus();
@@ -30220,34 +31842,63 @@ ${clone.outerHTML}`;
         }
       }
     }
+    ensureToastStackContainer() {
+      if (this.toastStackEl && this.toastStackEl.isConnected) {
+        return this.toastStackEl;
+      }
+      const stack = document.createElement("div");
+      stack.id = "cronometer-sc-toast-stack";
+      Object.assign(stack.style, {
+        position: "fixed",
+        bottom: "80px",
+        right: "20px",
+        display: "flex",
+        flexDirection: "column-reverse",
+        alignItems: "flex-end",
+        gap: "8px",
+        zIndex: "1000012",
+        pointerEvents: "none",
+        maxWidth: "420px"
+      });
+      document.body.appendChild(stack);
+      this.toastStackEl = stack;
+      return stack;
+    }
     showToast(message, tone = "info", duration = 4e3, bottomOffset = "80px") {
       if (!shouldDisplayToast(tone, this.onlyShowErrorMessages)) return;
+      const stack = this.ensureToastStackContainer();
+      if (stack.childElementCount === 0) {
+        stack.style.bottom = bottomOffset;
+      }
       const toast = document.createElement("div");
+      const isUrgent = tone === "warning" || tone === "error";
+      toast.setAttribute("role", isUrgent ? "alert" : "status");
+      toast.setAttribute("aria-live", isUrgent ? "assertive" : "polite");
       let bg = "#0284c7";
       if (tone === "success") bg = "#16a34a";
-      if (tone === "warning" || tone === "error") bg = "#dc2626";
+      if (isUrgent) bg = "#dc2626";
       Object.assign(toast.style, {
-        position: "fixed",
-        bottom: bottomOffset,
-        right: "20px",
         padding: "12px 18px",
         backgroundColor: bg,
         color: "#ffffff",
         borderRadius: "6px",
         boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
-        zIndex: "1000012",
         fontSize: "13px",
-        fontFamily: "'Inter', sans-serif",
+        fontFamily: SYSTEM_UI_FONT_STACK,
         fontWeight: "500",
+        pointerEvents: "auto",
         transition: "opacity 0.2s ease, transform 0.2s ease"
       });
       toast.textContent = message;
-      document.body.appendChild(toast);
+      stack.appendChild(toast);
       this.schedule(() => {
         toast.style.opacity = "0";
         toast.style.transform = "translateY(10px)";
         this.schedule(() => {
           toast.remove();
+          if (this.toastStackEl && this.toastStackEl.childElementCount === 0) {
+            this.toastStackEl.style.bottom = "80px";
+          }
         }, 200);
       }, duration);
     }
@@ -30257,11 +31908,6 @@ ${clone.outerHTML}`;
   var DAY_ADD_FOOD_MODAL_ID = "cronometer-sc-day-add-food-modal";
   var DAY_ADD_FOOD_STYLE_ID = "cronometer-sc-day-add-food-style";
   var SEARCH_DEBOUNCE_MS = 250;
-  function formatCurrentLocalTimeHm(now = /* @__PURE__ */ new Date()) {
-    const hh = String(now.getHours()).padStart(2, "0");
-    const mm = String(now.getMinutes()).padStart(2, "0");
-    return `${hh}:${mm}`;
-  }
   function parseTimeInputToHms(raw, fallback = /* @__PURE__ */ new Date()) {
     const match = String(raw || "").trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
     if (match) {
@@ -30322,14 +31968,14 @@ ${clone.outerHTML}`;
       --daf-red-border: #fecaca;
       position: fixed;
       inset: 0;
-      z-index: 1000014;
+      z-index: ${MODAL_Z_INDEX.addFood};
       background-color: rgba(15, 23, 42, 0.56);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 18px;
       box-sizing: border-box;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       color: var(--daf-text);
       user-select: text;
     }
@@ -30790,6 +32436,13 @@ ${clone.outerHTML}`;
       color: var(--daf-blue);
       font-weight: 600;
     }
+
+    .sc-daf-btn:focus-visible,
+    .sc-daf-close:focus-visible,
+    .sc-daf-result-btn:focus-visible {
+      outline: 2px solid var(--daf-blue);
+      outline-offset: 2px;
+    }
   `;
   }
   var DayAddFoodModal = class {
@@ -30801,6 +32454,8 @@ ${clone.outerHTML}`;
       this.searchTimer = null;
       this.searchSeq = 0;
       this.detailSeq = 0;
+      this.openSessionId = 0;
+      this.previouslyFocusedEl = null;
       this.rawResults = [];
       this.results = [];
       this.excludedSources = [];
@@ -30819,7 +32474,10 @@ ${clone.outerHTML}`;
       this.nextOrderByGroup = /* @__PURE__ */ new Map();
     }
     open(ctx) {
-      this.close();
+      const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+      this.close(false);
+      this.previouslyFocusedEl = prevFocus;
+      this.openSessionId += 1;
       this.ctx = ctx;
       this.ensureStyles();
       this.rawResults = [];
@@ -30831,7 +32489,8 @@ ${clone.outerHTML}`;
       this.selectedDetail = null;
       this.selectedMeasureId = null;
       this.quantityText = "100";
-      this.selectedGroupIndex = ctx.defaultGroupIndex ?? ctx.mealGroups[0]?.index ?? 0;
+      const hasDefaultGroup = typeof ctx.defaultGroupIndex === "number" && ctx.mealGroups.some((grp) => grp.index === ctx.defaultGroupIndex);
+      this.selectedGroupIndex = hasDefaultGroup ? ctx.defaultGroupIndex : ctx.mealGroups[0]?.index ?? 0;
       this.timeValue = formatCurrentLocalTimeHm();
       this.searchLoading = false;
       this.detailLoading = false;
@@ -30847,9 +32506,9 @@ ${clone.outerHTML}`;
       overlay.setAttribute("role", "dialog");
       overlay.setAttribute("aria-modal", "true");
       overlay.setAttribute("aria-labelledby", "cronometer-sc-daf-title");
-      const groupOptionsHtml = ctx.mealGroups.map(
+      const groupOptionsHtml = ctx.mealGroups.length > 0 ? ctx.mealGroups.map(
         (grp) => `<option value="${grp.index}"${grp.index === this.selectedGroupIndex ? " selected" : ""}>${escapeHtml(grp.label)}</option>`
-      ).join("");
+      ).join("") : '<option value="0" selected>Uncategorized</option>';
       const filterBarHtml = this.excludedSources.length > 0 ? `
           <div class="sc-daf-filter-bar">
             <label class="sc-daf-filter-check">
@@ -30903,7 +32562,7 @@ ${clone.outerHTML}`;
               </label>
             </div>
 
-            <div data-daf-status-wrap></div>
+            <div data-daf-status-wrap role="status" aria-live="polite"></div>
           </div>
         </div>
 
@@ -30947,6 +32606,17 @@ ${clone.outerHTML}`;
         } else if (ev.key === "ArrowUp" && this.results.length > 0) {
           ev.preventDefault();
           this.moveSelectedResult(-1);
+        }
+      });
+      const resultsEl = overlay.querySelector("[data-daf-results]");
+      resultsEl?.addEventListener("click", (ev) => {
+        const target = ev.target instanceof Element ? ev.target : null;
+        const btn = target?.closest("[data-daf-hit-id]");
+        if (!btn) return;
+        const id = Number.parseInt(btn.dataset.dafHitId || "", 10);
+        const hit = this.results.find((item) => item.id === id);
+        if (hit) {
+          void this.selectHit(hit, { focusQuantity: true });
         }
       });
       searchBtn?.addEventListener("click", () => {
@@ -31010,10 +32680,12 @@ ${clone.outerHTML}`;
     isOpen() {
       return this.overlayEl !== null;
     }
-    close() {
+    close(restoreFocus = true) {
       this.clearSearchTimer();
+      this.openSessionId += 1;
       this.searchSeq += 1;
       this.detailSeq += 1;
+      this.submitting = false;
       if (this.keydownHandler) {
         window.removeEventListener("keydown", this.keydownHandler, true);
         this.keydownHandler = null;
@@ -31021,9 +32693,14 @@ ${clone.outerHTML}`;
       this.overlayEl?.remove();
       this.overlayEl = null;
       this.ctx = null;
+      const prevFocus = this.previouslyFocusedEl;
+      this.previouslyFocusedEl = null;
+      if (restoreFocus) {
+        restoreFocusSafely(prevFocus);
+      }
     }
     dispose() {
-      this.close();
+      this.close(false);
       this.styleEl?.remove();
       this.styleEl = null;
     }
@@ -31146,7 +32823,7 @@ ${clone.outerHTML}`;
       const nextIdx = currentIdx < 0 ? delta > 0 ? 0 : this.results.length - 1 : Math.max(0, Math.min(this.results.length - 1, currentIdx + delta));
       const target = this.results[nextIdx];
       if (target) {
-        void this.selectHit(target);
+        void this.selectHit(target, { focusQuantity: false });
       }
     }
     renderResultsList(emptyMessage) {
@@ -31180,15 +32857,6 @@ ${clone.outerHTML}`;
           </button>
         `;
       }).join("");
-      for (const btn of Array.from(listEl.querySelectorAll("[data-daf-hit-id]"))) {
-        btn.addEventListener("click", () => {
-          const id = Number.parseInt(btn.dataset.dafHitId || "", 10);
-          const hit = this.results.find((item) => item.id === id);
-          if (hit) {
-            void this.selectHit(hit);
-          }
-        });
-      }
       if (this.selectedHit) {
         const selectedBtn = listEl.querySelector(
           `[data-daf-hit-id="${this.selectedHit.id}"]`
@@ -31196,8 +32864,9 @@ ${clone.outerHTML}`;
         selectedBtn?.scrollIntoView({ block: "nearest" });
       }
     }
-    async selectHit(hit) {
+    async selectHit(hit, options = {}) {
       if (!this.ctx || !this.overlayEl) return;
+      const shouldFocusQty = options.focusQuantity !== false;
       const seq = ++this.detailSeq;
       this.selectedHit = hit;
       this.selectedDetail = null;
@@ -31219,9 +32888,11 @@ ${clone.outerHTML}`;
         this.quantityText = String(getDefaultQuantityForMeasure(preferredMeasure));
         this.renderDetailArea();
         this.updateSubmitButtons();
-        const qtyInput = this.overlayEl.querySelector("[data-daf-qty]");
-        qtyInput?.focus();
-        qtyInput?.select();
+        if (shouldFocusQty) {
+          const qtyInput = this.overlayEl.querySelector("[data-daf-qty]");
+          qtyInput?.focus();
+          qtyInput?.select();
+        }
       } catch (err) {
         if (seq !== this.detailSeq || !this.overlayEl) return;
         this.detailLoading = false;
@@ -31387,8 +33058,10 @@ ${clone.outerHTML}`;
         wrap.innerHTML = "";
         return;
       }
-      const cls = this.statusMessage.kind === "error" ? "sc-daf-status sc-daf-status-error" : "sc-daf-status sc-daf-status-success";
-      wrap.innerHTML = `<div class="${cls}">${escapeHtml(this.statusMessage.text)}</div>`;
+      const isError = this.statusMessage.kind === "error";
+      const cls = isError ? "sc-daf-status sc-daf-status-error" : "sc-daf-status sc-daf-status-success";
+      const roleAttr = isError ? ' role="alert"' : "";
+      wrap.innerHTML = `<div class="${cls}"${roleAttr}>${escapeHtml(this.statusMessage.text)}</div>`;
     }
     canSubmit() {
       if (!this.selectedHit || this.detailLoading || this.submitting) return false;
@@ -31419,12 +33092,14 @@ ${clone.outerHTML}`;
       const translationId = extractHitTranslationId(this.selectedHit);
       const foodName = this.selectedHit.name || this.selectedDetail?.name || "";
       const unitLabel = measure?.name || this.selectedHit.measureDisplayName || "serving";
+      const sessionId = this.openSessionId;
+      const ctx = this.ctx;
       this.submitting = true;
       this.statusMessage = null;
       this.renderStatus();
       this.updateSubmitButtons();
       try {
-        await this.ctx.onSubmit({
+        await ctx.onSubmit({
           foodId: this.selectedHit.id,
           foodName,
           translationId,
@@ -31439,13 +33114,13 @@ ${clone.outerHTML}`;
           order,
           keepOpen
         });
+        if (sessionId !== this.openSessionId || !this.overlayEl) return;
         this.nextOrderByGroup.set(this.selectedGroupIndex, order + 1);
         this.submitting = false;
         if (!keepOpen) {
           this.close();
           return;
         }
-        if (!this.overlayEl) return;
         this.statusMessage = {
           kind: "success",
           text: `Added ${formatCompactMetric(qty)} ${unitLabel} ${foodName}.`
@@ -31456,6 +33131,7 @@ ${clone.outerHTML}`;
         searchInput?.focus();
         searchInput?.select();
       } catch (err) {
+        if (sessionId !== this.openSessionId || !this.overlayEl) return;
         this.submitting = false;
         const message = err instanceof Error ? err.message : String(err);
         this.statusMessage = { kind: "error", text: message };
@@ -31475,15 +33151,22 @@ ${clone.outerHTML}`;
     #${DAY_DELETE_CONFIRM_MODAL_ID} {
       position: fixed;
       inset: 0;
-      z-index: 2147483644;
-      display: none;
+      display: flex;
       align-items: center;
       justify-content: center;
       padding: 20px;
       background: rgba(15, 23, 42, 0.56);
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       box-sizing: border-box;
       user-select: text;
+    }
+
+    #${DAY_EDIT_FOOD_MODAL_ID} {
+      z-index: ${MODAL_Z_INDEX.crudDialog};
+    }
+
+    #${DAY_DELETE_CONFIRM_MODAL_ID} {
+      z-index: ${MODAL_Z_INDEX.deleteConfirm};
     }
 
     #${DAY_EDIT_FOOD_MODAL_ID}[data-theme="light"],
@@ -31839,6 +33522,12 @@ ${clone.outerHTML}`;
       flex-shrink: 0;
       font-variant-numeric: tabular-nums;
     }
+
+    .sc-ed-btn:focus-visible,
+    .sc-ed-close:focus-visible {
+      outline: 2px solid var(--ed-accent);
+      outline-offset: 2px;
+    }
   `;
   }
   function ensureModalStyles() {
@@ -31847,6 +33536,11 @@ ${clone.outerHTML}`;
     style.id = DAY_EDIT_FOOD_STYLE_ID;
     style.textContent = buildModalCss();
     document.head.appendChild(style);
+  }
+  function cleanupModalStylesIfUnused() {
+    if (!document.getElementById(DAY_EDIT_FOOD_MODAL_ID) && !document.getElementById(DAY_DELETE_CONFIRM_MODAL_ID)) {
+      document.getElementById(DAY_EDIT_FOOD_STYLE_ID)?.remove();
+    }
   }
   function formatEditableQuantity(value) {
     if (!Number.isFinite(value) || value <= 0) return "1";
@@ -31867,16 +33561,13 @@ ${clone.outerHTML}`;
       this.submitting = false;
       this.errorText = null;
       this.loadSeq = 0;
-      this.keydownHandler = (e) => {
-        if (!this.isOpen()) return;
-        if (e.key === "Escape") {
-          e.preventDefault();
-          if (!this.submitting) this.close();
-        }
-      };
-      window.addEventListener("keydown", this.keydownHandler);
+      this.previouslyFocusedEl = null;
+      this.keydownHandler = null;
     }
     open(ctx) {
+      const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+      this.close(false);
+      this.previouslyFocusedEl = prevFocus;
       ensureModalStyles();
       this.ctx = ctx;
       this.detail = null;
@@ -31888,10 +33579,8 @@ ${clone.outerHTML}`;
       this.loadingDetail = true;
       this.submitting = false;
       this.errorText = null;
-      this.ensureOverlay();
+      this.mountOverlay(ctx.theme);
       if (!this.overlayEl) return;
-      this.overlayEl.dataset.theme = ctx.theme;
-      this.overlayEl.style.display = "flex";
       this.render();
       const seq = ++this.loadSeq;
       void ctx.loadFoodDetail(ctx.serving.foodId).then((bundle) => {
@@ -31929,29 +33618,37 @@ ${clone.outerHTML}`;
         this.overlayEl.dataset.theme = theme;
       }
     }
-    close() {
+    close(restoreFocus = true) {
       this.loadSeq += 1;
       this.ctx = null;
       this.detail = null;
       this.submitting = false;
+      this.errorText = null;
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
       if (this.overlayEl) {
-        this.overlayEl.style.display = "none";
-        this.overlayEl.innerHTML = "";
+        this.overlayEl.remove();
+        this.overlayEl = null;
+      }
+      const prevFocus = this.previouslyFocusedEl;
+      this.previouslyFocusedEl = null;
+      if (restoreFocus) {
+        restoreFocusSafely(prevFocus);
       }
     }
     isOpen() {
-      return Boolean(this.ctx && this.overlayEl && this.overlayEl.style.display !== "none");
+      return Boolean(this.ctx && this.overlayEl);
     }
     dispose() {
-      window.removeEventListener("keydown", this.keydownHandler);
-      this.close();
-      this.overlayEl?.remove();
-      this.overlayEl = null;
+      this.close(false);
+      cleanupModalStylesIfUnused();
     }
-    ensureOverlay() {
-      if (this.overlayEl) return;
+    mountOverlay(theme) {
       const div = document.createElement("div");
       div.id = DAY_EDIT_FOOD_MODAL_ID;
+      div.dataset.theme = theme;
       div.setAttribute("role", "dialog");
       div.setAttribute("aria-modal", "true");
       div.setAttribute("aria-label", "Edit Food Serving");
@@ -31960,6 +33657,15 @@ ${clone.outerHTML}`;
           this.close();
         }
       });
+      this.keydownHandler = (e) => {
+        if (!this.isOpen()) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!this.submitting) this.close();
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler, true);
       document.body.appendChild(div);
       this.overlayEl = div;
     }
@@ -32102,7 +33808,7 @@ ${clone.outerHTML}`;
                     value="${escapeHtml(this.timeStr)}"
                     ${this.submitting ? "disabled" : ""}
                   />
-                  ${this.timeStr ? `<button type="button" class="sc-ed-btn" id="sc-ed-clear-time-btn" title="Clear timestamp" ${this.submitting ? "disabled" : ""}>Clear</button>` : ""}
+                  <button type="button" class="sc-ed-btn" id="sc-ed-clear-time-btn" title="Clear timestamp"${this.timeStr ? "" : " hidden"}${this.submitting ? " disabled" : ""}>Clear</button>
                 </div>
               </div>
             </div>
@@ -32111,7 +33817,7 @@ ${clone.outerHTML}`;
               ${this.loadingDetail ? '<div class="sc-ed-preview-meta">Loading serving units and nutrition profile\u2026</div>' : this.renderPreviewHtml()}
             </div>
 
-            ${this.errorText ? `<div class="sc-ed-error">${escapeHtml(this.errorText)}</div>` : ""}
+            ${this.errorText ? `<div class="sc-ed-error" role="alert">${escapeHtml(this.errorText)}</div>` : ""}
           </div>
 
           <div class="sc-ed-footer">
@@ -32147,13 +33853,13 @@ ${clone.outerHTML}`;
       root.querySelector("#sc-ed-inspect-btn")?.addEventListener("click", () => {
         if (this.submitting) return;
         const onInspect = ctx.onInspectNutrients;
-        this.close();
+        this.close(false);
         onInspect();
       });
       root.querySelector("#sc-ed-delete-btn")?.addEventListener("click", () => {
         if (this.submitting) return;
         const onDelete = ctx.onRequestDelete;
-        this.close();
+        this.close(false);
         onDelete();
       });
       const qtyInput = root.querySelector("#sc-ed-qty-input");
@@ -32177,16 +33883,20 @@ ${clone.outerHTML}`;
         }
       });
       const timeInput = root.querySelector("#sc-ed-time-input");
+      const clearTimeBtn = root.querySelector("#sc-ed-clear-time-btn");
       timeInput?.addEventListener("input", () => {
-        const hadTime = this.timeStr.length > 0;
         this.timeStr = timeInput.value;
-        if (hadTime !== this.timeStr.length > 0) {
-          this.render();
+        if (clearTimeBtn) {
+          clearTimeBtn.hidden = this.timeStr.length === 0;
         }
       });
-      root.querySelector("#sc-ed-clear-time-btn")?.addEventListener("click", () => {
+      clearTimeBtn?.addEventListener("click", () => {
         this.timeStr = "";
-        this.render();
+        if (timeInput) {
+          timeInput.value = "";
+          timeInput.focus();
+        }
+        clearTimeBtn.hidden = true;
       });
       const form = root.querySelector("#sc-ed-form");
       form?.addEventListener("submit", (e) => {
@@ -32244,8 +33954,10 @@ ${clone.outerHTML}`;
           flag1: ctx.serving.flag1,
           flag2: ctx.serving.flag2
         });
+        if (this.ctx !== ctx || !this.overlayEl) return;
         this.close();
       } catch (err) {
+        if (this.ctx !== ctx || !this.overlayEl) return;
         this.submitting = false;
         this.errorText = err instanceof Error ? err.message : "Could not update serving in Cronometer.";
         this.render();
@@ -32258,29 +33970,19 @@ ${clone.outerHTML}`;
       this.ctx = null;
       this.deleting = false;
       this.errorText = null;
-      this.keydownHandler = (e) => {
-        if (!this.isOpen()) return;
-        if (e.key === "Escape") {
-          e.preventDefault();
-          if (!this.deleting) this.close();
-        } else if (e.key === "Enter" && !this.deleting) {
-          const active = document.activeElement;
-          if (active?.id === "sc-del-cancel-btn" || active?.id === "sc-del-close-btn") return;
-          e.preventDefault();
-          void this.handleConfirm();
-        }
-      };
-      window.addEventListener("keydown", this.keydownHandler);
+      this.previouslyFocusedEl = null;
+      this.keydownHandler = null;
     }
     open(ctx) {
+      const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+      this.close(false);
+      this.previouslyFocusedEl = prevFocus;
       ensureModalStyles();
       this.ctx = ctx;
       this.deleting = false;
       this.errorText = null;
-      this.ensureOverlay();
+      this.mountOverlay(ctx.theme);
       if (!this.overlayEl) return;
-      this.overlayEl.dataset.theme = ctx.theme;
-      this.overlayEl.style.display = "flex";
       this.render();
       this.overlayEl.querySelector("#sc-del-confirm-btn")?.focus();
     }
@@ -32292,28 +33994,35 @@ ${clone.outerHTML}`;
         this.overlayEl.dataset.theme = theme;
       }
     }
-    close() {
+    close(restoreFocus = true) {
       this.ctx = null;
       this.deleting = false;
       this.errorText = null;
+      if (this.keydownHandler) {
+        window.removeEventListener("keydown", this.keydownHandler, true);
+        this.keydownHandler = null;
+      }
       if (this.overlayEl) {
-        this.overlayEl.style.display = "none";
-        this.overlayEl.innerHTML = "";
+        this.overlayEl.remove();
+        this.overlayEl = null;
+      }
+      const prevFocus = this.previouslyFocusedEl;
+      this.previouslyFocusedEl = null;
+      if (restoreFocus) {
+        restoreFocusSafely(prevFocus);
       }
     }
     isOpen() {
-      return Boolean(this.ctx && this.overlayEl && this.overlayEl.style.display !== "none");
+      return Boolean(this.ctx && this.overlayEl);
     }
     dispose() {
-      window.removeEventListener("keydown", this.keydownHandler);
-      this.close();
-      this.overlayEl?.remove();
-      this.overlayEl = null;
+      this.close(false);
+      cleanupModalStylesIfUnused();
     }
-    ensureOverlay() {
-      if (this.overlayEl) return;
+    mountOverlay(theme) {
       const div = document.createElement("div");
       div.id = DAY_DELETE_CONFIRM_MODAL_ID;
+      div.dataset.theme = theme;
       div.setAttribute("role", "dialog");
       div.setAttribute("aria-modal", "true");
       div.setAttribute("aria-label", "Confirm Delete Food Serving");
@@ -32322,6 +34031,21 @@ ${clone.outerHTML}`;
           this.close();
         }
       });
+      this.keydownHandler = (e) => {
+        if (!this.isOpen()) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!this.deleting) this.close();
+        } else if (e.key === "Enter" && !this.deleting) {
+          const active = document.activeElement;
+          if (active?.id === "sc-del-cancel-btn" || active?.id === "sc-del-close-btn") return;
+          e.preventDefault();
+          e.stopPropagation();
+          void this.handleConfirm();
+        }
+      };
+      window.addEventListener("keydown", this.keydownHandler, true);
       document.body.appendChild(div);
       this.overlayEl = div;
     }
@@ -32352,7 +34076,7 @@ ${clone.outerHTML}`;
 
         <div class="sc-ed-body">
           <ul class="sc-ed-delete-list">${itemsHtml}</ul>
-          ${this.errorText ? `<div class="sc-ed-error">${escapeHtml(this.errorText)}</div>` : ""}
+          ${this.errorText ? `<div class="sc-ed-error" role="alert">${escapeHtml(this.errorText)}</div>` : ""}
         </div>
 
         <div class="sc-ed-footer">
@@ -32380,19 +34104,504 @@ ${clone.outerHTML}`;
     }
     async handleConfirm() {
       if (!this.ctx || this.deleting) return;
+      const ctx = this.ctx;
       this.deleting = true;
       this.errorText = null;
       this.render();
       try {
-        await this.ctx.onConfirm();
+        await ctx.onConfirm();
+        if (this.ctx !== ctx || !this.overlayEl) return;
         this.close();
       } catch (err) {
+        if (this.ctx !== ctx || !this.overlayEl) return;
         this.deleting = false;
         this.errorText = err instanceof Error ? err.message : "Could not delete serving from Cronometer.";
         this.render();
       }
     }
   };
+
+  // extension-src/grocery/xlsxBuilder.ts
+  var CRC32_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+      }
+      table[i] = c >>> 0;
+    }
+    return table;
+  })();
+  function computeCrc32(bytes) {
+    let crc = 4294967295;
+    for (let i = 0; i < bytes.length; i++) {
+      crc = CRC32_TABLE[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
+    }
+    return (crc ^ 4294967295) >>> 0;
+  }
+  function createStoreZip(entries) {
+    const encoder = new TextEncoder();
+    const now = /* @__PURE__ */ new Date();
+    const dosTime = (now.getHours() & 31) << 11 | (now.getMinutes() & 63) << 5 | now.getSeconds() >> 1 & 31;
+    const dosDate = (Math.max(now.getFullYear(), 1980) - 1980 & 127) << 9 | (now.getMonth() + 1 & 15) << 5 | now.getDate() & 31;
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const entry of entries) {
+      const nameBytes = encoder.encode(entry.name);
+      const fileData = entry.data;
+      const crc = computeCrc32(fileData);
+      const size = fileData.length;
+      const localHeader = new Uint8Array(30 + nameBytes.length);
+      const lv = new DataView(localHeader.buffer);
+      lv.setUint32(0, 67324752, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 2048, true);
+      lv.setUint16(8, 0, true);
+      lv.setUint16(10, dosTime, true);
+      lv.setUint16(12, dosDate, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, size, true);
+      lv.setUint32(22, size, true);
+      lv.setUint16(26, nameBytes.length, true);
+      lv.setUint16(28, 0, true);
+      localHeader.set(nameBytes, 30);
+      const centralHeader = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(centralHeader.buffer);
+      cv.setUint32(0, 33639248, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 2048, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, dosTime, true);
+      cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true);
+      cv.setUint32(24, size, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      centralHeader.set(nameBytes, 46);
+      localParts.push(localHeader, fileData);
+      centralParts.push(centralHeader);
+      offset += localHeader.length + fileData.length;
+    }
+    const centralDirSize = centralParts.reduce((acc, part) => acc + part.length, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 101010256, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, centralDirSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+    const output = new Uint8Array(offset + centralDirSize + eocd.length);
+    let cursor = 0;
+    for (const part of localParts) {
+      output.set(part, cursor);
+      cursor += part.length;
+    }
+    for (const part of centralParts) {
+      output.set(part, cursor);
+      cursor += part.length;
+    }
+    output.set(eocd, cursor);
+    return output;
+  }
+
+  // extension-src/cronometer/nutrientSpreadsheetExporter.ts
+  function escapeXml(str) {
+    return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+  }
+  function toExcelColName(indexZeroBased) {
+    let n = indexZeroBased + 1;
+    let out = "";
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      out = String.fromCharCode(65 + rem) + out;
+      n = Math.floor((n - 1) / 26);
+    }
+    return out;
+  }
+  function sanitizeSheetTabName(raw) {
+    const cleaned = raw.replace(/[\\/?*[\]:]/g, " ").replace(/\s+/g, " ").trim();
+    return (cleaned || "Nutrients").slice(0, 31);
+  }
+  function sanitizeTsvCell(raw) {
+    const cleaned = raw.replace(/[\t\r\n]+/g, " ").trim();
+    return /^[=+\-@]/.test(cleaned) ? `'${cleaned}` : cleaned;
+  }
+  function roundNum(value, decimals = 4) {
+    if (!Number.isFinite(value)) return 0;
+    const factor = Math.pow(10, decimals);
+    return Math.round(value * factor) / factor;
+  }
+  function formatNutrientExportFileName(dateIso, scopeLabel, ext = "xlsx") {
+    const slug = scopeLabel.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    const cleanDate = dateIso.replace(/[^0-9-]/g, "") || "day";
+    return sanitizeFileName(`cronometer-nutrients-${slug || "all"}-${cleanDate}.${ext}`);
+  }
+  function formatGoogleSheetTitle(scopeLabel, dateIso, now = /* @__PURE__ */ new Date()) {
+    const cleanScope = String(scopeLabel || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim();
+    const cleanDate = String(dateIso || "").replace(/[^0-9-]/g, "") || "day";
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    return `Cronometer ${cleanScope || "Nutrients"} ${cleanDate} ${hh}${mm}`.slice(0, 120);
+  }
+  function buildNutrientBreakdownTsv(breakdown, dateLabel) {
+    const n = breakdown.nutrient;
+    const secondColHeader = breakdown.mode === "grouped" ? "Servings" : "Time";
+    const lines = [
+      [
+        sanitizeTsvCell(`${n.name} (${n.unit}) \u2014 ${dateLabel}`),
+        "",
+        "",
+        "",
+        "",
+        ""
+      ].join("	"),
+      [
+        "Food",
+        secondColHeader,
+        "Weight (g)",
+        `${n.name} (${n.unit})`,
+        "% of Total",
+        "% of RDA"
+      ].join("	")
+    ];
+    for (const row of breakdown.rows) {
+      const secondCol = breakdown.mode === "grouped" ? String(row.servingCount) : row.times[0] || "";
+      lines.push(
+        [
+          sanitizeTsvCell(row.foodName),
+          sanitizeTsvCell(secondCol),
+          String(roundNum(row.grams, 2)),
+          String(roundNum(row.amount, 4)),
+          row.percentOfTotal !== null ? `${roundNum(row.percentOfTotal, 1)}%` : "",
+          row.percentOfRda !== null ? `${roundNum(row.percentOfRda, 1)}%` : ""
+        ].join("	")
+      );
+    }
+    lines.push(
+      [
+        "Total",
+        String(breakdown.rows.length),
+        String(roundNum(breakdown.totalGrams, 2)),
+        String(roundNum(breakdown.totalAmount, 4)),
+        breakdown.totalAmount > 0 ? "100%" : "",
+        n.percentRda !== null ? `${roundNum(n.percentRda, 1)}%` : ""
+      ].join("	")
+    );
+    if (n.rda !== null || n.max !== null) {
+      lines.push(
+        [
+          "Target (RDA / Max)",
+          "",
+          "",
+          n.rda !== null ? String(roundNum(n.rda, 4)) : "",
+          n.max !== null ? `Max ${roundNum(n.max, 4)} ${n.unit}` : "",
+          ""
+        ].join("	")
+      );
+    }
+    return lines.join("\n");
+  }
+  function buildNutrientGroupMatrixTsv(matrix, dateLabel, valueMode = "amount", includedRowIds) {
+    const secondColHeader = matrix.mode === "grouped" ? "Servings" : "Time";
+    const modeSuffix = valueMode === "percentTotal" ? " (% Total)" : valueMode === "percentRda" ? " (% RDA)" : "";
+    const headerRow = [
+      "Food",
+      secondColHeader,
+      "Weight (g)",
+      ...matrix.nutrients.map(
+        (n) => sanitizeTsvCell(valueMode === "amount" ? `${n.name} (${n.unit})` : `${n.name}${modeSuffix}`)
+      )
+    ];
+    const lines = [
+      sanitizeTsvCell(`${matrix.label}${modeSuffix} \u2014 ${dateLabel}`),
+      headerRow.join("	")
+    ];
+    const visibleRows = includedRowIds ? matrix.rows.filter((r) => includedRowIds.has(r.id)) : matrix.rows;
+    for (const row of visibleRows) {
+      const secondCol = matrix.mode === "grouped" ? String(row.servingCount) : row.times[0] || "";
+      const cells = matrix.nutrients.map((n) => {
+        const amount = row.values[n.key] ?? 0;
+        if (valueMode === "percentTotal") {
+          return n.amount > 1e-9 ? `${roundNum(amount / n.amount * 100, 1)}%` : "";
+        }
+        if (valueMode === "percentRda") {
+          return n.rda !== null && n.rda > 0 ? `${roundNum(amount / n.rda * 100, 1)}%` : "";
+        }
+        return String(roundNum(amount, 4));
+      });
+      lines.push(
+        [sanitizeTsvCell(row.foodName), sanitizeTsvCell(secondCol), String(roundNum(row.grams, 2)), ...cells].join(
+          "	"
+        )
+      );
+    }
+    lines.push(
+      [
+        "Total",
+        String(visibleRows.length),
+        String(roundNum(matrix.totalGrams, 2)),
+        ...matrix.nutrients.map((n) => {
+          if (valueMode === "percentTotal") return n.amount > 1e-9 ? "100%" : "";
+          if (valueMode === "percentRda") {
+            return n.percentRda !== null ? `${roundNum(n.percentRda, 1)}%` : "";
+          }
+          return String(roundNum(n.amount, 4));
+        })
+      ].join("	")
+    );
+    lines.push(
+      [
+        "RDA",
+        "",
+        "",
+        ...matrix.nutrients.map((n) => n.rda !== null ? String(roundNum(n.rda, 4)) : "")
+      ].join("	")
+    );
+    lines.push(
+      [
+        "% of RDA",
+        "",
+        "",
+        ...matrix.nutrients.map((n) => n.percentRda !== null ? `${roundNum(n.percentRda, 1)}%` : "")
+      ].join("	")
+    );
+    return lines.join("\n");
+  }
+  function buildWorksheetXml(sheet) {
+    const colsXml = sheet.colWidths.map(
+      (width, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${width}" customWidth="1"/>`
+    ).join("");
+    const rowsXml = sheet.rows.map((cells, rowIdx) => {
+      const r = rowIdx + 1;
+      const cellsXml = cells.map((cell, colIdx) => {
+        const ref = `${toExcelColName(colIdx)}${r}`;
+        if (cell.kind === "number") {
+          return `<c r="${ref}" s="${cell.styleIndex}"><v>${cell.value}</v></c>`;
+        }
+        if (cell.kind === "formula") {
+          return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml(String(cell.value))}</f></c>`;
+        }
+        return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml(
+          String(cell.value)
+        )}</t></is></c>`;
+      }).join("");
+      return `<row r="${r}">${cellsXml}</row>`;
+    }).join("");
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${rowsXml}</sheetData></worksheet>`;
+  }
+  function buildStylesXml() {
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.##"/><numFmt numFmtId="165" formatCode="0.0%"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1D4ED8"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1"/><xf numFmtId="164" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/><xf numFmtId="165" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/></cellXfs></styleSheet>';
+  }
+  function buildSingleBreakdownSheet(breakdown, dateLabel) {
+    const n = breakdown.nutrient;
+    const secondColHeader = breakdown.mode === "grouped" ? "Servings" : "Time";
+    const rows = [
+      [{ kind: "text", value: `${n.name} (${n.unit}) \u2014 ${dateLabel}`, styleIndex: 1 }],
+      [
+        { kind: "text", value: "Food", styleIndex: 2 },
+        { kind: "text", value: secondColHeader, styleIndex: 2 },
+        { kind: "text", value: "Weight (g)", styleIndex: 2 },
+        { kind: "text", value: `${n.name} (${n.unit})`, styleIndex: 2 },
+        { kind: "text", value: "% of Total", styleIndex: 2 },
+        { kind: "text", value: "% of RDA", styleIndex: 2 }
+      ]
+    ];
+    const firstDataRow = 3;
+    const lastDataRow = firstDataRow + breakdown.rows.length - 1;
+    const totalRowNum = lastDataRow + 1;
+    const rdaRowNum = totalRowNum + 1;
+    for (let i = 0; i < breakdown.rows.length; i += 1) {
+      const item = breakdown.rows[i];
+      const r = firstDataRow + i;
+      const secondCell = breakdown.mode === "grouped" ? { kind: "number", value: item.servingCount, styleIndex: 3 } : { kind: "text", value: item.times[0] || "", styleIndex: 0 };
+      rows.push([
+        { kind: "text", value: item.foodName, styleIndex: 0 },
+        secondCell,
+        { kind: "number", value: roundNum(item.grams, 2), styleIndex: 3 },
+        { kind: "number", value: roundNum(item.amount, 4), styleIndex: 3 },
+        {
+          kind: "formula",
+          value: `IF(D${totalRowNum}>0,D${r}/D${totalRowNum},0)`,
+          styleIndex: 4
+        },
+        n.rda !== null && n.rda > 0 ? { kind: "formula", value: `IF(D${rdaRowNum}>0,D${r}/D${rdaRowNum},0)`, styleIndex: 4 } : { kind: "text", value: "", styleIndex: 0 }
+      ]);
+    }
+    const hasData = breakdown.rows.length > 0;
+    rows.push([
+      { kind: "text", value: "Total", styleIndex: 5 },
+      { kind: "number", value: breakdown.rows.length, styleIndex: 6 },
+      hasData ? { kind: "formula", value: `SUM(C${firstDataRow}:C${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 },
+      hasData ? { kind: "formula", value: `SUM(D${firstDataRow}:D${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 },
+      hasData ? { kind: "formula", value: `IF(D${totalRowNum}>0,1,0)`, styleIndex: 7 } : { kind: "number", value: 0, styleIndex: 7 },
+      n.rda !== null && n.rda > 0 ? { kind: "formula", value: `IF(D${rdaRowNum}>0,D${totalRowNum}/D${rdaRowNum},0)`, styleIndex: 7 } : { kind: "text", value: "", styleIndex: 5 }
+    ]);
+    rows.push([
+      { kind: "text", value: "Daily Target (RDA)", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      n.rda !== null ? { kind: "number", value: roundNum(n.rda, 4), styleIndex: 3 } : { kind: "text", value: "", styleIndex: 0 },
+      {
+        kind: "text",
+        value: n.max !== null ? `Max: ${roundNum(n.max, 4)} ${n.unit}` : "",
+        styleIndex: 0
+      },
+      { kind: "text", value: "", styleIndex: 0 }
+    ]);
+    return {
+      name: sanitizeSheetTabName(n.name),
+      colWidths: [42, 12, 13, 18, 13, 13],
+      rows
+    };
+  }
+  function buildMatrixSheet(matrix, dateLabel, includedRowIds) {
+    const secondColHeader = matrix.mode === "grouped" ? "Servings" : "Time";
+    const visibleRows = includedRowIds ? matrix.rows.filter((r) => includedRowIds.has(r.id)) : matrix.rows;
+    const headerCells = [
+      { kind: "text", value: "Food", styleIndex: 2 },
+      { kind: "text", value: secondColHeader, styleIndex: 2 },
+      { kind: "text", value: "Weight (g)", styleIndex: 2 },
+      ...matrix.nutrients.map((n) => ({
+        kind: "text",
+        value: `${n.name} (${n.unit})`,
+        styleIndex: 2
+      }))
+    ];
+    const rows = [
+      [{ kind: "text", value: `${matrix.label} \u2014 ${dateLabel}`, styleIndex: 1 }],
+      headerCells
+    ];
+    const firstDataRow = 3;
+    const lastDataRow = firstDataRow + visibleRows.length - 1;
+    const totalRowNum = lastDataRow + 1;
+    const rdaRowNum = totalRowNum + 1;
+    for (const item of visibleRows) {
+      const secondCell = matrix.mode === "grouped" ? { kind: "number", value: item.servingCount, styleIndex: 3 } : { kind: "text", value: item.times[0] || "", styleIndex: 0 };
+      rows.push([
+        { kind: "text", value: item.foodName, styleIndex: 0 },
+        secondCell,
+        { kind: "number", value: roundNum(item.grams, 2), styleIndex: 3 },
+        ...matrix.nutrients.map((n) => ({
+          kind: "number",
+          value: roundNum(item.values[n.key] ?? 0, 4),
+          styleIndex: 3
+        }))
+      ]);
+    }
+    const hasData = visibleRows.length > 0;
+    rows.push([
+      { kind: "text", value: "Total", styleIndex: 5 },
+      { kind: "number", value: visibleRows.length, styleIndex: 6 },
+      hasData ? { kind: "formula", value: `SUM(C${firstDataRow}:C${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 },
+      ...matrix.nutrients.map((_n, idx) => {
+        const col = toExcelColName(idx + 3);
+        return hasData ? { kind: "formula", value: `SUM(${col}${firstDataRow}:${col}${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 };
+      })
+    ]);
+    rows.push([
+      { kind: "text", value: "Daily Target (RDA)", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      ...matrix.nutrients.map(
+        (n) => n.rda !== null ? { kind: "number", value: roundNum(n.rda, 4), styleIndex: 3 } : { kind: "text", value: "", styleIndex: 0 }
+      )
+    ]);
+    rows.push([
+      { kind: "text", value: "% of RDA", styleIndex: 5 },
+      { kind: "text", value: "", styleIndex: 5 },
+      { kind: "text", value: "", styleIndex: 5 },
+      ...matrix.nutrients.map((n, idx) => {
+        if (n.rda === null || n.rda <= 0) {
+          return { kind: "text", value: "", styleIndex: 5 };
+        }
+        const col = toExcelColName(idx + 3);
+        return {
+          kind: "formula",
+          value: `IF(${col}${rdaRowNum}>0,${col}${totalRowNum}/${col}${rdaRowNum},0)`,
+          styleIndex: 7
+        };
+      })
+    ]);
+    rows.push([
+      { kind: "text", value: "Maximum", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      { kind: "text", value: "", styleIndex: 0 },
+      ...matrix.nutrients.map(
+        (n) => n.max !== null ? { kind: "number", value: roundNum(n.max, 4), styleIndex: 3 } : { kind: "text", value: "", styleIndex: 0 }
+      )
+    ]);
+    return {
+      name: sanitizeSheetTabName(matrix.label),
+      colWidths: [40, 11, 13, ...matrix.nutrients.map(() => 15)],
+      rows
+    };
+  }
+  function buildNutrientWorkbookXlsx(params) {
+    const sheets = [];
+    if (params.activeBreakdown) {
+      sheets.push(buildSingleBreakdownSheet(params.activeBreakdown, params.dateLabel));
+    }
+    const matrixSheet = buildMatrixSheet(params.matrix, params.dateLabel, params.includedRowIds);
+    if (sheets.some((s) => s.name.toLowerCase() === matrixSheet.name.toLowerCase())) {
+      matrixSheet.name = sanitizeSheetTabName(`${matrixSheet.name} Matrix`);
+    }
+    sheets.push(matrixSheet);
+    const encoder = new TextEncoder();
+    const contentTypeOverrides = sheets.map(
+      (_s, idx) => `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    ).join("");
+    const contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + contentTypeOverrides + "</Types>";
+    const rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
+    const workbookSheetsXml = sheets.map(
+      (s, idx) => `<sheet name="${escapeXml(s.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
+    ).join("");
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheetsXml}</sheets></workbook>`;
+    const sheetRelsXml = sheets.map(
+      (_s, idx) => `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
+    ).join("");
+    const stylesRelId = `rId${sheets.length + 1}`;
+    const workbookRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheetRelsXml + `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+    const entries = [
+      { name: "[Content_Types].xml", data: encoder.encode(contentTypesXml) },
+      { name: "_rels/.rels", data: encoder.encode(rootRelsXml) },
+      { name: "xl/workbook.xml", data: encoder.encode(workbookXml) },
+      { name: "xl/_rels/workbook.xml.rels", data: encoder.encode(workbookRelsXml) },
+      { name: "xl/styles.xml", data: encoder.encode(buildStylesXml()) },
+      ...sheets.map((s, idx) => ({
+        name: `xl/worksheets/sheet${idx + 1}.xml`,
+        data: encoder.encode(buildWorksheetXml(s))
+      }))
+    ];
+    return createStoreZip(entries);
+  }
+  function downloadXlsxBytes(bytes, fileName) {
+    const safeBytes = new Uint8Array(bytes.byteLength);
+    safeBytes.set(bytes);
+    const blob = new Blob([safeBytes.buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = sanitizeFileName(fileName);
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1e3);
+  }
 
   // extension-src/cronometer/dayFoodInspectorModal.ts
   var DAY_FOOD_INSPECTOR_MODAL_ID = "cronometer-sc-day-food-inspector-modal";
@@ -32412,9 +34621,9 @@ ${clone.outerHTML}`;
   }
   function buildFoodInspectorTsv(params) {
     const lines = [
-      `Food	${params.foodName}`,
-      `Serving	${params.amountText}`,
-      `Calories	${params.caloriesText}`,
+      `Food	${sanitizeTsvCell(params.foodName)}`,
+      `Serving	${sanitizeTsvCell(params.amountText)}`,
+      `Calories	${sanitizeTsvCell(params.caloriesText)}`,
       "",
       "Group	Nutrient	Amount	Unit	% Daily Target"
     ];
@@ -32422,10 +34631,10 @@ ${clone.outerHTML}`;
       for (const row of group.rows) {
         lines.push(
           [
-            group.label,
-            row.name,
+            sanitizeTsvCell(group.label),
+            sanitizeTsvCell(row.name),
             formatNutrientQuantity(row.amount),
-            row.unit,
+            sanitizeTsvCell(row.unit),
             row.percentRda !== null ? formatNutrientPercent(row.percentRda) : ""
           ].join("	")
         );
@@ -32455,14 +34664,14 @@ ${clone.outerHTML}`;
       --dfi-track: #e2e8f0;
       position: fixed;
       inset: 0;
-      z-index: 1000014;
+      z-index: ${MODAL_Z_INDEX.foodInspector};
       background-color: rgba(15, 23, 42, 0.56);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 18px;
       box-sizing: border-box;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       color: var(--dfi-text);
       user-select: text;
     }
@@ -32685,8 +34894,10 @@ ${clone.outerHTML}`;
       font-family: inherit;
     }
 
-    .sc-dfi-filter:focus {
+    .sc-dfi-filter:focus,
+    .sc-dfi-filter:focus-visible {
       border-color: var(--dfi-blue);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
     }
 
     .sc-dfi-btn {
@@ -32703,6 +34914,13 @@ ${clone.outerHTML}`;
 
     .sc-dfi-btn:hover:not(:disabled) {
       background-color: var(--dfi-hover);
+    }
+
+    .sc-dfi-btn:focus-visible,
+    .sc-dfi-seg-btn:focus-visible,
+    .sc-dfi-close:focus-visible {
+      outline: 2px solid var(--dfi-blue);
+      outline-offset: 1px;
     }
 
     .sc-dfi-body {
@@ -32834,12 +35052,15 @@ ${clone.outerHTML}`;
       this.styleEl = null;
       this.ctx = null;
       this.keydownHandler = null;
+      this.returnFocusEl = null;
       this.scopeMode = "configured";
       this.hideZeros = false;
       this.filterQuery = "";
     }
     open(ctx) {
-      this.close();
+      const prevFocus = this.isOpen() ? this.returnFocusEl : capturePreviouslyFocusedElement();
+      this.close(false);
+      this.returnFocusEl = prevFocus;
       this.ctx = { ...ctx };
       this.scopeMode = "configured";
       this.hideZeros = false;
@@ -32885,7 +35106,7 @@ ${clone.outerHTML}`;
     isOpen() {
       return this.overlayEl !== null;
     }
-    close() {
+    close(restoreFocus = true) {
       if (this.keydownHandler) {
         window.removeEventListener("keydown", this.keydownHandler, true);
         this.keydownHandler = null;
@@ -32893,6 +35114,11 @@ ${clone.outerHTML}`;
       this.overlayEl?.remove();
       this.overlayEl = null;
       this.ctx = null;
+      const focusTarget = this.returnFocusEl;
+      this.returnFocusEl = null;
+      if (restoreFocus) {
+        restoreFocusSafely(focusTarget);
+      }
     }
     dispose() {
       this.close();
@@ -33000,8 +35226,8 @@ ${clone.outerHTML}`;
         <div class="sc-dfi-toolbar">
           <div class="sc-dfi-toolbar-group">
             <div class="sc-dfi-seg" role="group" aria-label="Nutrient scope">
-              <button type="button" class="sc-dfi-seg-btn${this.scopeMode === "configured" ? " is-active" : ""}" data-dfi-scope="configured">Configured</button>
-              <button type="button" class="sc-dfi-seg-btn${this.scopeMode === "all" ? " is-active" : ""}" data-dfi-scope="all">All 87 nutrients</button>
+              <button type="button" class="sc-dfi-seg-btn${this.scopeMode === "configured" ? " is-active" : ""}" data-dfi-scope="configured" aria-pressed="${this.scopeMode === "configured" ? "true" : "false"}">Configured</button>
+              <button type="button" class="sc-dfi-seg-btn${this.scopeMode === "all" ? " is-active" : ""}" data-dfi-scope="all" aria-pressed="${this.scopeMode === "all" ? "true" : "false"}">All 87 nutrients</button>
             </div>
             <label class="sc-dfi-check">
               <input type="checkbox" data-dfi-hide-zeros ${this.hideZeros ? "checked" : ""} />
@@ -33160,7 +35386,9 @@ ${clone.outerHTML}`;
       for (const btn of Array.from(
         this.overlayEl.querySelectorAll("[data-dfi-scope]")
       )) {
-        btn.classList.toggle("is-active", btn.dataset.dfiScope === this.scopeMode);
+        const isActive = btn.dataset.dfiScope === this.scopeMode;
+        btn.classList.toggle("is-active", isActive);
+        btn.setAttribute("aria-pressed", isActive ? "true" : "false");
       }
       this.renderBodyOnly();
     }
@@ -33231,11 +35459,14 @@ ${clone.outerHTML}`;
       const monthToken = (match[1] ?? match[5] ?? "").toLowerCase();
       const dayNum = Number.parseInt(match[2] ?? match[4] ?? "0", 10);
       const explicitYear = match[3] ?? match[6];
-      const fallbackYearMatch = trimmed.match(/\b(20\d{2})\b/);
+      const fallbackYearMatch = trimmed.match(/\b((?:20|21)\d{2})\b/);
       const yearNum = explicitYear ? Number.parseInt(explicitYear, 10) : fallbackYearMatch ? Number.parseInt(fallbackYearMatch[1], 10) : now.getFullYear();
       const monthNum = MONTH_NAME_TO_NUMBER[monthToken];
       if (monthNum && dayNum >= 1 && dayNum <= 31 && yearNum >= 2e3 && yearNum <= 2199) {
-        return { year: yearNum, month: monthNum, day: dayNum };
+        const check = new Date(Date.UTC(yearNum, monthNum - 1, dayNum));
+        if (check.getUTCFullYear() === yearNum && check.getUTCMonth() + 1 === monthNum && check.getUTCDate() === dayNum) {
+          return { year: yearNum, month: monthNum, day: dayNum };
+        }
       }
     }
     return null;
@@ -33248,7 +35479,7 @@ ${clone.outerHTML}`;
     if (lower === "today" || lower.includes("today") || lower === "yesterday" || lower.includes("yesterday") || lower === "tomorrow" || lower.includes("tomorrow")) {
       return true;
     }
-    return /\b(19|20)\d{2}\b/.test(trimmed);
+    return /\b(?:19|20|21)\d{2}\b/.test(trimmed);
   }
   function resolveCronometerPageDate(rawDateText, lastDayInfoDate, now = /* @__PURE__ */ new Date()) {
     const trimmed = String(rawDateText || "").trim();
@@ -33649,6 +35880,7 @@ ${clone.outerHTML}`;
       this.dayInfoListeners = /* @__PURE__ */ new Set();
       this.dayCompleteListeners = /* @__PURE__ */ new Set();
       this.diaryChangeListeners = /* @__PURE__ */ new Set();
+      this.activeSettleCleanups = /* @__PURE__ */ new Set();
       this.servingsByIsoDate = /* @__PURE__ */ new Map();
       this.exercisesByIsoDate = /* @__PURE__ */ new Map();
       this.biometricsByIsoDate = /* @__PURE__ */ new Map();
@@ -33790,11 +36022,12 @@ ${clone.outerHTML}`;
         this.dayInfoListeners.delete(listener);
       };
     }
-    observeDiaryChanges(listener) {
-      this.diaryChangeListeners.add(listener);
+    observeDiaryChanges(listener, shouldScrape) {
+      const entry = { listener, shouldScrape };
+      this.diaryChangeListeners.add(entry);
       this.ensureDiaryObserverActive();
       return () => {
-        this.diaryChangeListeners.delete(listener);
+        this.diaryChangeListeners.delete(entry);
         if (this.diaryChangeListeners.size === 0) {
           this.stopDiaryObserver();
         }
@@ -33953,6 +36186,10 @@ ${clone.outerHTML}`;
       this.disposed = true;
       window.removeEventListener("message", this.handleWindowMessage);
       this.stopDiaryObserver();
+      for (const cleanup of Array.from(this.activeSettleCleanups)) {
+        cleanup();
+      }
+      this.activeSettleCleanups.clear();
       this.diaryChangeListeners.clear();
       this.dayInfoListeners.clear();
       this.dayCompleteListeners.clear();
@@ -33993,12 +36230,16 @@ ${clone.outerHTML}`;
         this.diaryDebounceTimer = window.setTimeout(() => {
           this.diaryDebounceTimer = null;
           if (this.disposed || this.diaryChangeListeners.size === 0) return;
+          const activeListeners = Array.from(this.diaryChangeListeners).filter(
+            (entry) => !entry.shouldScrape || entry.shouldScrape()
+          );
+          if (activeListeners.length === 0) return;
           const nextState = this.captureDiaryStateKey();
           if (nextState === this.lastObservedDiaryState) return;
           this.lastObservedDiaryState = nextState;
-          for (const listener of Array.from(this.diaryChangeListeners)) {
+          for (const entry of activeListeners) {
             try {
-              listener();
+              entry.listener();
             } catch {
             }
           }
@@ -34160,11 +36401,13 @@ ${clone.outerHTML}`;
         const finish = () => {
           if (settled) return;
           settled = true;
+          this.activeSettleCleanups.delete(finish);
           if (quietTimer !== null) window.clearTimeout(quietTimer);
           if (maxTimer !== null) window.clearTimeout(maxTimer);
           observer?.disconnect();
           resolve();
         };
+        this.activeSettleCleanups.add(finish);
         const scheduleQuiet = (ms) => {
           if (quietTimer !== null) window.clearTimeout(quietTimer);
           quietTimer = window.setTimeout(finish, ms);
@@ -34661,488 +36904,6 @@ ${clone.outerHTML}`;
     }
   };
 
-  // extension-src/grocery/xlsxBuilder.ts
-  var CRC32_TABLE = (() => {
-    const table = new Uint32Array(256);
-    for (let i = 0; i < 256; i++) {
-      let c = i;
-      for (let k = 0; k < 8; k++) {
-        c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
-      }
-      table[i] = c >>> 0;
-    }
-    return table;
-  })();
-  function computeCrc32(bytes) {
-    let crc = 4294967295;
-    for (let i = 0; i < bytes.length; i++) {
-      crc = CRC32_TABLE[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
-    }
-    return (crc ^ 4294967295) >>> 0;
-  }
-  function createStoreZip(entries) {
-    const encoder = new TextEncoder();
-    const now = /* @__PURE__ */ new Date();
-    const dosTime = (now.getHours() & 31) << 11 | (now.getMinutes() & 63) << 5 | now.getSeconds() >> 1 & 31;
-    const dosDate = (Math.max(now.getFullYear(), 1980) - 1980 & 127) << 9 | (now.getMonth() + 1 & 15) << 5 | now.getDate() & 31;
-    const localParts = [];
-    const centralParts = [];
-    let offset = 0;
-    for (const entry of entries) {
-      const nameBytes = encoder.encode(entry.name);
-      const fileData = entry.data;
-      const crc = computeCrc32(fileData);
-      const size = fileData.length;
-      const localHeader = new Uint8Array(30 + nameBytes.length);
-      const lv = new DataView(localHeader.buffer);
-      lv.setUint32(0, 67324752, true);
-      lv.setUint16(4, 20, true);
-      lv.setUint16(6, 2048, true);
-      lv.setUint16(8, 0, true);
-      lv.setUint16(10, dosTime, true);
-      lv.setUint16(12, dosDate, true);
-      lv.setUint32(14, crc, true);
-      lv.setUint32(18, size, true);
-      lv.setUint32(22, size, true);
-      lv.setUint16(26, nameBytes.length, true);
-      lv.setUint16(28, 0, true);
-      localHeader.set(nameBytes, 30);
-      const centralHeader = new Uint8Array(46 + nameBytes.length);
-      const cv = new DataView(centralHeader.buffer);
-      cv.setUint32(0, 33639248, true);
-      cv.setUint16(4, 20, true);
-      cv.setUint16(6, 20, true);
-      cv.setUint16(8, 2048, true);
-      cv.setUint16(10, 0, true);
-      cv.setUint16(12, dosTime, true);
-      cv.setUint16(14, dosDate, true);
-      cv.setUint32(16, crc, true);
-      cv.setUint32(20, size, true);
-      cv.setUint32(24, size, true);
-      cv.setUint16(28, nameBytes.length, true);
-      cv.setUint16(30, 0, true);
-      cv.setUint16(32, 0, true);
-      cv.setUint16(34, 0, true);
-      cv.setUint16(36, 0, true);
-      cv.setUint32(38, 0, true);
-      cv.setUint32(42, offset, true);
-      centralHeader.set(nameBytes, 46);
-      localParts.push(localHeader, fileData);
-      centralParts.push(centralHeader);
-      offset += localHeader.length + fileData.length;
-    }
-    const centralDirSize = centralParts.reduce((acc, part) => acc + part.length, 0);
-    const eocd = new Uint8Array(22);
-    const ev = new DataView(eocd.buffer);
-    ev.setUint32(0, 101010256, true);
-    ev.setUint16(4, 0, true);
-    ev.setUint16(6, 0, true);
-    ev.setUint16(8, entries.length, true);
-    ev.setUint16(10, entries.length, true);
-    ev.setUint32(12, centralDirSize, true);
-    ev.setUint32(16, offset, true);
-    ev.setUint16(20, 0, true);
-    const output = new Uint8Array(offset + centralDirSize + eocd.length);
-    let cursor = 0;
-    for (const part of localParts) {
-      output.set(part, cursor);
-      cursor += part.length;
-    }
-    for (const part of centralParts) {
-      output.set(part, cursor);
-      cursor += part.length;
-    }
-    output.set(eocd, cursor);
-    return output;
-  }
-
-  // extension-src/cronometer/nutrientSpreadsheetExporter.ts
-  function escapeXml(str) {
-    return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
-  }
-  function toExcelColName(indexZeroBased) {
-    let n = indexZeroBased + 1;
-    let out = "";
-    while (n > 0) {
-      const rem = (n - 1) % 26;
-      out = String.fromCharCode(65 + rem) + out;
-      n = Math.floor((n - 1) / 26);
-    }
-    return out;
-  }
-  function sanitizeSheetTabName(raw) {
-    const cleaned = raw.replace(/[\\/?*[\]:]/g, " ").replace(/\s+/g, " ").trim();
-    return (cleaned || "Nutrients").slice(0, 31);
-  }
-  function sanitizeTsvCell(raw) {
-    const cleaned = raw.replace(/[\t\r\n]+/g, " ").trim();
-    return /^[=+\-@]/.test(cleaned) ? `'${cleaned}` : cleaned;
-  }
-  function roundNum(value, decimals = 4) {
-    if (!Number.isFinite(value)) return 0;
-    const factor = Math.pow(10, decimals);
-    return Math.round(value * factor) / factor;
-  }
-  function formatNutrientExportFileName(dateIso, scopeLabel, ext = "xlsx") {
-    const slug = scopeLabel.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-    const cleanDate = dateIso.replace(/[^0-9-]/g, "") || "day";
-    return sanitizeFileName(`cronometer-nutrients-${slug || "all"}-${cleanDate}.${ext}`);
-  }
-  function formatGoogleSheetTitle(scopeLabel, dateIso, now = /* @__PURE__ */ new Date()) {
-    const cleanScope = String(scopeLabel || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim();
-    const cleanDate = String(dateIso || "").replace(/[^0-9-]/g, "") || "day";
-    const hh = String(now.getHours()).padStart(2, "0");
-    const mm = String(now.getMinutes()).padStart(2, "0");
-    return `Cronometer ${cleanScope || "Nutrients"} ${cleanDate} ${hh}${mm}`.slice(0, 120);
-  }
-  function buildNutrientBreakdownTsv(breakdown, dateLabel) {
-    const n = breakdown.nutrient;
-    const secondColHeader = breakdown.mode === "grouped" ? "Servings" : "Time";
-    const lines = [
-      [
-        sanitizeTsvCell(`${n.name} (${n.unit}) \u2014 ${dateLabel}`),
-        "",
-        "",
-        "",
-        "",
-        ""
-      ].join("	"),
-      [
-        "Food",
-        secondColHeader,
-        "Weight (g)",
-        `${n.name} (${n.unit})`,
-        "% of Total",
-        "% of RDA"
-      ].join("	")
-    ];
-    for (const row of breakdown.rows) {
-      const secondCol = breakdown.mode === "grouped" ? String(row.servingCount) : row.times[0] || "";
-      lines.push(
-        [
-          sanitizeTsvCell(row.foodName),
-          sanitizeTsvCell(secondCol),
-          String(roundNum(row.grams, 2)),
-          String(roundNum(row.amount, 4)),
-          row.percentOfTotal !== null ? `${roundNum(row.percentOfTotal, 1)}%` : "",
-          row.percentOfRda !== null ? `${roundNum(row.percentOfRda, 1)}%` : ""
-        ].join("	")
-      );
-    }
-    lines.push(
-      [
-        "Total",
-        String(breakdown.rows.length),
-        String(roundNum(breakdown.totalGrams, 2)),
-        String(roundNum(breakdown.totalAmount, 4)),
-        breakdown.totalAmount > 0 ? "100%" : "",
-        n.percentRda !== null ? `${roundNum(n.percentRda, 1)}%` : ""
-      ].join("	")
-    );
-    if (n.rda !== null || n.max !== null) {
-      lines.push(
-        [
-          "Target (RDA / Max)",
-          "",
-          "",
-          n.rda !== null ? String(roundNum(n.rda, 4)) : "",
-          n.max !== null ? `Max ${roundNum(n.max, 4)} ${n.unit}` : "",
-          ""
-        ].join("	")
-      );
-    }
-    return lines.join("\n");
-  }
-  function buildNutrientGroupMatrixTsv(matrix, dateLabel, valueMode = "amount", includedRowIds) {
-    const secondColHeader = matrix.mode === "grouped" ? "Servings" : "Time";
-    const modeSuffix = valueMode === "percentTotal" ? " (% Total)" : valueMode === "percentRda" ? " (% RDA)" : "";
-    const headerRow = [
-      "Food",
-      secondColHeader,
-      "Weight (g)",
-      ...matrix.nutrients.map(
-        (n) => sanitizeTsvCell(valueMode === "amount" ? `${n.name} (${n.unit})` : `${n.name}${modeSuffix}`)
-      )
-    ];
-    const lines = [
-      sanitizeTsvCell(`${matrix.label}${modeSuffix} \u2014 ${dateLabel}`),
-      headerRow.join("	")
-    ];
-    const visibleRows = includedRowIds ? matrix.rows.filter((r) => includedRowIds.has(r.id)) : matrix.rows;
-    for (const row of visibleRows) {
-      const secondCol = matrix.mode === "grouped" ? String(row.servingCount) : row.times[0] || "";
-      const cells = matrix.nutrients.map((n) => {
-        const amount = row.values[n.key] ?? 0;
-        if (valueMode === "percentTotal") {
-          return n.amount > 1e-9 ? `${roundNum(amount / n.amount * 100, 1)}%` : "";
-        }
-        if (valueMode === "percentRda") {
-          return n.rda !== null && n.rda > 0 ? `${roundNum(amount / n.rda * 100, 1)}%` : "";
-        }
-        return String(roundNum(amount, 4));
-      });
-      lines.push(
-        [sanitizeTsvCell(row.foodName), sanitizeTsvCell(secondCol), String(roundNum(row.grams, 2)), ...cells].join(
-          "	"
-        )
-      );
-    }
-    lines.push(
-      [
-        "Total",
-        String(visibleRows.length),
-        String(roundNum(matrix.totalGrams, 2)),
-        ...matrix.nutrients.map((n) => {
-          if (valueMode === "percentTotal") return n.amount > 1e-9 ? "100%" : "";
-          if (valueMode === "percentRda") {
-            return n.percentRda !== null ? `${roundNum(n.percentRda, 1)}%` : "";
-          }
-          return String(roundNum(n.amount, 4));
-        })
-      ].join("	")
-    );
-    lines.push(
-      [
-        "RDA",
-        "",
-        "",
-        ...matrix.nutrients.map((n) => n.rda !== null ? String(roundNum(n.rda, 4)) : "")
-      ].join("	")
-    );
-    lines.push(
-      [
-        "% of RDA",
-        "",
-        "",
-        ...matrix.nutrients.map((n) => n.percentRda !== null ? `${roundNum(n.percentRda, 1)}%` : "")
-      ].join("	")
-    );
-    return lines.join("\n");
-  }
-  function buildWorksheetXml(sheet) {
-    const colsXml = sheet.colWidths.map(
-      (width, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${width}" customWidth="1"/>`
-    ).join("");
-    const rowsXml = sheet.rows.map((cells, rowIdx) => {
-      const r = rowIdx + 1;
-      const cellsXml = cells.map((cell, colIdx) => {
-        const ref = `${toExcelColName(colIdx)}${r}`;
-        if (cell.kind === "number") {
-          return `<c r="${ref}" s="${cell.styleIndex}"><v>${cell.value}</v></c>`;
-        }
-        if (cell.kind === "formula") {
-          return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml(String(cell.value))}</f></c>`;
-        }
-        return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml(
-          String(cell.value)
-        )}</t></is></c>`;
-      }).join("");
-      return `<row r="${r}">${cellsXml}</row>`;
-    }).join("");
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${rowsXml}</sheetData></worksheet>`;
-  }
-  function buildStylesXml() {
-    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.##"/><numFmt numFmtId="165" formatCode="0.0%"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1D4ED8"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1"/><xf numFmtId="164" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/><xf numFmtId="165" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/></cellXfs></styleSheet>';
-  }
-  function buildSingleBreakdownSheet(breakdown, dateLabel) {
-    const n = breakdown.nutrient;
-    const secondColHeader = breakdown.mode === "grouped" ? "Servings" : "Time";
-    const rows = [
-      [{ kind: "text", value: `${n.name} (${n.unit}) \u2014 ${dateLabel}`, styleIndex: 1 }],
-      [
-        { kind: "text", value: "Food", styleIndex: 2 },
-        { kind: "text", value: secondColHeader, styleIndex: 2 },
-        { kind: "text", value: "Weight (g)", styleIndex: 2 },
-        { kind: "text", value: `${n.name} (${n.unit})`, styleIndex: 2 },
-        { kind: "text", value: "% of Total", styleIndex: 2 },
-        { kind: "text", value: "% of RDA", styleIndex: 2 }
-      ]
-    ];
-    const firstDataRow = 3;
-    const lastDataRow = firstDataRow + breakdown.rows.length - 1;
-    const totalRowNum = lastDataRow + 1;
-    const rdaRowNum = totalRowNum + 1;
-    for (let i = 0; i < breakdown.rows.length; i += 1) {
-      const item = breakdown.rows[i];
-      const r = firstDataRow + i;
-      const secondCell = breakdown.mode === "grouped" ? { kind: "number", value: item.servingCount, styleIndex: 3 } : { kind: "text", value: item.times[0] || "", styleIndex: 0 };
-      rows.push([
-        { kind: "text", value: item.foodName, styleIndex: 0 },
-        secondCell,
-        { kind: "number", value: roundNum(item.grams, 2), styleIndex: 3 },
-        { kind: "number", value: roundNum(item.amount, 4), styleIndex: 3 },
-        {
-          kind: "formula",
-          value: `IF(D${totalRowNum}>0,D${r}/D${totalRowNum},0)`,
-          styleIndex: 4
-        },
-        n.rda !== null && n.rda > 0 ? { kind: "formula", value: `IF(D${rdaRowNum}>0,D${r}/D${rdaRowNum},0)`, styleIndex: 4 } : { kind: "text", value: "", styleIndex: 0 }
-      ]);
-    }
-    const hasData = breakdown.rows.length > 0;
-    rows.push([
-      { kind: "text", value: "Total", styleIndex: 5 },
-      { kind: "number", value: breakdown.rows.length, styleIndex: 6 },
-      hasData ? { kind: "formula", value: `SUM(C${firstDataRow}:C${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 },
-      hasData ? { kind: "formula", value: `SUM(D${firstDataRow}:D${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 },
-      hasData ? { kind: "formula", value: `IF(D${totalRowNum}>0,1,0)`, styleIndex: 7 } : { kind: "number", value: 0, styleIndex: 7 },
-      n.rda !== null && n.rda > 0 ? { kind: "formula", value: `IF(D${rdaRowNum}>0,D${totalRowNum}/D${rdaRowNum},0)`, styleIndex: 7 } : { kind: "text", value: "", styleIndex: 5 }
-    ]);
-    rows.push([
-      { kind: "text", value: "Daily Target (RDA)", styleIndex: 0 },
-      { kind: "text", value: "", styleIndex: 0 },
-      { kind: "text", value: "", styleIndex: 0 },
-      n.rda !== null ? { kind: "number", value: roundNum(n.rda, 4), styleIndex: 3 } : { kind: "text", value: "", styleIndex: 0 },
-      {
-        kind: "text",
-        value: n.max !== null ? `Max: ${roundNum(n.max, 4)} ${n.unit}` : "",
-        styleIndex: 0
-      },
-      { kind: "text", value: "", styleIndex: 0 }
-    ]);
-    return {
-      name: sanitizeSheetTabName(n.name),
-      colWidths: [42, 12, 13, 18, 13, 13],
-      rows
-    };
-  }
-  function buildMatrixSheet(matrix, dateLabel, includedRowIds) {
-    const secondColHeader = matrix.mode === "grouped" ? "Servings" : "Time";
-    const visibleRows = includedRowIds ? matrix.rows.filter((r) => includedRowIds.has(r.id)) : matrix.rows;
-    const headerCells = [
-      { kind: "text", value: "Food", styleIndex: 2 },
-      { kind: "text", value: secondColHeader, styleIndex: 2 },
-      { kind: "text", value: "Weight (g)", styleIndex: 2 },
-      ...matrix.nutrients.map((n) => ({
-        kind: "text",
-        value: `${n.name} (${n.unit})`,
-        styleIndex: 2
-      }))
-    ];
-    const rows = [
-      [{ kind: "text", value: `${matrix.label} \u2014 ${dateLabel}`, styleIndex: 1 }],
-      headerCells
-    ];
-    const firstDataRow = 3;
-    const lastDataRow = firstDataRow + visibleRows.length - 1;
-    const totalRowNum = lastDataRow + 1;
-    const rdaRowNum = totalRowNum + 1;
-    for (const item of visibleRows) {
-      const secondCell = matrix.mode === "grouped" ? { kind: "number", value: item.servingCount, styleIndex: 3 } : { kind: "text", value: item.times[0] || "", styleIndex: 0 };
-      rows.push([
-        { kind: "text", value: item.foodName, styleIndex: 0 },
-        secondCell,
-        { kind: "number", value: roundNum(item.grams, 2), styleIndex: 3 },
-        ...matrix.nutrients.map((n) => ({
-          kind: "number",
-          value: roundNum(item.values[n.key] ?? 0, 4),
-          styleIndex: 3
-        }))
-      ]);
-    }
-    const hasData = visibleRows.length > 0;
-    rows.push([
-      { kind: "text", value: "Total", styleIndex: 5 },
-      { kind: "number", value: visibleRows.length, styleIndex: 6 },
-      hasData ? { kind: "formula", value: `SUM(C${firstDataRow}:C${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 },
-      ...matrix.nutrients.map((_n, idx) => {
-        const col = toExcelColName(idx + 3);
-        return hasData ? { kind: "formula", value: `SUM(${col}${firstDataRow}:${col}${lastDataRow})`, styleIndex: 6 } : { kind: "number", value: 0, styleIndex: 6 };
-      })
-    ]);
-    rows.push([
-      { kind: "text", value: "Daily Target (RDA)", styleIndex: 0 },
-      { kind: "text", value: "", styleIndex: 0 },
-      { kind: "text", value: "", styleIndex: 0 },
-      ...matrix.nutrients.map(
-        (n) => n.rda !== null ? { kind: "number", value: roundNum(n.rda, 4), styleIndex: 3 } : { kind: "text", value: "", styleIndex: 0 }
-      )
-    ]);
-    rows.push([
-      { kind: "text", value: "% of RDA", styleIndex: 5 },
-      { kind: "text", value: "", styleIndex: 5 },
-      { kind: "text", value: "", styleIndex: 5 },
-      ...matrix.nutrients.map((n, idx) => {
-        if (n.rda === null || n.rda <= 0) {
-          return { kind: "text", value: "", styleIndex: 5 };
-        }
-        const col = toExcelColName(idx + 3);
-        return {
-          kind: "formula",
-          value: `IF(${col}${rdaRowNum}>0,${col}${totalRowNum}/${col}${rdaRowNum},0)`,
-          styleIndex: 7
-        };
-      })
-    ]);
-    rows.push([
-      { kind: "text", value: "Maximum", styleIndex: 0 },
-      { kind: "text", value: "", styleIndex: 0 },
-      { kind: "text", value: "", styleIndex: 0 },
-      ...matrix.nutrients.map(
-        (n) => n.max !== null ? { kind: "number", value: roundNum(n.max, 4), styleIndex: 3 } : { kind: "text", value: "", styleIndex: 0 }
-      )
-    ]);
-    return {
-      name: sanitizeSheetTabName(matrix.label),
-      colWidths: [40, 11, 13, ...matrix.nutrients.map(() => 15)],
-      rows
-    };
-  }
-  function buildNutrientWorkbookXlsx(params) {
-    const sheets = [];
-    if (params.activeBreakdown) {
-      sheets.push(buildSingleBreakdownSheet(params.activeBreakdown, params.dateLabel));
-    }
-    const matrixSheet = buildMatrixSheet(params.matrix, params.dateLabel, params.includedRowIds);
-    if (sheets.some((s) => s.name.toLowerCase() === matrixSheet.name.toLowerCase())) {
-      matrixSheet.name = sanitizeSheetTabName(`${matrixSheet.name} Matrix`);
-    }
-    sheets.push(matrixSheet);
-    const encoder = new TextEncoder();
-    const contentTypeOverrides = sheets.map(
-      (_s, idx) => `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
-    ).join("");
-    const contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + contentTypeOverrides + "</Types>";
-    const rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
-    const workbookSheetsXml = sheets.map(
-      (s, idx) => `<sheet name="${escapeXml(s.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
-    ).join("");
-    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheetsXml}</sheets></workbook>`;
-    const sheetRelsXml = sheets.map(
-      (_s, idx) => `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
-    ).join("");
-    const stylesRelId = `rId${sheets.length + 1}`;
-    const workbookRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheetRelsXml + `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
-    const entries = [
-      { name: "[Content_Types].xml", data: encoder.encode(contentTypesXml) },
-      { name: "_rels/.rels", data: encoder.encode(rootRelsXml) },
-      { name: "xl/workbook.xml", data: encoder.encode(workbookXml) },
-      { name: "xl/_rels/workbook.xml.rels", data: encoder.encode(workbookRelsXml) },
-      { name: "xl/styles.xml", data: encoder.encode(buildStylesXml()) },
-      ...sheets.map((s, idx) => ({
-        name: `xl/worksheets/sheet${idx + 1}.xml`,
-        data: encoder.encode(buildWorksheetXml(s))
-      }))
-    ];
-    return createStoreZip(entries);
-  }
-  function downloadXlsxBytes(bytes, fileName) {
-    const safeBytes = new Uint8Array(bytes.byteLength);
-    safeBytes.set(bytes);
-    const blob = new Blob([safeBytes.buffer], {
-      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = sanitizeFileName(fileName);
-    anchor.style.display = "none";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1e3);
-  }
-
   // extension-src/cronometer/nutrientBreakdownModal.ts
   var MODAL_ID = "cronometer-sc-nutrient-breakdown-modal";
   var MODAL_STYLE_ID = "cronometer-sc-nutrient-breakdown-style";
@@ -35170,14 +36931,14 @@ ${clone.outerHTML}`;
       --nbm-bar-track: #e2e8f0;
       position: fixed;
       inset: 0;
-      z-index: 1000010;
+      z-index: ${MODAL_Z_INDEX.nutrientBreakdown};
       background-color: rgba(15, 23, 42, 0.56);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 20px;
       box-sizing: border-box;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       user-select: text;
     }
 
@@ -35293,8 +37054,17 @@ ${clone.outerHTML}`;
       outline: none;
     }
 
-    .sc-nbm-select:focus {
+    .sc-nbm-select:focus,
+    .sc-nbm-select:focus-visible {
       border-color: var(--nbm-blue);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
+    }
+
+    .sc-nbm-btn:focus-visible,
+    .sc-nbm-seg-btn:focus-visible,
+    .sc-nbm-close:focus-visible {
+      outline: 2px solid var(--nbm-blue);
+      outline-offset: 1px;
     }
 
     .sc-nbm-segmented {
@@ -35558,13 +37328,18 @@ ${clone.outerHTML}`;
     const rounded = Math.round(value * 10) / 10;
     return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}%`;
   }
+  var GRAMS_INT_FORMATTER = new Intl.NumberFormat("en-GB", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0
+  });
+  var GRAMS_DEC_FORMATTER = new Intl.NumberFormat("en-GB", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 1
+  });
   function formatGrams(grams) {
     if (!Number.isFinite(grams)) return "0";
     const rounded = Math.round(grams * 10) / 10;
-    return new Intl.NumberFormat("en-GB", {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1
-    }).format(rounded);
+    return Number.isInteger(rounded) ? GRAMS_INT_FORMATTER.format(rounded) : GRAMS_DEC_FORMATTER.format(rounded);
   }
   var NutrientBreakdownModal = class {
     constructor() {
@@ -35577,9 +37352,12 @@ ${clone.outerHTML}`;
       this.statusHtml = "";
       this.creatingGoogleSheet = false;
       this.keydownHandler = null;
+      this.returnFocusEl = null;
     }
     open(context) {
-      this.close();
+      const prevFocus = this.isOpen() ? this.returnFocusEl : capturePreviouslyFocusedElement();
+      this.close(false);
+      this.returnFocusEl = prevFocus;
       this.ensureStyles();
       this.context = context;
       this.mode = "grouped";
@@ -35594,6 +37372,7 @@ ${clone.outerHTML}`;
       overlay.dataset.theme = context.theme;
       overlay.setAttribute("role", "dialog");
       overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-labelledby", "cronometer-sc-nbm-title");
       overlay.addEventListener("mousedown", (ev) => {
         if (ev.target === overlay) {
           this.close();
@@ -35611,7 +37390,18 @@ ${clone.outerHTML}`;
       window.addEventListener("keydown", this.keydownHandler, true);
       this.render();
     }
-    close() {
+    setTheme(theme) {
+      if (this.context) {
+        this.context = { ...this.context, theme };
+      }
+      if (this.overlayEl) {
+        this.overlayEl.dataset.theme = theme;
+      }
+    }
+    isOpen() {
+      return this.overlayEl !== null && this.context !== null;
+    }
+    close(restoreFocus = true) {
       if (this.keydownHandler) {
         window.removeEventListener("keydown", this.keydownHandler, true);
         this.keydownHandler = null;
@@ -35621,6 +37411,11 @@ ${clone.outerHTML}`;
       this.context = null;
       this.statusHtml = "";
       this.creatingGoogleSheet = false;
+      const focusTarget = this.returnFocusEl;
+      this.returnFocusEl = null;
+      if (restoreFocus) {
+        restoreFocusSafely(focusTarget);
+      }
     }
     dispose() {
       this.close();
@@ -35754,7 +37549,7 @@ ${clone.outerHTML}`;
       <div class="sc-nbm-dialog">
         <div class="sc-nbm-header">
           <div>
-            <h3 class="sc-nbm-title">${escapeHtml(groupLabel)} breakdown \u2014 ${escapeHtml(dateLabel)}</h3>
+            <h3 id="cronometer-sc-nbm-title" class="sc-nbm-title">${escapeHtml(groupLabel)} breakdown \u2014 ${escapeHtml(dateLabel)}</h3>
             <div class="sc-nbm-subtitle">${escapeHtml(subtitleText)}</div>
           </div>
           <button type="button" class="sc-nbm-close" data-nbm-action="close" aria-label="Close breakdown">\xD7</button>
@@ -35766,8 +37561,8 @@ ${clone.outerHTML}`;
               ${optionsHtml}
             </select>
             <div class="sc-nbm-segmented" role="group" aria-label="Grouping mode">
-              <button type="button" class="sc-nbm-seg-btn${this.mode === "grouped" ? " is-active" : ""}" data-nbm-mode="grouped">Grouped by food</button>
-              <button type="button" class="sc-nbm-seg-btn${this.mode === "servings" ? " is-active" : ""}" data-nbm-mode="servings">Individual servings</button>
+              <button type="button" class="sc-nbm-seg-btn${this.mode === "grouped" ? " is-active" : ""}" data-nbm-mode="grouped" aria-pressed="${this.mode === "grouped" ? "true" : "false"}">Grouped by food</button>
+              <button type="button" class="sc-nbm-seg-btn${this.mode === "servings" ? " is-active" : ""}" data-nbm-mode="servings" aria-pressed="${this.mode === "servings" ? "true" : "false"}">Individual servings</button>
             </div>
           </div>
           <label class="sc-nbm-check-label">
@@ -35783,7 +37578,7 @@ ${clone.outerHTML}`;
         </div>
 
         <div class="sc-nbm-footer">
-          <div class="sc-nbm-status" data-nbm-status>${this.statusHtml}</div>
+          <div class="sc-nbm-status" data-nbm-status role="status" aria-live="polite">${this.statusHtml}</div>
           <div class="sc-nbm-footer-actions">
             <button type="button" class="sc-nbm-btn sc-nbm-btn-primary" data-nbm-action="open-sheet">Open Spreadsheet Tab</button>
             <button type="button" class="sc-nbm-btn sc-nbm-btn-green" data-nbm-action="create-gsheet"${this.creatingGoogleSheet ? " disabled" : ""}>${this.creatingGoogleSheet ? "Creating\u2026" : "Create in Google Sheets"}</button>
@@ -35929,7 +37724,8 @@ ${clone.outerHTML}`;
       try {
         const result = await ctx.onCreateGoogleSheet({ title, xlsxBytes, tsv });
         if (!this.overlayEl || this.context !== ctx) return;
-        const linkHtml = result.url ? ` <a class="sc-nbm-status-link" href="${escapeHtml(result.url)}" target="_blank" rel="noopener noreferrer">Open Google Sheet \u2197</a>` : "";
+        const safeUrl = sanitizeGoogleSheetsWebViewLink(result.url);
+        const linkHtml = safeUrl ? ` <a class="sc-nbm-status-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Open Google Sheet \u2197</a>` : "";
         this.statusHtml = `${escapeHtml(result.message)}${linkHtml}`;
       } catch (err) {
         if (!this.overlayEl || this.context !== ctx) return;
@@ -36122,11 +37918,19 @@ ${clone.outerHTML}`;
       padding: 4px 9px;
       font-size: 12px;
       font-weight: 500;
-      outline: none;
     }
 
     .sc-ns-select:focus {
       border-color: var(--ns-blue);
+    }
+
+    .sc-ns-btn:focus-visible,
+    .sc-ns-select:focus-visible,
+    .sc-ns-seg-btn:focus-visible,
+    .sc-ns-filter:focus-visible,
+    .sc-ns-sort-btn:focus-visible {
+      outline: 2px solid var(--ns-blue);
+      outline-offset: 2px;
     }
 
     .sc-ns-segmented {
@@ -36168,7 +37972,6 @@ ${clone.outerHTML}`;
       width: 190px;
       max-width: 100%;
       box-sizing: border-box;
-      outline: none;
     }
 
     .sc-ns-filter:focus {
@@ -36392,13 +38195,18 @@ ${clone.outerHTML}`;
     }
     return { text: formatNutrientQuantity(amount), isZero: false };
   }
+  var GRAMS_INT_FMT = new Intl.NumberFormat("en-GB", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0
+  });
+  var GRAMS_ONE_DEC_FMT = new Intl.NumberFormat("en-GB", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 1
+  });
   function formatGrams2(grams) {
     if (!Number.isFinite(grams)) return "0";
     const rounded = Math.round(grams * 10) / 10;
-    return new Intl.NumberFormat("en-GB", {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1
-    }).format(rounded);
+    return Number.isInteger(rounded) ? GRAMS_INT_FMT.format(rounded) : GRAMS_ONE_DEC_FMT.format(rounded);
   }
   var CronometerNutrientSpreadsheetView = class {
     constructor() {
@@ -36526,20 +38334,6 @@ ${clone.outerHTML}`;
       return mem;
     }
     computeMatrix(state, mem) {
-      const base = computeNutrientGroupMatrix({
-        scope: mem.scope,
-        servings: state.servings,
-        profilesById: state.profilesById,
-        nutrientPrefs: state.nutrientPrefs,
-        groupOrder: state.groupOrder,
-        mode: mem.mode
-      });
-      if (mem.excludedRowIds.size === 0) {
-        return { matrix: base, includedIds: null };
-      }
-      const includedIds = new Set(
-        base.rows.filter((r) => !mem.excludedRowIds.has(r.id)).map((r) => r.id)
-      );
       const matrix = computeNutrientGroupMatrix({
         scope: mem.scope,
         servings: state.servings,
@@ -36547,8 +38341,23 @@ ${clone.outerHTML}`;
         nutrientPrefs: state.nutrientPrefs,
         groupOrder: state.groupOrder,
         mode: mem.mode,
-        includedRowIds: includedIds
+        excludedRowIds: mem.excludedRowIds.size > 0 ? mem.excludedRowIds : null
       });
+      if (mem.excludedRowIds.size === 0) {
+        return { matrix, includedIds: null };
+      }
+      const validRowIds = new Set(matrix.rows.map((r) => r.id));
+      for (const rowId of Array.from(mem.excludedRowIds)) {
+        if (!validRowIds.has(rowId)) {
+          mem.excludedRowIds.delete(rowId);
+        }
+      }
+      if (mem.excludedRowIds.size === 0) {
+        return { matrix, includedIds: null };
+      }
+      const includedIds = new Set(
+        matrix.rows.filter((r) => !mem.excludedRowIds.has(r.id)).map((r) => r.id)
+      );
       return { matrix, includedIds };
     }
     renderDom(state, mem) {
@@ -36577,7 +38386,7 @@ ${clone.outerHTML}`;
       if (matrix.missingFoodIds.length > 0) {
         subtitleParts.push(`${matrix.missingFoodIds.length} unavailable`);
       }
-      const statusBarHtml = mem.statusHtml ? `<div class="sc-ns-status-bar"><span>${mem.statusHtml}</span><button type="button" class="sc-ns-btn" data-ns-action="clear-status">Dismiss</button></div>` : "";
+      const statusBarHtml = mem.statusHtml ? `<div class="sc-ns-status-bar" role="status" aria-live="polite"><span>${mem.statusHtml}</span><button type="button" class="sc-ns-btn" data-ns-action="clear-status">Dismiss</button></div>` : "";
       this.containerEl.innerHTML = `
       <header class="sc-ns-header">
         <div>
@@ -36599,14 +38408,14 @@ ${clone.outerHTML}`;
           </select>
 
           <div class="sc-ns-segmented" role="group" aria-label="Grouping mode">
-            <button type="button" class="sc-ns-seg-btn${mem.mode === "grouped" ? " is-active" : ""}" data-ns-mode="grouped">Grouped</button>
-            <button type="button" class="sc-ns-seg-btn${mem.mode === "servings" ? " is-active" : ""}" data-ns-mode="servings">Servings</button>
+            <button type="button" class="sc-ns-seg-btn${mem.mode === "grouped" ? " is-active" : ""}" aria-pressed="${mem.mode === "grouped" ? "true" : "false"}" data-ns-mode="grouped">Grouped</button>
+            <button type="button" class="sc-ns-seg-btn${mem.mode === "servings" ? " is-active" : ""}" aria-pressed="${mem.mode === "servings" ? "true" : "false"}" data-ns-mode="servings">Servings</button>
           </div>
 
           <div class="sc-ns-segmented" role="group" aria-label="Display values">
-            <button type="button" class="sc-ns-seg-btn${mem.valueMode === "amount" ? " is-active" : ""}" data-ns-value-mode="amount">Amount</button>
-            <button type="button" class="sc-ns-seg-btn${mem.valueMode === "percentTotal" ? " is-active" : ""}" data-ns-value-mode="percentTotal">% Total</button>
-            <button type="button" class="sc-ns-seg-btn${mem.valueMode === "percentRda" ? " is-active" : ""}" data-ns-value-mode="percentRda">% RDA</button>
+            <button type="button" class="sc-ns-seg-btn${mem.valueMode === "amount" ? " is-active" : ""}" aria-pressed="${mem.valueMode === "amount" ? "true" : "false"}" data-ns-value-mode="amount">Amount</button>
+            <button type="button" class="sc-ns-seg-btn${mem.valueMode === "percentTotal" ? " is-active" : ""}" aria-pressed="${mem.valueMode === "percentTotal" ? "true" : "false"}" data-ns-value-mode="percentTotal">% Total</button>
+            <button type="button" class="sc-ns-seg-btn${mem.valueMode === "percentRda" ? " is-active" : ""}" aria-pressed="${mem.valueMode === "percentRda" ? "true" : "false"}" data-ns-value-mode="percentRda">% RDA</button>
           </div>
         </div>
 
@@ -36812,7 +38621,6 @@ ${clone.outerHTML}`;
         if (gridWrap2) {
           const { matrix } = this.computeMatrix(state, mem);
           gridWrap2.innerHTML = this.buildGridHtml(state, matrix, mem);
-          this.bindGridEvents(state, mem);
           this.restoreScroll(mem);
         }
       });
@@ -36838,65 +38646,63 @@ ${clone.outerHTML}`;
           }
         });
       }
-      this.bindGridEvents(state, mem);
       const gridWrap = this.containerEl.querySelector("[data-ns-grid-wrap]");
-      gridWrap?.addEventListener(
-        "scroll",
-        () => {
-          if (this.activeTabId === tabId) {
-            mem.scrollTop = gridWrap.scrollTop;
-            mem.scrollLeft = gridWrap.scrollLeft;
-          }
-        },
-        { passive: true }
-      );
-    }
-    bindGridEvents(state, mem) {
-      if (!this.containerEl) return;
-      for (const btn of Array.from(
-        this.containerEl.querySelectorAll("[data-ns-sort]")
-      )) {
-        btn.addEventListener("click", () => {
-          const key = btn.dataset.nsSort;
-          if (!key) return;
-          this.captureCurrentScroll();
-          if (mem.sortKey === key) {
-            mem.sortDir = mem.sortDir === "desc" ? "asc" : "desc";
-          } else {
-            mem.sortKey = key;
-            mem.sortDir = key === "food" ? "asc" : "desc";
-          }
-          this.renderDom(state, mem);
-        });
+      if (gridWrap) {
+        this.bindGridEvents(gridWrap, state, mem);
+        gridWrap.addEventListener(
+          "scroll",
+          () => {
+            if (this.activeTabId === tabId) {
+              mem.scrollTop = gridWrap.scrollTop;
+              mem.scrollLeft = gridWrap.scrollLeft;
+            }
+          },
+          { passive: true }
+        );
       }
-      const toggleAll = this.containerEl.querySelector("[data-ns-toggle-all]");
-      toggleAll?.addEventListener("change", () => {
+    }
+    bindGridEvents(gridWrap, state, mem) {
+      gridWrap.addEventListener("click", (ev) => {
+        const target = ev.target;
+        const sortBtn = target?.closest("[data-ns-sort]");
+        if (!sortBtn) return;
+        const key = sortBtn.dataset.nsSort;
+        if (!key) return;
         this.captureCurrentScroll();
-        if (toggleAll.checked) {
-          mem.excludedRowIds.clear();
+        if (mem.sortKey === key) {
+          mem.sortDir = mem.sortDir === "desc" ? "asc" : "desc";
         } else {
-          const { matrix } = this.computeMatrix(state, mem);
-          for (const row of matrix.rows) {
-            mem.excludedRowIds.add(row.id);
-          }
+          mem.sortKey = key;
+          mem.sortDir = key === "food" ? "asc" : "desc";
         }
         this.renderDom(state, mem);
       });
-      for (const box of Array.from(
-        this.containerEl.querySelectorAll("[data-ns-row-toggle]")
-      )) {
-        box.addEventListener("change", () => {
-          const rowId = box.dataset.nsRowToggle;
-          if (!rowId) return;
+      gridWrap.addEventListener("change", (ev) => {
+        const target = ev.target;
+        if (!(target instanceof HTMLInputElement)) return;
+        if (target.hasAttribute("data-ns-toggle-all")) {
           this.captureCurrentScroll();
-          if (box.checked) {
-            mem.excludedRowIds.delete(rowId);
+          if (target.checked) {
+            mem.excludedRowIds.clear();
           } else {
-            mem.excludedRowIds.add(rowId);
+            const { matrix } = this.computeMatrix(state, mem);
+            for (const row of matrix.rows) {
+              mem.excludedRowIds.add(row.id);
+            }
           }
           this.renderDom(state, mem);
-        });
-      }
+          return;
+        }
+        const rowId = target.dataset.nsRowToggle;
+        if (!rowId) return;
+        this.captureCurrentScroll();
+        if (target.checked) {
+          mem.excludedRowIds.delete(rowId);
+        } else {
+          mem.excludedRowIds.add(rowId);
+        }
+        this.renderDom(state, mem);
+      });
     }
     handleDownloadXlsx(state, mem) {
       if (!state.date) return;
@@ -36932,7 +38738,9 @@ ${clone.outerHTML}`;
         } catch {
           mem.statusHtml = "Clipboard access blocked. Use Download .xlsx instead.";
         }
-        this.renderDom(state, mem);
+        if (state.tabId && this.activeTabId === state.tabId && this.tabStates.get(state.tabId) === mem && this.lastState) {
+          this.renderDom(this.lastState, mem);
+        }
         return;
       }
       mem.creatingGoogleSheet = true;
@@ -36940,14 +38748,15 @@ ${clone.outerHTML}`;
       this.renderDom(state, mem);
       try {
         const result = await this.callbacks.onCreateGoogleSheet({ title, xlsxBytes, tsv });
-        const linkHtml = result.url ? ` <a class="sc-ns-status-link" href="${escapeHtml(result.url)}" target="_blank" rel="noopener noreferrer">Open Google Sheet \u2197</a>` : "";
+        const safeUrl = sanitizeGoogleSheetsWebViewLink(result.url);
+        const linkHtml = safeUrl ? ` <a class="sc-ns-status-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Open Google Sheet \u2197</a>` : "";
         mem.statusHtml = `${escapeHtml(result.message)}${linkHtml}`;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         mem.statusHtml = `Could not create Google Sheet: ${escapeHtml(msg)}`;
       } finally {
         mem.creatingGoogleSheet = false;
-        if (this.activeTabId === state.tabId && this.lastState) {
+        if (state.tabId && this.activeTabId === state.tabId && this.tabStates.get(state.tabId) === mem && this.lastState) {
           this.renderDom(this.lastState, mem);
         }
       }
@@ -37137,8 +38946,8 @@ ${clone.outerHTML}`;
                     </span>
                   </button>
                   <div style="display: inline-flex; flex-direction: column; gap: 2px; flex-shrink: 0;">
-                    <button type="button" data-icon-move-rule="${escapeHtml(rule.id)}" data-icon-move-dir="-1" title="Move rule up (higher priority)" ${index === 0 ? "disabled" : ""} style="background: ${palette.surface}; color: ${palette.textMuted}; border: 1px solid ${palette.border}; border-radius: 3px; width: 20px; height: 15px; font-size: 9px; line-height: 1; padding: 0; cursor: ${index === 0 ? "not-allowed" : "pointer"}; opacity: ${index === 0 ? "0.4" : "1"};">\u25B2</button>
-                    <button type="button" data-icon-move-rule="${escapeHtml(rule.id)}" data-icon-move-dir="1" title="Move rule down (lower priority)" ${index === icons.rules.length - 1 ? "disabled" : ""} style="background: ${palette.surface}; color: ${palette.textMuted}; border: 1px solid ${palette.border}; border-radius: 3px; width: 20px; height: 15px; font-size: 9px; line-height: 1; padding: 0; cursor: ${index === icons.rules.length - 1 ? "not-allowed" : "pointer"}; opacity: ${index === icons.rules.length - 1 ? "0.4" : "1"};">\u25BC</button>
+                    <button type="button" data-icon-move-rule="${escapeHtml(rule.id)}" data-icon-move-dir="-1" aria-label="Move ${escapeHtml(rule.name)} up" title="Move rule up (higher priority)" ${index === 0 ? "disabled" : ""} style="background: ${palette.surface}; color: ${palette.textMuted}; border: 1px solid ${palette.border}; border-radius: 3px; width: 20px; height: 15px; font-size: 9px; line-height: 1; padding: 0; cursor: ${index === 0 ? "not-allowed" : "pointer"}; opacity: ${index === 0 ? "0.4" : "1"};">\u25B2</button>
+                    <button type="button" data-icon-move-rule="${escapeHtml(rule.id)}" data-icon-move-dir="1" aria-label="Move ${escapeHtml(rule.name)} down" title="Move rule down (lower priority)" ${index === icons.rules.length - 1 ? "disabled" : ""} style="background: ${palette.surface}; color: ${palette.textMuted}; border: 1px solid ${palette.border}; border-radius: 3px; width: 20px; height: 15px; font-size: 9px; line-height: 1; padding: 0; cursor: ${index === icons.rules.length - 1 ? "not-allowed" : "pointer"}; opacity: ${index === icons.rules.length - 1 ? "0.4" : "1"};">\u25BC</button>
                   </div>
                 </div>
               `;
@@ -37204,8 +39013,14 @@ ${clone.outerHTML}`;
       const headingTitle = isDefaultMode ? `${ENTRY_TYPE_META.find((m) => m.kind === this.selection.entryKind)?.label ?? "Food"} default icon` : isExistingRule ? "Edit icon rule" : "New icon rule";
       const headingDesc = isDefaultMode ? ENTRY_TYPE_META.find((m) => m.kind === this.selection.entryKind)?.description ?? "" : "Assign a custom icon whenever a food, exercise, or note name matches this regular expression (case-insensitive).";
       const previewRowKind = isDefaultMode ? this.selection.entryKind : draft.target === "any" ? "food" : draft.target;
-      const lightRowBg = previewRowKind === "note" ? colors.light.noteRowBg : previewRowKind === "exercise" ? colors.light.exerciseRowBg : previewRowKind === "biometric" ? "#eff6ff" : "#ffffff";
-      const darkRowBg = previewRowKind === "note" ? colors.dark.noteRowBg : previewRowKind === "exercise" ? colors.dark.exerciseRowBg : previewRowKind === "biometric" ? "#0c1f3f" : "#0f172a";
+      const lightRowBg = normalizeHexColor2(
+        previewRowKind === "note" ? colors.light.noteRowBg : previewRowKind === "exercise" ? colors.light.exerciseRowBg : previewRowKind === "biometric" ? "#eff6ff" : "#ffffff",
+        "#ffffff"
+      );
+      const darkRowBg = normalizeHexColor2(
+        previewRowKind === "note" ? colors.dark.noteRowBg : previewRowKind === "exercise" ? colors.dark.exerciseRowBg : previewRowKind === "biometric" ? "#0c1f3f" : "#0f172a",
+        "#0f172a"
+      );
       const lightPreviewIcon = renderIconSpecHtml(draft.icon, {
         theme: "light",
         size: 16,
@@ -37227,7 +39042,6 @@ ${clone.outerHTML}`;
       padding: 6px 9px;
       font-size: 12.5px;
       font-family: inherit;
-      outline: none;
     `;
       const regexCheck = !isDefaultMode ? validateIconRegexPattern(draft.pattern) : null;
       const regexHintHtml = !isDefaultMode ? !draft.pattern.trim() ? `<span id="sc-icons-regex-status" style="font-size: 11px; color: ${palette.textMuted};">Enter a JavaScript regular expression, e.g. <code>coffee|espresso|latte</code></span>` : regexCheck?.valid ? `<span id="sc-icons-regex-status" style="font-size: 11px; color: ${palette.accentGreen}; font-weight: 500;">Valid regular expression (case-insensitive)</span>` : `<span id="sc-icons-regex-status" style="font-size: 11px; color: ${palette.accentRed}; font-weight: 500;">${escapeHtml(regexCheck?.error || "Invalid regular expression")}</span>` : "";
@@ -37240,7 +39054,7 @@ ${clone.outerHTML}`;
           </div>
           <div>
             <div style="font-size: 12px; font-weight: 600; color: ${palette.textPrimary}; margin-bottom: 4px;">Applies to</div>
-            <div role="radiogroup" style="display: inline-flex; background: ${palette.toggleBg}; border: 1px solid ${palette.toggleBorder}; border-radius: 6px; padding: 2px; gap: 2px;">
+            <div role="radiogroup" aria-label="Applies to" style="display: inline-flex; background: ${palette.toggleBg}; border: 1px solid ${palette.toggleBorder}; border-radius: 6px; padding: 2px; gap: 2px;">
               {TARGET_BUTTONS}
             </div>
           </div>
@@ -37283,7 +39097,7 @@ ${clone.outerHTML}`;
       ].map((tab) => {
         const active = this.activePickerKind === tab.id;
         return `
-          <button type="button" data-icon-picker-kind="${tab.id}" style="
+          <button type="button" aria-pressed="${active ? "true" : "false"}" data-icon-picker-kind="${tab.id}" style="
             padding: 5px 12px;
             border: none;
             border-radius: 5px;
@@ -37303,7 +39117,7 @@ ${clone.outerHTML}`;
       } else {
         pickerAreaHtml = this.buildUrlPickerHtml(draft.icon, palette);
       }
-      const errorHtml = this.formError ? `<div style="font-size: 12px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.3); padding: 7px 10px; border-radius: 6px;">${escapeHtml(this.formError)}</div>` : "";
+      const errorHtml = this.formError ? `<div role="alert" style="font-size: 12px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.3); padding: 7px 10px; border-radius: 6px;">${escapeHtml(this.formError)}</div>` : "";
       return `
       <div style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid ${palette.border};">
         <div style="flex: 1 1 240px; min-width: 0;">
@@ -37351,14 +39165,22 @@ ${clone.outerHTML}`;
     }
     buildLucidePickerHtml(icon, theme, palette) {
       const status = this.catalog.getStatus();
-      const lightColor = icon.kind === "lucide" ? icon.lightColor || "#16a34a" : "#16a34a";
-      const darkColor = icon.kind === "lucide" ? icon.darkColor || "#4ade80" : "#4ade80";
+      const lightColor = normalizeHexColor2(
+        icon.kind === "lucide" ? icon.lightColor : void 0,
+        "#16a34a"
+      );
+      const darkColor = normalizeHexColor2(
+        icon.kind === "lucide" ? icon.darkColor : void 0,
+        "#4ade80"
+      );
       const swatchesHtml = LUCIDE_COLOR_PRESETS.map((preset) => {
         const selected = lightColor.toLowerCase() === preset.light.toLowerCase() && darkColor.toLowerCase() === preset.dark.toLowerCase();
         return `
         <button
           type="button"
           data-lucide-color-preset="${preset.light}:${preset.dark}"
+          aria-label="${escapeHtml(preset.label)} colour preset"
+          aria-pressed="${selected ? "true" : "false"}"
           title="${escapeHtml(preset.label)} (Light ${preset.light} / Dark ${preset.dark})"
           style="
             width: 22px;
@@ -37383,12 +39205,12 @@ ${clone.outerHTML}`;
           <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: ${palette.textMuted};">
             Light
             <input type="color" id="sc-lucide-color-light" value="${escapeHtml(lightColor)}" style="width: 26px; height: 24px; padding: 1px; border: 1px solid ${palette.border}; border-radius: 4px; background: ${palette.surface}; cursor: pointer;" />
-            <input type="text" id="sc-lucide-hex-light" value="${escapeHtml(lightColor)}" maxlength="7" spellcheck="false" style="width: 68px; padding: 3px 6px; font-size: 11px; font-family: 'JetBrains Mono', ui-monospace, monospace; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 4px;" />
+            <input type="text" id="sc-lucide-hex-light" aria-label="Light mode icon hex colour" value="${escapeHtml(lightColor)}" maxlength="7" spellcheck="false" style="width: 68px; padding: 3px 6px; font-size: 11px; font-family: 'JetBrains Mono', ui-monospace, monospace; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 4px;" />
           </label>
           <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: ${palette.textMuted};">
             Dark
             <input type="color" id="sc-lucide-color-dark" value="${escapeHtml(darkColor)}" style="width: 26px; height: 24px; padding: 1px; border: 1px solid ${palette.border}; border-radius: 4px; background: ${palette.surface}; cursor: pointer;" />
-            <input type="text" id="sc-lucide-hex-dark" value="${escapeHtml(darkColor)}" maxlength="7" spellcheck="false" style="width: 68px; padding: 3px 6px; font-size: 11px; font-family: 'JetBrains Mono', ui-monospace, monospace; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 4px;" />
+            <input type="text" id="sc-lucide-hex-dark" aria-label="Dark mode icon hex colour" value="${escapeHtml(darkColor)}" maxlength="7" spellcheck="false" style="width: 68px; padding: 3px 6px; font-size: 11px; font-family: 'JetBrains Mono', ui-monospace, monospace; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 4px;" />
           </label>
         </div>
       </div>
@@ -37397,9 +39219,10 @@ ${clone.outerHTML}`;
         <input
           type="text"
           id="sc-lucide-search-input"
+          aria-label="Filter Lucide icons"
           value="${escapeHtml(this.lucideSearchQuery)}"
           placeholder="Filter Lucide icons (e.g. vegan, coffee, walk) \u2014 click a tile or press Enter\u2026"
-          style="flex: 1 1 240px; min-width: 180px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px; outline: none;"
+          style="flex: 1 1 240px; min-width: 180px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px;"
         />
         <div style="display: inline-flex; align-items: center; gap: 8px;">
           <span style="font-size: 11px; color: ${status.lucideError ? palette.accentRed : palette.textMuted};">${escapeHtml(catalogInfoText)}</span>
@@ -37482,9 +39305,10 @@ ${clone.outerHTML}`;
         <input
           type="text"
           id="sc-emoji-search-input"
+          aria-label="Filter emojis"
           value="${escapeHtml(this.emojiSearchQuery)}"
           placeholder="Filter emojis (e.g. tea, coffee, walk, salad) \u2014 click a tile or press Enter\u2026"
-          style="flex: 1 1 240px; min-width: 180px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px; outline: none;"
+          style="flex: 1 1 240px; min-width: 180px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px;"
         />
         <span style="font-size: 11px; color: ${status.emojiError ? palette.accentRed : palette.textMuted};">${escapeHtml(countText)}</span>
       </div>
@@ -37562,7 +39386,7 @@ ${clone.outerHTML}`;
           value="${escapeHtml(rawVal)}"
           placeholder="https://example.com/icon.png"
           spellcheck="false"
-          style="width: 100%; box-sizing: border-box; background: ${palette.cardBg}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace; outline: none;"
+          style="width: 100%; box-sizing: border-box; background: ${palette.cardBg}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace;"
         />
         <div id="sc-icon-url-status" style="font-size: 11.5px; color: ${!rawVal ? palette.textMuted : validUrl ? palette.accentGreen : palette.accentRed};">${escapeHtml(statusText)}</div>
       </div>
@@ -37698,7 +39522,6 @@ ${clone.outerHTML}`;
         const gridWrap = root.querySelector("#sc-lucide-grid-wrap");
         if (gridWrap && this.editorDraft) {
           gridWrap.innerHTML = this.buildLucideGridInnerHtml(this.editorDraft.icon, ctx.theme, ctx.palette);
-          this.bindLucideGridClicks(gridWrap, ctx, callbacks);
         }
       });
       lucideSearchInput?.addEventListener("keydown", (ev) => {
@@ -37734,7 +39557,6 @@ ${clone.outerHTML}`;
         const gridWrap = root.querySelector("#sc-emoji-grid-wrap");
         if (gridWrap && this.editorDraft) {
           gridWrap.innerHTML = this.buildEmojiGridInnerHtml(this.editorDraft.icon, ctx.palette);
-          this.bindEmojiGridClicks(gridWrap, ctx, callbacks);
         }
       });
       emojiSearchInput?.addEventListener("keydown", (ev) => {
@@ -37802,7 +39624,7 @@ ${clone.outerHTML}`;
         const curName = this.editorDraft.icon.kind === "lucide" ? this.editorDraft.icon.value : "apple";
         const curLight = this.editorDraft.icon.lightColor || "#16a34a";
         const curDark = this.editorDraft.icon.darkColor || "#4ade80";
-        const nextHex = normalizeHexColor(pickerEl.value, mode === "dark" ? curDark : curLight);
+        const nextHex = normalizeHexColor2(pickerEl.value, mode === "dark" ? curDark : curLight);
         this.editorDraft.icon = {
           kind: "lucide",
           value: curName,
@@ -37820,7 +39642,7 @@ ${clone.outerHTML}`;
         const curName = this.editorDraft.icon.kind === "lucide" ? this.editorDraft.icon.value : "apple";
         const curLight = this.editorDraft.icon.lightColor || "#16a34a";
         const curDark = this.editorDraft.icon.darkColor || "#4ade80";
-        const nextHex = normalizeHexColor(hexEl.value, mode === "dark" ? curDark : curLight);
+        const nextHex = normalizeHexColor2(hexEl.value, mode === "dark" ? curDark : curLight);
         this.editorDraft.icon = {
           kind: "lucide",
           value: curName,
@@ -37853,44 +39675,52 @@ ${clone.outerHTML}`;
       callbacks.onRequestRerender();
     }
     bindLucideGridClicks(gridWrap, ctx, callbacks) {
-      gridWrap.querySelector("#sc-lucide-retry-load")?.addEventListener("click", () => {
-        void this.catalog.ensureLucideLoaded();
-        callbacks.onRequestRerender();
-      });
-      for (const btn of Array.from(gridWrap.querySelectorAll("[data-pick-lucide]"))) {
-        btn.addEventListener("click", () => {
-          const name = btn.dataset.pickLucide;
-          if (name) {
-            this.selectLucideIcon(name, callbacks);
+      gridWrap.addEventListener("click", (ev) => {
+        const target = ev.target;
+        if (!target) return;
+        if (target.closest("#sc-lucide-retry-load")) {
+          void this.catalog.ensureLucideLoaded();
+          callbacks.onRequestRerender();
+          return;
+        }
+        if (target.closest("#sc-lucide-show-more")) {
+          this.lucideVisibleLimit += 120;
+          if (this.editorDraft) {
+            gridWrap.innerHTML = this.buildLucideGridInnerHtml(
+              this.editorDraft.icon,
+              ctx.theme,
+              ctx.palette
+            );
           }
-        });
-      }
-      gridWrap.querySelector("#sc-lucide-show-more")?.addEventListener("click", () => {
-        this.lucideVisibleLimit += 120;
-        if (this.editorDraft) {
-          gridWrap.innerHTML = this.buildLucideGridInnerHtml(this.editorDraft.icon, ctx.theme, ctx.palette);
-          this.bindLucideGridClicks(gridWrap, ctx, callbacks);
+          return;
+        }
+        const tile = target.closest("[data-pick-lucide]");
+        const name = tile?.dataset.pickLucide;
+        if (name) {
+          this.selectLucideIcon(name, callbacks);
         }
       });
     }
     bindEmojiGridClicks(gridWrap, ctx, callbacks) {
-      gridWrap.querySelector("#sc-emoji-retry-load")?.addEventListener("click", () => {
-        void this.catalog.ensureEmojiLoaded();
-        callbacks.onRequestRerender();
-      });
-      for (const btn of Array.from(gridWrap.querySelectorAll("[data-pick-emoji]"))) {
-        btn.addEventListener("click", () => {
-          const unicode = btn.dataset.pickEmoji;
-          if (unicode) {
-            this.selectEmojiIcon(unicode, callbacks);
+      gridWrap.addEventListener("click", (ev) => {
+        const target = ev.target;
+        if (!target) return;
+        if (target.closest("#sc-emoji-retry-load")) {
+          void this.catalog.ensureEmojiLoaded();
+          callbacks.onRequestRerender();
+          return;
+        }
+        if (target.closest("#sc-emoji-show-more")) {
+          this.emojiVisibleLimit += 160;
+          if (this.editorDraft) {
+            gridWrap.innerHTML = this.buildEmojiGridInnerHtml(this.editorDraft.icon, ctx.palette);
           }
-        });
-      }
-      gridWrap.querySelector("#sc-emoji-show-more")?.addEventListener("click", () => {
-        this.emojiVisibleLimit += 160;
-        if (this.editorDraft) {
-          gridWrap.innerHTML = this.buildEmojiGridInnerHtml(this.editorDraft.icon, ctx.palette);
-          this.bindEmojiGridClicks(gridWrap, ctx, callbacks);
+          return;
+        }
+        const tile = target.closest("[data-pick-emoji]");
+        const unicode = tile?.dataset.pickEmoji;
+        if (unicode) {
+          this.selectEmojiIcon(unicode, callbacks);
         }
       });
     }
@@ -38013,8 +39843,8 @@ ${clone.outerHTML}`;
         return {
           kind: "lucide",
           value: icon.value,
-          lightColor: normalizeHexColor(icon.lightColor, "#16a34a"),
-          darkColor: normalizeHexColor(icon.darkColor, "#4ade80")
+          lightColor: normalizeHexColor2(icon.lightColor, "#16a34a"),
+          darkColor: normalizeHexColor2(icon.darkColor, "#4ade80")
         };
       }
       if (icon.kind === "emoji") {
@@ -38108,6 +39938,7 @@ ${clone.outerHTML}`;
                 type="button"
                 data-nutrient-order-move="${group.id}"
                 data-nutrient-order-delta="-1"
+                aria-label="Move ${escapeHtml(group.label)} earlier"
                 title="Move ${escapeHtml(group.label)} earlier"
                 ${isFirst ? "disabled" : ""}
                 style="
@@ -38126,6 +39957,7 @@ ${clone.outerHTML}`;
                 type="button"
                 data-nutrient-order-move="${group.id}"
                 data-nutrient-order-delta="1"
+                aria-label="Move ${escapeHtml(group.label)} later"
                 title="Move ${escapeHtml(group.label)} later"
                 ${isLast ? "disabled" : ""}
                 style="
@@ -38249,9 +40081,10 @@ ${clone.outerHTML}`;
               <input
                 type="text"
                 id="sc-nutrients-search"
+                aria-label="Filter nutrients"
                 value="${escapeHtml(this.searchQuery)}"
                 placeholder="Filter nutrients\u2026"
-                style="width: 185px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 9px; font-size: 12px; outline: none;"
+                style="width: 185px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 9px; font-size: 12px;"
               />
               <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: ${palette.textPrimary}; cursor: pointer; white-space: nowrap;">
                 <input type="checkbox" id="sc-nutrients-visible-only" ${this.showVisibleOnly ? "checked" : ""} style="cursor: pointer;" />
@@ -38279,7 +40112,7 @@ ${clone.outerHTML}`;
                 step="1"
                 placeholder="Auto"
                 value="${escapeHtml(calorieOverrideInputValue)}"
-                style="width: 104px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 8px; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; outline: none;"
+                style="width: 104px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 8px; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right;"
               />
               <button
                 type="button"
@@ -38355,7 +40188,6 @@ ${clone.outerHTML}`;
       font-family: inherit;
       font-variant-numeric: tabular-nums;
       text-align: right;
-      outline: none;
       box-sizing: border-box;
     `;
       const rowsHtml = filteredItems.map((entry) => this.buildNutrientRowHtml(entry, nutrients, inputStyle, theme, palette)).join("");
@@ -38527,10 +40359,6 @@ ${clone.outerHTML}`;
           )
         ).filter(Boolean).join("");
         groupsWrap2.innerHTML = cardsHtml || `<div style="padding: 18px; text-align: center; font-size: 12px; color: ${ctx.palette.textMuted}; background: ${ctx.palette.cardBg}; border: 1px dashed ${ctx.palette.border}; border-radius: 8px;">No nutrients match the current filter.</div>`;
-        this.bindTableRowEvents(groupsWrap2, () => working, (next, rerender) => {
-          working = next;
-          callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(next), rerender);
-        });
       });
       root.querySelector("#sc-nutrients-visible-only")?.addEventListener("change", (ev) => {
         this.showVisibleOnly = ev.target.checked;
@@ -38595,7 +40423,7 @@ ${clone.outerHTML}`;
           return;
         }
         working = cloneDayViewNutrients(result.preferences);
-        callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), false);
+        callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), true);
         const targetSuffix = detectedTarget !== null ? ` and detected daily calorie target (${detectedTarget.toLocaleString()} kcal)` : "";
         callbacks.onStatusBanner(
           `Imported ${result.matchedCount} nutrient targets (${result.enabledCount} visible)${targetSuffix} from Cronometer. Click Save to apply.`,
@@ -38604,7 +40432,7 @@ ${clone.outerHTML}`;
       });
       root.querySelector("#sc-nutrients-reset-defaults")?.addEventListener("click", () => {
         working = createDefaultDayViewNutrients();
-        callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), false);
+        callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), true);
         callbacks.onStatusBanner("Nutrient targets reset to built-in defaults. Click Save to apply.", "info");
       });
       root.querySelector("#sc-nutrients-clear-cache")?.addEventListener("click", () => {
@@ -38634,82 +40462,76 @@ ${clone.outerHTML}`;
       }
     }
     bindTableRowEvents(scope, getWorking, commit) {
-      for (const btn of Array.from(
-        scope.querySelectorAll("[data-nutrient-group-toggle]")
-      )) {
-        btn.addEventListener("click", () => {
-          const groupId = btn.dataset.nutrientGroupToggle;
-          const enabled = btn.dataset.nutrientGroupVal === "true";
-          if (!groupId) return;
-          const next = cloneDayViewNutrients(getWorking());
-          for (const entry of getNutrientsByGroup(groupId)) {
-            if (next[entry.key]) {
-              next[entry.key] = { ...next[entry.key], enabled };
-            }
+      scope.addEventListener("click", (ev) => {
+        const target = ev.target;
+        const btn = target?.closest("[data-nutrient-group-toggle]");
+        if (!btn) return;
+        const groupId = btn.dataset.nutrientGroupToggle;
+        const enabled = btn.dataset.nutrientGroupVal === "true";
+        if (!groupId) return;
+        const next = cloneDayViewNutrients(getWorking());
+        for (const entry of getNutrientsByGroup(groupId)) {
+          if (next[entry.key]) {
+            next[entry.key] = { ...next[entry.key], enabled };
           }
-          commit(next, true);
-        });
-      }
-      for (const checkbox of Array.from(
-        scope.querySelectorAll("[data-nutrient-enabled]")
-      )) {
-        checkbox.addEventListener("change", () => {
-          const key = checkbox.dataset.nutrientEnabled;
-          if (!key) return;
+        }
+        commit(next, true);
+      });
+      scope.addEventListener("input", (ev) => {
+        const target = ev.target;
+        if (!(target instanceof HTMLInputElement)) return;
+        const rdaKey = target.dataset.nutrientRda;
+        if (rdaKey) {
           const next = cloneDayViewNutrients(getWorking());
-          if (!next[key]) return;
-          next[key] = { ...next[key], enabled: checkbox.checked };
-          commit(next, true);
-        });
-      }
-      for (const input of Array.from(
-        scope.querySelectorAll("[data-nutrient-rda]")
-      )) {
-        const key = input.dataset.nutrientRda;
-        if (!key) continue;
-        input.addEventListener("input", () => {
-          const next = cloneDayViewNutrients(getWorking());
-          if (!next[key]) return;
-          next[key] = { ...next[key], rda: parseOptionalNutrientLimit(input.value) };
+          if (!next[rdaKey]) return;
+          next[rdaKey] = { ...next[rdaKey], rda: parseOptionalNutrientLimit(target.value) };
           commit(next, false);
-        });
-        input.addEventListener("change", () => {
+          return;
+        }
+        const maxKey = target.dataset.nutrientMax;
+        if (maxKey) {
           const next = cloneDayViewNutrients(getWorking());
-          if (!next[key]) return;
-          next[key] = { ...next[key], rda: parseOptionalNutrientLimit(input.value) };
-          commit(next, true);
-        });
-      }
-      for (const input of Array.from(
-        scope.querySelectorAll("[data-nutrient-max]")
-      )) {
-        const key = input.dataset.nutrientMax;
-        if (!key) continue;
-        input.addEventListener("input", () => {
-          const next = cloneDayViewNutrients(getWorking());
-          if (!next[key]) return;
-          next[key] = { ...next[key], max: parseOptionalNutrientLimit(input.value) };
+          if (!next[maxKey]) return;
+          next[maxKey] = { ...next[maxKey], max: parseOptionalNutrientLimit(target.value) };
           commit(next, false);
-        });
-        input.addEventListener("change", () => {
+        }
+      });
+      scope.addEventListener("change", (ev) => {
+        const target = ev.target;
+        if (target instanceof HTMLInputElement) {
+          const enabledKey = target.dataset.nutrientEnabled;
+          if (enabledKey) {
+            const next = cloneDayViewNutrients(getWorking());
+            if (!next[enabledKey]) return;
+            next[enabledKey] = { ...next[enabledKey], enabled: target.checked };
+            commit(next, true);
+            return;
+          }
+          const rdaKey = target.dataset.nutrientRda;
+          if (rdaKey) {
+            const next = cloneDayViewNutrients(getWorking());
+            if (!next[rdaKey]) return;
+            next[rdaKey] = { ...next[rdaKey], rda: parseOptionalNutrientLimit(target.value) };
+            commit(next, true);
+            return;
+          }
+          const maxKey = target.dataset.nutrientMax;
+          if (maxKey) {
+            const next = cloneDayViewNutrients(getWorking());
+            if (!next[maxKey]) return;
+            next[maxKey] = { ...next[maxKey], max: parseOptionalNutrientLimit(target.value) };
+            commit(next, true);
+            return;
+          }
+        } else if (target instanceof HTMLSelectElement) {
+          const unitKey = target.dataset.nutrientUnit;
+          if (!unitKey) return;
           const next = cloneDayViewNutrients(getWorking());
-          if (!next[key]) return;
-          next[key] = { ...next[key], max: parseOptionalNutrientLimit(input.value) };
+          if (!next[unitKey]) return;
+          next[unitKey] = { ...next[unitKey], unit: target.value };
           commit(next, true);
-        });
-      }
-      for (const select of Array.from(
-        scope.querySelectorAll("[data-nutrient-unit]")
-      )) {
-        select.addEventListener("change", () => {
-          const key = select.dataset.nutrientUnit;
-          if (!key) return;
-          const next = cloneDayViewNutrients(getWorking());
-          if (!next[key]) return;
-          next[key] = { ...next[key], unit: select.value };
-          commit(next, true);
-        });
-      }
+        }
+      });
     }
   };
 
@@ -38789,14 +40611,16 @@ ${clone.outerHTML}`;
       this.statusTimerId = null;
       this.scrollPositions = /* @__PURE__ */ new Map();
       this.renderedSubTab = null;
+      this.disposed = false;
       this.iconsTab = new PreferencesIconsTab(iconCatalog);
       this.unsubscribeCatalog = iconCatalog.onChange(() => {
-        if (this.currentState?.visible && this.currentState.activeSubTab === "icons") {
+        if (!this.disposed && this.currentState?.visible && this.currentState.activeSubTab === "icons") {
           this.renderContent();
         }
       });
     }
     mount(callbacks) {
+      this.disposed = false;
       this.callbacks = callbacks;
     }
     resetDraft(prefs) {
@@ -38842,6 +40666,7 @@ ${clone.outerHTML}`;
       this.renderContent(false);
     }
     dispose() {
+      this.disposed = true;
       this.unsubscribeCatalog();
       if (this.statusTimerId !== null) {
         window.clearTimeout(this.statusTimerId);
@@ -38883,15 +40708,16 @@ ${clone.outerHTML}`;
         fileInput.value = "";
         if (!file) return;
         void file.text().then(async (rawText) => {
-          try {
-            const summary = await this.callbacks?.onImportUnifiedJson(rawText);
-            this.setStatusBanner(summary || "Imported preferences JSON.", "success");
-          } catch (err) {
-            this.setStatusBanner(
-              err instanceof Error ? err.message : "Failed to import JSON file.",
-              "error"
-            );
-          }
+          if (this.disposed) return;
+          const summary = await this.callbacks?.onImportUnifiedJson(rawText);
+          if (this.disposed) return;
+          this.setStatusBanner(summary || "Imported preferences JSON.", "success");
+        }).catch((err) => {
+          if (this.disposed) return;
+          this.setStatusBanner(
+            err instanceof Error ? err.message : "Failed to import JSON file.",
+            "error"
+          );
         });
       });
       document.body.appendChild(fileInput);
@@ -38900,6 +40726,7 @@ ${clone.outerHTML}`;
       this.containerEl = el;
     }
     setStatusBanner(text, tone) {
+      if (this.disposed) return;
       this.statusBanner = { text, tone };
       if (this.statusTimerId !== null) {
         window.clearTimeout(this.statusTimerId);
@@ -38907,7 +40734,7 @@ ${clone.outerHTML}`;
       this.statusTimerId = window.setTimeout(() => {
         this.statusTimerId = null;
         this.statusBanner = null;
-        if (this.currentState?.visible) {
+        if (!this.disposed && this.currentState?.visible) {
           this.renderContent();
         }
       }, 4e3);
@@ -38927,12 +40754,12 @@ ${clone.outerHTML}`;
       const isDirty = !arePreferencesEqual(draft, state.savedPreferences);
       this.containerEl.style.backgroundColor = palette.surface;
       this.containerEl.style.color = palette.textPrimary;
-      const statusBadgeHtml = this.statusBanner ? `<span style="font-size: 11px; font-weight: 600; color: ${this.statusBanner.tone === "error" ? palette.accentRed : this.statusBanner.tone === "success" ? palette.accentGreen : palette.accentBlue};">${escapeHtml(this.statusBanner.text)}</span>` : isDirty ? `<span style="font-size: 11px; font-weight: 600; color: ${palette.accentBlue};">Unsaved changes</span>` : "";
+      const statusBadgeHtml = this.statusBanner ? `<span role="status" aria-live="polite" style="font-size: 11px; font-weight: 600; color: ${this.statusBanner.tone === "error" ? palette.accentRed : this.statusBanner.tone === "success" ? palette.accentGreen : palette.accentBlue};">${escapeHtml(this.statusBanner.text)}</span>` : isDirty ? `<span role="status" aria-live="polite" style="font-size: 11px; font-weight: 600; color: ${palette.accentBlue};">Unsaved changes</span>` : "";
       const subTabsHtml = SUB_TABS.map((tab) => {
         const active = state.activeSubTab === tab.id;
         const countBadge = this.getSubTabCountLabel(tab.id, state);
         return `
-        <button type="button" data-prefs-subtab="${tab.id}" style="
+        <button type="button" role="tab" aria-selected="${active ? "true" : "false"}" data-prefs-subtab="${tab.id}" style="
           padding: 8px 12px;
           background: transparent;
           border: none;
@@ -39001,7 +40828,7 @@ ${clone.outerHTML}`;
         </div>
       </div>
 
-      <div style="
+      <div role="tablist" aria-label="Preferences sections" style="
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -39069,7 +40896,7 @@ ${clone.outerHTML}`;
     }
     getSubTabCountLabel(id, state) {
       if (id === "icons") {
-        const ruleCount = state.savedPreferences.dayViewIcons.rules.length;
+        const ruleCount = (this.draftPrefs?.dayViewIcons ?? state.savedPreferences.dayViewIcons).rules.length;
         return ruleCount > 0 ? ` (${ruleCount})` : "";
       }
       if (id === "nutrients") {
@@ -39324,11 +41151,10 @@ ${clone.outerHTML}`;
       padding: 4px 7px;
       font-family: 'JetBrains Mono', ui-monospace, monospace;
       font-size: 11.5px;
-      outline: none;
     `;
       const rowsHtml = colorRows.map((row) => {
-        const lightHex = draft.dayViewColors.light[row.field];
-        const darkHex = draft.dayViewColors.dark[row.field];
+        const lightHex = normalizeHexColor2(draft.dayViewColors.light[row.field], "#ffffff");
+        const darkHex = normalizeHexColor2(draft.dayViewColors.dark[row.field], "#0f172a");
         const activeHex = draft.theme === "dark" ? darkHex : lightHex;
         const previewTextColor = draft.theme === "dark" ? "#f8fafc" : "#0f172a";
         return `
@@ -39523,15 +41349,14 @@ ${clone.outerHTML}`;
       padding: 5px 8px;
       font-size: 12px;
       font-family: inherit;
-      outline: none;
     `;
       const detailRowHtml = isRelative ? `
         <div style="padding-top: 10px; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
           <div style="flex: 1 1 260px; min-width: 0;">
-            <div style="font-size: 13px; font-weight: 600; color: ${palette.textPrimary};">Years ahead of current month</div>
+            <label for="cronometer-prefs-cal-year-offset" style="display: block; font-size: 13px; font-weight: 600; color: ${palette.textPrimary};">Years ahead of current month</label>
             <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">Default is 1 year ahead so your weekly template days are one year-jump away in Cronometer.</div>
           </div>
-          <input type="number" id="cronometer-prefs-cal-year-offset" min="1" max="20" value="${draft.calendarPinnedYearOffset}" style="${inputStyle} width: 76px; font-variant-numeric: tabular-nums;" />
+          <input type="number" id="cronometer-prefs-cal-year-offset" aria-label="Years ahead of current month" min="1" max="20" value="${draft.calendarPinnedYearOffset}" style="${inputStyle} width: 76px; font-variant-numeric: tabular-nums;" />
         </div>
       ` : `
         <div style="padding-top: 10px; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
@@ -39540,8 +41365,8 @@ ${clone.outerHTML}`;
             <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">Always keep this exact future month pinned as the 4th card in the Calendar panel.</div>
           </div>
           <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-            <select id="cronometer-prefs-cal-fixed-month" style="${inputStyle}">${monthOptionsHtml}</select>
-            <input type="number" id="cronometer-prefs-cal-fixed-year" min="2020" max="2099" value="${draft.calendarPinnedFixedYear}" style="${inputStyle} width: 84px; font-variant-numeric: tabular-nums;" />
+            <select id="cronometer-prefs-cal-fixed-month" aria-label="Fixed pinned month" style="${inputStyle}">${monthOptionsHtml}</select>
+            <input type="number" id="cronometer-prefs-cal-fixed-year" aria-label="Fixed pinned year" min="2020" max="2099" value="${draft.calendarPinnedFixedYear}" style="${inputStyle} width: 84px; font-variant-numeric: tabular-nums;" />
           </div>
         </div>
       `;
@@ -39758,9 +41583,9 @@ ${clone.outerHTML}`;
           </div>
         </div>
 
-        ${this.configErrorText ? `<div style="font-size: 12px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.3); padding: 8px 12px; border-radius: 6px; word-break: break-word;">${escapeHtml(this.configErrorText)}</div>` : ""}
+        ${this.configErrorText ? `<div role="alert" style="font-size: 12px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.3); padding: 8px 12px; border-radius: 6px; word-break: break-word;">${escapeHtml(this.configErrorText)}</div>` : ""}
 
-        <textarea id="cronometer-prefs-config-textarea" spellcheck="false" style="
+        <textarea id="cronometer-prefs-config-textarea" aria-label="${escapeHtml(meta.label)} JSON editor" spellcheck="false" style="
           width: 100%;
           flex: 1;
           min-height: 300px;
@@ -39774,7 +41599,6 @@ ${clone.outerHTML}`;
           font-size: 12px;
           line-height: 1.5;
           resize: vertical;
-          outline: none;
         ">${escapeHtml(jsonText)}</textarea>
       </div>
     `;
@@ -39849,7 +41673,13 @@ ${clone.outerHTML}`;
         });
       }
       root.querySelector("#cronometer-prefs-h2-refresh")?.addEventListener("click", () => {
-        void this.callbacks?.onRefreshH2Status();
+        void this.callbacks?.onRefreshH2Status().catch((err) => {
+          if (this.disposed) return;
+          this.setStatusBanner(
+            err instanceof Error ? err.message : "Failed to refresh Clockie H2 status.",
+            "error"
+          );
+        });
       });
       root.querySelector("#cronometer-prefs-h2-copy-origin")?.addEventListener("click", () => {
         const origin = state.h2Status.extensionOrigin;
@@ -39873,7 +41703,7 @@ ${clone.outerHTML}`;
         if (mode !== "light" && mode !== "dark" || !field) continue;
         picker.addEventListener("input", () => {
           if (!this.draftPrefs) return;
-          const nextHex = normalizeHexColor(picker.value, this.draftPrefs.dayViewColors[mode][field]);
+          const nextHex = normalizeHexColor2(picker.value, this.draftPrefs.dayViewColors[mode][field]);
           this.draftPrefs = {
             ...this.draftPrefs,
             dayViewColors: {
@@ -39906,7 +41736,7 @@ ${clone.outerHTML}`;
         hexInput.addEventListener("change", () => {
           if (!this.draftPrefs) return;
           const currentHex = this.draftPrefs.dayViewColors[mode][field];
-          const nextHex = normalizeHexColor(hexInput.value, currentHex);
+          const nextHex = normalizeHexColor2(hexInput.value, currentHex);
           this.draftPrefs = {
             ...this.draftPrefs,
             dayViewColors: {
@@ -40003,12 +41833,26 @@ ${clone.outerHTML}`;
       });
       root.querySelector("#cronometer-prefs-api-reset")?.addEventListener("click", () => {
         void this.callbacks?.onResetApiProfiles().then(() => {
+          if (this.disposed) return;
           this.setStatusBanner("API profiles reset to built-in defaults.", "info");
+        }).catch((err) => {
+          if (this.disposed) return;
+          this.setStatusBanner(
+            err instanceof Error ? err.message : "Failed to reset API profiles.",
+            "error"
+          );
         });
       });
       root.querySelector("#cronometer-prefs-api-clear")?.addEventListener("click", () => {
         void this.callbacks?.onClearApiCaptures().then(() => {
+          if (this.disposed) return;
           this.setStatusBanner("Cleared captured network traces.", "info");
+        }).catch((err) => {
+          if (this.disposed) return;
+          this.setStatusBanner(
+            err instanceof Error ? err.message : "Failed to clear captured network traces.",
+            "error"
+          );
         });
       });
       root.querySelector("#cronometer-prefs-api-copy-traces")?.addEventListener("click", () => {
@@ -40186,9 +42030,11 @@ ${clone.outerHTML}`;
           const ta = root.querySelector("#cronometer-prefs-config-textarea");
           if (!ta) return;
           void this.callbacks?.onApplyConfigSection(section, ta.value).then(() => {
+            if (this.disposed) return;
             this.configErrorText = null;
             this.setStatusBanner(`Updated ${CONFIG_META[section].file}.`, "success");
           }).catch((err) => {
+            if (this.disposed) return;
             this.configErrorText = `Parse Error: ${err instanceof Error ? err.message : String(err)}`;
             this.renderContent();
           });
@@ -40216,11 +42062,16 @@ ${clone.outerHTML}`;
     const m = MONTH_SHORT[date.month - 1] ?? String(date.month);
     return `${date.day} ${m}`;
   }
+  var AXIS_INT_FMT = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 });
+  var METRIC_TWO_DEC_FMT = new Intl.NumberFormat("en-GB", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2
+  });
   function formatAxisNumber(value) {
     if (!Number.isFinite(value)) return "0";
     const abs = Math.abs(value);
     if (abs >= 1e3) {
-      return new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 }).format(Math.round(value));
+      return AXIS_INT_FMT.format(Math.round(value));
     }
     if (abs >= 100) {
       return String(Math.round(value));
@@ -40231,10 +42082,7 @@ ${clone.outerHTML}`;
   function formatMetricValue(value) {
     if (!Number.isFinite(value)) return "0";
     const rounded = Math.round(value * 100) / 100;
-    return new Intl.NumberFormat("en-GB", {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 2
-    }).format(rounded);
+    return METRIC_TWO_DEC_FMT.format(rounded);
   }
   function computeNiceAxisMax(rawMax) {
     if (!Number.isFinite(rawMax) || rawMax <= 0) return 10;
@@ -40437,7 +42285,7 @@ ${clone.outerHTML}`;
       if (options.mode === "macros") {
         const tooltip = day.isLogged ? `${dateLabel}: ${Math.round(day.intakeCalories)} kcal \xB7 Fat ${day.fatPct}% (${formatMetricValue(day.fatGrams)}g) \xB7 Net Carbs ${day.carbsPct}% (${formatMetricValue(day.netCarbsGrams)}g) \xB7 Protein ${day.proteinPct}% (${formatMetricValue(day.proteinGrams)}g) \xB7 Click to open Day View` : `${dateLabel}: No foods logged \xB7 Click to open Day View`;
         parts.push(
-          `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(day.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
+          `<g class="sc-tr-chart-day" tabindex="0" role="button" aria-label="${escapeHtml(tooltip)}" data-tr-open-day="${escapeHtml(day.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
         );
         if (day.intakeCalories > 0) {
           const fatKcal = Math.max(0, day.fatGrams) * 9;
@@ -40486,7 +42334,7 @@ ${clone.outerHTML}`;
       } else {
         const tooltip = day.isLogged || day.exerciseCalories > 0 ? `${dateLabel}: Intake ${Math.round(day.intakeCalories)} kcal \xB7 Burned ${Math.round(day.exerciseCalories)} kcal \xB7 Net ${Math.round(day.netCalories)} kcal \xB7 Click to open Day View` : `${dateLabel}: No entries logged \xB7 Click to open Day View`;
         parts.push(
-          `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(day.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
+          `<g class="sc-tr-chart-day" tabindex="0" role="button" aria-label="${escapeHtml(tooltip)}" data-tr-open-day="${escapeHtml(day.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
         );
         if (day.intakeCalories > 0) {
           const yIntake = yScale(day.intakeCalories);
@@ -40611,7 +42459,7 @@ ${clone.outerHTML}`;
       const tooltip = pt.isLogged ? `${dateLabel}: ${formatNutrientQuantity(pt.amount)} ${n.unit}${pctStr} \xB7 Click to open Day View` : `${dateLabel}: No foods logged \xB7 Click to open Day View`;
       const barClass = !pt.isLogged ? "sc-tr-bar-empty" : pt.status === "overMax" ? "sc-tr-bar-fat" : pt.status === "met" ? "sc-tr-bar-protein" : "sc-tr-bar-carbs";
       parts.push(
-        `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(pt.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
+        `<g class="sc-tr-chart-day" tabindex="0" role="button" aria-label="${escapeHtml(tooltip)}" data-tr-open-day="${escapeHtml(pt.isoDate)}"><title>${escapeHtml(tooltip)}</title>`
       );
       if (pt.amount > 0) {
         const y = yScale(pt.amount);
@@ -40738,7 +42586,7 @@ ${clone.outerHTML}`;
       const unitSuffix = series.unit ? ` ${series.unit}` : "";
       const tooltip = `${dateLabel}: ${formatMetricValue(c.pt.value)}${unitSuffix}${readingNote} \xB7 Click to open Day View`;
       parts.push(
-        `<g class="sc-tr-chart-day" data-tr-open-day="${escapeHtml(c.pt.isoDate)}"><title>${escapeHtml(tooltip)}</title><circle class="sc-tr-bio-dot" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.8" /><circle class="sc-tr-chart-hit" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="10" /></g>`
+        `<g class="sc-tr-chart-day" tabindex="0" role="button" aria-label="${escapeHtml(tooltip)}" data-tr-open-day="${escapeHtml(c.pt.isoDate)}"><title>${escapeHtml(tooltip)}</title><circle class="sc-tr-bio-dot" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.8" /><circle class="sc-tr-chart-hit" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="10" /></g>`
       );
     }
     parts.push("</svg>");
@@ -40921,8 +42769,18 @@ ${clone.outerHTML}`;
       cursor: pointer;
     }
 
+    .sc-tr-date-input:focus-visible,
+    .sc-tr-select:focus-visible,
+    .sc-tr-seg-btn:focus-visible,
+    .sc-tr-chart-day:focus-visible {
+      outline: 2px solid var(--tr-blue);
+      outline-offset: 2px;
+    }
+
     .sc-tr-chart-day:hover rect:not(.sc-tr-chart-hit),
-    .sc-tr-chart-day:hover circle.sc-tr-bio-dot {
+    .sc-tr-chart-day:hover circle.sc-tr-bio-dot,
+    .sc-tr-chart-day:focus-visible rect:not(.sc-tr-chart-hit),
+    .sc-tr-chart-day:focus-visible circle.sc-tr-bio-dot {
       opacity: 0.82;
     }
 
@@ -41045,8 +42903,14 @@ ${clone.outerHTML}`;
   }
 
   // extension-src/cronometer/trendsExporter.ts
+  function escapeTrendsXml(str) {
+    return str.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+  }
+  function guardSpreadsheetFormulaText(raw) {
+    return /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  }
   function escapeXml2(str) {
-    return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+    return escapeTrendsXml(str);
   }
   function toExcelColName2(indexZeroBased) {
     let n = indexZeroBased + 1;
@@ -41164,7 +43028,7 @@ ${clone.outerHTML}`;
         if (cell.kind === "formula") {
           return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml2(String(cell.value))}</f></c>`;
         }
-        return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml2(String(cell.value))}</t></is></c>`;
+        return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml2(guardSpreadsheetFormulaText(String(cell.value)))}</t></is></c>`;
       }).join("");
       return `<row r="${rowNum}">${cellsXml}</row>`;
     }).join("");
@@ -41226,7 +43090,11 @@ ${clone.outerHTML}`;
       ],
       [
         { kind: "text", value: "Total Logged Entries", styleIndex: 0 },
-        { kind: "number", value: comp.totalServings, styleIndex: 8 },
+        {
+          kind: "number",
+          value: comp.totalServings + comp.totalExercises + comp.totalBiometrics + comp.totalNotes,
+          styleIndex: 8
+        },
         {
           kind: "text",
           value: `${comp.totalServings} foods \xB7 ${comp.totalExercises} exercises \xB7 ${comp.totalBiometrics} biometrics \xB7 ${comp.totalNotes} notes`,
@@ -41514,34 +43382,23 @@ ${clone.outerHTML}`;
     const monthLabel = MONTH_SHORT_NAMES[date.month - 1] ?? String(date.month);
     return `${wd}, ${date.day} ${monthLabel}`;
   }
+  var WHOLE_NUMBER_FMT = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 });
+  var ONE_DEC_INT_FMT = new Intl.NumberFormat("en-GB", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0
+  });
+  var ONE_DEC_FMT = new Intl.NumberFormat("en-GB", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 1
+  });
   function formatWholeNumber(value) {
     if (!Number.isFinite(value)) return "0";
-    return new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 }).format(Math.round(value));
+    return WHOLE_NUMBER_FMT.format(Math.round(value));
   }
   function formatOneDecimal(value) {
     if (!Number.isFinite(value)) return "0";
     const rounded = Math.round(value * 10) / 10;
-    return new Intl.NumberFormat("en-GB", {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1
-    }).format(rounded);
-  }
-  function packRangeCardsIntoColumns(groups, columnCount) {
-    if (groups.length === 0) return [];
-    const cols = Math.max(1, Math.min(Math.floor(columnCount) || 1, groups.length));
-    const columns = Array.from({ length: cols }, () => []);
-    const heights = Array.from({ length: cols }, () => 0);
-    for (const group of groups) {
-      let bestIdx = 0;
-      for (let i = 1; i < cols; i += 1) {
-        if (heights[i] < heights[bestIdx]) {
-          bestIdx = i;
-        }
-      }
-      columns[bestIdx].push(group);
-      heights[bestIdx] += 2.4 + group.rows.length;
-    }
-    return columns.filter((col) => col.length > 0);
+    return Number.isInteger(rounded) ? ONE_DEC_INT_FMT.format(rounded) : ONE_DEC_FMT.format(rounded);
   }
   function buildTrendsViewCss() {
     return `
@@ -41744,6 +43601,12 @@ ${clone.outerHTML}`;
     .sc-tr-btn:disabled {
       opacity: 0.5;
       cursor: default;
+    }
+
+    .sc-tr-preset-btn:focus-visible,
+    .sc-tr-btn:focus-visible {
+      outline: 2px solid var(--tr-blue);
+      outline-offset: 2px;
     }
 
     .sc-tr-btn.is-danger {
@@ -41950,6 +43813,11 @@ ${clone.outerHTML}`;
       background-color: var(--tr-row-hover);
     }
 
+    .sc-tr-nutrient-table tbody tr:focus-visible {
+      outline: 2px solid var(--tr-blue);
+      outline-offset: -2px;
+    }
+
     .sc-tr-nut-name {
       padding: 4px 8px 4px 10px;
       white-space: nowrap;
@@ -42109,6 +43977,11 @@ ${clone.outerHTML}`;
       background-color: var(--tr-row-hover);
     }
 
+    .sc-tr-data-table tbody tr.is-clickable:focus-visible {
+      outline: 2px solid var(--tr-blue);
+      outline-offset: -2px;
+    }
+
     .sc-tr-data-table tbody tr.is-empty-day td {
       color: var(--tr-muted);
       opacity: 0.78;
@@ -42141,6 +44014,7 @@ ${clone.outerHTML}`;
       this.caloriesModeByTab = /* @__PURE__ */ new Map();
       this.showRollingAvgByTab = /* @__PURE__ */ new Map();
       this.selectedBiometricByTab = /* @__PURE__ */ new Map();
+      this.creatingGoogleSheetByTab = /* @__PURE__ */ new Set();
     }
     mount(callbacks) {
       this.callbacks = callbacks;
@@ -42169,6 +44043,7 @@ ${clone.outerHTML}`;
           }
         });
         root.addEventListener("click", (ev) => this.handleClick(ev));
+        root.addEventListener("keydown", (ev) => this.handleKeyDown(ev));
         root.addEventListener("change", (ev) => this.handleChange(ev));
         document.body.appendChild(root);
         this.rootEl = root;
@@ -42193,6 +44068,7 @@ ${clone.outerHTML}`;
       this.caloriesModeByTab.delete(tabId);
       this.showRollingAvgByTab.delete(tabId);
       this.selectedBiometricByTab.delete(tabId);
+      this.creatingGoogleSheetByTab.delete(tabId);
     }
     clearAllTabStates() {
       this.scrollTopByTab.clear();
@@ -42201,6 +44077,7 @@ ${clone.outerHTML}`;
       this.caloriesModeByTab.clear();
       this.showRollingAvgByTab.clear();
       this.selectedBiometricByTab.clear();
+      this.creatingGoogleSheetByTab.clear();
     }
     dispose() {
       this.resizeObserver?.disconnect();
@@ -42339,6 +44216,36 @@ ${clone.outerHTML}`;
         }
       }
     }
+    handleKeyDown(ev) {
+      if (ev.key !== "Enter" && ev.key !== " ") return;
+      const target = ev.target;
+      if (!target || !this.lastState?.tabId) return;
+      const tabId = this.lastState.tabId;
+      const nutrientRowEl = target.closest("[data-tr-nutrient-key]");
+      if (nutrientRowEl) {
+        ev.preventDefault();
+        const key = nutrientRowEl.getAttribute("data-tr-nutrient-key");
+        if (key) {
+          const current = this.selectedNutrientByTab.get(tabId);
+          if (current === key) {
+            this.selectedNutrientByTab.delete(tabId);
+          } else {
+            this.selectedNutrientByTab.set(tabId, key);
+          }
+          this.render(this.lastState);
+        }
+        return;
+      }
+      const dayRowEl = target.closest("[data-tr-open-day]");
+      if (dayRowEl) {
+        ev.preventDefault();
+        const iso = dayRowEl.getAttribute("data-tr-open-day");
+        const parsed = iso ? parseIsoDateKey(iso) : null;
+        if (parsed) {
+          this.callbacks?.onOpenDayView(parsed);
+        }
+      }
+    }
     getCurrentBiometricSeries(state) {
       if (!state.computation || state.computation.totalBiometrics <= 0) return [];
       return extractBiometricTrendSeries({
@@ -42385,7 +44292,12 @@ ${clone.outerHTML}`;
     }
     async handleCreateGoogleSheet() {
       const state = this.lastState;
-      if (!state?.computation || !this.callbacks?.onCreateGoogleSheet) return;
+      const tabId = state?.tabId;
+      if (!tabId || !state?.computation || !this.callbacks?.onCreateGoogleSheet || this.creatingGoogleSheetByTab.has(tabId)) {
+        return;
+      }
+      this.creatingGoogleSheetByTab.add(tabId);
+      this.render(state);
       const biometricSeries = this.getCurrentBiometricSeries(state);
       const xlsxBytes = buildTrendsWorkbookXlsx({
         computation: state.computation,
@@ -42395,10 +44307,15 @@ ${clone.outerHTML}`;
       const title = formatTrendsGoogleSheetTitle(state.computation.start, state.computation.end);
       try {
         const result = await this.callbacks.onCreateGoogleSheet({ title, xlsxBytes, tsv });
-        this.callbacks.onShowToast?.(result.message, "success", 4200);
+        this.callbacks?.onShowToast?.(result.message, "success", 4200);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Google Sheet export failed.";
-        this.callbacks.onShowToast?.(msg, "error", 4200);
+        this.callbacks?.onShowToast?.(msg, "error", 4200);
+      } finally {
+        this.creatingGoogleSheetByTab.delete(tabId);
+        if (this.rootEl && this.lastState?.tabId === tabId && this.lastState.visible) {
+          this.render(this.lastState);
+        }
       }
     }
     isDaysTableExpanded(tabId, totalDays) {
@@ -42462,8 +44379,9 @@ ${clone.outerHTML}`;
           `<button type="button" class="sc-tr-btn" data-tr-action="copy-tsv" title="Copy summary and nutrient averages as tab-separated text">\u{1F4CB} TSV</button>`
         );
         if (this.callbacks?.onCreateGoogleSheet) {
+          const creatingSheet = this.creatingGoogleSheetByTab.has(tabId);
           parts.push(
-            `<button type="button" class="sc-tr-btn" data-tr-action="create-google-sheet" title="Create Google Sheet via Clockie H2 Bridge or clipboard fallback">\u{1F4CA} Sheets</button>`
+            `<button type="button" class="sc-tr-btn" data-tr-action="create-google-sheet"${creatingSheet ? " disabled" : ""} title="Create Google Sheet via Clockie H2 Bridge or clipboard fallback">${creatingSheet ? "Creating\u2026" : "\u{1F4CA} Sheets"}</button>`
           );
         }
       }
@@ -42534,7 +44452,7 @@ ${clone.outerHTML}`;
       const legendItems = mode === "macros" ? '<span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#dc2626"></span>Fat</span><span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#2563eb"></span>Net Carbs</span><span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#16a34a"></span>Protein</span>' : '<span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#2563eb"></span>Intake</span><span class="sc-tr-legend-item"><span class="sc-tr-legend-swatch" style="background:#16a34a"></span>Burned</span><span class="sc-tr-legend-item"><span class="sc-tr-legend-line is-net"></span>Net kcal</span>';
       const targetLegend = comp.calorieTargetKcal !== null && comp.calorieTargetKcal > 0 ? '<span class="sc-tr-legend-item"><span class="sc-tr-legend-line is-target"></span>Target</span>' : "";
       const rollingLegend = showRollingAvg ? '<span class="sc-tr-legend-item"><span class="sc-tr-legend-line"></span>7d avg</span>' : "";
-      return `<div class="sc-tr-chart-card"><div class="sc-tr-chart-header"><h3 class="sc-tr-section-title">Calories &amp; Macros Trend</h3><div class="sc-tr-chart-controls"><div class="sc-tr-seg-group" role="group" aria-label="Calories chart mode"><button type="button" class="sc-tr-seg-btn${mode === "macros" ? " is-active" : ""}" data-tr-action="set-calories-mode" data-tr-mode="macros">Stacked Macros</button><button type="button" class="sc-tr-seg-btn${mode === "net" ? " is-active" : ""}" data-tr-action="set-calories-mode" data-tr-mode="net">Intake vs. Net</button></div><label class="sc-tr-toggle-label"><input type="checkbox" data-tr-action="toggle-rolling-avg"${showRollingAvg ? " checked" : ""} /><span>7d avg</span></label></div></div><div class="sc-tr-legend">${legendItems}${targetLegend}${rollingLegend}<span class="sc-tr-section-hint">Click any day bar to open Day View</span></div><div class="sc-tr-svg-wrap">${buildCaloriesMacrosChartSvg(comp, { mode, showRollingAvg })}</div></div>`;
+      return `<div class="sc-tr-chart-card"><div class="sc-tr-chart-header"><h3 class="sc-tr-section-title">Calories &amp; Macros Trend</h3><div class="sc-tr-chart-controls"><div class="sc-tr-seg-group" role="group" aria-label="Calories chart mode"><button type="button" class="sc-tr-seg-btn${mode === "macros" ? " is-active" : ""}" aria-pressed="${mode === "macros" ? "true" : "false"}" data-tr-action="set-calories-mode" data-tr-mode="macros">Stacked Macros</button><button type="button" class="sc-tr-seg-btn${mode === "net" ? " is-active" : ""}" aria-pressed="${mode === "net" ? "true" : "false"}" data-tr-action="set-calories-mode" data-tr-mode="net">Intake vs. Net</button></div><label class="sc-tr-toggle-label"><input type="checkbox" data-tr-action="toggle-rolling-avg"${showRollingAvg ? " checked" : ""} /><span>7d avg</span></label></div></div><div class="sc-tr-legend">${legendItems}${targetLegend}${rollingLegend}<span class="sc-tr-section-hint">Click any day bar to open Day View</span></div><div class="sc-tr-svg-wrap">${buildCaloriesMacrosChartSvg(comp, { mode, showRollingAvg })}</div></div>`;
     }
     buildBiometricsChartCardHtml(seriesList, active, showRollingAvg) {
       const unitSuffix = active.unit ? ` ${active.unit}` : "";
@@ -42555,7 +44473,7 @@ ${clone.outerHTML}`;
         Math.max(320, this.availableWidthPx - 64),
         comp.groups.length
       );
-      const columns = packRangeCardsIntoColumns(comp.groups, colCount);
+      const columns = packNutrientCardsIntoColumns(comp.groups, colCount);
       const hint = comp.divisorDays === 0 ? 'No logged days in range \u2014 uncheck "Exclude empty days" or log foods to see averages.' : "Click any nutrient row to inspect top contributing foods and day-by-day totals.";
       const parts = [];
       parts.push('<div class="sc-tr-section">');
@@ -42601,7 +44519,7 @@ ${clone.outerHTML}`;
       ];
       if (row.rda !== null) tooltipParts.push(`Target: ${formatNutrientQuantity(row.rda)} ${row.unit}`);
       if (row.max !== null) tooltipParts.push(`Max: ${formatNutrientQuantity(row.max)} ${row.unit}`);
-      return `<tr class="${isSelected ? "is-selected" : ""}" data-tr-nutrient-key="${escapeHtml(row.key)}" title="${escapeHtml(tooltipParts.join(" \xB7 "))}"><td class="sc-tr-nut-name${row.indent === 0 ? " is-root" : ""}" style="padding-left:${padLeft}px">${escapeHtml(row.name)}</td><td class="sc-tr-nut-qty">${escapeHtml(formatNutrientQuantity(row.avgAmount))} ${escapeHtml(row.unit)}</td><td class="sc-tr-nut-bar-cell"><div class="sc-tr-nut-bar-track"><div class="sc-tr-nut-bar-fill ${fillClass}" style="width:${Math.round(row.barPercent)}%"></div></div></td><td class="sc-tr-nut-pct ${pctClass}">${escapeHtml(formatNutrientPercent(row.percentRda))}</td><td class="sc-tr-nut-adherence ${adherenceClass}">${escapeHtml(adherenceText)}</td></tr>`;
+      return `<tr class="${isSelected ? "is-selected" : ""}" tabindex="0" aria-label="Inspect ${escapeHtml(row.name)} range breakdown" data-tr-nutrient-key="${escapeHtml(row.key)}" title="${escapeHtml(tooltipParts.join(" \xB7 "))}"><td class="sc-tr-nut-name${row.indent === 0 ? " is-root" : ""}" style="padding-left:${padLeft}px">${escapeHtml(row.name)}</td><td class="sc-tr-nut-qty">${escapeHtml(formatNutrientQuantity(row.avgAmount))} ${escapeHtml(row.unit)}</td><td class="sc-tr-nut-bar-cell"><div class="sc-tr-nut-bar-track"><div class="sc-tr-nut-bar-fill ${fillClass}" style="width:${Math.round(row.barPercent)}%"></div></div></td><td class="sc-tr-nut-pct ${pctClass}">${escapeHtml(formatNutrientPercent(row.percentRda))}</td><td class="sc-tr-nut-adherence ${adherenceClass}">${escapeHtml(adherenceText)}</td></tr>`;
     }
     buildDrilldownHtml(drilldown, showRollingAvg) {
       const n = drilldown.nutrient;
@@ -42643,7 +44561,7 @@ ${clone.outerHTML}`;
       for (const pt of drilldown.dailyPoints) {
         const pctCls = pt.status === "overMax" ? "is-over" : pt.status === "met" ? "is-met" : "is-under";
         parts.push(
-          `<tr class="is-clickable${pt.isLogged ? "" : " is-empty-day"}" data-tr-open-day="${escapeHtml(pt.isoDate)}" title="Open ${escapeHtml(pt.isoDate)} in Day View"><td><span class="sc-tr-day-link">${escapeHtml(formatDayRowDate(pt.date))}</span>${pt.isLogged ? "" : " (empty)"}</td><td class="is-num">${escapeHtml(formatNutrientQuantity(pt.amount))} ${escapeHtml(n.unit)}</td><td class="is-num sc-tr-nut-pct ${pctCls}">${escapeHtml(formatNutrientPercent(pt.percentRda))}</td></tr>`
+          `<tr class="is-clickable${pt.isLogged ? "" : " is-empty-day"}" tabindex="0" aria-label="Open ${escapeHtml(pt.isoDate)} in Day View" data-tr-open-day="${escapeHtml(pt.isoDate)}" title="Open ${escapeHtml(pt.isoDate)} in Day View"><td><span class="sc-tr-day-link">${escapeHtml(formatDayRowDate(pt.date))}</span>${pt.isLogged ? "" : " (empty)"}</td><td class="is-num">${escapeHtml(formatNutrientQuantity(pt.amount))} ${escapeHtml(n.unit)}</td><td class="is-num sc-tr-nut-pct ${pctCls}">${escapeHtml(formatNutrientPercent(pt.percentRda))}</td></tr>`
         );
       }
       parts.push("</tbody></table>");
@@ -42663,7 +44581,7 @@ ${clone.outerHTML}`;
         );
         for (const day of comp.days) {
           parts.push(
-            `<tr class="is-clickable${day.isLogged ? "" : " is-empty-day"}" data-tr-open-day="${escapeHtml(day.isoDate)}" title="Open ${escapeHtml(day.isoDate)} in Day View"><td><span class="sc-tr-day-link">${escapeHtml(formatDayRowDate(day.date))}</span></td><td class="is-num">${day.foodCount}</td><td class="is-num">${formatWholeNumber(day.intakeCalories)} kcal</td><td class="is-num">${day.exerciseCalories > 0 ? `${formatWholeNumber(day.exerciseCalories)} kcal` : "\u2014"}</td><td class="is-num">${formatWholeNumber(day.netCalories)} kcal</td><td class="is-num">${formatOneDecimal(day.fatGrams)}g</td><td class="is-num">${formatOneDecimal(day.netCarbsGrams)}g</td><td class="is-num">${formatOneDecimal(day.proteinGrams)}g</td><td class="is-num">${day.isLogged ? `${day.fatPct}% / ${day.carbsPct}% / ${day.proteinPct}%` : "\u2014"}</td></tr>`
+            `<tr class="is-clickable${day.isLogged ? "" : " is-empty-day"}" tabindex="0" aria-label="Open ${escapeHtml(day.isoDate)} in Day View" data-tr-open-day="${escapeHtml(day.isoDate)}" title="Open ${escapeHtml(day.isoDate)} in Day View"><td><span class="sc-tr-day-link">${escapeHtml(formatDayRowDate(day.date))}</span></td><td class="is-num">${day.foodCount}</td><td class="is-num">${formatWholeNumber(day.intakeCalories)} kcal</td><td class="is-num">${day.exerciseCalories > 0 ? `${formatWholeNumber(day.exerciseCalories)} kcal` : "\u2014"}</td><td class="is-num">${formatWholeNumber(day.netCalories)} kcal</td><td class="is-num">${formatOneDecimal(day.fatGrams)}g</td><td class="is-num">${formatOneDecimal(day.netCarbsGrams)}g</td><td class="is-num">${formatOneDecimal(day.proteinGrams)}g</td><td class="is-num">${day.isLogged ? `${day.fatPct}% / ${day.carbsPct}% / ${day.proteinPct}%` : "\u2014"}</td></tr>`
           );
         }
         parts.push("</tbody></table></div>");
@@ -42735,7 +44653,9 @@ ${clone.outerHTML}`;
       detailExporter
     });
     const mount = () => {
-      void controller.start();
+      void controller.start().catch((err) => {
+        console.error("[CronometerShortcodes] Failed to start sidebar controller:", err);
+      });
     };
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", mount, { once: true });

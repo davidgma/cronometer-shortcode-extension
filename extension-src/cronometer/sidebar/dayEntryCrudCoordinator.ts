@@ -59,8 +59,10 @@ import {
   buildDayMealGroupOptionsWithDom,
   buildMealGroupIndexByName,
   formatOptimisticTime,
+  readDayEntryCaches,
   replaceTempEntryIdInCache,
   resolveDefaultAddGroupIndex,
+  resolveLiveRowIndexForEntryKey,
 } from './dayEntryHelpers.ts';
 
 export interface DayEntriesAndProfilesResult {
@@ -348,18 +350,56 @@ export class DayEntryCrudCoordinator {
         return bundle;
       },
       onInspectNutrients: () => {
-        void this.host.openFoodInspectorForRow(isoDate, rowIndex);
+        const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+        const liveRowIdx =
+          currentSnapshot === snapshot
+            ? rowIndex
+            : resolveLiveRowIndexForEntryKey({
+                snapshot: currentSnapshot,
+                entries: readDayEntryCaches(this.deps.daySync, isoDate, { servings }),
+                profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+                mealGroups,
+                targetKey: `food:${matchedServing.servingId}`,
+              });
+        if (liveRowIdx >= 0) {
+          void this.host.openFoodInspectorForRow(isoDate, liveRowIdx);
+        }
       },
       onRequestDelete: () => {
-        void this.host.requestDeleteFoodRows(isoDate, [rowIndex]);
+        const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+        const liveRowIdx =
+          currentSnapshot === snapshot
+            ? rowIndex
+            : resolveLiveRowIndexForEntryKey({
+                snapshot: currentSnapshot,
+                entries: readDayEntryCaches(this.deps.daySync, isoDate, { servings }),
+                profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+                mealGroups,
+                targetKey: `food:${matchedServing.servingId}`,
+              });
+        if (liveRowIdx >= 0) {
+          void this.host.requestDeleteFoodRows(isoDate, [liveRowIdx]);
+        }
       },
       onSubmit: async (payload) => {
+        if (!this.guardEditableDay(isoDate)) return;
         const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
-        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
+        const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, { servings });
+        const currentServings = currentEntries.servings;
+        const liveProfiles = this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById;
+        const liveRowIndex =
+          currentSnapshot === snapshot
+            ? rowIndex
+            : resolveLiveRowIndexForEntryKey({
+                snapshot: currentSnapshot,
+                entries: currentEntries,
+                profilesById: liveProfiles,
+                mealGroups,
+                targetKey: `food:${payload.servingId}`,
+              });
         const profile =
           loadedProfiles.get(payload.foodId) ??
-          this.host.getDayNutrientProfiles().get(isoDate)?.get(payload.foodId) ??
-          profilesById.get(payload.foodId) ??
+          liveProfiles.get(payload.foodId) ??
           null;
         const baseGrams = computeFoodServingGrams(payload.measure, payload.quantity);
         const effectiveGrams = baseGrams > 0 ? baseGrams : payload.quantity;
@@ -378,7 +418,7 @@ export class DayEntryCrudCoordinator {
             : item.calories;
 
         const next = applyOptimisticEditFood(currentSnapshot, currentServings, {
-          rowIndex,
+          rowIndex: liveRowIndex,
           servingId: payload.servingId,
           updatedItem: {
             time: timeStr,
@@ -438,10 +478,7 @@ export class DayEntryCrudCoordinator {
     const iso = toIsoDateKey(date);
     if (!this.guardEditableDay(iso)) return;
     const snapshot = this.host.getDaySnapshot(iso) ?? null;
-    const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
-    const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-    const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-    const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+    const { servings, exercises, biometrics, notes } = readDayEntryCaches(this.deps.daySync, iso);
     const mealGroups = buildDayMealGroupOptionsWithDom(
       date,
       snapshot,
@@ -474,12 +511,15 @@ export class DayEntryCrudCoordinator {
       initialGroupIndex: defaultGroupIndex,
       initialOrder,
       onSubmit: async (payload) => {
+        if (!this.guardEditableDay(iso)) return;
         const currentSnapshot =
           this.host.getDaySnapshot(iso) ?? this.host.buildEmptyDaySnapshot(iso);
-        const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-        const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-        const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+        const {
+          servings: currentServings,
+          exercises: currentExercises,
+          biometrics: currentBiometrics,
+          notes: currentNotes,
+        } = readDayEntryCaches(this.deps.daySync, iso);
         const targetOrder =
           computeNextGroupOrderForAllEntries(
             currentServings,
@@ -600,14 +640,52 @@ export class DayEntryCrudCoordinator {
       initialTime: matchedNote.time || item.time || '',
       entryId: matchedNote.entryId,
       onRequestDelete: () => {
-        void this.host.requestDeleteFoodRows(isoDate, [rowIndex]);
+        const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+        const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+          servings,
+          exercises,
+          biometrics,
+          notes,
+        });
+        const liveRowIdx =
+          currentSnapshot === snapshot
+            ? rowIndex
+            : resolveLiveRowIndexForEntryKey({
+                snapshot: currentSnapshot,
+                entries: currentEntries,
+                profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+                mealGroups,
+                targetKey: `note:${matchedNote.entryId}`,
+              });
+        if (liveRowIdx >= 0) {
+          void this.host.requestDeleteFoodRows(isoDate, [liveRowIdx]);
+        }
       },
       onSubmit: async (payload) => {
+        if (!this.guardEditableDay(isoDate)) return;
         const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
-        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-        const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
-        const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
+        const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+          servings,
+          exercises,
+          biometrics,
+          notes,
+        });
+        const {
+          servings: currentServings,
+          exercises: currentExercises,
+          biometrics: currentBiometrics,
+          notes: currentNotes,
+        } = currentEntries;
+        const liveRowIndex =
+          currentSnapshot === snapshot
+            ? rowIndex
+            : resolveLiveRowIndexForEntryKey({
+                snapshot: currentSnapshot,
+                entries: currentEntries,
+                profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+                mealGroups,
+                targetKey: `note:${matchedNote.entryId}`,
+              });
         const groupChanged = payload.group !== matchedNote.group;
         const targetOrder = groupChanged
           ? (computeNextGroupOrderForAllEntries(
@@ -623,7 +701,7 @@ export class DayEntryCrudCoordinator {
         const parsedTime = parseServingTimeParts(payload.time, matchedNote.seconds ?? 0);
 
         const next = applyOptimisticEditNote(currentSnapshot, currentNotes, {
-          rowIndex,
+          rowIndex: liveRowIndex,
           entryId: matchedNote.entryId,
           updatedItem: {
             time: payload.time,
@@ -669,10 +747,7 @@ export class DayEntryCrudCoordinator {
     const iso = toIsoDateKey(date);
     if (!this.guardEditableDay(iso)) return;
     const snapshot = this.host.getDaySnapshot(iso) ?? null;
-    const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
-    const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-    const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-    const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+    const { servings, exercises, biometrics, notes } = readDayEntryCaches(this.deps.daySync, iso);
     const mealGroups = buildDayMealGroupOptionsWithDom(
       date,
       snapshot,
@@ -708,12 +783,15 @@ export class DayEntryCrudCoordinator {
       loadCatalog: () => this.deps.directClient.fetchExerciseCatalog(),
       loadRecent: () => this.deps.directClient.fetchRecentExercises(),
       onSubmit: async (payload) => {
+        if (!this.guardEditableDay(iso)) return;
         const currentSnapshot =
           this.host.getDaySnapshot(iso) ?? this.host.buildEmptyDaySnapshot(iso);
-        const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-        const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-        const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+        const {
+          servings: currentServings,
+          exercises: currentExercises,
+          biometrics: currentBiometrics,
+          notes: currentNotes,
+        } = readDayEntryCaches(this.deps.daySync, iso);
         const targetOrder =
           computeNextGroupOrderForAllEntries(
             currentServings,
@@ -873,14 +951,52 @@ export class DayEntryCrudCoordinator {
       initialCalorieOverride: matchedExercise.extraInt !== 0,
       initialTime: matchedExercise.time || item.time || '',
       onRequestDelete: () => {
-        void this.host.requestDeleteFoodRows(isoDate, [rowIndex]);
+        const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+        const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+          servings,
+          exercises,
+          biometrics,
+          notes,
+        });
+        const liveRowIdx =
+          currentSnapshot === snapshot
+            ? rowIndex
+            : resolveLiveRowIndexForEntryKey({
+                snapshot: currentSnapshot,
+                entries: currentEntries,
+                profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+                mealGroups,
+                targetKey: `exercise:${matchedExercise.entryId}`,
+              });
+        if (liveRowIdx >= 0) {
+          void this.host.requestDeleteFoodRows(isoDate, [liveRowIdx]);
+        }
       },
       onSubmit: async (payload) => {
+        if (!this.guardEditableDay(isoDate)) return;
         const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
-        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-        const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
-        const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
+        const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+          servings,
+          exercises,
+          biometrics,
+          notes,
+        });
+        const {
+          servings: currentServings,
+          exercises: currentExercises,
+          biometrics: currentBiometrics,
+          notes: currentNotes,
+        } = currentEntries;
+        const liveRowIndex =
+          currentSnapshot === snapshot
+            ? rowIndex
+            : resolveLiveRowIndexForEntryKey({
+                snapshot: currentSnapshot,
+                entries: currentEntries,
+                profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+                mealGroups,
+                targetKey: `exercise:${matchedExercise.entryId}`,
+              });
         const groupChanged = payload.group !== matchedExercise.group;
         const targetOrder = groupChanged
           ? (computeNextGroupOrderForAllEntries(
@@ -902,7 +1018,7 @@ export class DayEntryCrudCoordinator {
         }
 
         const next = applyOptimisticEditExercise(currentSnapshot, currentExercises, {
-          rowIndex,
+          rowIndex: liveRowIndex,
           entryId: matchedExercise.entryId,
           updatedItem: {
             time: payload.time,
@@ -967,10 +1083,7 @@ export class DayEntryCrudCoordinator {
     const iso = toIsoDateKey(date);
     if (!this.guardEditableDay(iso)) return;
     const snapshot = this.host.getDaySnapshot(iso) ?? null;
-    const servings = this.deps.daySync.getCapturedServings(iso) ?? [];
-    const exercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-    const biometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-    const notes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+    const { servings, exercises, biometrics, notes } = readDayEntryCaches(this.deps.daySync, iso);
     const mealGroups = buildDayMealGroupOptionsWithDom(
       date,
       snapshot,
@@ -1005,12 +1118,15 @@ export class DayEntryCrudCoordinator {
       loadCatalog: () => this.host.ensureBiometricCatalogLoaded(),
       loadRecent: () => this.deps.directClient.fetchRecentBiometrics(),
       onSubmit: async (payload) => {
+        if (!this.guardEditableDay(iso)) return;
         const currentSnapshot =
           this.host.getDaySnapshot(iso) ?? this.host.buildEmptyDaySnapshot(iso);
-        const currentServings = this.deps.daySync.getCapturedServings(iso) ?? [];
-        const currentExercises = this.deps.daySync.getCapturedExercises(iso) ?? [];
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(iso) ?? [];
-        const currentNotes = this.deps.daySync.getCapturedNotes(iso) ?? [];
+        const {
+          servings: currentServings,
+          exercises: currentExercises,
+          biometrics: currentBiometrics,
+          notes: currentNotes,
+        } = readDayEntryCaches(this.deps.daySync, iso);
         const targetOrder =
           computeNextGroupOrderForAllEntries(
             currentServings,
@@ -1164,14 +1280,54 @@ export class DayEntryCrudCoordinator {
       initialAmount: matchedBiometric.amount,
       initialTime: matchedBiometric.time || item.time || '',
       onRequestDelete: () => {
-        void this.host.requestDeleteFoodRows(isoDate, [rowIndex]);
+        const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
+        const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+          servings,
+          exercises,
+          biometrics,
+          notes,
+        });
+        const liveRowIdx =
+          currentSnapshot === snapshot
+            ? rowIndex
+            : resolveLiveRowIndexForEntryKey({
+                snapshot: currentSnapshot,
+                entries: currentEntries,
+                profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+                biometricCatalog,
+                mealGroups,
+                targetKey: `biometric:${matchedBiometric.entryId}`,
+              });
+        if (liveRowIdx >= 0) {
+          void this.host.requestDeleteFoodRows(isoDate, [liveRowIdx]);
+        }
       },
       onSubmit: async (payload) => {
+        if (!this.guardEditableDay(isoDate)) return;
         const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
-        const currentServings = this.deps.daySync.getCapturedServings(isoDate) ?? servings;
-        const currentExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? exercises;
-        const currentBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? biometrics;
-        const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? notes;
+        const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+          servings,
+          exercises,
+          biometrics,
+          notes,
+        });
+        const {
+          servings: currentServings,
+          exercises: currentExercises,
+          biometrics: currentBiometrics,
+          notes: currentNotes,
+        } = currentEntries;
+        const liveRowIndex =
+          currentSnapshot === snapshot
+            ? rowIndex
+            : resolveLiveRowIndexForEntryKey({
+                snapshot: currentSnapshot,
+                entries: currentEntries,
+                profilesById: this.host.getDayNutrientProfiles().get(isoDate) ?? profilesById,
+                biometricCatalog,
+                mealGroups,
+                targetKey: `biometric:${matchedBiometric.entryId}`,
+              });
         const groupChanged = payload.group !== matchedBiometric.group;
         const targetOrder = groupChanged
           ? (computeNextGroupOrderForAllEntries(
@@ -1188,7 +1344,7 @@ export class DayEntryCrudCoordinator {
         const displayUnit = normalizeBiometricUnitLabel(payload.unitName);
 
         const next = applyOptimisticEditBiometric(currentSnapshot, currentBiometrics, {
-          rowIndex,
+          rowIndex: liveRowIndex,
           entryId: matchedBiometric.entryId,
           updatedItem: {
             time: payload.time,

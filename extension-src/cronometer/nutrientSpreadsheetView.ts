@@ -33,6 +33,7 @@ import {
   formatNutrientExportFileName,
   NutrientSheetValueMode,
 } from './nutrientSpreadsheetExporter.ts';
+import { sanitizeGoogleSheetsWebViewLink } from './sidebar/cloudPrefsCoordinator.ts';
 import {
   DayViewNutrientPreferences,
   NutrientGroupId,
@@ -284,11 +285,19 @@ function buildSpreadsheetCss(): string {
       padding: 4px 9px;
       font-size: 12px;
       font-weight: 500;
-      outline: none;
     }
 
     .sc-ns-select:focus {
       border-color: var(--ns-blue);
+    }
+
+    .sc-ns-btn:focus-visible,
+    .sc-ns-select:focus-visible,
+    .sc-ns-seg-btn:focus-visible,
+    .sc-ns-filter:focus-visible,
+    .sc-ns-sort-btn:focus-visible {
+      outline: 2px solid var(--ns-blue);
+      outline-offset: 2px;
     }
 
     .sc-ns-segmented {
@@ -330,7 +339,6 @@ function buildSpreadsheetCss(): string {
       width: 190px;
       max-width: 100%;
       box-sizing: border-box;
-      outline: none;
     }
 
     .sc-ns-filter:focus {
@@ -560,13 +568,21 @@ function formatCellValue(
   return { text: formatNutrientQuantity(amount), isZero: false };
 }
 
+const GRAMS_INT_FMT = new Intl.NumberFormat('en-GB', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+});
+const GRAMS_ONE_DEC_FMT = new Intl.NumberFormat('en-GB', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 1,
+});
+
 function formatGrams(grams: number): string {
   if (!Number.isFinite(grams)) return '0';
   const rounded = Math.round(grams * 10) / 10;
-  return new Intl.NumberFormat('en-GB', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1,
-  }).format(rounded);
+  return Number.isInteger(rounded)
+    ? GRAMS_INT_FMT.format(rounded)
+    : GRAMS_ONE_DEC_FMT.format(rounded);
 }
 
 /**
@@ -718,23 +734,7 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
   }
 
   private computeMatrix(state: NutrientSpreadsheetState, mem: SheetTabMemory) {
-    // First compute unfiltered rows to resolve includedRowIds cleanly
-    const base = computeNutrientGroupMatrix({
-      scope: mem.scope,
-      servings: state.servings,
-      profilesById: state.profilesById,
-      nutrientPrefs: state.nutrientPrefs,
-      groupOrder: state.groupOrder,
-      mode: mem.mode,
-    });
-
-    if (mem.excludedRowIds.size === 0) {
-      return { matrix: base, includedIds: null as Set<string> | null };
-    }
-
-    const includedIds = new Set<string>(
-      base.rows.filter((r) => !mem.excludedRowIds.has(r.id)).map((r) => r.id)
-    );
+    // Compute matrix in a single pass, then prune any stale excludedRowIds no longer present in the day
     const matrix = computeNutrientGroupMatrix({
       scope: mem.scope,
       servings: state.servings,
@@ -742,8 +742,27 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
       nutrientPrefs: state.nutrientPrefs,
       groupOrder: state.groupOrder,
       mode: mem.mode,
-      includedRowIds: includedIds,
+      excludedRowIds: mem.excludedRowIds.size > 0 ? mem.excludedRowIds : null,
     });
+
+    if (mem.excludedRowIds.size === 0) {
+      return { matrix, includedIds: null as Set<string> | null };
+    }
+
+    const validRowIds = new Set(matrix.rows.map((r) => r.id));
+    for (const rowId of Array.from(mem.excludedRowIds)) {
+      if (!validRowIds.has(rowId)) {
+        mem.excludedRowIds.delete(rowId);
+      }
+    }
+
+    if (mem.excludedRowIds.size === 0) {
+      return { matrix, includedIds: null as Set<string> | null };
+    }
+
+    const includedIds = new Set<string>(
+      matrix.rows.filter((r) => !mem.excludedRowIds.has(r.id)).map((r) => r.id)
+    );
     return { matrix, includedIds };
   }
 
@@ -778,7 +797,7 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
     }
 
     const statusBarHtml = mem.statusHtml
-      ? `<div class="sc-ns-status-bar"><span>${mem.statusHtml}</span><button type="button" class="sc-ns-btn" data-ns-action="clear-status">Dismiss</button></div>`
+      ? `<div class="sc-ns-status-bar" role="status" aria-live="polite"><span>${mem.statusHtml}</span><button type="button" class="sc-ns-btn" data-ns-action="clear-status">Dismiss</button></div>`
       : '';
 
     this.containerEl.innerHTML = `
@@ -802,14 +821,14 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
           </select>
 
           <div class="sc-ns-segmented" role="group" aria-label="Grouping mode">
-            <button type="button" class="sc-ns-seg-btn${mem.mode === 'grouped' ? ' is-active' : ''}" data-ns-mode="grouped">Grouped</button>
-            <button type="button" class="sc-ns-seg-btn${mem.mode === 'servings' ? ' is-active' : ''}" data-ns-mode="servings">Servings</button>
+            <button type="button" class="sc-ns-seg-btn${mem.mode === 'grouped' ? ' is-active' : ''}" aria-pressed="${mem.mode === 'grouped' ? 'true' : 'false'}" data-ns-mode="grouped">Grouped</button>
+            <button type="button" class="sc-ns-seg-btn${mem.mode === 'servings' ? ' is-active' : ''}" aria-pressed="${mem.mode === 'servings' ? 'true' : 'false'}" data-ns-mode="servings">Servings</button>
           </div>
 
           <div class="sc-ns-segmented" role="group" aria-label="Display values">
-            <button type="button" class="sc-ns-seg-btn${mem.valueMode === 'amount' ? ' is-active' : ''}" data-ns-value-mode="amount">Amount</button>
-            <button type="button" class="sc-ns-seg-btn${mem.valueMode === 'percentTotal' ? ' is-active' : ''}" data-ns-value-mode="percentTotal">% Total</button>
-            <button type="button" class="sc-ns-seg-btn${mem.valueMode === 'percentRda' ? ' is-active' : ''}" data-ns-value-mode="percentRda">% RDA</button>
+            <button type="button" class="sc-ns-seg-btn${mem.valueMode === 'amount' ? ' is-active' : ''}" aria-pressed="${mem.valueMode === 'amount' ? 'true' : 'false'}" data-ns-value-mode="amount">Amount</button>
+            <button type="button" class="sc-ns-seg-btn${mem.valueMode === 'percentTotal' ? ' is-active' : ''}" aria-pressed="${mem.valueMode === 'percentTotal' ? 'true' : 'false'}" data-ns-value-mode="percentTotal">% Total</button>
+            <button type="button" class="sc-ns-seg-btn${mem.valueMode === 'percentRda' ? ' is-active' : ''}" aria-pressed="${mem.valueMode === 'percentRda' ? 'true' : 'false'}" data-ns-value-mode="percentRda">% RDA</button>
           </div>
         </div>
 
@@ -1078,7 +1097,6 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
       if (gridWrap) {
         const { matrix } = this.computeMatrix(state, mem);
         gridWrap.innerHTML = this.buildGridHtml(state, matrix, mem);
-        this.bindGridEvents(state, mem);
         this.restoreScroll(mem);
       }
     });
@@ -1106,70 +1124,72 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
       });
     }
 
-    this.bindGridEvents(state, mem);
-
     const gridWrap = this.containerEl.querySelector<HTMLElement>('[data-ns-grid-wrap]');
-    gridWrap?.addEventListener(
-      'scroll',
-      () => {
-        if (this.activeTabId === tabId) {
-          mem.scrollTop = gridWrap.scrollTop;
-          mem.scrollLeft = gridWrap.scrollLeft;
-        }
-      },
-      { passive: true }
-    );
+    if (gridWrap) {
+      this.bindGridEvents(gridWrap, state, mem);
+      gridWrap.addEventListener(
+        'scroll',
+        () => {
+          if (this.activeTabId === tabId) {
+            mem.scrollTop = gridWrap.scrollTop;
+            mem.scrollLeft = gridWrap.scrollLeft;
+          }
+        },
+        { passive: true }
+      );
+    }
   }
 
-  private bindGridEvents(state: NutrientSpreadsheetState, mem: SheetTabMemory): void {
-    if (!this.containerEl) return;
-
-    for (const btn of Array.from(
-      this.containerEl.querySelectorAll<HTMLButtonElement>('[data-ns-sort]')
-    )) {
-      btn.addEventListener('click', () => {
-        const key = btn.dataset.nsSort;
-        if (!key) return;
-        this.captureCurrentScroll();
-        if (mem.sortKey === key) {
-          mem.sortDir = mem.sortDir === 'desc' ? 'asc' : 'desc';
-        } else {
-          mem.sortKey = key;
-          mem.sortDir = key === 'food' ? 'asc' : 'desc';
-        }
-        this.renderDom(state, mem);
-      });
-    }
-
-    const toggleAll = this.containerEl.querySelector<HTMLInputElement>('[data-ns-toggle-all]');
-    toggleAll?.addEventListener('change', () => {
+  private bindGridEvents(
+    gridWrap: HTMLElement,
+    state: NutrientSpreadsheetState,
+    mem: SheetTabMemory
+  ): void {
+    // Delegate header sort clicks and checkbox toggles on gridWrap so filtering never rebinds listeners
+    gridWrap.addEventListener('click', (ev) => {
+      const target = ev.target as Element | null;
+      const sortBtn = target?.closest<HTMLButtonElement>('[data-ns-sort]');
+      if (!sortBtn) return;
+      const key = sortBtn.dataset.nsSort;
+      if (!key) return;
       this.captureCurrentScroll();
-      if (toggleAll.checked) {
-        mem.excludedRowIds.clear();
+      if (mem.sortKey === key) {
+        mem.sortDir = mem.sortDir === 'desc' ? 'asc' : 'desc';
       } else {
-        const { matrix } = this.computeMatrix(state, mem);
-        for (const row of matrix.rows) {
-          mem.excludedRowIds.add(row.id);
-        }
+        mem.sortKey = key;
+        mem.sortDir = key === 'food' ? 'asc' : 'desc';
       }
       this.renderDom(state, mem);
     });
 
-    for (const box of Array.from(
-      this.containerEl.querySelectorAll<HTMLInputElement>('[data-ns-row-toggle]')
-    )) {
-      box.addEventListener('change', () => {
-        const rowId = box.dataset.nsRowToggle;
-        if (!rowId) return;
+    gridWrap.addEventListener('change', (ev) => {
+      const target = ev.target;
+      if (!(target instanceof HTMLInputElement)) return;
+
+      if (target.hasAttribute('data-ns-toggle-all')) {
         this.captureCurrentScroll();
-        if (box.checked) {
-          mem.excludedRowIds.delete(rowId);
+        if (target.checked) {
+          mem.excludedRowIds.clear();
         } else {
-          mem.excludedRowIds.add(rowId);
+          const { matrix } = this.computeMatrix(state, mem);
+          for (const row of matrix.rows) {
+            mem.excludedRowIds.add(row.id);
+          }
         }
         this.renderDom(state, mem);
-      });
-    }
+        return;
+      }
+
+      const rowId = target.dataset.nsRowToggle;
+      if (!rowId) return;
+      this.captureCurrentScroll();
+      if (target.checked) {
+        mem.excludedRowIds.delete(rowId);
+      } else {
+        mem.excludedRowIds.add(rowId);
+      }
+      this.renderDom(state, mem);
+    });
   }
 
   private handleDownloadXlsx(state: NutrientSpreadsheetState, mem: SheetTabMemory): void {
@@ -1212,7 +1232,14 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
       } catch {
         mem.statusHtml = 'Clipboard access blocked. Use Download .xlsx instead.';
       }
-      this.renderDom(state, mem);
+      if (
+        state.tabId &&
+        this.activeTabId === state.tabId &&
+        this.tabStates.get(state.tabId) === mem &&
+        this.lastState
+      ) {
+        this.renderDom(this.lastState, mem);
+      }
       return;
     }
 
@@ -1222,8 +1249,9 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
 
     try {
       const result = await this.callbacks.onCreateGoogleSheet({ title, xlsxBytes, tsv });
-      const linkHtml = result.url
-        ? ` <a class="sc-ns-status-link" href="${escapeHtml(result.url)}" target="_blank" rel="noopener noreferrer">Open Google Sheet ↗</a>`
+      const safeUrl = sanitizeGoogleSheetsWebViewLink(result.url);
+      const linkHtml = safeUrl
+        ? ` <a class="sc-ns-status-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Open Google Sheet ↗</a>`
         : '';
       mem.statusHtml = `${escapeHtml(result.message)}${linkHtml}`;
     } catch (err) {
@@ -1231,7 +1259,12 @@ export class CronometerNutrientSpreadsheetView implements NutrientSpreadsheetVie
       mem.statusHtml = `Could not create Google Sheet: ${escapeHtml(msg)}`;
     } finally {
       mem.creatingGoogleSheet = false;
-      if (this.activeTabId === state.tabId && this.lastState) {
+      if (
+        state.tabId &&
+        this.activeTabId === state.tabId &&
+        this.tabStates.get(state.tabId) === mem &&
+        this.lastState
+      ) {
         this.renderDom(this.lastState, mem);
       }
     }

@@ -14,9 +14,16 @@ import { escapeHtml } from '../shared/validation.ts';
 import { CalendarDate, formatShortDisplayDate } from './calendarPanel.ts';
 import {
   computeTenMinuteTimestampPresets,
+  formatHmsHhMm,
   parseFlexibleTimeInputToHms,
   ResolvedServingHms,
 } from './dayServingTransfer.ts';
+import {
+  capturePreviouslyFocusedElement,
+  MODAL_SYSTEM_FONT_STACK,
+  MODAL_Z_INDEX,
+  restoreFocusSafely,
+} from './modalShared.ts';
 import type { ThemeMode } from './types.ts';
 
 export const DAY_TIMESTAMP_MODAL_ID = 'cronometer-sc-day-timestamp-modal';
@@ -29,6 +36,8 @@ export interface DayTimestampModalOptions {
   itemNounSingular: string;
   itemNounPlural: string;
   now?: Date;
+  /** Optional existing 24-hour HH:MM timestamp to pre-fill (e.g. when double-clicking a row's Time cell). */
+  initialTime?: string;
   onConfirm: (hms: ResolvedServingHms) => void | Promise<void>;
 }
 
@@ -60,14 +69,14 @@ export function buildDayTimestampModalCss(): string {
       --dts-danger-soft: #fef2f2;
       position: fixed;
       inset: 0;
-      z-index: 1000019;
+      z-index: ${MODAL_Z_INDEX.timestamp};
       background: rgba(15, 23, 42, 0.54);
       backdrop-filter: blur(2px);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 18px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
     }
 
     #${DAY_TIMESTAMP_MODAL_ID}[data-theme="dark"] {
@@ -182,7 +191,14 @@ export function buildDayTimestampModalCss(): string {
       background: var(--dts-blue-soft);
       border-color: var(--dts-blue);
       color: var(--dts-blue);
-      outline: none;
+      outline: 2px solid var(--dts-blue);
+      outline-offset: 1px;
+    }
+
+    .sc-dts-btn:focus-visible,
+    .sc-dts-close:focus-visible {
+      outline: 2px solid var(--dts-blue);
+      outline-offset: 1px;
     }
 
     .sc-dts-preset-empty {
@@ -302,6 +318,8 @@ function ensureTimestampModalStyles(): void {
 export class DayTimestampModal implements DayTimestampModalPort {
   private overlayEl: HTMLDivElement | null = null;
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
+  private focusRafId: number | null = null;
+  private returnFocusEl: HTMLElement | null = null;
   private currentTheme: ThemeMode = 'light';
 
   public isOpen(): boolean {
@@ -316,11 +334,20 @@ export class DayTimestampModal implements DayTimestampModalPort {
   }
 
   public open(options: DayTimestampModalOptions): void {
-    this.close();
+    const prevFocus = this.isOpen() ? this.returnFocusEl : capturePreviouslyFocusedElement();
+    this.close(false);
+    this.returnFocusEl = prevFocus;
     ensureTimestampModalStyles();
     this.currentTheme = options.theme;
 
-    const presets = computeTenMinuteTimestampPresets(options.now ?? new Date(), 5);
+    const parsedInitial = options.initialTime
+      ? parseFlexibleTimeInputToHms(options.initialTime)
+      : null;
+    const presetAnchorDate = parsedInitial
+      ? new Date(2000, 0, 1, parsedInitial.hour, parsedInitial.minute, 0, 0)
+      : (options.now ?? new Date());
+    const presets = computeTenMinuteTimestampPresets(presetAnchorDate, 5);
+    const initialInputValue = parsedInitial ? formatHmsHhMm(parsedInitial) : presets.defaultTime;
     const noun = options.itemCount === 1 ? options.itemNounSingular : options.itemNounPlural;
     const subtitle = `${options.itemCount} ${noun} · ${formatShortDisplayDate(options.date)}`;
 
@@ -371,17 +398,17 @@ export class DayTimestampModal implements DayTimestampModalPort {
               id="sc-dts-time-input"
               type="text"
               class="sc-dts-input"
-              value="${escapeHtml(presets.defaultTime)}"
+              value="${escapeHtml(initialInputValue)}"
               inputmode="numeric"
               autocomplete="off"
               spellcheck="false"
               maxlength="8"
               placeholder="HH:MM"
             />
-            <div class="sc-dts-hint">Press Enter to apply ${escapeHtml(presets.defaultTime)}, type a custom time, or click a quick-pick button.</div>
+            <div class="sc-dts-hint">Press Enter to apply ${escapeHtml(initialInputValue)}, type a custom time, or click a quick-pick button.</div>
           </div>
           ${renderPresetBand('Later (10-minute intervals)', presets.laterTimes)}
-          <div class="sc-dts-error" data-dts-error role="alert"></div>
+          <div class="sc-dts-error" data-dts-error role="alert" aria-live="assertive"></div>
         </div>
         <div class="sc-dts-footer">
           <button type="button" class="sc-dts-btn" data-dts-close>Cancel (Esc)</button>
@@ -456,14 +483,19 @@ export class DayTimestampModal implements DayTimestampModalPort {
     this.overlayEl = overlay;
 
     // Focus and select the pre-filled default so Enter applies immediately or typing replaces it
-    requestAnimationFrame(() => {
+    this.focusRafId = requestAnimationFrame(() => {
+      this.focusRafId = null;
       if (!this.overlayEl || !inputEl) return;
       inputEl.focus();
       inputEl.select();
     });
   }
 
-  public close(): void {
+  public close(restoreFocus = true): void {
+    if (this.focusRafId !== null) {
+      cancelAnimationFrame(this.focusRafId);
+      this.focusRafId = null;
+    }
     if (this.keydownHandler) {
       document.removeEventListener('keydown', this.keydownHandler, true);
       this.keydownHandler = null;
@@ -471,6 +503,11 @@ export class DayTimestampModal implements DayTimestampModalPort {
     if (this.overlayEl) {
       this.overlayEl.remove();
       this.overlayEl = null;
+    }
+    const focusTarget = this.returnFocusEl;
+    this.returnFocusEl = null;
+    if (restoreFocus) {
+      restoreFocusSafely(focusTarget);
     }
   }
 

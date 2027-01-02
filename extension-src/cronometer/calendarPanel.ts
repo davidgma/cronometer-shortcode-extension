@@ -705,6 +705,16 @@ export function buildCalendarPanelCss(): string {
       color: var(--cal-text);
     }
 
+    .sc-cal-nav-btn:focus-visible,
+    .sc-cal-day:focus-visible,
+    .sc-cal-trends-btn:focus-visible,
+    .sc-cal-range-trends-btn:focus-visible,
+    .sc-cal-range-clear-btn:focus-visible {
+      outline: 2px solid var(--cal-sel-border);
+      outline-offset: 1px;
+      z-index: 1;
+    }
+
     @container sc-calendar (max-width: 239px) {
       .sc-cal-root {
         padding: 4px;
@@ -779,6 +789,109 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
   private completedIsoDates: ReadonlySet<string> = new Set<string>();
 
   private midnightIntervalId: number | null = null;
+  private lastRenderSignature = '';
+
+  private readonly handleRootClick = (ev: MouseEvent): void => {
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (!target) return;
+
+    const navBtn = target.closest<HTMLButtonElement>('[data-cal-nav]');
+    if (navBtn) {
+      const nav = navBtn.dataset.calNav;
+      if (nav === 'prev-year') {
+        const next = addMonths(this.centerYear, this.centerMonth, -12);
+        this.centerYear = next.year;
+        this.centerMonth = next.month;
+      } else if (nav === 'prev-month') {
+        const next = addMonths(this.centerYear, this.centerMonth, -1);
+        this.centerYear = next.year;
+        this.centerMonth = next.month;
+      } else if (nav === 'next-month') {
+        const next = addMonths(this.centerYear, this.centerMonth, 1);
+        this.centerYear = next.year;
+        this.centerMonth = next.month;
+      } else if (nav === 'next-year') {
+        const next = addMonths(this.centerYear, this.centerMonth, 12);
+        this.centerYear = next.year;
+        this.centerMonth = next.month;
+      } else if (nav === 'today') {
+        this.today = fromLocalJsDate();
+        this.centerYear = this.today.year;
+        this.centerMonth = this.today.month;
+      }
+      this.renderCalendarDom();
+      return;
+    }
+
+    const dayBtn = target.closest<HTMLButtonElement>('[data-cal-date]');
+    if (dayBtn) {
+      const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? '');
+      if (!parsed) return;
+
+      if (ev.shiftKey && this.selectedPrimary) {
+        const range = normalizeDateRange(this.selectedPrimary, parsed);
+        this.rangeStart = range.start;
+        this.rangeEnd = range.end;
+        this.rangeDiff = range.dayDiff;
+        this.syncSelectionInPlace();
+        this.callbacks?.onSelectRange?.(range.start, range.end, range.dayDiff);
+        return;
+      }
+
+      this.selectedPrimary = parsed;
+      this.rangeStart = null;
+      this.rangeEnd = null;
+      this.rangeDiff = null;
+      this.syncSelectionInPlace();
+      return;
+    }
+
+    const actionBtn = target.closest<HTMLButtonElement>('[data-cal-action]');
+    if (actionBtn) {
+      const action = actionBtn.dataset.calAction;
+      if (action === 'open-range-trends') {
+        if (this.rangeStart && this.rangeEnd) {
+          this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
+        }
+      } else if (action === 'clear-range') {
+        this.rangeStart = null;
+        this.rangeEnd = null;
+        this.rangeDiff = null;
+        this.syncSelectionInPlace();
+      }
+      return;
+    }
+
+    const presetBtn = target.closest<HTMLButtonElement>('[data-cal-trends-preset]');
+    if (presetBtn) {
+      const preset = presetBtn.dataset.calTrendsPreset as
+        | '7d'
+        | '14d'
+        | '30d'
+        | '90d'
+        | 'thisMonth'
+        | undefined;
+      if (preset) {
+        this.callbacks?.onOpenTrendsPreset?.(preset);
+      }
+    }
+  };
+
+  private readonly handleRootDblClick = (ev: MouseEvent): void => {
+    const target = ev.target instanceof Element ? ev.target : null;
+    const dayBtn = target?.closest<HTMLButtonElement>('[data-cal-date]');
+    if (!dayBtn) return;
+
+    const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? '');
+    if (!parsed) return;
+
+    this.selectedPrimary = parsed;
+    this.rangeStart = null;
+    this.rangeEnd = null;
+    this.rangeDiff = null;
+    this.syncSelectionInPlace();
+    this.callbacks?.onSelectDate(parsed);
+  };
 
   public mount(hostEl: HTMLElement, callbacks: CalendarPanelCallbacks): void {
     this.hostEl = hostEl;
@@ -790,9 +903,15 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
       root.id = 'cronometer-sc-calendar-root';
       root.className = 'sc-cal-root';
       root.dataset.theme = this.theme;
+      root.addEventListener('click', this.handleRootClick);
+      root.addEventListener('dblclick', this.handleRootDblClick);
       this.hostEl.innerHTML = '';
       this.hostEl.appendChild(root);
       this.rootEl = root;
+      this.lastRenderSignature = '';
+    } else if (this.rootEl.parentElement !== hostEl) {
+      hostEl.innerHTML = '';
+      hostEl.appendChild(this.rootEl);
     }
 
     this.startMidnightWatch();
@@ -807,7 +926,12 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
     }
     if (this.rootEl) {
       this.rootEl.dataset.theme = this.theme;
-      this.renderCalendarDom();
+      const nextSig = this.computeRenderSignature();
+      if (nextSig === this.lastRenderSignature) {
+        this.syncSelectionInPlace();
+      } else {
+        this.renderCalendarDom();
+      }
     }
   }
 
@@ -842,12 +966,32 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
       window.clearInterval(this.midnightIntervalId);
       this.midnightIntervalId = null;
     }
-    this.rootEl?.remove();
+    if (this.rootEl) {
+      this.rootEl.removeEventListener('click', this.handleRootClick);
+      this.rootEl.removeEventListener('dblclick', this.handleRootDblClick);
+      this.rootEl.remove();
+    }
     this.styleEl?.remove();
     this.rootEl = null;
     this.styleEl = null;
     this.hostEl = null;
     this.callbacks = null;
+    this.lastRenderSignature = '';
+  }
+
+  private computeRenderSignature(): string {
+    const completedKey = Array.from(this.completedIsoDates).sort().join(',');
+    return [
+      this.theme,
+      this.centerYear,
+      this.centerMonth,
+      toIsoDateKey(this.today),
+      this.pinnedConfig.mode,
+      this.pinnedConfig.yearOffset,
+      this.pinnedConfig.fixedMonth,
+      this.pinnedConfig.fixedYear,
+      completedKey,
+    ].join('|');
   }
 
   private ensureStyles(): void {
@@ -906,11 +1050,12 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
         }
         const canHighlight = cell.inCurrentMonth || highlightOverflowDates;
         const isComplete = this.completedIsoDates.has(cell.isoKey);
+        const isToday = canHighlight && isSameCalendarDate(cell.date, this.today);
         if (canHighlight) {
           if (isComplete) {
             classes.push('sc-cal-day-complete');
           }
-          if (isSameCalendarDate(cell.date, this.today)) {
+          if (isToday) {
             classes.push('sc-cal-day-today');
           }
           if (this.rangeStart && this.rangeEnd) {
@@ -930,7 +1075,8 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
         const ariaLabel = isComplete ? `${baseDateLabel} (Completed)` : baseDateLabel;
         const tooltip = `${baseDateLabel}${isComplete ? ' · Completed' : ''} · Double-click to open Day View · Shift-click for range`;
         const isSelected = classes.includes('sc-cal-day-selected');
-        return `<button type="button" class="${classes.join(' ')}" data-cal-date="${cell.isoKey}" data-cal-highlightable="${canHighlight ? '1' : '0'}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? 'true' : 'false'}">${cell.date.day}</button>`;
+        const ariaCurrentAttr = isToday ? ' aria-current="date"' : '';
+        return `<button type="button" class="${classes.join(' ')}" data-cal-date="${cell.isoKey}" data-cal-highlightable="${canHighlight ? '1' : '0'}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? 'true' : 'false'}"${ariaCurrentAttr}>${cell.date.day}</button>`;
       })
       .join('');
 
@@ -995,32 +1141,6 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
     const rangeSlot = this.rootEl.querySelector<HTMLElement>('[data-cal-range-slot]');
     if (rangeSlot) {
       rangeSlot.innerHTML = this.buildRangeActionHtml();
-      this.bindRangeActionEvents(rangeSlot);
-    }
-  }
-
-  private bindRangeActionEvents(container: ParentNode): void {
-    const rangeTrendsBtn = container.querySelector<HTMLButtonElement>(
-      '[data-cal-action="open-range-trends"]'
-    );
-    if (rangeTrendsBtn) {
-      rangeTrendsBtn.addEventListener('click', () => {
-        if (this.rangeStart && this.rangeEnd) {
-          this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
-        }
-      });
-    }
-
-    const clearRangeBtn = container.querySelector<HTMLButtonElement>(
-      '[data-cal-action="clear-range"]'
-    );
-    if (clearRangeBtn) {
-      clearRangeBtn.addEventListener('click', () => {
-        this.rangeStart = null;
-        this.rangeEnd = null;
-        this.rangeDiff = null;
-        this.syncSelectionInPlace();
-      });
     }
   }
 
@@ -1067,95 +1187,6 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
         </div>
       </div>
     `;
-
-    this.bindRenderedEvents();
-  }
-
-  private bindRenderedEvents(): void {
-    if (!this.rootEl) return;
-
-    for (const btn of Array.from(this.rootEl.querySelectorAll<HTMLButtonElement>('[data-cal-nav]'))) {
-      btn.addEventListener('click', () => {
-        const nav = btn.dataset.calNav;
-        if (nav === 'prev-year') {
-          const next = addMonths(this.centerYear, this.centerMonth, -12);
-          this.centerYear = next.year;
-          this.centerMonth = next.month;
-        } else if (nav === 'prev-month') {
-          const next = addMonths(this.centerYear, this.centerMonth, -1);
-          this.centerYear = next.year;
-          this.centerMonth = next.month;
-        } else if (nav === 'next-month') {
-          const next = addMonths(this.centerYear, this.centerMonth, 1);
-          this.centerYear = next.year;
-          this.centerMonth = next.month;
-        } else if (nav === 'next-year') {
-          const next = addMonths(this.centerYear, this.centerMonth, 12);
-          this.centerYear = next.year;
-          this.centerMonth = next.month;
-        } else if (nav === 'today') {
-          this.today = fromLocalJsDate();
-          this.centerYear = this.today.year;
-          this.centerMonth = this.today.month;
-        }
-        this.renderCalendarDom();
-      });
-    }
-
-    for (const dayBtn of Array.from(
-      this.rootEl.querySelectorAll<HTMLButtonElement>('[data-cal-date]')
-    )) {
-      dayBtn.addEventListener('click', (ev) => {
-        const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? '');
-        if (!parsed) return;
-
-        if (ev.shiftKey && this.selectedPrimary) {
-          const range = normalizeDateRange(this.selectedPrimary, parsed);
-          this.rangeStart = range.start;
-          this.rangeEnd = range.end;
-          this.rangeDiff = range.dayDiff;
-          this.syncSelectionInPlace();
-          this.callbacks?.onSelectRange?.(range.start, range.end, range.dayDiff);
-          return;
-        }
-
-        this.selectedPrimary = parsed;
-        this.rangeStart = null;
-        this.rangeEnd = null;
-        this.rangeDiff = null;
-        this.syncSelectionInPlace();
-      });
-
-      dayBtn.addEventListener('dblclick', () => {
-        const parsed = parseIsoDateKey(dayBtn.dataset.calDate ?? '');
-        if (!parsed) return;
-
-        this.selectedPrimary = parsed;
-        this.rangeStart = null;
-        this.rangeEnd = null;
-        this.rangeDiff = null;
-        this.syncSelectionInPlace();
-        this.callbacks?.onSelectDate(parsed);
-      });
-    }
-
-    this.bindRangeActionEvents(this.rootEl);
-
-    for (const presetBtn of Array.from(
-      this.rootEl.querySelectorAll<HTMLButtonElement>('[data-cal-trends-preset]')
-    )) {
-      presetBtn.addEventListener('click', () => {
-        const preset = presetBtn.dataset.calTrendsPreset as
-          | '7d'
-          | '14d'
-          | '30d'
-          | '90d'
-          | 'thisMonth'
-          | undefined;
-        if (preset) {
-          this.callbacks?.onOpenTrendsPreset?.(preset);
-        }
-      });
-    }
+    this.lastRenderSignature = this.computeRenderSignature();
   }
 }

@@ -96,14 +96,43 @@ export interface TrendsCoordinatorHost {
   showToast(message: string, tone?: ToastTone, duration?: number): void;
 }
 
+const TRENDS_PROGRESS_RENDER_THROTTLE_MS = 100;
+
 export class TrendsCoordinator {
   private readonly deps: TrendsCoordinatorDeps;
   private readonly host: TrendsCoordinatorHost;
   private readonly tabs = new Map<TrendsMainTabId, TrendsTabState>();
+  private progressRenderTimer: number | null = null;
+  private lastProgressRenderAt = 0;
 
   constructor(deps: TrendsCoordinatorDeps, host: TrendsCoordinatorHost) {
     this.deps = deps;
     this.host = host;
+  }
+
+  private clearPendingProgressRender(): void {
+    if (this.progressRenderTimer !== null) {
+      globalThis.clearTimeout(this.progressRenderTimer);
+      this.progressRenderTimer = null;
+    }
+  }
+
+  /** Throttles high-frequency loading-progress re-renders to ~10 Hz while keeping immediate flushes on transitions. */
+  private scheduleProgressRender(): void {
+    const now = Date.now();
+    const elapsed = now - this.lastProgressRenderAt;
+    if (elapsed >= TRENDS_PROGRESS_RENDER_THROTTLE_MS) {
+      this.clearPendingProgressRender();
+      this.lastProgressRenderAt = now;
+      this.renderActiveTrendsView();
+      return;
+    }
+    if (this.progressRenderTimer !== null) return;
+    this.progressRenderTimer = globalThis.setTimeout(() => {
+      this.progressRenderTimer = null;
+      this.lastProgressRenderAt = Date.now();
+      this.renderActiveTrendsView();
+    }, TRENDS_PROGRESS_RENDER_THROTTLE_MS - elapsed) as unknown as number;
   }
 
   public async openTrendsRange(rawStart: CalendarDate, rawEnd: CalendarDate): Promise<void> {
@@ -273,7 +302,7 @@ export class TrendsCoordinator {
                   total: state!.dates.length,
                   cachedHits: state!.cachedDayHits,
                 };
-                this.renderActiveTrendsView();
+                this.scheduleProgressRender();
               }
             }
           }
@@ -285,7 +314,11 @@ export class TrendsCoordinator {
       if (seq !== state.loadSeq) return;
 
       if (newlyCacheableRecords.length > 0) {
-        await this.deps.dayEntriesCache.putMany(newlyCacheableRecords);
+        try {
+          await this.deps.dayEntriesCache.putMany(newlyCacheableRecords);
+        } catch (cacheErr) {
+          console.warn('[TrendsCoordinator] Failed to persist day entries cache:', cacheErr);
+        }
       }
       if (seq !== state.loadSeq) return;
 
@@ -337,7 +370,7 @@ export class TrendsCoordinator {
                   total: missingFoodIds.length,
                   cachedHits: state!.cachedDayHits,
                 };
-                this.renderActiveTrendsView();
+                this.scheduleProgressRender();
               }
             }
           }
@@ -347,8 +380,12 @@ export class TrendsCoordinator {
         if (seq !== state.loadSeq) return;
 
         if (newlyFetchedProfiles.length > 0) {
-          await this.deps.foodNutrientCache.putMany(newlyFetchedProfiles);
-          this.host.onRefreshNutrientCacheCount();
+          try {
+            await this.deps.foodNutrientCache.putMany(newlyFetchedProfiles);
+            this.host.onRefreshNutrientCacheCount();
+          } catch (cacheErr) {
+            console.warn('[TrendsCoordinator] Failed to persist food profile cache:', cacheErr);
+          }
         }
       }
 
@@ -424,6 +461,8 @@ export class TrendsCoordinator {
   }
 
   public renderActiveTrendsView(): void {
+    this.clearPendingProgressRender();
+    this.lastProgressRenderAt = Date.now();
     const layout = this.host.getLayoutSnapshot();
     const parsedActive =
       layout.viewMode === 'workbench' ? parseTrendsMainTabId(layout.activeMainTab) : null;
@@ -505,6 +544,7 @@ export class TrendsCoordinator {
   }
 
   public dispose(): void {
+    this.clearPendingProgressRender();
     this.clearAllTabStates();
   }
 

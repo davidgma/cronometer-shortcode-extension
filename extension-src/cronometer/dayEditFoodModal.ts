@@ -26,6 +26,12 @@ import {
   FoodDetailBundle,
 } from './directApiClient.ts';
 import { FoodMeasure } from './directRpcProtocol.ts';
+import {
+  capturePreviouslyFocusedElement,
+  MODAL_SYSTEM_FONT_STACK,
+  MODAL_Z_INDEX,
+  restoreFocusSafely,
+} from './modalShared.ts';
 import { DayServingRef } from './nutrientEngine.ts';
 import { ThemeMode } from './types.ts';
 
@@ -104,15 +110,22 @@ function buildModalCss(): string {
     #${DAY_DELETE_CONFIRM_MODAL_ID} {
       position: fixed;
       inset: 0;
-      z-index: 2147483644;
-      display: none;
+      display: flex;
       align-items: center;
       justify-content: center;
       padding: 20px;
       background: rgba(15, 23, 42, 0.56);
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       box-sizing: border-box;
       user-select: text;
+    }
+
+    #${DAY_EDIT_FOOD_MODAL_ID} {
+      z-index: ${MODAL_Z_INDEX.crudDialog};
+    }
+
+    #${DAY_DELETE_CONFIRM_MODAL_ID} {
+      z-index: ${MODAL_Z_INDEX.deleteConfirm};
     }
 
     #${DAY_EDIT_FOOD_MODAL_ID}[data-theme="light"],
@@ -468,6 +481,12 @@ function buildModalCss(): string {
       flex-shrink: 0;
       font-variant-numeric: tabular-nums;
     }
+
+    .sc-ed-btn:focus-visible,
+    .sc-ed-close:focus-visible {
+      outline: 2px solid var(--ed-accent);
+      outline-offset: 2px;
+    }
   `;
 }
 
@@ -477,6 +496,15 @@ function ensureModalStyles(): void {
   style.id = DAY_EDIT_FOOD_STYLE_ID;
   style.textContent = buildModalCss();
   document.head.appendChild(style);
+}
+
+function cleanupModalStylesIfUnused(): void {
+  if (
+    !document.getElementById(DAY_EDIT_FOOD_MODAL_ID) &&
+    !document.getElementById(DAY_DELETE_CONFIRM_MODAL_ID)
+  ) {
+    document.getElementById(DAY_EDIT_FOOD_STYLE_ID)?.remove();
+  }
 }
 
 /**
@@ -502,20 +530,13 @@ export class DayEditFoodModal implements DayEditFoodModalPort {
   private submitting = false;
   private errorText: string | null = null;
   private loadSeq = 0;
-  private readonly keydownHandler: (e: KeyboardEvent) => void;
-
-  constructor() {
-    this.keydownHandler = (e: KeyboardEvent) => {
-      if (!this.isOpen()) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        if (!this.submitting) this.close();
-      }
-    };
-    window.addEventListener('keydown', this.keydownHandler);
-  }
+  private previouslyFocusedEl: HTMLElement | null = null;
+  private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
   public open(ctx: DayEditFoodModalContext): void {
+    const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+    this.close(false);
+    this.previouslyFocusedEl = prevFocus;
     ensureModalStyles();
     this.ctx = ctx;
     this.detail = null;
@@ -531,10 +552,8 @@ export class DayEditFoodModal implements DayEditFoodModalPort {
     this.submitting = false;
     this.errorText = null;
 
-    this.ensureOverlay();
+    this.mountOverlay(ctx.theme);
     if (!this.overlayEl) return;
-    this.overlayEl.dataset.theme = ctx.theme;
-    this.overlayEl.style.display = 'flex';
     this.render();
 
     const seq = ++this.loadSeq;
@@ -587,32 +606,40 @@ export class DayEditFoodModal implements DayEditFoodModalPort {
     }
   }
 
-  public close(): void {
+  public close(restoreFocus = true): void {
     this.loadSeq += 1;
     this.ctx = null;
     this.detail = null;
     this.submitting = false;
+    this.errorText = null;
+    if (this.keydownHandler) {
+      window.removeEventListener('keydown', this.keydownHandler, true);
+      this.keydownHandler = null;
+    }
     if (this.overlayEl) {
-      this.overlayEl.style.display = 'none';
-      this.overlayEl.innerHTML = '';
+      this.overlayEl.remove();
+      this.overlayEl = null;
+    }
+    const prevFocus = this.previouslyFocusedEl;
+    this.previouslyFocusedEl = null;
+    if (restoreFocus) {
+      restoreFocusSafely(prevFocus);
     }
   }
 
   public isOpen(): boolean {
-    return Boolean(this.ctx && this.overlayEl && this.overlayEl.style.display !== 'none');
+    return Boolean(this.ctx && this.overlayEl);
   }
 
   public dispose(): void {
-    window.removeEventListener('keydown', this.keydownHandler);
-    this.close();
-    this.overlayEl?.remove();
-    this.overlayEl = null;
+    this.close(false);
+    cleanupModalStylesIfUnused();
   }
 
-  private ensureOverlay(): void {
-    if (this.overlayEl) return;
+  private mountOverlay(theme: ThemeMode): void {
     const div = document.createElement('div');
     div.id = DAY_EDIT_FOOD_MODAL_ID;
+    div.dataset.theme = theme;
     div.setAttribute('role', 'dialog');
     div.setAttribute('aria-modal', 'true');
     div.setAttribute('aria-label', 'Edit Food Serving');
@@ -621,6 +648,15 @@ export class DayEditFoodModal implements DayEditFoodModalPort {
         this.close();
       }
     });
+    this.keydownHandler = (e: KeyboardEvent) => {
+      if (!this.isOpen()) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!this.submitting) this.close();
+      }
+    };
+    window.addEventListener('keydown', this.keydownHandler, true);
     document.body.appendChild(div);
     this.overlayEl = div;
   }
@@ -794,11 +830,7 @@ export class DayEditFoodModal implements DayEditFoodModalPort {
                     value="${escapeHtml(this.timeStr)}"
                     ${this.submitting ? 'disabled' : ''}
                   />
-                  ${
-                    this.timeStr
-                      ? `<button type="button" class="sc-ed-btn" id="sc-ed-clear-time-btn" title="Clear timestamp" ${this.submitting ? 'disabled' : ''}>Clear</button>`
-                      : ''
-                  }
+                  <button type="button" class="sc-ed-btn" id="sc-ed-clear-time-btn" title="Clear timestamp"${this.timeStr ? '' : ' hidden'}${this.submitting ? ' disabled' : ''}>Clear</button>
                 </div>
               </div>
             </div>
@@ -811,7 +843,7 @@ export class DayEditFoodModal implements DayEditFoodModalPort {
               }
             </div>
 
-            ${this.errorText ? `<div class="sc-ed-error">${escapeHtml(this.errorText)}</div>` : ''}
+            ${this.errorText ? `<div class="sc-ed-error" role="alert">${escapeHtml(this.errorText)}</div>` : ''}
           </div>
 
           <div class="sc-ed-footer">
@@ -850,13 +882,13 @@ export class DayEditFoodModal implements DayEditFoodModalPort {
     root.querySelector('#sc-ed-inspect-btn')?.addEventListener('click', () => {
       if (this.submitting) return;
       const onInspect = ctx.onInspectNutrients;
-      this.close();
+      this.close(false);
       onInspect();
     });
     root.querySelector('#sc-ed-delete-btn')?.addEventListener('click', () => {
       if (this.submitting) return;
       const onDelete = ctx.onRequestDelete;
-      this.close();
+      this.close(false);
       onDelete();
     });
 
@@ -884,17 +916,21 @@ export class DayEditFoodModal implements DayEditFoodModalPort {
     });
 
     const timeInput = root.querySelector<HTMLInputElement>('#sc-ed-time-input');
+    const clearTimeBtn = root.querySelector<HTMLButtonElement>('#sc-ed-clear-time-btn');
     timeInput?.addEventListener('input', () => {
-      const hadTime = this.timeStr.length > 0;
       this.timeStr = timeInput.value;
-      if (hadTime !== (this.timeStr.length > 0)) {
-        this.render();
+      if (clearTimeBtn) {
+        clearTimeBtn.hidden = this.timeStr.length === 0;
       }
     });
 
-    root.querySelector('#sc-ed-clear-time-btn')?.addEventListener('click', () => {
+    clearTimeBtn?.addEventListener('click', () => {
       this.timeStr = '';
-      this.render();
+      if (timeInput) {
+        timeInput.value = '';
+        timeInput.focus();
+      }
+      clearTimeBtn.hidden = true;
     });
 
     const form = root.querySelector<HTMLFormElement>('#sc-ed-form');
@@ -961,8 +997,10 @@ export class DayEditFoodModal implements DayEditFoodModalPort {
         flag1: ctx.serving.flag1,
         flag2: ctx.serving.flag2,
       });
+      if (this.ctx !== ctx || !this.overlayEl) return;
       this.close();
     } catch (err) {
+      if (this.ctx !== ctx || !this.overlayEl) return;
       this.submitting = false;
       this.errorText =
         err instanceof Error ? err.message : 'Could not update serving in Cronometer.';
@@ -976,33 +1014,19 @@ export class DayDeleteConfirmModal implements DayDeleteConfirmModalPort {
   private ctx: DayDeleteConfirmModalContext | null = null;
   private deleting = false;
   private errorText: string | null = null;
-  private readonly keydownHandler: (e: KeyboardEvent) => void;
-
-  constructor() {
-    this.keydownHandler = (e: KeyboardEvent) => {
-      if (!this.isOpen()) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        if (!this.deleting) this.close();
-      } else if (e.key === 'Enter' && !this.deleting) {
-        const active = document.activeElement as HTMLElement | null;
-        if (active?.id === 'sc-del-cancel-btn' || active?.id === 'sc-del-close-btn') return;
-        e.preventDefault();
-        void this.handleConfirm();
-      }
-    };
-    window.addEventListener('keydown', this.keydownHandler);
-  }
+  private previouslyFocusedEl: HTMLElement | null = null;
+  private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
   public open(ctx: DayDeleteConfirmModalContext): void {
+    const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+    this.close(false);
+    this.previouslyFocusedEl = prevFocus;
     ensureModalStyles();
     this.ctx = ctx;
     this.deleting = false;
     this.errorText = null;
-    this.ensureOverlay();
+    this.mountOverlay(ctx.theme);
     if (!this.overlayEl) return;
-    this.overlayEl.dataset.theme = ctx.theme;
-    this.overlayEl.style.display = 'flex';
     this.render();
     this.overlayEl.querySelector<HTMLButtonElement>('#sc-del-confirm-btn')?.focus();
   }
@@ -1016,31 +1040,38 @@ export class DayDeleteConfirmModal implements DayDeleteConfirmModalPort {
     }
   }
 
-  public close(): void {
+  public close(restoreFocus = true): void {
     this.ctx = null;
     this.deleting = false;
     this.errorText = null;
+    if (this.keydownHandler) {
+      window.removeEventListener('keydown', this.keydownHandler, true);
+      this.keydownHandler = null;
+    }
     if (this.overlayEl) {
-      this.overlayEl.style.display = 'none';
-      this.overlayEl.innerHTML = '';
+      this.overlayEl.remove();
+      this.overlayEl = null;
+    }
+    const prevFocus = this.previouslyFocusedEl;
+    this.previouslyFocusedEl = null;
+    if (restoreFocus) {
+      restoreFocusSafely(prevFocus);
     }
   }
 
   public isOpen(): boolean {
-    return Boolean(this.ctx && this.overlayEl && this.overlayEl.style.display !== 'none');
+    return Boolean(this.ctx && this.overlayEl);
   }
 
   public dispose(): void {
-    window.removeEventListener('keydown', this.keydownHandler);
-    this.close();
-    this.overlayEl?.remove();
-    this.overlayEl = null;
+    this.close(false);
+    cleanupModalStylesIfUnused();
   }
 
-  private ensureOverlay(): void {
-    if (this.overlayEl) return;
+  private mountOverlay(theme: ThemeMode): void {
     const div = document.createElement('div');
     div.id = DAY_DELETE_CONFIRM_MODAL_ID;
+    div.dataset.theme = theme;
     div.setAttribute('role', 'dialog');
     div.setAttribute('aria-modal', 'true');
     div.setAttribute('aria-label', 'Confirm Delete Food Serving');
@@ -1049,6 +1080,21 @@ export class DayDeleteConfirmModal implements DayDeleteConfirmModalPort {
         this.close();
       }
     });
+    this.keydownHandler = (e: KeyboardEvent) => {
+      if (!this.isOpen()) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!this.deleting) this.close();
+      } else if (e.key === 'Enter' && !this.deleting) {
+        const active = document.activeElement as HTMLElement | null;
+        if (active?.id === 'sc-del-cancel-btn' || active?.id === 'sc-del-close-btn') return;
+        e.preventDefault();
+        e.stopPropagation();
+        void this.handleConfirm();
+      }
+    };
+    window.addEventListener('keydown', this.keydownHandler, true);
     document.body.appendChild(div);
     this.overlayEl = div;
   }
@@ -1091,7 +1137,7 @@ export class DayDeleteConfirmModal implements DayDeleteConfirmModalPort {
 
         <div class="sc-ed-body">
           <ul class="sc-ed-delete-list">${itemsHtml}</ul>
-          ${this.errorText ? `<div class="sc-ed-error">${escapeHtml(this.errorText)}</div>` : ''}
+          ${this.errorText ? `<div class="sc-ed-error" role="alert">${escapeHtml(this.errorText)}</div>` : ''}
         </div>
 
         <div class="sc-ed-footer">
@@ -1125,13 +1171,16 @@ export class DayDeleteConfirmModal implements DayDeleteConfirmModalPort {
 
   private async handleConfirm(): Promise<void> {
     if (!this.ctx || this.deleting) return;
+    const ctx = this.ctx;
     this.deleting = true;
     this.errorText = null;
     this.render();
     try {
-      await this.ctx.onConfirm();
+      await ctx.onConfirm();
+      if (this.ctx !== ctx || !this.overlayEl) return;
       this.close();
     } catch (err) {
+      if (this.ctx !== ctx || !this.overlayEl) return;
       this.deleting = false;
       this.errorText =
         err instanceof Error ? err.message : 'Could not delete serving from Cronometer.';

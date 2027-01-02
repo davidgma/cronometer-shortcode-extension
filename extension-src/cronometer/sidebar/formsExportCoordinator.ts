@@ -825,7 +825,11 @@ export class FormsExportCoordinator {
     const pdfBtn = sidebarEl?.querySelector<HTMLElement>('#cronometer-sc-fmt-pdf');
     if (!htmlBtn || !pdfBtn) return;
 
-    if (this.detailFormat === 'pdf') {
+    const isPdf = this.detailFormat === 'pdf';
+    pdfBtn.setAttribute('aria-pressed', isPdf ? 'true' : 'false');
+    htmlBtn.setAttribute('aria-pressed', isPdf ? 'false' : 'true');
+
+    if (isPdf) {
       pdfBtn.style.backgroundColor = '#3b82f6';
       pdfBtn.style.color = '#ffffff';
       htmlBtn.style.backgroundColor = 'transparent';
@@ -1006,8 +1010,9 @@ export class FormsExportCoordinator {
         await this.host.maybeSoftRefreshAfterDirect();
       }
       this.host.showToast(`Logged ${foodName}!`, 'success');
-    } catch {
-      this.host.showToast('Failed to log', 'error');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.host.showToast(`Failed to log ${foodName}: ${msg}`, 'error');
     } finally {
       if (logBtn) logBtn.textContent = originalText;
     }

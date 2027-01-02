@@ -264,8 +264,8 @@ export class PreferencesIconsTab {
                     </span>
                   </button>
                   <div style="display: inline-flex; flex-direction: column; gap: 2px; flex-shrink: 0;">
-                    <button type="button" data-icon-move-rule="${escapeHtml(rule.id)}" data-icon-move-dir="-1" title="Move rule up (higher priority)" ${index === 0 ? 'disabled' : ''} style="background: ${palette.surface}; color: ${palette.textMuted}; border: 1px solid ${palette.border}; border-radius: 3px; width: 20px; height: 15px; font-size: 9px; line-height: 1; padding: 0; cursor: ${index === 0 ? 'not-allowed' : 'pointer'}; opacity: ${index === 0 ? '0.4' : '1'};">▲</button>
-                    <button type="button" data-icon-move-rule="${escapeHtml(rule.id)}" data-icon-move-dir="1" title="Move rule down (lower priority)" ${index === icons.rules.length - 1 ? 'disabled' : ''} style="background: ${palette.surface}; color: ${palette.textMuted}; border: 1px solid ${palette.border}; border-radius: 3px; width: 20px; height: 15px; font-size: 9px; line-height: 1; padding: 0; cursor: ${index === icons.rules.length - 1 ? 'not-allowed' : 'pointer'}; opacity: ${index === icons.rules.length - 1 ? '0.4' : '1'};">▼</button>
+                    <button type="button" data-icon-move-rule="${escapeHtml(rule.id)}" data-icon-move-dir="-1" aria-label="Move ${escapeHtml(rule.name)} up" title="Move rule up (higher priority)" ${index === 0 ? 'disabled' : ''} style="background: ${palette.surface}; color: ${palette.textMuted}; border: 1px solid ${palette.border}; border-radius: 3px; width: 20px; height: 15px; font-size: 9px; line-height: 1; padding: 0; cursor: ${index === 0 ? 'not-allowed' : 'pointer'}; opacity: ${index === 0 ? '0.4' : '1'};">▲</button>
+                    <button type="button" data-icon-move-rule="${escapeHtml(rule.id)}" data-icon-move-dir="1" aria-label="Move ${escapeHtml(rule.name)} down" title="Move rule down (lower priority)" ${index === icons.rules.length - 1 ? 'disabled' : ''} style="background: ${palette.surface}; color: ${palette.textMuted}; border: 1px solid ${palette.border}; border-radius: 3px; width: 20px; height: 15px; font-size: 9px; line-height: 1; padding: 0; cursor: ${index === icons.rules.length - 1 ? 'not-allowed' : 'pointer'}; opacity: ${index === icons.rules.length - 1 ? '0.4' : '1'};">▼</button>
                   </div>
                 </div>
               `;
@@ -348,22 +348,26 @@ export class PreferencesIconsTab {
       : draft.target === 'any'
         ? 'food'
         : draft.target;
-    const lightRowBg =
+    const lightRowBg = normalizeHexColor(
       previewRowKind === 'note'
         ? colors.light.noteRowBg
         : previewRowKind === 'exercise'
           ? colors.light.exerciseRowBg
           : previewRowKind === 'biometric'
             ? '#eff6ff'
-            : '#ffffff';
-    const darkRowBg =
+            : '#ffffff',
+      '#ffffff'
+    );
+    const darkRowBg = normalizeHexColor(
       previewRowKind === 'note'
         ? colors.dark.noteRowBg
         : previewRowKind === 'exercise'
           ? colors.dark.exerciseRowBg
           : previewRowKind === 'biometric'
             ? '#0c1f3f'
-            : '#0f172a';
+            : '#0f172a',
+      '#0f172a'
+    );
 
     const lightPreviewIcon = renderIconSpecHtml(draft.icon, {
       theme: 'light',
@@ -395,7 +399,6 @@ export class PreferencesIconsTab {
       padding: 6px 9px;
       font-size: 12.5px;
       font-family: inherit;
-      outline: none;
     `;
 
     const regexCheck = !isDefaultMode ? validateIconRegexPattern(draft.pattern) : null;
@@ -421,7 +424,7 @@ export class PreferencesIconsTab {
           </div>
           <div>
             <div style="font-size: 12px; font-weight: 600; color: ${palette.textPrimary}; margin-bottom: 4px;">Applies to</div>
-            <div role="radiogroup" style="display: inline-flex; background: ${palette.toggleBg}; border: 1px solid ${palette.toggleBorder}; border-radius: 6px; padding: 2px; gap: 2px;">
+            <div role="radiogroup" aria-label="Applies to" style="display: inline-flex; background: ${palette.toggleBg}; border: 1px solid ${palette.toggleBorder}; border-radius: 6px; padding: 2px; gap: 2px;">
               {TARGET_BUTTONS}
             </div>
           </div>
@@ -483,7 +486,7 @@ export class PreferencesIconsTab {
       .map((tab) => {
         const active = this.activePickerKind === tab.id;
         return `
-          <button type="button" data-icon-picker-kind="${tab.id}" style="
+          <button type="button" aria-pressed="${active ? 'true' : 'false'}" data-icon-picker-kind="${tab.id}" style="
             padding: 5px 12px;
             border: none;
             border-radius: 5px;
@@ -507,7 +510,7 @@ export class PreferencesIconsTab {
     }
 
     const errorHtml = this.formError
-      ? `<div style="font-size: 12px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.3); padding: 7px 10px; border-radius: 6px;">${escapeHtml(this.formError)}</div>`
+      ? `<div role="alert" style="font-size: 12px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.3); padding: 7px 10px; border-radius: 6px;">${escapeHtml(this.formError)}</div>`
       : '';
 
     return `
@@ -572,8 +575,14 @@ export class PreferencesIconsTab {
     palette: IconsTabPalette
   ): string {
     const status = this.catalog.getStatus();
-    const lightColor = icon.kind === 'lucide' ? icon.lightColor || '#16a34a' : '#16a34a';
-    const darkColor = icon.kind === 'lucide' ? icon.darkColor || '#4ade80' : '#4ade80';
+    const lightColor = normalizeHexColor(
+      icon.kind === 'lucide' ? icon.lightColor : undefined,
+      '#16a34a'
+    );
+    const darkColor = normalizeHexColor(
+      icon.kind === 'lucide' ? icon.darkColor : undefined,
+      '#4ade80'
+    );
 
     const swatchesHtml = LUCIDE_COLOR_PRESETS.map((preset) => {
       const selected =
@@ -583,6 +592,8 @@ export class PreferencesIconsTab {
         <button
           type="button"
           data-lucide-color-preset="${preset.light}:${preset.dark}"
+          aria-label="${escapeHtml(preset.label)} colour preset"
+          aria-pressed="${selected ? 'true' : 'false'}"
           title="${escapeHtml(preset.label)} (Light ${preset.light} / Dark ${preset.dark})"
           style="
             width: 22px;
@@ -615,12 +626,12 @@ export class PreferencesIconsTab {
           <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: ${palette.textMuted};">
             Light
             <input type="color" id="sc-lucide-color-light" value="${escapeHtml(lightColor)}" style="width: 26px; height: 24px; padding: 1px; border: 1px solid ${palette.border}; border-radius: 4px; background: ${palette.surface}; cursor: pointer;" />
-            <input type="text" id="sc-lucide-hex-light" value="${escapeHtml(lightColor)}" maxlength="7" spellcheck="false" style="width: 68px; padding: 3px 6px; font-size: 11px; font-family: 'JetBrains Mono', ui-monospace, monospace; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 4px;" />
+            <input type="text" id="sc-lucide-hex-light" aria-label="Light mode icon hex colour" value="${escapeHtml(lightColor)}" maxlength="7" spellcheck="false" style="width: 68px; padding: 3px 6px; font-size: 11px; font-family: 'JetBrains Mono', ui-monospace, monospace; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 4px;" />
           </label>
           <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: ${palette.textMuted};">
             Dark
             <input type="color" id="sc-lucide-color-dark" value="${escapeHtml(darkColor)}" style="width: 26px; height: 24px; padding: 1px; border: 1px solid ${palette.border}; border-radius: 4px; background: ${palette.surface}; cursor: pointer;" />
-            <input type="text" id="sc-lucide-hex-dark" value="${escapeHtml(darkColor)}" maxlength="7" spellcheck="false" style="width: 68px; padding: 3px 6px; font-size: 11px; font-family: 'JetBrains Mono', ui-monospace, monospace; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 4px;" />
+            <input type="text" id="sc-lucide-hex-dark" aria-label="Dark mode icon hex colour" value="${escapeHtml(darkColor)}" maxlength="7" spellcheck="false" style="width: 68px; padding: 3px 6px; font-size: 11px; font-family: 'JetBrains Mono', ui-monospace, monospace; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 4px;" />
           </label>
         </div>
       </div>
@@ -629,9 +640,10 @@ export class PreferencesIconsTab {
         <input
           type="text"
           id="sc-lucide-search-input"
+          aria-label="Filter Lucide icons"
           value="${escapeHtml(this.lucideSearchQuery)}"
           placeholder="Filter Lucide icons (e.g. vegan, coffee, walk) — click a tile or press Enter…"
-          style="flex: 1 1 240px; min-width: 180px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px; outline: none;"
+          style="flex: 1 1 240px; min-width: 180px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px;"
         />
         <div style="display: inline-flex; align-items: center; gap: 8px;">
           <span style="font-size: 11px; color: ${status.lucideError ? palette.accentRed : palette.textMuted};">${escapeHtml(catalogInfoText)}</span>
@@ -737,9 +749,10 @@ export class PreferencesIconsTab {
         <input
           type="text"
           id="sc-emoji-search-input"
+          aria-label="Filter emojis"
           value="${escapeHtml(this.emojiSearchQuery)}"
           placeholder="Filter emojis (e.g. tea, coffee, walk, salad) — click a tile or press Enter…"
-          style="flex: 1 1 240px; min-width: 180px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px; outline: none;"
+          style="flex: 1 1 240px; min-width: 180px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px;"
         />
         <span style="font-size: 11px; color: ${status.emojiError ? palette.accentRed : palette.textMuted};">${escapeHtml(countText)}</span>
       </div>
@@ -833,7 +846,7 @@ export class PreferencesIconsTab {
           value="${escapeHtml(rawVal)}"
           placeholder="https://example.com/icon.png"
           spellcheck="false"
-          style="width: 100%; box-sizing: border-box; background: ${palette.cardBg}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace; outline: none;"
+          style="width: 100%; box-sizing: border-box; background: ${palette.cardBg}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 6px 10px; font-size: 12px; font-family: 'JetBrains Mono', ui-monospace, monospace;"
         />
         <div id="sc-icon-url-status" style="font-size: 11.5px; color: ${
           !rawVal ? palette.textMuted : validUrl ? palette.accentGreen : palette.accentRed
@@ -999,7 +1012,6 @@ export class PreferencesIconsTab {
       const gridWrap = root.querySelector<HTMLElement>('#sc-lucide-grid-wrap');
       if (gridWrap && this.editorDraft) {
         gridWrap.innerHTML = this.buildLucideGridInnerHtml(this.editorDraft.icon, ctx.theme, ctx.palette);
-        this.bindLucideGridClicks(gridWrap, ctx, callbacks);
       }
     });
     lucideSearchInput?.addEventListener('keydown', (ev) => {
@@ -1045,7 +1057,6 @@ export class PreferencesIconsTab {
       const gridWrap = root.querySelector<HTMLElement>('#sc-emoji-grid-wrap');
       if (gridWrap && this.editorDraft) {
         gridWrap.innerHTML = this.buildEmojiGridInnerHtml(this.editorDraft.icon, ctx.palette);
-        this.bindEmojiGridClicks(gridWrap, ctx, callbacks);
       }
     });
     emojiSearchInput?.addEventListener('keydown', (ev) => {
@@ -1191,25 +1202,33 @@ export class PreferencesIconsTab {
     ctx: IconsTabRenderContext,
     callbacks: IconsTabCallbacks
   ): void {
-    gridWrap.querySelector('#sc-lucide-retry-load')?.addEventListener('click', () => {
-      void this.catalog.ensureLucideLoaded();
-      callbacks.onRequestRerender();
-    });
+    // Delegate all Lucide tile, retry, and show-more clicks so search typing never rebinds listeners
+    gridWrap.addEventListener('click', (ev) => {
+      const target = ev.target as Element | null;
+      if (!target) return;
 
-    for (const btn of Array.from(gridWrap.querySelectorAll<HTMLButtonElement>('[data-pick-lucide]'))) {
-      btn.addEventListener('click', () => {
-        const name = btn.dataset.pickLucide;
-        if (name) {
-          this.selectLucideIcon(name, callbacks);
+      if (target.closest('#sc-lucide-retry-load')) {
+        void this.catalog.ensureLucideLoaded();
+        callbacks.onRequestRerender();
+        return;
+      }
+
+      if (target.closest('#sc-lucide-show-more')) {
+        this.lucideVisibleLimit += 120;
+        if (this.editorDraft) {
+          gridWrap.innerHTML = this.buildLucideGridInnerHtml(
+            this.editorDraft.icon,
+            ctx.theme,
+            ctx.palette
+          );
         }
-      });
-    }
+        return;
+      }
 
-    gridWrap.querySelector('#sc-lucide-show-more')?.addEventListener('click', () => {
-      this.lucideVisibleLimit += 120;
-      if (this.editorDraft) {
-        gridWrap.innerHTML = this.buildLucideGridInnerHtml(this.editorDraft.icon, ctx.theme, ctx.palette);
-        this.bindLucideGridClicks(gridWrap, ctx, callbacks);
+      const tile = target.closest<HTMLButtonElement>('[data-pick-lucide]');
+      const name = tile?.dataset.pickLucide;
+      if (name) {
+        this.selectLucideIcon(name, callbacks);
       }
     });
   }
@@ -1219,25 +1238,29 @@ export class PreferencesIconsTab {
     ctx: IconsTabRenderContext,
     callbacks: IconsTabCallbacks
   ): void {
-    gridWrap.querySelector('#sc-emoji-retry-load')?.addEventListener('click', () => {
-      void this.catalog.ensureEmojiLoaded();
-      callbacks.onRequestRerender();
-    });
+    // Delegate all Emoji tile, retry, and show-more clicks so search typing never rebinds listeners
+    gridWrap.addEventListener('click', (ev) => {
+      const target = ev.target as Element | null;
+      if (!target) return;
 
-    for (const btn of Array.from(gridWrap.querySelectorAll<HTMLButtonElement>('[data-pick-emoji]'))) {
-      btn.addEventListener('click', () => {
-        const unicode = btn.dataset.pickEmoji;
-        if (unicode) {
-          this.selectEmojiIcon(unicode, callbacks);
+      if (target.closest('#sc-emoji-retry-load')) {
+        void this.catalog.ensureEmojiLoaded();
+        callbacks.onRequestRerender();
+        return;
+      }
+
+      if (target.closest('#sc-emoji-show-more')) {
+        this.emojiVisibleLimit += 160;
+        if (this.editorDraft) {
+          gridWrap.innerHTML = this.buildEmojiGridInnerHtml(this.editorDraft.icon, ctx.palette);
         }
-      });
-    }
+        return;
+      }
 
-    gridWrap.querySelector('#sc-emoji-show-more')?.addEventListener('click', () => {
-      this.emojiVisibleLimit += 160;
-      if (this.editorDraft) {
-        gridWrap.innerHTML = this.buildEmojiGridInnerHtml(this.editorDraft.icon, ctx.palette);
-        this.bindEmojiGridClicks(gridWrap, ctx, callbacks);
+      const tile = target.closest<HTMLButtonElement>('[data-pick-emoji]');
+      const unicode = tile?.dataset.pickEmoji;
+      if (unicode) {
+        this.selectEmojiIcon(unicode, callbacks);
       }
     });
   }

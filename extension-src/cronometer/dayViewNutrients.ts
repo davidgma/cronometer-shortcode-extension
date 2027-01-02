@@ -59,13 +59,13 @@ export function computeNutrientMasonryColumnCount(
  * placement (weighted by row count + card header overhead) so cards stack tightly
  * with no tall-row gaps while preserving left-to-right ordering across the top row.
  */
-export function packNutrientCardsIntoColumns(
-  groups: readonly ComputedNutrientGroupCard[],
+export function packNutrientCardsIntoColumns<T extends { rows: readonly unknown[] }>(
+  groups: readonly T[],
   columnCount: number
-): ComputedNutrientGroupCard[][] {
+): T[][] {
   if (groups.length === 0) return [];
   const cols = Math.max(1, Math.min(Math.floor(columnCount) || 1, groups.length));
-  const columns: ComputedNutrientGroupCard[][] = Array.from({ length: cols }, () => []);
+  const columns: T[][] = Array.from({ length: cols }, () => []);
   const heights: number[] = Array.from({ length: cols }, () => 0);
 
   for (const group of groups) {
@@ -176,6 +176,11 @@ export function buildDayViewNutrientsCss(): string {
       border-color: var(--dv-blue);
     }
 
+    .sc-dv-nutrient-breakdown-btn:focus-visible {
+      outline: 2px solid var(--dv-blue);
+      outline-offset: 2px;
+    }
+
     .sc-dv-nutrient-table {
       width: 100%;
       border-collapse: collapse;
@@ -198,7 +203,14 @@ export function buildDayViewNutrientsCss(): string {
       background-color: var(--dv-row-hover);
     }
 
-    .sc-dv-nutrient-table tbody tr:hover .sc-dv-nut-name {
+    .sc-dv-nutrient-table tbody tr:focus-visible {
+      outline: 2px solid var(--dv-blue);
+      outline-offset: -2px;
+      background-color: var(--dv-row-hover);
+    }
+
+    .sc-dv-nutrient-table tbody tr:hover .sc-dv-nut-name,
+    .sc-dv-nutrient-table tbody tr:focus-visible .sc-dv-nut-name {
       color: var(--dv-blue);
     }
 
@@ -329,7 +341,7 @@ function buildNutrientRowHtml(row: ComputedNutrientRow): string {
       : `<div class="sc-dv-nut-bar-fill ${statusCls}" style="width: ${clampedBar}%;"></div>`;
 
   return `
-    <tr title="${escapeHtml(tooltip)}" data-dv-nutrient-row="${escapeHtml(row.key)}" data-dv-nutrient-row-group="${escapeHtml(row.group)}">
+    <tr tabindex="0" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}" data-dv-nutrient-row="${escapeHtml(row.key)}" data-dv-nutrient-row-group="${escapeHtml(row.group)}">
       <td class="${nameCls}" style="padding-left: ${indentPx}px;">${escapeHtml(row.name)}</td>
       <td class="sc-dv-nut-qty">${escapeHtml(formatNutrientQuantity(row.amount))} <span class="sc-dv-nut-unit">${escapeHtml(row.unit)}</span></td>
       <td class="sc-dv-nut-bar-cell">

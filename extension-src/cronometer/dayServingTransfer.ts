@@ -45,6 +45,8 @@ export interface FoodClipboardEntry {
   seconds: number;
   /** Optional Cronometer translationId preserved for exact display-name fidelity. */
   translationId: number;
+  /** Stable Cronometer servingId from the source day (used when deleting after Cut+Paste). */
+  sourceEntryId?: string;
 }
 
 export interface NoteClipboardEntry {
@@ -55,6 +57,8 @@ export interface NoteClipboardEntry {
   groupLabel: string;
   time: string;
   seconds: number;
+  /** Stable Cronometer note entryId from the source day (used when deleting after Cut+Paste). */
+  sourceEntryId?: string;
 }
 
 export interface ExerciseClipboardEntry {
@@ -75,6 +79,8 @@ export interface ExerciseClipboardEntry {
   shortVal: number | null;
   field7: number;
   field8: number;
+  /** Stable Cronometer exercise entryId from the source day (used when deleting after Cut+Paste). */
+  sourceEntryId?: string;
 }
 
 export interface BiometricClipboardEntry {
@@ -95,6 +101,8 @@ export interface BiometricClipboardEntry {
   extraIntObj: number | null;
   field9: number;
   field10: number;
+  /** Stable Cronometer biometric entryId from the source day (used when deleting after Cut+Paste). */
+  sourceEntryId?: string;
 }
 
 export type DayClipboardEntry =
@@ -103,13 +111,39 @@ export type DayClipboardEntry =
   | ExerciseClipboardEntry
   | BiometricClipboardEntry;
 
+export type DayClipboardMode = 'copy' | 'cut';
+
 export interface FoodClipboardState {
+  /** Whether pasting duplicates ('copy', default) or moves and deletes source entries ('cut'). */
+  mode?: DayClipboardMode;
   sourceIsoDate: string;
   /** Non-null when all copied entries came from the same meal group. */
   sourceGroupIndex: number | null;
   sourceGroupLabel: string;
   entries: DayClipboardEntry[];
   copiedAtMs: number;
+}
+
+/** Returns true when the diary clipboard is armed for a Cut (move-on-paste) operation. */
+export function isClipboardCutMode(clipboard: FoodClipboardState | null | undefined): boolean {
+  return clipboard?.mode === 'cut' && clipboard.entries.length > 0;
+}
+
+/** Returns stable `kind:entryId` keys for source entries pending deletion in a Cut clipboard for `isoDate`. */
+export function getClipboardCutSourceKeysForIso(
+  clipboard: FoodClipboardState | null | undefined,
+  isoDate: string
+): Set<string> {
+  const keys = new Set<string>();
+  if (!clipboard || clipboard.mode !== 'cut' || clipboard.sourceIsoDate !== isoDate) {
+    return keys;
+  }
+  for (const entry of clipboard.entries) {
+    if (!entry.sourceEntryId) continue;
+    const kind = entry.kind ?? 'food';
+    keys.add(`${kind}:${entry.sourceEntryId}`);
+  }
+  return keys;
 }
 
 export interface ResolvedServingHms {

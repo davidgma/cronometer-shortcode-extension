@@ -118,6 +118,7 @@ export class PreferencesNutrientsTab {
                 type="button"
                 data-nutrient-order-move="${group.id}"
                 data-nutrient-order-delta="-1"
+                aria-label="Move ${escapeHtml(group.label)} earlier"
                 title="Move ${escapeHtml(group.label)} earlier"
                 ${isFirst ? 'disabled' : ''}
                 style="
@@ -136,6 +137,7 @@ export class PreferencesNutrientsTab {
                 type="button"
                 data-nutrient-order-move="${group.id}"
                 data-nutrient-order-delta="1"
+                aria-label="Move ${escapeHtml(group.label)} later"
                 title="Move ${escapeHtml(group.label)} later"
                 ${isLast ? 'disabled' : ''}
                 style="
@@ -301,9 +303,10 @@ export class PreferencesNutrientsTab {
               <input
                 type="text"
                 id="sc-nutrients-search"
+                aria-label="Filter nutrients"
                 value="${escapeHtml(this.searchQuery)}"
                 placeholder="Filter nutrients…"
-                style="width: 185px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 9px; font-size: 12px; outline: none;"
+                style="width: 185px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 9px; font-size: 12px;"
               />
               <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: ${palette.textPrimary}; cursor: pointer; white-space: nowrap;">
                 <input type="checkbox" id="sc-nutrients-visible-only" ${this.showVisibleOnly ? 'checked' : ''} style="cursor: pointer;" />
@@ -331,7 +334,7 @@ export class PreferencesNutrientsTab {
                 step="1"
                 placeholder="Auto"
                 value="${escapeHtml(calorieOverrideInputValue)}"
-                style="width: 104px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 8px; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; outline: none;"
+                style="width: 104px; background: ${palette.surface}; color: ${palette.textPrimary}; border: 1px solid ${palette.border}; border-radius: 6px; padding: 5px 8px; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right;"
               />
               <button
                 type="button"
@@ -424,7 +427,6 @@ export class PreferencesNutrientsTab {
       font-family: inherit;
       font-variant-numeric: tabular-nums;
       text-align: right;
-      outline: none;
       box-sizing: border-box;
     `;
 
@@ -649,10 +651,6 @@ export class PreferencesNutrientsTab {
       groupsWrap.innerHTML =
         cardsHtml ||
         `<div style="padding: 18px; text-align: center; font-size: 12px; color: ${ctx.palette.textMuted}; background: ${ctx.palette.cardBg}; border: 1px dashed ${ctx.palette.border}; border-radius: 8px;">No nutrients match the current filter.</div>`;
-      this.bindTableRowEvents(groupsWrap, () => working, (next, rerender) => {
-        working = next;
-        callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(next), rerender);
-      });
     });
 
     // Visible-only toggle
@@ -728,7 +726,7 @@ export class PreferencesNutrientsTab {
       }
 
       working = cloneDayViewNutrients(result.preferences);
-      callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), false);
+      callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), true);
       const targetSuffix =
         detectedTarget !== null
           ? ` and detected daily calorie target (${detectedTarget.toLocaleString()} kcal)`
@@ -742,7 +740,7 @@ export class PreferencesNutrientsTab {
     // Reset defaults
     root.querySelector('#sc-nutrients-reset-defaults')?.addEventListener('click', () => {
       working = createDefaultDayViewNutrients();
-      callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), false);
+      callbacks.onUpdateNutrientsDraft(cloneDayViewNutrients(working), true);
       callbacks.onStatusBanner('Nutrient targets reset to built-in defaults. Click Save to apply.', 'info');
     });
 
@@ -786,90 +784,78 @@ export class PreferencesNutrientsTab {
     getWorking: () => DayViewNutrientPreferences,
     commit: (next: DayViewNutrientPreferences, rerender: boolean) => void
   ): void {
-    // Group Show all / Hide all
-    for (const btn of Array.from(
-      scope.querySelectorAll<HTMLButtonElement>('[data-nutrient-group-toggle]')
-    )) {
-      btn.addEventListener('click', () => {
-        const groupId = btn.dataset.nutrientGroupToggle as NutrientGroupId | undefined;
-        const enabled = btn.dataset.nutrientGroupVal === 'true';
-        if (!groupId) return;
-        const next = cloneDayViewNutrients(getWorking());
-        for (const entry of getNutrientsByGroup(groupId)) {
-          if (next[entry.key]) {
-            next[entry.key] = { ...next[entry.key], enabled };
-          }
+    // Delegate all group toggles, checkboxes, numeric limits, and unit selects on #sc-nutrients-groups-wrap
+    scope.addEventListener('click', (ev) => {
+      const target = ev.target as Element | null;
+      const btn = target?.closest<HTMLButtonElement>('[data-nutrient-group-toggle]');
+      if (!btn) return;
+      const groupId = btn.dataset.nutrientGroupToggle as NutrientGroupId | undefined;
+      const enabled = btn.dataset.nutrientGroupVal === 'true';
+      if (!groupId) return;
+      const next = cloneDayViewNutrients(getWorking());
+      for (const entry of getNutrientsByGroup(groupId)) {
+        if (next[entry.key]) {
+          next[entry.key] = { ...next[entry.key], enabled };
         }
-        commit(next, true);
-      });
-    }
+      }
+      commit(next, true);
+    });
 
-    // Per-row visibility checkboxes
-    for (const checkbox of Array.from(
-      scope.querySelectorAll<HTMLInputElement>('[data-nutrient-enabled]')
-    )) {
-      checkbox.addEventListener('change', () => {
-        const key = checkbox.dataset.nutrientEnabled;
-        if (!key) return;
+    scope.addEventListener('input', (ev) => {
+      const target = ev.target;
+      if (!(target instanceof HTMLInputElement)) return;
+      const rdaKey = target.dataset.nutrientRda;
+      if (rdaKey) {
         const next = cloneDayViewNutrients(getWorking());
-        if (!next[key]) return;
-        next[key] = { ...next[key], enabled: checkbox.checked };
-        commit(next, true);
-      });
-    }
-
-    // Per-row RDA numeric inputs (update draft silently on input; re-render on change)
-    for (const input of Array.from(
-      scope.querySelectorAll<HTMLInputElement>('[data-nutrient-rda]')
-    )) {
-      const key = input.dataset.nutrientRda;
-      if (!key) continue;
-      input.addEventListener('input', () => {
-        const next = cloneDayViewNutrients(getWorking());
-        if (!next[key]) return;
-        next[key] = { ...next[key], rda: parseOptionalNutrientLimit(input.value) };
+        if (!next[rdaKey]) return;
+        next[rdaKey] = { ...next[rdaKey], rda: parseOptionalNutrientLimit(target.value) };
         commit(next, false);
-      });
-      input.addEventListener('change', () => {
+        return;
+      }
+      const maxKey = target.dataset.nutrientMax;
+      if (maxKey) {
         const next = cloneDayViewNutrients(getWorking());
-        if (!next[key]) return;
-        next[key] = { ...next[key], rda: parseOptionalNutrientLimit(input.value) };
-        commit(next, true);
-      });
-    }
-
-    // Per-row Maximum numeric inputs
-    for (const input of Array.from(
-      scope.querySelectorAll<HTMLInputElement>('[data-nutrient-max]')
-    )) {
-      const key = input.dataset.nutrientMax;
-      if (!key) continue;
-      input.addEventListener('input', () => {
-        const next = cloneDayViewNutrients(getWorking());
-        if (!next[key]) return;
-        next[key] = { ...next[key], max: parseOptionalNutrientLimit(input.value) };
+        if (!next[maxKey]) return;
+        next[maxKey] = { ...next[maxKey], max: parseOptionalNutrientLimit(target.value) };
         commit(next, false);
-      });
-      input.addEventListener('change', () => {
-        const next = cloneDayViewNutrients(getWorking());
-        if (!next[key]) return;
-        next[key] = { ...next[key], max: parseOptionalNutrientLimit(input.value) };
-        commit(next, true);
-      });
-    }
+      }
+    });
 
-    // Per-row unit selector (Vitamin A / Vitamin D)
-    for (const select of Array.from(
-      scope.querySelectorAll<HTMLSelectElement>('[data-nutrient-unit]')
-    )) {
-      select.addEventListener('change', () => {
-        const key = select.dataset.nutrientUnit;
-        if (!key) return;
+    scope.addEventListener('change', (ev) => {
+      const target = ev.target;
+      if (target instanceof HTMLInputElement) {
+        const enabledKey = target.dataset.nutrientEnabled;
+        if (enabledKey) {
+          const next = cloneDayViewNutrients(getWorking());
+          if (!next[enabledKey]) return;
+          next[enabledKey] = { ...next[enabledKey], enabled: target.checked };
+          commit(next, true);
+          return;
+        }
+        const rdaKey = target.dataset.nutrientRda;
+        if (rdaKey) {
+          const next = cloneDayViewNutrients(getWorking());
+          if (!next[rdaKey]) return;
+          next[rdaKey] = { ...next[rdaKey], rda: parseOptionalNutrientLimit(target.value) };
+          commit(next, true);
+          return;
+        }
+        const maxKey = target.dataset.nutrientMax;
+        if (maxKey) {
+          const next = cloneDayViewNutrients(getWorking());
+          if (!next[maxKey]) return;
+          next[maxKey] = { ...next[maxKey], max: parseOptionalNutrientLimit(target.value) };
+          commit(next, true);
+          return;
+        }
+      } else if (target instanceof HTMLSelectElement) {
+        const unitKey = target.dataset.nutrientUnit;
+        if (!unitKey) return;
         const next = cloneDayViewNutrients(getWorking());
-        if (!next[key]) return;
-        next[key] = { ...next[key], unit: select.value };
+        if (!next[unitKey]) return;
+        next[unitKey] = { ...next[unitKey], unit: target.value };
         commit(next, true);
-      });
-    }
+      }
+    });
   }
 }

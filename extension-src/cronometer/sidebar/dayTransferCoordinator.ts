@@ -14,6 +14,7 @@ import {
   CachedFoodNutrientProfile,
   FoodNutrientCachePort,
 } from '../../infrastructure/foodNutrientCache.ts';
+import { runWithConcurrency } from '../../shared/concurrency.ts';
 import {
   CalendarDate,
   formatShortDisplayDate,
@@ -28,11 +29,14 @@ import {
   computeNextGroupOrderForAllEntries,
   computeUnifiedReorderedGroupUpdates,
   DayClipboardEntry,
+  DayClipboardMode,
   DropInsertPosition,
   ExerciseClipboardEntry,
   FoodClipboardEntry,
   FoodClipboardState,
   formatHmsHhMm,
+  getClipboardCutSourceKeysForIso,
+  isClipboardCutMode,
   matchDayRowsToOrderedEntries,
   NoteClipboardEntry,
   parseServingTimeParts,
@@ -84,10 +88,15 @@ import {
   describeMatchedEntryKinds,
   formatFoodRowAmountLabel,
   formatOptimisticTime,
+  mapLiveRowIndicesByEntryKey,
   parseAmountLabelParts,
+  readDayEntryCaches,
   replaceTempEntryIdInCache,
   resolveMealGroupOptionByName,
+  writeDayEntryCaches,
 } from './dayEntryHelpers.ts';
+
+const BULK_RPC_CONCURRENCY = 3;
 
 export interface DayTransferDeps {
   directClient: CronometerDirectClientPort;
@@ -156,12 +165,54 @@ export class DayTransferCoordinator {
     return this.foodClipboard?.entries.length ?? 0;
   }
 
+  public getClipboardMode(): DayClipboardMode {
+    return isClipboardCutMode(this.foodClipboard) ? 'cut' : 'copy';
+  }
+
   public getClipboardSummary(): string {
     return buildClipboardSummaryLabel(this.foodClipboard);
   }
 
   public shouldPreserveOriginalGroupsOnPaste(targetIsoDate: string): boolean {
     return shouldPreserveOriginalGroupsOnPaste(this.foodClipboard, targetIsoDate);
+  }
+
+  /**
+   * Resolves live Day View row indices currently armed for a Cut operation on `isoDate`
+   * so Day View can render a subtle dimmed/dashed visual indicator.
+   */
+  public getCutRowIndicesForIso(isoDate: string): ReadonlySet<number> {
+    const cutKeys = getClipboardCutSourceKeysForIso(this.foodClipboard, isoDate);
+    if (cutKeys.size === 0) return new Set<number>();
+
+    const snapshot = this.host.getDaySnapshot(isoDate);
+    const date = parseIsoDateKey(isoDate);
+    if (!snapshot || !date || snapshot.foods.length === 0) return new Set<number>();
+
+    const entries = readDayEntryCaches(this.deps.daySync, isoDate);
+    const mealGroups = buildDayMealGroupOptionsWithDom(
+      date,
+      snapshot,
+      entries.servings,
+      this.host.getKnownDiaryGroups(),
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+      this.host.getKnownDiaryGroupOffset?.()
+    );
+    const liveIndexByKey = mapLiveRowIndicesByEntryKey({
+      snapshot,
+      entries,
+      profilesById: this.host.getDayNutrientProfiles().get(isoDate),
+      mealGroups,
+    });
+
+    const indices = new Set<number>();
+    for (const key of cutKeys) {
+      const idx = liveIndexByKey.get(key);
+      if (idx !== undefined) {
+        indices.add(idx);
+      }
+    }
+    return indices;
   }
 
   private isDayMarkedComplete(isoDate: string): boolean {
@@ -363,25 +414,38 @@ export class DayTransferCoordinator {
       deletingLabel: options?.deletingLabel,
       items: confirmItems,
       onConfirm: async () => {
+        if (!this.guardEditableDay(isoDate)) return;
         const currentSnapshot = this.host.getDaySnapshot(isoDate) ?? snapshot;
-        const currentServings =
-          this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
-        const currentExercises =
-          this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
-        const currentBiometrics =
-          this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
-        const currentNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
+        const currentEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+          servings: resolved.servings,
+          exercises: resolved.exercises,
+          biometrics: resolved.biometrics,
+          notes: resolved.notes,
+        });
+        const liveRowIndices =
+          currentSnapshot === snapshot
+            ? deleteRowIndices
+            : (() => {
+                const liveMap = mapLiveRowIndicesByEntryKey({
+                  snapshot: currentSnapshot,
+                  entries: currentEntries,
+                  profilesById: this.host.getDayNutrientProfiles().get(isoDate),
+                  biometricCatalog: resolved.biometricCatalog,
+                  mealGroups: resolved.mealGroups,
+                });
+                const matched: number[] = [];
+                for (const { entry } of resolved.paired) {
+                  const idx = liveMap.get(entry.key);
+                  if (idx !== undefined) matched.push(idx);
+                }
+                return matched;
+              })();
 
         const next = applyOptimisticDeleteEntries(
           currentSnapshot,
+          currentEntries,
           {
-            servings: currentServings,
-            exercises: currentExercises,
-            biometrics: currentBiometrics,
-            notes: currentNotes,
-          },
-          {
-            rowIndices: deleteRowIndices,
+            rowIndices: liveRowIndices,
             servingIds: foodsToDelete.map((s) => s.servingId),
             exerciseIds: exercisesToDelete.map((ex) => ex.entryId),
             biometricIds: biometricsToDelete.map((b) => b.entryId),
@@ -389,9 +453,27 @@ export class DayTransferCoordinator {
           }
         );
         this.deps.dayView.runSelectCommand?.('none');
-        this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
-        this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
-        this.deps.daySync.setCapturedNotes(isoDate, next.notes);
+        if (this.foodClipboard && this.foodClipboard.sourceIsoDate === isoDate && isClipboardCutMode(this.foodClipboard)) {
+          const deletedKeys = new Set<string>([
+            ...foodsToDelete.map((s) => `food:${s.servingId}`),
+            ...exercisesToDelete.map((ex) => `exercise:${ex.entryId}`),
+            ...biometricsToDelete.map((b) => `biometric:${b.entryId}`),
+            ...notesToDelete.map((n) => `note:${n.entryId}`),
+          ]);
+          const remainingEntries = this.foodClipboard.entries.filter((entry) => {
+            if (!entry.sourceEntryId) return true;
+            return !deletedKeys.has(`${entry.kind ?? 'food'}:${entry.sourceEntryId}`);
+          });
+          this.foodClipboard =
+            remainingEntries.length > 0
+              ? { ...this.foodClipboard, entries: remainingEntries }
+              : null;
+        }
+        writeDayEntryCaches(this.deps.daySync, isoDate, {
+          exercises: next.exercises,
+          biometrics: next.biometrics,
+          notes: next.notes,
+        });
         this.host.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
 
         this.deps.syncQueue.enqueue({
@@ -409,21 +491,32 @@ export class DayTransferCoordinator {
                       ? `Deleting ${totalCount} notes…`
                       : `Deleting ${totalCount} items…`,
           run: async (ctx) => {
-            for (const serving of foodsToDelete) {
-              const realId = ctx.resolveServingId(serving.servingId);
-              await this.deps.directClient.removeFoodServing(realId);
-            }
-            for (const exercise of exercisesToDelete) {
-              const realId = ctx.resolveServingId(exercise.entryId);
-              await this.deps.directClient.removeExercise(realId);
-            }
-            for (const biometric of biometricsToDelete) {
-              const realId = ctx.resolveServingId(biometric.entryId);
-              await this.deps.directClient.removeMeasurement(realId);
-            }
-            for (const note of notesToDelete) {
-              const realId = ctx.resolveServingId(note.entryId);
-              await this.deps.directClient.removeDiaryNote(realId);
+            const deleteTasks: Array<() => Promise<void>> = [
+              ...foodsToDelete.map((serving) => async () => {
+                const realId = ctx.resolveServingId(serving.servingId);
+                await this.deps.directClient.removeFoodServing(realId);
+              }),
+              ...exercisesToDelete.map((exercise) => async () => {
+                const realId = ctx.resolveServingId(exercise.entryId);
+                await this.deps.directClient.removeExercise(realId);
+              }),
+              ...biometricsToDelete.map((biometric) => async () => {
+                const realId = ctx.resolveServingId(biometric.entryId);
+                await this.deps.directClient.removeMeasurement(realId);
+              }),
+              ...notesToDelete.map((note) => async () => {
+                const realId = ctx.resolveServingId(note.entryId);
+                await this.deps.directClient.removeDiaryNote(realId);
+              }),
+            ];
+            const settled = await runWithConcurrency(
+              deleteTasks,
+              BULK_RPC_CONCURRENCY,
+              (task) => task()
+            );
+            const firstRejected = settled.find((r) => r.status === 'rejected');
+            if (firstRejected) {
+              throw firstRejected.reason;
             }
           },
         });
@@ -505,6 +598,8 @@ export class DayTransferCoordinator {
     const { itemNounSingular, itemNounPlural } = describeMatchedEntryKinds(
       resolved.paired.map((p) => p.entry)
     );
+    const singleExistingTime =
+      resolved.paired.length === 1 ? (resolved.paired[0].item.time || '').trim() : '';
 
     this.deps.dayTimestampModal.open({
       date,
@@ -513,6 +608,7 @@ export class DayTransferCoordinator {
       itemNounSingular,
       itemNounPlural,
       now,
+      initialTime: singleExistingTime || undefined,
       onConfirm: (hms) => {
         this.applyTimestampToMatchedEntries(isoDate, date, snapshot, resolved, hms);
       },
@@ -530,15 +626,33 @@ export class DayTransferCoordinator {
     const timeStr = formatHmsHhMm(hms);
 
     let workingSnapshot = this.host.getDaySnapshot(isoDate) ?? fallbackSnapshot;
-    let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? resolved.servings;
-    let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? resolved.exercises;
-    let workingBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? resolved.biometrics;
-    let workingNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? resolved.notes;
+    const initialEntries = readDayEntryCaches(this.deps.daySync, isoDate, {
+      servings: resolved.servings,
+      exercises: resolved.exercises,
+      biometrics: resolved.biometrics,
+      notes: resolved.notes,
+    });
+    let workingServings = initialEntries.servings;
+    let workingExercises = initialEntries.exercises;
+    let workingBiometrics = initialEntries.biometrics;
+    let workingNotes = initialEntries.notes;
+
+    const liveIndexByKey =
+      workingSnapshot === fallbackSnapshot
+        ? null
+        : mapLiveRowIndicesByEntryKey({
+            snapshot: workingSnapshot,
+            entries: initialEntries,
+            profilesById: this.host.getDayNutrientProfiles().get(isoDate),
+            biometricCatalog: resolved.biometricCatalog,
+            mealGroups: resolved.mealGroups,
+          });
 
     for (const { rowIndex, entry } of resolved.paired) {
+      const liveRowIndex = liveIndexByKey ? (liveIndexByKey.get(entry.key) ?? -1) : rowIndex;
       if (entry.kind === 'food') {
         const next = applyOptimisticEditFood(workingSnapshot, workingServings, {
-          rowIndex,
+          rowIndex: liveRowIndex,
           servingId: entry.serving.servingId,
           updatedItem: { time: timeStr },
           updatedServing: { time: timeStr, seconds: hms.second },
@@ -547,7 +661,7 @@ export class DayTransferCoordinator {
         workingServings = next.servings;
       } else if (entry.kind === 'exercise') {
         const next = applyOptimisticEditExercise(workingSnapshot, workingExercises, {
-          rowIndex,
+          rowIndex: liveRowIndex,
           entryId: entry.exercise.entryId,
           updatedItem: { time: timeStr },
           updatedExercise: { time: timeStr, seconds: hms.second },
@@ -556,7 +670,7 @@ export class DayTransferCoordinator {
         workingExercises = next.exercises;
       } else if (entry.kind === 'biometric') {
         const next = applyOptimisticEditBiometric(workingSnapshot, workingBiometrics, {
-          rowIndex,
+          rowIndex: liveRowIndex,
           entryId: entry.biometric.entryId,
           updatedItem: { time: timeStr },
           updatedBiometric: { time: timeStr, seconds: hms.second },
@@ -565,7 +679,7 @@ export class DayTransferCoordinator {
         workingBiometrics = next.biometrics;
       } else {
         const next = applyOptimisticEditNote(workingSnapshot, workingNotes, {
-          rowIndex,
+          rowIndex: liveRowIndex,
           entryId: entry.note.entryId,
           updatedItem: { time: timeStr },
           updatedNote: { time: timeStr, seconds: hms.second },
@@ -575,9 +689,11 @@ export class DayTransferCoordinator {
       }
     }
 
-    this.deps.daySync.setCapturedExercises(isoDate, workingExercises);
-    this.deps.daySync.setCapturedBiometrics(isoDate, workingBiometrics);
-    this.deps.daySync.setCapturedNotes(isoDate, workingNotes);
+    writeDayEntryCaches(this.deps.daySync, isoDate, {
+      exercises: workingExercises,
+      biometrics: workingBiometrics,
+      notes: workingNotes,
+    });
     this.host.commitOptimisticDayState(isoDate, workingSnapshot, workingServings);
 
     const paired = resolved.paired;
@@ -590,88 +706,96 @@ export class DayTransferCoordinator {
       isoDate,
       label: `Setting timestamp ${timeStr} on ${paired.length} ${noun}…`,
       run: async (ctx) => {
-        for (const { item, entry } of paired) {
-          if (entry.kind === 'food') {
-            const s = entry.serving;
-            const realServingId = ctx.resolveServingId(s.servingId);
-            await this.deps.directClient.editFoodServing({
-              date,
-              servingId: realServingId,
-              foodId: s.foodId,
-              foodName: item.name || `Food #${s.foodId}`,
-              measure: null,
-              measureId: s.measureId,
-              quantity: s.quantity,
-              hour: hms.hour,
-              minute: hms.minute,
-              second: hms.second,
-              group: s.group,
-              order: s.order,
-              translationId: s.translationId ?? 0,
-              shortVal: s.shortVal,
-              flag1: s.flag1,
-              flag2: s.flag2,
-            });
-          } else if (entry.kind === 'exercise') {
-            const ex = entry.exercise;
-            const realEntryId = ctx.resolveServingId(ex.entryId);
-            await this.deps.directClient.editExercise({
-              date,
-              entryId: realEntryId,
-              activityId: ex.activityId,
-              activitySpecId: ex.categoryId,
-              calorieOverride: ex.extraInt !== 0,
-              calories: ex.calories,
-              minutes: ex.minutes,
-              name: ex.name,
-              group: ex.group,
-              order: ex.order,
-              hour: hms.hour,
-              minute: hms.minute,
-              second: hms.second,
-              weightLbs: ex.weight,
-              field7: ex.field7,
-              field8: ex.field8,
-              source: ex.source,
-              shortVal: ex.shortVal ?? 0,
-            });
-          } else if (entry.kind === 'biometric') {
-            const bio = entry.biometric;
-            const realEntryId = ctx.resolveServingId(bio.entryId);
-            await this.deps.directClient.editBiometric({
-              date,
-              entryId: realEntryId,
-              metricId: bio.metricId,
-              unitId: bio.unitId,
-              amount: bio.amount,
-              group: bio.group,
-              order: bio.order,
-              hour: hms.hour,
-              minute: hms.minute,
-              second: hms.second,
-              meta: bio.meta,
-              externalId: bio.externalId,
-              source: bio.source,
-              shortVal: bio.shortVal ?? 0,
-              extraIntObj: bio.extraIntObj,
-              field9: bio.field9,
-              field10: bio.field10,
-            });
-          } else {
-            const n = entry.note;
-            const realNoteId = ctx.resolveServingId(n.entryId);
-            await this.deps.directClient.saveDiaryNote({
-              date,
-              noteId: realNoteId,
-              text: n.text,
-              group: n.group,
-              order: n.order,
-              hour: hms.hour,
-              minute: hms.minute,
-              second: hms.second,
-              deleteExistingPhoto: false,
-            });
+        const settled = await runWithConcurrency(
+          paired,
+          BULK_RPC_CONCURRENCY,
+          async ({ item, entry }) => {
+            if (entry.kind === 'food') {
+              const s = entry.serving;
+              const realServingId = ctx.resolveServingId(s.servingId);
+              await this.deps.directClient.editFoodServing({
+                date,
+                servingId: realServingId,
+                foodId: s.foodId,
+                foodName: item.name || `Food #${s.foodId}`,
+                measure: null,
+                measureId: s.measureId,
+                quantity: s.quantity,
+                hour: hms.hour,
+                minute: hms.minute,
+                second: hms.second,
+                group: s.group,
+                order: s.order,
+                translationId: s.translationId ?? 0,
+                shortVal: s.shortVal,
+                flag1: s.flag1,
+                flag2: s.flag2,
+              });
+            } else if (entry.kind === 'exercise') {
+              const ex = entry.exercise;
+              const realEntryId = ctx.resolveServingId(ex.entryId);
+              await this.deps.directClient.editExercise({
+                date,
+                entryId: realEntryId,
+                activityId: ex.activityId,
+                activitySpecId: ex.categoryId,
+                calorieOverride: ex.extraInt !== 0,
+                calories: ex.calories,
+                minutes: ex.minutes,
+                name: ex.name,
+                group: ex.group,
+                order: ex.order,
+                hour: hms.hour,
+                minute: hms.minute,
+                second: hms.second,
+                weightLbs: ex.weight,
+                field7: ex.field7,
+                field8: ex.field8,
+                source: ex.source,
+                shortVal: ex.shortVal ?? 0,
+              });
+            } else if (entry.kind === 'biometric') {
+              const bio = entry.biometric;
+              const realEntryId = ctx.resolveServingId(bio.entryId);
+              await this.deps.directClient.editBiometric({
+                date,
+                entryId: realEntryId,
+                metricId: bio.metricId,
+                unitId: bio.unitId,
+                amount: bio.amount,
+                group: bio.group,
+                order: bio.order,
+                hour: hms.hour,
+                minute: hms.minute,
+                second: hms.second,
+                meta: bio.meta,
+                externalId: bio.externalId,
+                source: bio.source,
+                shortVal: bio.shortVal ?? 0,
+                extraIntObj: bio.extraIntObj,
+                field9: bio.field9,
+                field10: bio.field10,
+              });
+            } else {
+              const n = entry.note;
+              const realNoteId = ctx.resolveServingId(n.entryId);
+              await this.deps.directClient.saveDiaryNote({
+                date,
+                noteId: realNoteId,
+                text: n.text,
+                group: n.group,
+                order: n.order,
+                hour: hms.hour,
+                minute: hms.minute,
+                second: hms.second,
+                deleteExistingPhoto: false,
+              });
+            }
           }
+        );
+        const firstRejected = settled.find((r) => r.status === 'rejected');
+        if (firstRejected) {
+          throw firstRejected.reason;
         }
       },
     });
@@ -683,11 +807,22 @@ export class DayTransferCoordinator {
     );
   }
 
-  public async copyFoodRowsToClipboard(
+  public async cutFoodRowsToClipboard(
     isoDate: string,
     rowIndices: number[],
     sourceGroupName?: string
   ): Promise<void> {
+    if (!this.guardEditableDay(isoDate)) return;
+    await this.copyFoodRowsToClipboard(isoDate, rowIndices, sourceGroupName, 'cut');
+  }
+
+  public async copyFoodRowsToClipboard(
+    isoDate: string,
+    rowIndices: number[],
+    sourceGroupName?: string,
+    mode: DayClipboardMode = 'copy'
+  ): Promise<void> {
+    if (mode === 'cut' && !this.guardEditableDay(isoDate)) return;
     const date = parseIsoDateKey(isoDate);
     if (!date) return;
     const resolved = await this.resolveMatchedEditableEntries(isoDate, date, rowIndices);
@@ -703,6 +838,7 @@ export class DayTransferCoordinator {
           groupLabel: item.meal.trim() || sourceGroupName?.trim() || '',
           time: entry.note.time || item.time || '',
           seconds: entry.note.seconds ?? 0,
+          sourceEntryId: entry.note.entryId,
         };
         return noteEntry;
       }
@@ -724,6 +860,7 @@ export class DayTransferCoordinator {
           shortVal: entry.exercise.shortVal ?? null,
           field7: entry.exercise.field7,
           field8: entry.exercise.field8,
+          sourceEntryId: entry.exercise.entryId,
         };
         return exerciseEntry;
       }
@@ -750,6 +887,7 @@ export class DayTransferCoordinator {
           extraIntObj: entry.biometric.extraIntObj ?? null,
           field9: entry.biometric.field9 ?? 0,
           field10: entry.biometric.field10 ?? 0,
+          sourceEntryId: entry.biometric.entryId,
         };
         return bioEntry;
       }
@@ -765,6 +903,7 @@ export class DayTransferCoordinator {
         time: entry.serving.time || item.time || '',
         seconds: entry.serving.seconds ?? 0,
         translationId: entry.serving.translationId ?? 0,
+        sourceEntryId: entry.serving.servingId,
       };
       return foodEntry;
     });
@@ -775,6 +914,7 @@ export class DayTransferCoordinator {
       singleGroupIndex !== null ? entries[0].groupLabel || sourceGroupName?.trim() || '' : '';
 
     this.foodClipboard = {
+      mode,
       sourceIsoDate: isoDate,
       sourceGroupIndex: singleGroupIndex,
       sourceGroupLabel: singleGroupLabel,
@@ -785,7 +925,15 @@ export class DayTransferCoordinator {
     this.host.renderWorkbenchAndDayView();
 
     const summary = buildClipboardSummaryLabel(this.foodClipboard);
-    this.host.showToast(`Copied ${summary}. Press Ctrl+V to paste.`, 'success', 2600);
+    if (mode === 'cut') {
+      this.host.showToast(
+        `Cut ${summary}. Press Ctrl+V to move (source items will be removed on paste).`,
+        'success',
+        3000
+      );
+    } else {
+      this.host.showToast(`Copied ${summary}. Press Ctrl+V to paste.`, 'success', 2600);
+    }
   }
 
   public async pasteFoodClipboard(isoDate: string, targetGroupName?: string): Promise<void> {
@@ -800,10 +948,12 @@ export class DayTransferCoordinator {
 
     let workingSnapshot =
       this.host.getDaySnapshot(isoDate) ?? this.host.buildEmptyDaySnapshot(isoDate);
-    let workingServings = this.deps.daySync.getCapturedServings(isoDate) ?? [];
-    let workingExercises = this.deps.daySync.getCapturedExercises(isoDate) ?? [];
-    let workingBiometrics = this.deps.daySync.getCapturedBiometrics(isoDate) ?? [];
-    let workingNotes = this.deps.daySync.getCapturedNotes(isoDate) ?? [];
+    let {
+      servings: workingServings,
+      exercises: workingExercises,
+      biometrics: workingBiometrics,
+      notes: workingNotes,
+    } = readDayEntryCaches(this.deps.daySync, isoDate);
     if (
       (workingServings.length === 0 && workingSnapshot.foodCount > 0) ||
       (workingExercises.length === 0 && workingSnapshot.exerciseCount > 0) ||
@@ -812,10 +962,12 @@ export class DayTransferCoordinator {
     ) {
       const fetched = await this.deps.directClient.fetchDayInfoEntries(targetDate);
       if (fetched) {
-        this.deps.daySync.setCapturedServings(isoDate, fetched.servings);
-        this.deps.daySync.setCapturedExercises(isoDate, fetched.exercises);
-        this.deps.daySync.setCapturedBiometrics(isoDate, fetched.biometrics);
-        this.deps.daySync.setCapturedNotes(isoDate, fetched.notes);
+        writeDayEntryCaches(this.deps.daySync, isoDate, {
+          servings: fetched.servings,
+          exercises: fetched.exercises,
+          biometrics: fetched.biometrics,
+          notes: fetched.notes,
+        });
         if (typeof fetched.isComplete === 'boolean') {
           this.deps.daySync.setCapturedComplete?.(isoDate, fetched.isComplete, true);
           if (fetched.isComplete) {
@@ -830,11 +982,12 @@ export class DayTransferCoordinator {
       }
     }
 
-    const mealGroups = buildDayMealGroupOptions(
+    const mealGroups = buildDayMealGroupOptionsWithDom(
+      targetDate,
       workingSnapshot,
       workingServings,
       this.host.getKnownDiaryGroups(),
-      [],
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
       this.host.getKnownDiaryGroupOffset?.()
     );
     const explicitGroup = resolveMealGroupOptionByName(mealGroups, targetGroupName);
@@ -1182,115 +1335,247 @@ export class DayTransferCoordinator {
 
     const plannedFoods = plannedAdds.filter((a): a is PlannedPasteFood => a.kind === 'food');
     const pasteSummary = buildClipboardSummaryLabel(clipboard);
+    const isCutPaste = isClipboardCutMode(clipboard);
+    const sourceIsoDate = clipboard.sourceIsoDate;
+
+    // Disarm Cut clipboard immediately to prevent duplicate move-pastes while RPCs run
+    if (isCutPaste) {
+      this.foodClipboard = null;
+      this.host.renderWorkbenchAndDayView();
+    }
 
     this.deps.syncQueue.enqueue({
       isoDate,
-      label: `Pasting ${pasteSummary}…`,
+      label: `${isCutPaste ? 'Moving' : 'Pasting'} ${pasteSummary}…`,
       run: async (ctx) => {
         const reconciledIds = new Set(knownRealIdsBeforePaste);
-        for (const add of plannedAdds) {
-          if (add.kind === 'note') {
-            const saved = await this.deps.directClient.saveDiaryNote({
-              date: targetDate,
-              noteId: null,
-              text: add.entry.text,
-              group: add.targetGroupIndex,
-              order: add.order,
-              hour: add.hms?.hour ?? null,
-              minute: add.hms?.minute ?? null,
-              second: add.hms?.second ?? null,
-              deleteExistingPhoto: false,
-            });
-            ctx.registerReconciledServingId(add.tempId, saved.entryId);
-            replaceTempEntryIdInCache(this.deps.daySync, 'note', isoDate, add.tempId, saved.entryId);
-          } else if (add.kind === 'exercise') {
-            const added = await this.deps.directClient.addExercise({
-              date: targetDate,
-              activityId: add.entry.activityId,
-              activitySpecId: add.entry.activitySpecId,
-              calorieOverride: add.entry.calorieOverride,
-              calories: add.entry.calories === 0 ? 0 : -Math.abs(add.entry.calories),
-              minutes: add.entry.minutes,
-              name: add.entry.name,
-              group: add.targetGroupIndex,
-              order: add.order,
-              hour: add.hms?.hour ?? null,
-              minute: add.hms?.minute ?? null,
-              second: add.hms?.second ?? null,
-              weightLbs: add.entry.weightLbs,
-            });
-            ctx.registerReconciledServingId(add.tempId, added.entryId);
-            replaceTempEntryIdInCache(
-              this.deps.daySync,
-              'exercise',
-              isoDate,
-              add.tempId,
-              added.entryId
-            );
-          } else if (add.kind === 'biometric') {
-            const added = await this.deps.directClient.addBiometric({
-              date: targetDate,
-              metricId: add.entry.metricId,
-              unitId: add.entry.unitId,
-              amount: add.entry.amount,
-              group: add.targetGroupIndex,
-              order: add.order,
-              hour: add.hms?.hour ?? null,
-              minute: add.hms?.minute ?? null,
-              second: add.hms?.second ?? null,
-              meta: add.entry.meta,
-              extraIntObj: add.entry.extraIntObj,
-              field9: add.entry.field9,
-              field10: add.entry.field10,
-            });
-            ctx.registerReconciledServingId(add.tempId, added.entryId);
-            replaceTempEntryIdInCache(
-              this.deps.daySync,
-              'biometric',
-              isoDate,
-              add.tempId,
-              added.entryId
-            );
-          } else {
-            await this.deps.directClient.addFoodServing({
-              date: targetDate,
-              foodId: add.entry.foodId,
-              foodName: add.entry.foodName,
-              measure: null,
-              measureId: add.entry.measureId,
-              quantity: add.entry.quantity,
-              hour: add.hms.hour,
-              minute: add.hms.minute,
-              second: add.hms.second,
-              group: add.targetGroupIndex,
-              order: add.order,
-              translationId: add.entry.translationId,
-            });
-          }
-        }
-        if (plannedFoods.length > 0) {
-          const serverServings = await this.deps.directClient.fetchDayInfoServings(targetDate);
-          if (serverServings) {
-            for (const add of plannedFoods) {
-              const realId = matchReconciledServerServingId(serverServings, reconciledIds, {
-                foodId: add.entry.foodId,
-                measureId: add.entry.measureId,
+        const succeededAdds: typeof plannedAdds = [];
+        let pasteError: unknown = null;
+
+        try {
+          for (const add of plannedAdds) {
+            if (add.kind === 'note') {
+              const saved = await this.deps.directClient.saveDiaryNote({
+                date: targetDate,
+                noteId: null,
+                text: add.entry.text,
                 group: add.targetGroupIndex,
-                quantity: add.entry.quantity,
+                order: add.order,
+                hour: add.hms?.hour ?? null,
+                minute: add.hms?.minute ?? null,
+                second: add.hms?.second ?? null,
+                deleteExistingPhoto: false,
               });
-              if (realId) {
-                reconciledIds.add(realId);
-                ctx.registerReconciledServingId(add.tempId, realId);
-                replaceTempEntryIdInCache(
-                  this.deps.daySync,
-                  'serving',
-                  isoDate,
-                  add.tempId,
-                  realId
-                );
+              ctx.registerReconciledServingId(add.tempId, saved.entryId);
+              replaceTempEntryIdInCache(this.deps.daySync, 'note', isoDate, add.tempId, saved.entryId);
+              succeededAdds.push(add);
+            } else if (add.kind === 'exercise') {
+              const added = await this.deps.directClient.addExercise({
+                date: targetDate,
+                activityId: add.entry.activityId,
+                activitySpecId: add.entry.activitySpecId,
+                calorieOverride: add.entry.calorieOverride,
+                calories: add.entry.calories === 0 ? 0 : -Math.abs(add.entry.calories),
+                minutes: add.entry.minutes,
+                name: add.entry.name,
+                group: add.targetGroupIndex,
+                order: add.order,
+                hour: add.hms?.hour ?? null,
+                minute: add.hms?.minute ?? null,
+                second: add.hms?.second ?? null,
+                weightLbs: add.entry.weightLbs,
+              });
+              ctx.registerReconciledServingId(add.tempId, added.entryId);
+              replaceTempEntryIdInCache(
+                this.deps.daySync,
+                'exercise',
+                isoDate,
+                add.tempId,
+                added.entryId
+              );
+              succeededAdds.push(add);
+            } else if (add.kind === 'biometric') {
+              const added = await this.deps.directClient.addBiometric({
+                date: targetDate,
+                metricId: add.entry.metricId,
+                unitId: add.entry.unitId,
+                amount: add.entry.amount,
+                group: add.targetGroupIndex,
+                order: add.order,
+                hour: add.hms?.hour ?? null,
+                minute: add.hms?.minute ?? null,
+                second: add.hms?.second ?? null,
+                meta: add.entry.meta,
+                extraIntObj: add.entry.extraIntObj,
+                field9: add.entry.field9,
+                field10: add.entry.field10,
+              });
+              ctx.registerReconciledServingId(add.tempId, added.entryId);
+              replaceTempEntryIdInCache(
+                this.deps.daySync,
+                'biometric',
+                isoDate,
+                add.tempId,
+                added.entryId
+              );
+              succeededAdds.push(add);
+            } else {
+              await this.deps.directClient.addFoodServing({
+                date: targetDate,
+                foodId: add.entry.foodId,
+                foodName: add.entry.foodName,
+                measure: null,
+                measureId: add.entry.measureId,
+                quantity: add.entry.quantity,
+                hour: add.hms.hour,
+                minute: add.hms.minute,
+                second: add.hms.second,
+                group: add.targetGroupIndex,
+                order: add.order,
+                translationId: add.entry.translationId,
+              });
+              succeededAdds.push(add);
+            }
+          }
+          if (plannedFoods.length > 0) {
+            const serverServings = await this.deps.directClient.fetchDayInfoServings(targetDate);
+            if (serverServings) {
+              for (const add of plannedFoods) {
+                const realId = matchReconciledServerServingId(serverServings, reconciledIds, {
+                  foodId: add.entry.foodId,
+                  measureId: add.entry.measureId,
+                  group: add.targetGroupIndex,
+                  quantity: add.entry.quantity,
+                });
+                if (realId) {
+                  reconciledIds.add(realId);
+                  ctx.registerReconciledServingId(add.tempId, realId);
+                  replaceTempEntryIdInCache(
+                    this.deps.daySync,
+                    'serving',
+                    isoDate,
+                    add.tempId,
+                    realId
+                  );
+                }
               }
             }
           }
+        } catch (err) {
+          pasteError = err;
+        }
+
+        // For Cut operations, delete ONLY the source items whose paste RPC actually succeeded
+        if (isCutPaste) {
+          if (succeededAdds.length === 0) {
+            // Restore clipboard if nothing pasted so the user can retry without losing items
+            if (!this.foodClipboard) {
+              this.foodClipboard = clipboard;
+              this.host.renderWorkbenchAndDayView();
+            }
+          } else if (this.isDayMarkedComplete(sourceIsoDate)) {
+            this.host.showToast(
+              'Pasted items, but source items were kept because the source day is marked complete.',
+              'info',
+              4200
+            );
+          } else {
+            const succeededSources = succeededAdds
+              .filter((add) => Boolean(add.entry.sourceEntryId))
+              .map((add) => ({
+                kind: add.kind,
+                rawId: add.entry.sourceEntryId as string,
+                realId: ctx.resolveServingId(add.entry.sourceEntryId as string),
+              }));
+
+            const deletedFoodIds: string[] = [];
+            const deletedExerciseIds: string[] = [];
+            const deletedBiometricIds: string[] = [];
+            const deletedNoteIds: string[] = [];
+            const deletedKeys = new Set<string>();
+
+            const deleteSettled = await runWithConcurrency(
+              succeededSources,
+              BULK_RPC_CONCURRENCY,
+              async (src) => {
+                if (src.kind === 'food') {
+                  await this.deps.directClient.removeFoodServing(src.realId);
+                  deletedFoodIds.push(src.rawId, src.realId);
+                } else if (src.kind === 'exercise') {
+                  await this.deps.directClient.removeExercise(src.realId);
+                  deletedExerciseIds.push(src.rawId, src.realId);
+                } else if (src.kind === 'biometric') {
+                  await this.deps.directClient.removeMeasurement(src.realId);
+                  deletedBiometricIds.push(src.rawId, src.realId);
+                } else {
+                  await this.deps.directClient.removeDiaryNote(src.realId);
+                  deletedNoteIds.push(src.rawId, src.realId);
+                }
+                deletedKeys.add(`${src.kind}:${src.rawId}`);
+                deletedKeys.add(`${src.kind}:${src.realId}`);
+              }
+            );
+
+            // Remove successfully deleted source entries from the source day's local snapshot & caches
+            if (deletedKeys.size > 0) {
+              const sourceSnapshot = this.host.getDaySnapshot(sourceIsoDate);
+              const sourceDate = parseIsoDateKey(sourceIsoDate);
+              const sourceEntries = readDayEntryCaches(this.deps.daySync, sourceIsoDate);
+              if (sourceSnapshot && sourceDate) {
+                const sourceMealGroups = buildDayMealGroupOptionsWithDom(
+                  sourceDate,
+                  sourceSnapshot,
+                  sourceEntries.servings,
+                  this.host.getKnownDiaryGroups(),
+                  (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
+                  this.host.getKnownDiaryGroupOffset?.()
+                );
+                const liveMap = mapLiveRowIndicesByEntryKey({
+                  snapshot: sourceSnapshot,
+                  entries: sourceEntries,
+                  profilesById: this.host.getDayNutrientProfiles().get(sourceIsoDate),
+                  mealGroups: sourceMealGroups,
+                });
+                const liveRowIndices: number[] = [];
+                for (const key of deletedKeys) {
+                  const idx = liveMap.get(key);
+                  if (idx !== undefined && !liveRowIndices.includes(idx)) {
+                    liveRowIndices.push(idx);
+                  }
+                }
+                const nextSource = applyOptimisticDeleteEntries(sourceSnapshot, sourceEntries, {
+                  rowIndices: liveRowIndices,
+                  servingIds: deletedFoodIds,
+                  exerciseIds: deletedExerciseIds,
+                  biometricIds: deletedBiometricIds,
+                  noteIds: deletedNoteIds,
+                });
+                writeDayEntryCaches(this.deps.daySync, sourceIsoDate, {
+                  exercises: nextSource.exercises,
+                  biometrics: nextSource.biometrics,
+                  notes: nextSource.notes,
+                });
+                this.host.commitOptimisticDayState(
+                  sourceIsoDate,
+                  nextSource.snapshot,
+                  nextSource.servings
+                );
+              }
+            }
+
+            const firstDeleteRejected = deleteSettled.find((r) => r.status === 'rejected');
+            if (firstDeleteRejected && !pasteError) {
+              this.host.showToast(
+                'Pasted items, but one or more source items could not be deleted.',
+                'error',
+                4200
+              );
+            }
+          }
+        }
+
+        if (pasteError) {
+          throw pasteError;
         }
       },
     });
@@ -1300,7 +1585,11 @@ export class DayTransferCoordinator {
       : explicitGroup
         ? ` into ${explicitGroup.label}`
         : ` on ${formatShortDisplayDate(targetDate)}`;
-    this.host.showToast(`Pasted ${pasteSummary}${destLabel}.`, 'success', 2400);
+    this.host.showToast(
+      `${isCutPaste ? 'Moved' : 'Pasted'} ${pasteSummary}${destLabel}.`,
+      'success',
+      2400
+    );
   }
 
   public async openMoveFoodRowsModal(isoDate: string, rowIndices: number[]): Promise<void> {
@@ -2059,11 +2348,12 @@ export class DayTransferCoordinator {
       return;
     }
 
-    const mealGroups = buildDayMealGroupOptions(
+    const mealGroups = buildDayMealGroupOptionsWithDom(
+      date,
       snapshot,
       servings,
       this.host.getKnownDiaryGroups(),
-      [],
+      (groups, persist) => this.host.captureKnownDiaryGroups(groups, persist),
       this.host.getKnownDiaryGroupOffset?.()
     );
     const targetGroupOpt = resolveMealGroupOptionByName(mealGroups, targetGroupName);
@@ -2124,9 +2414,11 @@ export class DayTransferCoordinator {
       }
     );
     this.deps.dayView.runSelectCommand?.('none');
-    this.deps.daySync.setCapturedExercises(isoDate, next.exercises);
-    this.deps.daySync.setCapturedBiometrics(isoDate, next.biometrics);
-    this.deps.daySync.setCapturedNotes(isoDate, next.notes);
+    writeDayEntryCaches(this.deps.daySync, isoDate, {
+      exercises: next.exercises,
+      biometrics: next.biometrics,
+      notes: next.notes,
+    });
     this.host.commitOptimisticDayState(isoDate, next.snapshot, next.servings);
 
     this.deps.syncQueue.enqueue({

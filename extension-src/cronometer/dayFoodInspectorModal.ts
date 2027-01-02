@@ -17,6 +17,12 @@ import { CalendarDate, formatShortDisplayDate } from './calendarPanel.ts';
 import { computeMacrosFromServings } from './daySelection.ts';
 import { DayFoodItem } from './daySyncController.ts';
 import { formatCompactMetric } from './dayView.ts';
+import {
+  capturePreviouslyFocusedElement,
+  MODAL_SYSTEM_FONT_STACK,
+  MODAL_Z_INDEX,
+  restoreFocusSafely,
+} from './modalShared.ts';
 import { NUTRIENT_CATALOG } from './nutrientCatalog.ts';
 import {
   computeDayNutrientSummary,
@@ -25,6 +31,7 @@ import {
   formatNutrientPercent,
   formatNutrientQuantity,
 } from './nutrientEngine.ts';
+import { sanitizeTsvCell } from './nutrientSpreadsheetExporter.ts';
 import { DayViewNutrientPreferences, NutrientGroupId, ThemeMode } from './types.ts';
 
 export const DAY_FOOD_INSPECTOR_MODAL_ID = 'cronometer-sc-day-food-inspector-modal';
@@ -86,9 +93,9 @@ export function buildFoodInspectorTsv(params: {
   groups: readonly ComputedNutrientGroupCard[];
 }): string {
   const lines: string[] = [
-    `Food\t${params.foodName}`,
-    `Serving\t${params.amountText}`,
-    `Calories\t${params.caloriesText}`,
+    `Food\t${sanitizeTsvCell(params.foodName)}`,
+    `Serving\t${sanitizeTsvCell(params.amountText)}`,
+    `Calories\t${sanitizeTsvCell(params.caloriesText)}`,
     '',
     'Group\tNutrient\tAmount\tUnit\t% Daily Target',
   ];
@@ -97,10 +104,10 @@ export function buildFoodInspectorTsv(params: {
     for (const row of group.rows) {
       lines.push(
         [
-          group.label,
-          row.name,
+          sanitizeTsvCell(group.label),
+          sanitizeTsvCell(row.name),
           formatNutrientQuantity(row.amount),
-          row.unit,
+          sanitizeTsvCell(row.unit),
           row.percentRda !== null ? formatNutrientPercent(row.percentRda) : '',
         ].join('\t')
       );
@@ -132,14 +139,14 @@ function buildDayFoodInspectorCss(): string {
       --dfi-track: #e2e8f0;
       position: fixed;
       inset: 0;
-      z-index: 1000014;
+      z-index: ${MODAL_Z_INDEX.foodInspector};
       background-color: rgba(15, 23, 42, 0.56);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 18px;
       box-sizing: border-box;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       color: var(--dfi-text);
       user-select: text;
     }
@@ -362,8 +369,10 @@ function buildDayFoodInspectorCss(): string {
       font-family: inherit;
     }
 
-    .sc-dfi-filter:focus {
+    .sc-dfi-filter:focus,
+    .sc-dfi-filter:focus-visible {
       border-color: var(--dfi-blue);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
     }
 
     .sc-dfi-btn {
@@ -380,6 +389,13 @@ function buildDayFoodInspectorCss(): string {
 
     .sc-dfi-btn:hover:not(:disabled) {
       background-color: var(--dfi-hover);
+    }
+
+    .sc-dfi-btn:focus-visible,
+    .sc-dfi-seg-btn:focus-visible,
+    .sc-dfi-close:focus-visible {
+      outline: 2px solid var(--dfi-blue);
+      outline-offset: 1px;
     }
 
     .sc-dfi-body {
@@ -516,13 +532,16 @@ export class DayFoodInspectorModal implements DayFoodInspectorPort {
   private styleEl: HTMLStyleElement | null = null;
   private ctx: DayFoodInspectorContext | null = null;
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
+  private returnFocusEl: HTMLElement | null = null;
 
   private scopeMode: FoodInspectorScopeMode = 'configured';
   private hideZeros = false;
   private filterQuery = '';
 
   public open(ctx: DayFoodInspectorContext): void {
-    this.close();
+    const prevFocus = this.isOpen() ? this.returnFocusEl : capturePreviouslyFocusedElement();
+    this.close(false);
+    this.returnFocusEl = prevFocus;
     this.ctx = { ...ctx };
     this.scopeMode = 'configured';
     this.hideZeros = false;
@@ -578,7 +597,7 @@ export class DayFoodInspectorModal implements DayFoodInspectorPort {
     return this.overlayEl !== null;
   }
 
-  public close(): void {
+  public close(restoreFocus = true): void {
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler, true);
       this.keydownHandler = null;
@@ -586,6 +605,11 @@ export class DayFoodInspectorModal implements DayFoodInspectorPort {
     this.overlayEl?.remove();
     this.overlayEl = null;
     this.ctx = null;
+    const focusTarget = this.returnFocusEl;
+    this.returnFocusEl = null;
+    if (restoreFocus) {
+      restoreFocusSafely(focusTarget);
+    }
   }
 
   public dispose(): void {
@@ -722,8 +746,8 @@ export class DayFoodInspectorModal implements DayFoodInspectorPort {
         <div class="sc-dfi-toolbar">
           <div class="sc-dfi-toolbar-group">
             <div class="sc-dfi-seg" role="group" aria-label="Nutrient scope">
-              <button type="button" class="sc-dfi-seg-btn${this.scopeMode === 'configured' ? ' is-active' : ''}" data-dfi-scope="configured">Configured</button>
-              <button type="button" class="sc-dfi-seg-btn${this.scopeMode === 'all' ? ' is-active' : ''}" data-dfi-scope="all">All 87 nutrients</button>
+              <button type="button" class="sc-dfi-seg-btn${this.scopeMode === 'configured' ? ' is-active' : ''}" data-dfi-scope="configured" aria-pressed="${this.scopeMode === 'configured' ? 'true' : 'false'}">Configured</button>
+              <button type="button" class="sc-dfi-seg-btn${this.scopeMode === 'all' ? ' is-active' : ''}" data-dfi-scope="all" aria-pressed="${this.scopeMode === 'all' ? 'true' : 'false'}">All 87 nutrients</button>
             </div>
             <label class="sc-dfi-check">
               <input type="checkbox" data-dfi-hide-zeros ${this.hideZeros ? 'checked' : ''} />
@@ -907,7 +931,9 @@ export class DayFoodInspectorModal implements DayFoodInspectorPort {
     for (const btn of Array.from(
       this.overlayEl.querySelectorAll<HTMLButtonElement>('[data-dfi-scope]')
     )) {
-      btn.classList.toggle('is-active', btn.dataset.dfiScope === this.scopeMode);
+      const isActive = btn.dataset.dfiScope === this.scopeMode;
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     }
     this.renderBodyOnly();
   }

@@ -1152,6 +1152,7 @@ export function computeNutrientGroupMatrix(params: {
   groupOrder?: readonly NutrientGroupId[];
   mode?: NutrientBreakdownMode;
   includedRowIds?: ReadonlySet<string> | null;
+  excludedRowIds?: ReadonlySet<string> | null;
 }): NutrientGroupMatrixResult {
   const mode: NutrientBreakdownMode = params.mode ?? 'grouped';
   const orderedGroups = getOrderedNutrientGroups(params.groupOrder);
@@ -1179,7 +1180,9 @@ export function computeNutrientGroupMatrix(params: {
   let totalGrams = 0;
 
   const rows: NutrientMatrixFoodRow[] = buckets.map((bucket) => {
-    const isIncluded = !params.includedRowIds || params.includedRowIds.has(bucket.id);
+    const isIncluded =
+      (!params.includedRowIds || params.includedRowIds.has(bucket.id)) &&
+      (!params.excludedRowIds || !params.excludedRowIds.has(bucket.id));
     if (isIncluded) {
       totalGrams += bucket.grams;
     }

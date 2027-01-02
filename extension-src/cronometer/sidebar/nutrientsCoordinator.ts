@@ -235,8 +235,12 @@ export class NutrientsCoordinator {
           const nextMap = new Map(profilesById);
           nextMap.set(fetchedProfile.foodId, fetchedProfile);
           this.host.getDayNutrientProfiles().set(isoDate, nextMap);
-          await this.deps.foodNutrientCache.putMany([fetchedProfile]);
-          void this.refreshNutrientCacheCount();
+          try {
+            await this.deps.foodNutrientCache.putMany([fetchedProfile]);
+            void this.refreshNutrientCacheCount();
+          } catch (cacheErr) {
+            console.warn('[NutrientsCoordinator] Failed to persist food profile cache:', cacheErr);
+          }
         }
       }
 
@@ -370,10 +374,17 @@ export class NutrientsCoordinator {
           while (cursor < missingIds.length) {
             const idx = cursor++;
             const foodId = missingIds[idx];
-            const profile = await this.deps.directClient.fetchFoodNutrientProfile(foodId);
-            if (profile) {
-              profiles.set(profile.foodId, profile);
-              newlyFetched.push(profile);
+            try {
+              const profile = await this.deps.directClient.fetchFoodNutrientProfile(foodId);
+              if (profile) {
+                profiles.set(profile.foodId, profile);
+                newlyFetched.push(profile);
+              }
+            } catch (fetchErr) {
+              console.warn(
+                `[NutrientsCoordinator] Skipping nutrient profile fetch for foodId ${foodId}:`,
+                fetchErr
+              );
             }
           }
         };
@@ -382,8 +393,12 @@ export class NutrientsCoordinator {
         if (this.dayNutrientsSeq.get(iso) !== seq) return;
 
         if (newlyFetched.length > 0) {
-          await this.deps.foodNutrientCache.putMany(newlyFetched);
-          void this.refreshNutrientCacheCount();
+          try {
+            await this.deps.foodNutrientCache.putMany(newlyFetched);
+            void this.refreshNutrientCacheCount();
+          } catch (cacheErr) {
+            console.warn('[NutrientsCoordinator] Failed to cache fetched food profiles:', cacheErr);
+          }
         }
       }
 

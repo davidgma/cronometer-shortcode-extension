@@ -25,6 +25,10 @@ import {
 } from './calendarPanel.ts';
 import { DaySelectMenuCommand } from './daySelection.ts';
 import { DaySyncQueueStatus } from './daySyncQueue.ts';
+import {
+  capturePreviouslyFocusedElement,
+  restoreFocusSafely,
+} from './modalShared.ts';
 import { NUTRIENT_GROUPS } from './nutrientCatalog.ts';
 import { TrendsPresetId } from './trendsEngine.ts';
 import {
@@ -246,6 +250,7 @@ export interface WorkbenchLayoutState {
   daySingleNoteSelected?: boolean;
   daySelectedEditableCount?: number;
   dayClipboardCount?: number;
+  dayClipboardMode?: 'copy' | 'cut';
   dayClipboardSummary?: string;
   dayClipboardPreservesGroups?: boolean;
   dayHasFoods?: boolean;
@@ -266,6 +271,7 @@ export interface WorkbenchShellCallbacks {
   onOpenCronometerPage(): void;
   onSelectMainTab(tabId: MainTabId): void;
   onCloseMainTab(tabId: MainTabId): void;
+  onReorderMainTabs?(nextTabs: MainTabId[]): void;
   onCloseActiveMainTab(): void;
   onCloseAllMainTabs(): void;
   onOpenAddFood?(): void;
@@ -276,6 +282,7 @@ export interface WorkbenchShellCallbacks {
   onEditSelectedFood?(): void;
   onDeleteSelectedFoods?(): void;
   onAddRoundedTimestamp?(): void;
+  onCutSelectedFoods?(): void;
   onCopySelectedFoods?(): void;
   onPasteFoods?(): void;
   onMoveSelectedFoodsToGroup?(): void;
@@ -326,6 +333,29 @@ export function closeMainTabState(
   }
   const fallbackIndex = Math.min(idx, nextTabs.length - 1);
   return { openMainTabs: nextTabs, activeMainTab: nextTabs[fallbackIndex] };
+}
+
+/**
+ * Pure helper moving `draggedTabId` before or after `targetTabId` within `openMainTabs`.
+ * Returns a fresh array in the updated order, or a shallow copy unchanged when the move is a no-op.
+ */
+export function reorderMainTabsState(
+  openMainTabs: ReadonlyArray<MainTabId>,
+  draggedTabId: MainTabId,
+  targetTabId: MainTabId,
+  insertBefore: boolean
+): MainTabId[] {
+  if (draggedTabId === targetTabId) return [...openMainTabs];
+  const fromIdx = openMainTabs.indexOf(draggedTabId);
+  const targetIdx = openMainTabs.indexOf(targetTabId);
+  if (fromIdx === -1 || targetIdx === -1) return [...openMainTabs];
+
+  const remaining = openMainTabs.filter((id) => id !== draggedTabId);
+  const adjustedTargetIdx = remaining.indexOf(targetTabId);
+  if (adjustedTargetIdx === -1) return [...openMainTabs];
+  const insertIdx = insertBefore ? adjustedTargetIdx : adjustedTargetIdx + 1;
+  remaining.splice(insertIdx, 0, draggedTabId);
+  return remaining;
 }
 
 /** Clamps the workbench side panel width to a comfortable responsive range. */
@@ -960,6 +990,16 @@ export function buildCronometerCompactDiaryCss(availableMainWidth?: number): str
   );
 }
 
+const WORKBENCH_FOCUS_VISIBLE_CSS =
+  `#cronometer-sc-sidebar button:focus-visible, ` +
+  `#cronometer-sc-right-sidebar button:focus-visible, ` +
+  `#cronometer-sc-sidebar input:focus-visible, ` +
+  `#cronometer-sc-sidebar textarea:focus-visible, ` +
+  `#cronometer-wb-tab-bar [role="tab"]:focus-visible, ` +
+  `#cronometer-wb-tab-bar button:focus-visible { ` +
+  `outline: 2px solid #2563eb !important; outline-offset: 1px !important; ` +
+  `}`;
+
 /**
  * Generates the injected page-framing CSS that keeps Cronometer's live GWT page
  * positioned cleanly inside either Classic View (below the top Menu Bar) or
@@ -1008,6 +1048,7 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
       compactDiaryCss +
       modalCss +
       themeCss +
+      WORKBENCH_FOCUS_VISIBLE_CSS +
       overlayCss
     );
   }
@@ -1045,6 +1086,7 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
       compactDiaryCss +
       modalCss +
       themeCss +
+      WORKBENCH_FOCUS_VISIBLE_CSS +
       overlayCss
     );
   }
@@ -1070,6 +1112,7 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
     fixedChromeCss +
     modalCss +
     themeCss +
+    WORKBENCH_FOCUS_VISIBLE_CSS +
     overlayCss
   );
 }
@@ -1096,6 +1139,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private editFoodLabelEl: HTMLSpanElement | null = null;
   private deleteFoodItemEl: HTMLButtonElement | null = null;
   private addTimestampItemEl: HTMLButtonElement | null = null;
+  private cutFoodItemEl: HTMLButtonElement | null = null;
   private copyFoodItemEl: HTMLButtonElement | null = null;
   private pasteFoodItemEl: HTMLButtonElement | null = null;
   private pasteFoodLabelEl: HTMLSpanElement | null = null;
@@ -1119,6 +1163,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private helpMenuBtn: HTMLButtonElement | null = null;
   private helpDropdownEl: HTMLDivElement | null = null;
   private aboutModalEl: HTMLDivElement | null = null;
+  private aboutReturnFocusEl: HTMLElement | null = null;
   private watchSubmenuEl: HTMLDivElement | null = null;
   private watchParentCheckEl: HTMLSpanElement | null = null;
   private themeHintEl: HTMLSpanElement | null = null;
@@ -1128,6 +1173,10 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private tabBarEl: HTMLDivElement | null = null;
   private emptyCanvasEl: HTMLDivElement | null = null;
   private statusBarEl: HTMLDivElement | null = null;
+  private lastMainTabsSignature = '';
+  private lastOpenMainTabs: MainTabId[] = [];
+  private draggedTabId: MainTabId | null = null;
+  private lastStatusBarSignature = '';
   private openMenu: OpenMenuId = null;
   private isWatchSubmenuOpen = false;
   private isTabsSubmenuOpen = false;
@@ -1358,15 +1407,18 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     }
     setMenuBtnEnabled(this.deleteFoodItemEl, hasSelectedEditable && !dayIsComplete);
     setMenuBtnEnabled(this.addTimestampItemEl, hasSelectedEditable && !dayIsComplete);
+    setMenuBtnEnabled(this.cutFoodItemEl, hasSelectedEditable && !dayIsComplete);
     setMenuBtnEnabled(this.copyFoodItemEl, hasSelectedEditable);
     setMenuBtnEnabled(this.pasteFoodItemEl, canMutateDay && clipboardCount > 0);
     const preservesGroups = Boolean(state.dayClipboardPreservesGroups);
+    const isCutClipboard = state.dayClipboardMode === 'cut';
     if (this.pasteFoodLabelEl) {
       const baseSummary =
         state.dayClipboardSummary || `${clipboardCount} ${clipboardCount === 1 ? 'Item' : 'Items'}`;
+      const pasteVerb = isCutClipboard ? 'Move' : 'Paste';
       this.pasteFoodLabelEl.textContent =
         clipboardCount > 0
-          ? `Paste ${baseSummary}${preservesGroups ? ' (original groups)' : ''}`
+          ? `${pasteVerb} ${baseSummary}${preservesGroups ? ' (original groups)' : ''}`
           : 'Paste Item(s)';
     }
     if (this.pasteFoodItemEl) {
@@ -1495,6 +1547,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.editFoodLabelEl = null;
     this.deleteFoodItemEl = null;
     this.addTimestampItemEl = null;
+    this.cutFoodItemEl = null;
     this.copyFoodItemEl = null;
     this.pasteFoodItemEl = null;
     this.pasteFoodLabelEl = null;
@@ -1526,12 +1579,41 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.tabBarEl = null;
     this.emptyCanvasEl = null;
     this.statusBarEl = null;
+    this.aboutReturnFocusEl = null;
+    this.lastMainTabsSignature = '';
+    this.lastOpenMainTabs = [];
+    this.draggedTabId = null;
+    this.lastStatusBarSignature = '';
     this.callbacks = null;
+  }
+
+  private clearTabDropIndicators(): void {
+    if (!this.tabBarEl) return;
+    for (const child of Array.from(this.tabBarEl.children)) {
+      if (child instanceof HTMLElement) {
+        child.style.boxShadow = '';
+        child.style.opacity = '';
+      }
+    }
   }
 
   private renderMainTabs(state: WorkbenchLayoutState, palette: ChromePalette): void {
     if (!this.tabBarEl) return;
+    this.lastOpenMainTabs = [...state.openMainTabs];
+    const signature = [
+      state.theme,
+      state.activeMainTab ?? '',
+      state.openMainTabs.join(','),
+    ].join('|');
+    if (
+      signature === this.lastMainTabsSignature &&
+      this.tabBarEl.childElementCount === state.openMainTabs.length
+    ) {
+      return;
+    }
+    this.lastMainTabsSignature = signature;
     this.tabBarEl.innerHTML = '';
+    const canDragTabs = state.openMainTabs.length > 1;
 
     for (const tabId of state.openMainTabs) {
       const meta = getMainTabMeta(tabId);
@@ -1542,6 +1624,8 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       tabEl.dataset.wbTabId = tabId;
       tabEl.setAttribute('role', 'tab');
       tabEl.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      tabEl.tabIndex = 0;
+      tabEl.draggable = canDragTabs;
       Object.assign(tabEl.style, {
         display: 'inline-flex',
         alignItems: 'center',
@@ -1577,6 +1661,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       closeBtn.title = `Close ${meta.label}`;
       closeBtn.setAttribute('aria-label', `Close ${meta.label}`);
       closeBtn.textContent = '×';
+      closeBtn.draggable = false;
       Object.assign(closeBtn.style, {
         width: '20px',
         height: '20px',
@@ -1601,6 +1686,10 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
         closeBtn.style.backgroundColor = 'transparent';
         closeBtn.style.color = palette.barTextMuted;
       });
+      closeBtn.addEventListener('mousedown', (ev) => {
+        // Prevent dragging from starting when clicking the close button
+        ev.stopPropagation();
+      });
       closeBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         this.callbacks?.onCloseMainTab(tabId);
@@ -1609,6 +1698,70 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       tabEl.addEventListener('click', () => {
         this.callbacks?.onSelectMainTab(tabId);
       });
+      tabEl.addEventListener('keydown', (ev) => {
+        if (ev.target !== tabEl) return;
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          this.callbacks?.onSelectMainTab(tabId);
+        }
+      });
+
+      if (canDragTabs) {
+        tabEl.addEventListener('dragstart', (ev) => {
+          const targetEl = ev.target as HTMLElement | null;
+          if (targetEl?.closest('[data-wb-close-tab]')) {
+            ev.preventDefault();
+            return;
+          }
+          this.draggedTabId = tabId;
+          tabEl.style.opacity = '0.55';
+          if (ev.dataTransfer) {
+            ev.dataTransfer.effectAllowed = 'move';
+            ev.dataTransfer.setData('text/plain', tabId);
+          }
+        });
+        tabEl.addEventListener('dragend', () => {
+          this.draggedTabId = null;
+          this.clearTabDropIndicators();
+        });
+        tabEl.addEventListener('dragover', (ev) => {
+          if (!this.draggedTabId || this.draggedTabId === tabId) return;
+          ev.preventDefault();
+          if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+          const rect = tabEl.getBoundingClientRect();
+          const insertBefore = ev.clientX < rect.left + rect.width / 2;
+          for (const child of Array.from(this.tabBarEl?.children ?? [])) {
+            if (child instanceof HTMLElement && child !== tabEl) {
+              child.style.boxShadow = '';
+            }
+          }
+          tabEl.style.boxShadow = insertBefore
+            ? `inset 2px 0 0 ${this.currentPalette.accentBlue}`
+            : `inset -2px 0 0 ${this.currentPalette.accentBlue}`;
+        });
+        tabEl.addEventListener('dragleave', () => {
+          tabEl.style.boxShadow = '';
+        });
+        tabEl.addEventListener('drop', (ev) => {
+          if (!this.draggedTabId || this.draggedTabId === tabId) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const rect = tabEl.getBoundingClientRect();
+          const insertBefore = ev.clientX < rect.left + rect.width / 2;
+          const dragged = this.draggedTabId;
+          this.draggedTabId = null;
+          this.clearTabDropIndicators();
+          const nextOrder = reorderMainTabsState(
+            this.lastOpenMainTabs,
+            dragged,
+            tabId,
+            insertBefore
+          );
+          if (nextOrder.join(',') !== this.lastOpenMainTabs.join(',')) {
+            this.callbacks?.onReorderMainTabs?.(nextOrder);
+          }
+        });
+      }
 
       tabEl.appendChild(labelWrap);
       tabEl.appendChild(closeBtn);
@@ -1694,9 +1847,21 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
   private renderStatusBarContent(state: WorkbenchLayoutState, palette: ChromePalette): void {
     if (!this.statusBarEl) return;
-    this.statusBarEl.innerHTML = '';
-
     const syncStatus = state.syncStatus;
+    const signature = [
+      state.theme,
+      state.watchTarget ?? '',
+      String(state.watchCaptureCount),
+      syncStatus?.state ?? 'idle',
+      syncStatus?.activeLabel ?? '',
+      String(syncStatus?.pendingCount ?? 0),
+      syncStatus?.lastError ?? '',
+    ].join('|');
+    if (signature === this.lastStatusBarSignature) {
+      return;
+    }
+    this.lastStatusBarSignature = signature;
+    this.statusBarEl.innerHTML = '';
     const formatSyncText = (st: DaySyncQueueStatus | undefined): string => {
       if (!st || st.state === 'idle') return '';
       if (st.state === 'syncing') {
@@ -2028,6 +2193,18 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
 
     editGroup.dropdown.appendChild(this.createDivider());
 
+    const cutFoodItem = this.createMenuItem({
+      id: 'cronometer-wb-menu-cut-food',
+      label: 'Cut Item(s)',
+      hint: 'Ctrl+X',
+      onClick: () => {
+        if (cutFoodItem.disabled) return;
+        this.closeMenus();
+        this.callbacks?.onCutSelectedFoods?.();
+      },
+    });
+    editGroup.dropdown.appendChild(cutFoodItem);
+
     const copyFoodItem = this.createMenuItem({
       id: 'cronometer-wb-menu-copy-food',
       label: 'Copy Item(s)',
@@ -2117,7 +2294,9 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
         this.callbacks?.onToggleDayComplete?.();
       },
     });
-    const toggleDayCompleteLabel = toggleDayCompleteItem.querySelector<HTMLSpanElement>('span');
+    const toggleDayCompleteLabel = toggleDayCompleteItem.querySelector<HTMLSpanElement>(
+      'span > span:last-child'
+    );
     editGroup.dropdown.appendChild(toggleDayCompleteItem);
 
     editGroup.dropdown.appendChild(this.createDivider());
@@ -2394,6 +2573,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.editFoodLabelEl = editFoodLabel;
     this.deleteFoodItemEl = deleteFoodItem;
     this.addTimestampItemEl = addTimestampItem;
+    this.cutFoodItemEl = cutFoodItem;
     this.copyFoodItemEl = copyFoodItem;
     this.pasteFoodItemEl = pasteFoodItem;
     this.pasteFoodLabelEl = pasteFoodLabel;
@@ -2671,6 +2851,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       this.applyAboutModalTheme(this.currentPalette);
       return;
     }
+    this.aboutReturnFocusEl = capturePreviouslyFocusedElement();
 
     const overlay = document.createElement('div');
     overlay.id = 'cronometer-wb-about-modal';
@@ -2839,6 +3020,9 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     if (!this.aboutModalEl) return;
     this.aboutModalEl.remove();
     this.aboutModalEl = null;
+    const returnFocus = this.aboutReturnFocusEl;
+    this.aboutReturnFocusEl = null;
+    restoreFocusSafely(returnFocus);
   }
 
   private createActivityBar(): void {

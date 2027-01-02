@@ -243,17 +243,19 @@ export class CronometerPreferencesView implements PreferencesViewPort {
   private statusTimerId: number | null = null;
   private readonly scrollPositions = new Map<PreferencesSubTabId, number>();
   private renderedSubTab: PreferencesSubTabId | null = null;
+  private disposed = false;
 
   constructor(iconCatalog: IconCatalogServicePort) {
     this.iconsTab = new PreferencesIconsTab(iconCatalog);
     this.unsubscribeCatalog = iconCatalog.onChange(() => {
-      if (this.currentState?.visible && this.currentState.activeSubTab === 'icons') {
+      if (!this.disposed && this.currentState?.visible && this.currentState.activeSubTab === 'icons') {
         this.renderContent();
       }
     });
   }
 
   public mount(callbacks: PreferencesViewCallbacks): void {
+    this.disposed = false;
     this.callbacks = callbacks;
   }
 
@@ -317,6 +319,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.unsubscribeCatalog();
     if (this.statusTimerId !== null) {
       window.clearTimeout(this.statusTimerId);
@@ -360,17 +363,21 @@ export class CronometerPreferencesView implements PreferencesViewPort {
       const file = fileInput.files?.[0];
       fileInput.value = '';
       if (!file) return;
-      void file.text().then(async (rawText) => {
-        try {
+      void file
+        .text()
+        .then(async (rawText) => {
+          if (this.disposed) return;
           const summary = await this.callbacks?.onImportUnifiedJson(rawText);
+          if (this.disposed) return;
           this.setStatusBanner(summary || 'Imported preferences JSON.', 'success');
-        } catch (err) {
+        })
+        .catch((err) => {
+          if (this.disposed) return;
           this.setStatusBanner(
             err instanceof Error ? err.message : 'Failed to import JSON file.',
             'error'
           );
-        }
-      });
+        });
     });
 
     document.body.appendChild(fileInput);
@@ -380,6 +387,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
   }
 
   private setStatusBanner(text: string, tone: 'success' | 'error' | 'info'): void {
+    if (this.disposed) return;
     this.statusBanner = { text, tone };
     if (this.statusTimerId !== null) {
       window.clearTimeout(this.statusTimerId);
@@ -387,7 +395,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
     this.statusTimerId = window.setTimeout(() => {
       this.statusTimerId = null;
       this.statusBanner = null;
-      if (this.currentState?.visible) {
+      if (!this.disposed && this.currentState?.visible) {
         this.renderContent();
       }
     }, 4000);
@@ -412,7 +420,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
     this.containerEl.style.color = palette.textPrimary;
 
     const statusBadgeHtml = this.statusBanner
-      ? `<span style="font-size: 11px; font-weight: 600; color: ${
+      ? `<span role="status" aria-live="polite" style="font-size: 11px; font-weight: 600; color: ${
           this.statusBanner.tone === 'error'
             ? palette.accentRed
             : this.statusBanner.tone === 'success'
@@ -420,14 +428,14 @@ export class CronometerPreferencesView implements PreferencesViewPort {
               : palette.accentBlue
         };">${escapeHtml(this.statusBanner.text)}</span>`
       : isDirty
-        ? `<span style="font-size: 11px; font-weight: 600; color: ${palette.accentBlue};">Unsaved changes</span>`
+        ? `<span role="status" aria-live="polite" style="font-size: 11px; font-weight: 600; color: ${palette.accentBlue};">Unsaved changes</span>`
         : '';
 
     const subTabsHtml = SUB_TABS.map((tab) => {
       const active = state.activeSubTab === tab.id;
       const countBadge = this.getSubTabCountLabel(tab.id, state);
       return `
-        <button type="button" data-prefs-subtab="${tab.id}" style="
+        <button type="button" role="tab" aria-selected="${active ? 'true' : 'false'}" data-prefs-subtab="${tab.id}" style="
           padding: 8px 12px;
           background: transparent;
           border: none;
@@ -502,7 +510,7 @@ export class CronometerPreferencesView implements PreferencesViewPort {
         </div>
       </div>
 
-      <div style="
+      <div role="tablist" aria-label="Preferences sections" style="
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -580,7 +588,9 @@ export class CronometerPreferencesView implements PreferencesViewPort {
 
   private getSubTabCountLabel(id: PreferencesSubTabId, state: PreferencesViewState): string {
     if (id === 'icons') {
-      const ruleCount = state.savedPreferences.dayViewIcons.rules.length;
+      const ruleCount = (
+        this.draftPrefs?.dayViewIcons ?? state.savedPreferences.dayViewIcons
+      ).rules.length;
       return ruleCount > 0 ? ` (${ruleCount})` : '';
     }
     if (id === 'nutrients') {
@@ -897,13 +907,12 @@ export class CronometerPreferencesView implements PreferencesViewPort {
       padding: 4px 7px;
       font-family: 'JetBrains Mono', ui-monospace, monospace;
       font-size: 11.5px;
-      outline: none;
     `;
 
     const rowsHtml = colorRows
       .map((row) => {
-        const lightHex = draft.dayViewColors.light[row.field];
-        const darkHex = draft.dayViewColors.dark[row.field];
+        const lightHex = normalizeHexColor(draft.dayViewColors.light[row.field], '#ffffff');
+        const darkHex = normalizeHexColor(draft.dayViewColors.dark[row.field], '#0f172a');
         const activeHex = draft.theme === 'dark' ? darkHex : lightHex;
         const previewTextColor = draft.theme === 'dark' ? '#f8fafc' : '#0f172a';
         return `
@@ -1112,17 +1121,16 @@ export class CronometerPreferencesView implements PreferencesViewPort {
       padding: 5px 8px;
       font-size: 12px;
       font-family: inherit;
-      outline: none;
     `;
 
     const detailRowHtml = isRelative
       ? `
         <div style="padding-top: 10px; border-top: 1px solid ${palette.border}; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
           <div style="flex: 1 1 260px; min-width: 0;">
-            <div style="font-size: 13px; font-weight: 600; color: ${palette.textPrimary};">Years ahead of current month</div>
+            <label for="cronometer-prefs-cal-year-offset" style="display: block; font-size: 13px; font-weight: 600; color: ${palette.textPrimary};">Years ahead of current month</label>
             <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">Default is 1 year ahead so your weekly template days are one year-jump away in Cronometer.</div>
           </div>
-          <input type="number" id="cronometer-prefs-cal-year-offset" min="1" max="20" value="${draft.calendarPinnedYearOffset}" style="${inputStyle} width: 76px; font-variant-numeric: tabular-nums;" />
+          <input type="number" id="cronometer-prefs-cal-year-offset" aria-label="Years ahead of current month" min="1" max="20" value="${draft.calendarPinnedYearOffset}" style="${inputStyle} width: 76px; font-variant-numeric: tabular-nums;" />
         </div>
       `
       : `
@@ -1132,8 +1140,8 @@ export class CronometerPreferencesView implements PreferencesViewPort {
             <div style="font-size: 12px; color: ${palette.textMuted}; margin-top: 3px; line-height: 1.45;">Always keep this exact future month pinned as the 4th card in the Calendar panel.</div>
           </div>
           <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-            <select id="cronometer-prefs-cal-fixed-month" style="${inputStyle}">${monthOptionsHtml}</select>
-            <input type="number" id="cronometer-prefs-cal-fixed-year" min="2020" max="2099" value="${draft.calendarPinnedFixedYear}" style="${inputStyle} width: 84px; font-variant-numeric: tabular-nums;" />
+            <select id="cronometer-prefs-cal-fixed-month" aria-label="Fixed pinned month" style="${inputStyle}">${monthOptionsHtml}</select>
+            <input type="number" id="cronometer-prefs-cal-fixed-year" aria-label="Fixed pinned year" min="2020" max="2099" value="${draft.calendarPinnedFixedYear}" style="${inputStyle} width: 84px; font-variant-numeric: tabular-nums;" />
           </div>
         </div>
       `;
@@ -1391,11 +1399,11 @@ export class CronometerPreferencesView implements PreferencesViewPort {
 
         ${
           this.configErrorText
-            ? `<div style="font-size: 12px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.3); padding: 8px 12px; border-radius: 6px; word-break: break-word;">${escapeHtml(this.configErrorText)}</div>`
+            ? `<div role="alert" style="font-size: 12px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.3); padding: 8px 12px; border-radius: 6px; word-break: break-word;">${escapeHtml(this.configErrorText)}</div>`
             : ''
         }
 
-        <textarea id="cronometer-prefs-config-textarea" spellcheck="false" style="
+        <textarea id="cronometer-prefs-config-textarea" aria-label="${escapeHtml(meta.label)} JSON editor" spellcheck="false" style="
           width: 100%;
           flex: 1;
           min-height: 300px;
@@ -1409,7 +1417,6 @@ export class CronometerPreferencesView implements PreferencesViewPort {
           font-size: 12px;
           line-height: 1.5;
           resize: vertical;
-          outline: none;
         ">${escapeHtml(jsonText)}</textarea>
       </div>
     `;
@@ -1519,7 +1526,13 @@ export class CronometerPreferencesView implements PreferencesViewPort {
 
     // Clockie H2 Bridge refresh & authorisation origin helper
     root.querySelector('#cronometer-prefs-h2-refresh')?.addEventListener('click', () => {
-      void this.callbacks?.onRefreshH2Status();
+      void this.callbacks?.onRefreshH2Status().catch((err) => {
+        if (this.disposed) return;
+        this.setStatusBanner(
+          err instanceof Error ? err.message : 'Failed to refresh Clockie H2 status.',
+          'error'
+        );
+      });
     });
 
     root.querySelector('#cronometer-prefs-h2-copy-origin')?.addEventListener('click', () => {
@@ -1700,15 +1713,35 @@ export class CronometerPreferencesView implements PreferencesViewPort {
 
     // API Profiles actions
     root.querySelector('#cronometer-prefs-api-reset')?.addEventListener('click', () => {
-      void this.callbacks?.onResetApiProfiles().then(() => {
-        this.setStatusBanner('API profiles reset to built-in defaults.', 'info');
-      });
+      void this.callbacks
+        ?.onResetApiProfiles()
+        .then(() => {
+          if (this.disposed) return;
+          this.setStatusBanner('API profiles reset to built-in defaults.', 'info');
+        })
+        .catch((err) => {
+          if (this.disposed) return;
+          this.setStatusBanner(
+            err instanceof Error ? err.message : 'Failed to reset API profiles.',
+            'error'
+          );
+        });
     });
 
     root.querySelector('#cronometer-prefs-api-clear')?.addEventListener('click', () => {
-      void this.callbacks?.onClearApiCaptures().then(() => {
-        this.setStatusBanner('Cleared captured network traces.', 'info');
-      });
+      void this.callbacks
+        ?.onClearApiCaptures()
+        .then(() => {
+          if (this.disposed) return;
+          this.setStatusBanner('Cleared captured network traces.', 'info');
+        })
+        .catch((err) => {
+          if (this.disposed) return;
+          this.setStatusBanner(
+            err instanceof Error ? err.message : 'Failed to clear captured network traces.',
+            'error'
+          );
+        });
     });
 
     root.querySelector('#cronometer-prefs-api-copy-traces')?.addEventListener('click', () => {
@@ -1908,10 +1941,12 @@ export class CronometerPreferencesView implements PreferencesViewPort {
         void this.callbacks
           ?.onApplyConfigSection(section, ta.value)
           .then(() => {
+            if (this.disposed) return;
             this.configErrorText = null;
             this.setStatusBanner(`Updated ${CONFIG_META[section].file}.`, 'success');
           })
           .catch((err) => {
+            if (this.disposed) return;
             this.configErrorText = `Parse Error: ${
               err instanceof Error ? err.message : String(err)
             }`;

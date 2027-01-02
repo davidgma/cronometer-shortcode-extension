@@ -22,12 +22,21 @@ import {
 } from './directApiClient.ts';
 import { extractHitTranslationId, FoodMeasure, FoodSearchHit } from './directRpcProtocol.ts';
 import {
+  capturePreviouslyFocusedElement,
+  formatCurrentLocalTimeHm,
+  MODAL_SYSTEM_FONT_STACK,
+  MODAL_Z_INDEX,
+  restoreFocusSafely,
+} from './modalShared.ts';
+import {
   getFoodSourceDisplayMeta,
   isFoodSearchHitExcluded,
   normalizeExcludedFoodSources,
   normalizeFoodSourceKey,
 } from './preferencesSchema.ts';
 import { ThemeMode } from './types.ts';
+
+export { formatCurrentLocalTimeHm };
 
 export const DAY_ADD_FOOD_MODAL_ID = 'cronometer-sc-day-add-food-modal';
 const DAY_ADD_FOOD_STYLE_ID = 'cronometer-sc-day-add-food-style';
@@ -67,13 +76,6 @@ export interface DayAddFoodModalPort {
   close(): void;
   isOpen(): boolean;
   dispose(): void;
-}
-
-/** Formats a local JS Date as `HH:MM` for `<input type="time">`. */
-export function formatCurrentLocalTimeHm(now: Date = new Date()): string {
-  const hh = String(now.getHours()).padStart(2, '0');
-  const mm = String(now.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
 }
 
 /** Parses an `HH:MM` string into validated hour/minute/second integers, falling back to `fallback`. */
@@ -152,14 +154,14 @@ function buildDayAddFoodModalCss(): string {
       --daf-red-border: #fecaca;
       position: fixed;
       inset: 0;
-      z-index: 1000014;
+      z-index: ${MODAL_Z_INDEX.addFood};
       background-color: rgba(15, 23, 42, 0.56);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 18px;
       box-sizing: border-box;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       color: var(--daf-text);
       user-select: text;
     }
@@ -620,6 +622,13 @@ function buildDayAddFoodModalCss(): string {
       color: var(--daf-blue);
       font-weight: 600;
     }
+
+    .sc-daf-btn:focus-visible,
+    .sc-daf-close:focus-visible,
+    .sc-daf-result-btn:focus-visible {
+      outline: 2px solid var(--daf-blue);
+      outline-offset: 2px;
+    }
   `;
 }
 
@@ -637,6 +646,8 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
 
   private searchSeq = 0;
   private detailSeq = 0;
+  private openSessionId = 0;
+  private previouslyFocusedEl: HTMLElement | null = null;
   private rawResults: FoodSearchHit[] = [];
   private results: FoodSearchHit[] = [];
   private excludedSources: string[] = [];
@@ -655,7 +666,10 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
   private readonly nextOrderByGroup = new Map<number, number>();
 
   public open(ctx: DayAddFoodModalContext): void {
-    this.close();
+    const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+    this.close(false);
+    this.previouslyFocusedEl = prevFocus;
+    this.openSessionId += 1;
     this.ctx = ctx;
     this.ensureStyles();
 
@@ -668,8 +682,12 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
     this.selectedDetail = null;
     this.selectedMeasureId = null;
     this.quantityText = '100';
-    this.selectedGroupIndex =
-      ctx.defaultGroupIndex ?? ctx.mealGroups[0]?.index ?? 0;
+    const hasDefaultGroup =
+      typeof ctx.defaultGroupIndex === 'number' &&
+      ctx.mealGroups.some((grp) => grp.index === ctx.defaultGroupIndex);
+    this.selectedGroupIndex = hasDefaultGroup
+      ? (ctx.defaultGroupIndex as number)
+      : (ctx.mealGroups[0]?.index ?? 0);
     this.timeValue = formatCurrentLocalTimeHm();
     this.searchLoading = false;
     this.detailLoading = false;
@@ -687,12 +705,15 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
     overlay.setAttribute('aria-modal', 'true');
     overlay.setAttribute('aria-labelledby', 'cronometer-sc-daf-title');
 
-    const groupOptionsHtml = ctx.mealGroups
-      .map(
-        (grp) =>
-          `<option value="${grp.index}"${grp.index === this.selectedGroupIndex ? ' selected' : ''}>${escapeHtml(grp.label)}</option>`
-      )
-      .join('');
+    const groupOptionsHtml =
+      ctx.mealGroups.length > 0
+        ? ctx.mealGroups
+            .map(
+              (grp) =>
+                `<option value="${grp.index}"${grp.index === this.selectedGroupIndex ? ' selected' : ''}>${escapeHtml(grp.label)}</option>`
+            )
+            .join('')
+        : '<option value="0" selected>Uncategorized</option>';
 
     const filterBarHtml =
       this.excludedSources.length > 0
@@ -751,7 +772,7 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
               </label>
             </div>
 
-            <div data-daf-status-wrap></div>
+            <div data-daf-status-wrap role="status" aria-live="polite"></div>
           </div>
         </div>
 
@@ -801,6 +822,18 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
         this.moveSelectedResult(-1);
       }
     });
+    const resultsEl = overlay.querySelector<HTMLElement>('[data-daf-results]');
+    resultsEl?.addEventListener('click', (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      const btn = target?.closest<HTMLButtonElement>('[data-daf-hit-id]');
+      if (!btn) return;
+      const id = Number.parseInt(btn.dataset.dafHitId || '', 10);
+      const hit = this.results.find((item) => item.id === id);
+      if (hit) {
+        void this.selectHit(hit, { focusQuantity: true });
+      }
+    });
+
     searchBtn?.addEventListener('click', () => {
       this.clearSearchTimer();
       void this.executeSearch(searchInput?.value ?? '');
@@ -870,10 +903,12 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
     return this.overlayEl !== null;
   }
 
-  public close(): void {
+  public close(restoreFocus = true): void {
     this.clearSearchTimer();
+    this.openSessionId += 1;
     this.searchSeq += 1;
     this.detailSeq += 1;
+    this.submitting = false;
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler, true);
       this.keydownHandler = null;
@@ -881,10 +916,15 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
     this.overlayEl?.remove();
     this.overlayEl = null;
     this.ctx = null;
+    const prevFocus = this.previouslyFocusedEl;
+    this.previouslyFocusedEl = null;
+    if (restoreFocus) {
+      restoreFocusSafely(prevFocus);
+    }
   }
 
   public dispose(): void {
-    this.close();
+    this.close(false);
     this.styleEl?.remove();
     this.styleEl = null;
   }
@@ -1032,7 +1072,7 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
         : Math.max(0, Math.min(this.results.length - 1, currentIdx + delta));
     const target = this.results[nextIdx];
     if (target) {
-      void this.selectHit(target);
+      void this.selectHit(target, { focusQuantity: false });
     }
   }
 
@@ -1078,16 +1118,6 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
       })
       .join('');
 
-    for (const btn of Array.from(listEl.querySelectorAll<HTMLButtonElement>('[data-daf-hit-id]'))) {
-      btn.addEventListener('click', () => {
-        const id = Number.parseInt(btn.dataset.dafHitId || '', 10);
-        const hit = this.results.find((item) => item.id === id);
-        if (hit) {
-          void this.selectHit(hit);
-        }
-      });
-    }
-
     if (this.selectedHit) {
       const selectedBtn = listEl.querySelector<HTMLButtonElement>(
         `[data-daf-hit-id="${this.selectedHit.id}"]`
@@ -1096,8 +1126,12 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
     }
   }
 
-  private async selectHit(hit: FoodSearchHit): Promise<void> {
+  private async selectHit(
+    hit: FoodSearchHit,
+    options: { focusQuantity?: boolean } = {}
+  ): Promise<void> {
     if (!this.ctx || !this.overlayEl) return;
+    const shouldFocusQty = options.focusQuantity !== false;
     const seq = ++this.detailSeq;
     this.selectedHit = hit;
     this.selectedDetail = null;
@@ -1125,9 +1159,11 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
 
       this.renderDetailArea();
       this.updateSubmitButtons();
-      const qtyInput = this.overlayEl.querySelector<HTMLInputElement>('[data-daf-qty]');
-      qtyInput?.focus();
-      qtyInput?.select();
+      if (shouldFocusQty) {
+        const qtyInput = this.overlayEl.querySelector<HTMLInputElement>('[data-daf-qty]');
+        qtyInput?.focus();
+        qtyInput?.select();
+      }
     } catch (err) {
       if (seq !== this.detailSeq || !this.overlayEl) return;
       this.detailLoading = false;
@@ -1331,9 +1367,10 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
       wrap.innerHTML = '';
       return;
     }
-    const cls =
-      this.statusMessage.kind === 'error' ? 'sc-daf-status sc-daf-status-error' : 'sc-daf-status sc-daf-status-success';
-    wrap.innerHTML = `<div class="${cls}">${escapeHtml(this.statusMessage.text)}</div>`;
+    const isError = this.statusMessage.kind === 'error';
+    const cls = isError ? 'sc-daf-status sc-daf-status-error' : 'sc-daf-status sc-daf-status-success';
+    const roleAttr = isError ? ' role="alert"' : '';
+    wrap.innerHTML = `<div class="${cls}"${roleAttr}>${escapeHtml(this.statusMessage.text)}</div>`;
   }
 
   private canSubmit(): boolean {
@@ -1369,13 +1406,15 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
     const foodName = this.selectedHit.name || this.selectedDetail?.name || '';
     const unitLabel = measure?.name || this.selectedHit.measureDisplayName || 'serving';
 
+    const sessionId = this.openSessionId;
+    const ctx = this.ctx;
     this.submitting = true;
     this.statusMessage = null;
     this.renderStatus();
     this.updateSubmitButtons();
 
     try {
-      await this.ctx.onSubmit({
+      await ctx.onSubmit({
         foodId: this.selectedHit.id,
         foodName,
         translationId,
@@ -1391,6 +1430,7 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
         keepOpen,
       });
 
+      if (sessionId !== this.openSessionId || !this.overlayEl) return;
       this.nextOrderByGroup.set(this.selectedGroupIndex, order + 1);
       this.submitting = false;
 
@@ -1399,7 +1439,6 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
         return;
       }
 
-      if (!this.overlayEl) return;
       this.statusMessage = {
         kind: 'success',
         text: `Added ${formatCompactMetric(qty)} ${unitLabel} ${foodName}.`,
@@ -1410,6 +1449,7 @@ export class DayAddFoodModal implements DayAddFoodModalPort {
       searchInput?.focus();
       searchInput?.select();
     } catch (err) {
+      if (sessionId !== this.openSessionId || !this.overlayEl) return;
       this.submitting = false;
       const message = err instanceof Error ? err.message : String(err);
       this.statusMessage = { kind: 'error', text: message };

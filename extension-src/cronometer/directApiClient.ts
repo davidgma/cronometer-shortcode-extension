@@ -290,7 +290,6 @@ export interface CronometerDirectClientPort {
     foodData: Pick<ShortcodeEntry, 'foodName' | 'unit'>,
     quantity: number,
     callbacks: DirectLogCallbacks,
-    orderOffset?: number,
     targetOverride?: { date: CalendarDate; group: number; order: number }
   ): Promise<DirectLogResult>;
   resolveShortcodeFoodSelection(
@@ -749,6 +748,97 @@ export function buildDayMealGroupOptions(
     }));
 }
 
+const GWT_TYPE_DESCRIPTOR_RE = /^[A-Za-z0-9_.$]+\/\d{1,15}$/;
+const HEX_32_RE = /^[0-9A-Fa-f]{32}$/;
+const AUTH_TOKEN_RE = /^[0-9a-f]{24,64}$/i;
+const DATE_HEADER_LABEL_SELECTOR =
+  ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date";
+
+const GWT_TYPE_CONTEXT_KEYS = [
+  'addEntryChangeType',
+  'servingType',
+  'exerciseType',
+  'biometricType',
+  'noteType',
+  'dayType',
+  'timeType',
+  'shortType',
+] as const;
+
+/**
+ * Validates and whitelists fields from an untrusted MAIN-world `rpc-context`
+ * `postMessage` payload so malformed strings or pipe delimiters cannot corrupt
+ * outgoing GWT-RPC wire frames.
+ */
+export function sanitizeRpcContextPatch(raw: unknown): Partial<RpcSessionContext> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const src = raw as Record<string, unknown>;
+  const patch: Partial<RpcSessionContext> = {};
+
+  if (typeof src.userId === 'number' && Number.isSafeInteger(src.userId) && src.userId > 0) {
+    patch.userId = src.userId;
+  }
+  if (typeof src.authToken === 'string') {
+    const token = src.authToken.trim();
+    if (AUTH_TOKEN_RE.test(token)) {
+      patch.authToken = token;
+    }
+  }
+  if (typeof src.gwtStrongName === 'string') {
+    const strongName = src.gwtStrongName.trim();
+    if (HEX_32_RE.test(strongName)) {
+      patch.gwtStrongName = strongName;
+    }
+  }
+  if (typeof src.gwtPermutation === 'string') {
+    const perm = src.gwtPermutation.trim();
+    if (HEX_32_RE.test(perm)) {
+      patch.gwtPermutation = perm;
+    }
+  }
+  if (typeof src.moduleBase === 'string') {
+    const safeBase = sanitizeCronometerUrl(src.moduleBase.trim(), '');
+    if (safeBase && !safeBase.includes('|')) {
+      patch.moduleBase = safeBase;
+    }
+  }
+  for (const key of GWT_TYPE_CONTEXT_KEYS) {
+    const val = src[key];
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (GWT_TYPE_DESCRIPTOR_RE.test(trimmed)) {
+        patch[key] = trimmed;
+      }
+    }
+  }
+  if (
+    typeof src.lastGroup === 'number' &&
+    Number.isSafeInteger(src.lastGroup) &&
+    src.lastGroup >= 0 &&
+    src.lastGroup <= 0xffff
+  ) {
+    patch.lastGroup = src.lastGroup;
+  }
+  if (
+    typeof src.lastOrder === 'number' &&
+    Number.isSafeInteger(src.lastOrder) &&
+    src.lastOrder >= 0 &&
+    src.lastOrder <= 0xffff
+  ) {
+    patch.lastOrder = src.lastOrder;
+  }
+
+  return patch;
+}
+
+function dispatchGwtMouseClick(el: HTMLElement): void {
+  const opts: MouseEventInit = { bubbles: true, cancelable: true, view: window };
+  el.dispatchEvent(new MouseEvent('mouseover', opts));
+  el.dispatchEvent(new MouseEvent('mousedown', opts));
+  el.dispatchEvent(new MouseEvent('mouseup', opts));
+  el.dispatchEvent(new MouseEvent('click', opts));
+}
+
 export class CronometerDirectApiClient implements CronometerDirectClientPort {
   private context: RpcSessionContext = {};
   private profiles: CronometerApiProfiles = createDefaultApiProfiles();
@@ -771,7 +861,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       const payload = event.data as {
         source?: string;
         type?: string;
-        context?: RpcSessionContext;
+        context?: unknown;
       } | null;
       if (
         payload?.source === SNIFFER_SOURCE &&
@@ -779,7 +869,10 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
         payload.context &&
         typeof payload.context === 'object'
       ) {
-        this.context = { ...this.context, ...payload.context };
+        const sanitized = sanitizeRpcContextPatch(payload.context);
+        if (Object.keys(sanitized).length > 0) {
+          this.context = { ...this.context, ...sanitized };
+        }
       }
     };
 
@@ -1042,7 +1135,6 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     foodData: Pick<ShortcodeEntry, 'foodName' | 'unit'>,
     quantity: number,
     callbacks: DirectLogCallbacks,
-    orderOffset = 0,
     targetOverride?: { date: CalendarDate; group: number; order: number }
   ): Promise<DirectLogResult> {
     const resolved = await this.resolveShortcodeFoodSelection(foodData, callbacks);
@@ -1057,7 +1149,6 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
       ? { group: targetOverride.group, order: targetOverride.order }
       : this.detectTargetGroupAndOrder();
     const { group, order } = detected;
-    void orderOffset;
 
     const baseGrams = computeFoodServingGrams(measure, quantity);
     const addProfile = this.profiles.addServing;
@@ -2093,11 +2184,11 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
     if (!nav) return false;
 
     const readDateLabel = (): string =>
-      document.querySelector<HTMLElement>('.diary-date-btn')?.textContent?.trim() ?? '';
+      document.querySelector<HTMLElement>(DATE_HEADER_LABEL_SELECTOR)?.textContent?.trim() ?? '';
 
     try {
       const initialLabel = readDateLabel();
-      nav.prevBtn.click();
+      dispatchGwtMouseClick(nav.prevBtn);
 
       const deadline = Date.now() + Math.max(delayMs, 550);
       while (Date.now() < deadline) {
@@ -2112,7 +2203,7 @@ export class CronometerDirectApiClient implements CronometerDirectClientPort {
 
       if (this.disposed) return false;
       const navAfter = findCronometerDateNavButtons(document);
-      (navAfter?.nextBtn ?? nav.nextBtn).click();
+      dispatchGwtMouseClick(navAfter?.nextBtn ?? nav.nextBtn);
       return true;
     } catch {
       return false;

@@ -78,7 +78,7 @@ function sanitizeSheetTabName(raw: string): string {
   return (cleaned || 'Nutrients').slice(0, 31);
 }
 
-function sanitizeTsvCell(raw: string): string {
+export function sanitizeTsvCell(raw: string): string {
   const cleaned = raw.replace(/[\t\r\n]+/g, ' ').trim();
   return /^[=+\-@]/.test(cleaned) ? `'${cleaned}` : cleaned;
 }

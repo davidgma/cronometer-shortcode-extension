@@ -175,6 +175,11 @@ export function buildDayViewCss(): string {
       background-color: var(--dv-row-hover);
     }
 
+    .sc-dv-btn:focus-visible {
+      outline: 2px solid var(--dv-blue);
+      outline-offset: 2px;
+    }
+
     .sc-dv-btn:disabled {
       opacity: 0.5;
       cursor: not-allowed;
@@ -198,6 +203,71 @@ export function buildDayViewCss(): string {
     .sc-dv-btn-icon svg {
       width: 14px;
       height: 14px;
+      display: block;
+      pointer-events: none;
+    }
+
+    .sc-dv-btn-add-entry {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      height: 30px;
+      box-sizing: border-box;
+    }
+
+    .sc-dv-plus-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--dv-blue);
+      flex-shrink: 0;
+    }
+
+    .sc-dv-plus-icon svg {
+      width: 15px;
+      height: 15px;
+      display: block;
+      pointer-events: none;
+    }
+
+    .sc-dv-btn-hdr-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      flex-shrink: 0;
+      box-sizing: border-box;
+    }
+
+    .sc-dv-btn-hdr-icon svg {
+      width: 16px;
+      height: 16px;
+      display: block;
+      pointer-events: none;
+    }
+
+    .sc-dv-hdr-green {
+      color: var(--dv-green);
+    }
+
+    .sc-dv-hdr-red {
+      color: var(--dv-red);
+    }
+
+    .sc-dv-hdr-close {
+      color: #0f172a;
+    }
+
+    #cronometer-wb-day-view[data-theme="dark"] .sc-dv-hdr-close {
+      color: #f8fafc;
+    }
+
+    .sc-dv-hdr-emoji {
+      font-size: 15px;
+      line-height: 1;
       display: block;
       pointer-events: none;
     }
@@ -331,10 +401,11 @@ export function buildDayViewCss(): string {
       width: 210px;
       max-width: 100%;
       box-sizing: border-box;
-      outline: none;
     }
 
-    .sc-dv-filter-input:focus {
+    .sc-dv-filter-input:focus-visible {
+      outline: 2px solid var(--dv-blue);
+      outline-offset: 1px;
       border-color: var(--dv-blue);
     }
 
@@ -511,6 +582,12 @@ export function buildDayViewCss(): string {
 
     .sc-dv-sort-btn:hover {
       color: var(--dv-blue);
+    }
+
+    .sc-dv-sort-btn:focus-visible {
+      outline: 2px solid var(--dv-blue);
+      outline-offset: 2px;
+      border-radius: 3px;
     }
 
     .sc-dv-table tbody tr.sc-dv-food-row {
@@ -787,10 +864,11 @@ export function buildDayViewCss(): string {
       border-radius: 6px;
       padding: 8px 10px;
       font-size: 13px;
-      outline: none;
     }
 
-    .sc-dvp-input:focus {
+    .sc-dvp-input:focus-visible {
+      outline: 2px solid var(--dvp-blue);
+      outline-offset: 1px;
       border-color: var(--dvp-blue);
     }
 
@@ -825,6 +903,11 @@ export function buildDayViewCss(): string {
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
+    }
+
+    .sc-dvp-btn:focus-visible {
+      outline: 2px solid var(--dvp-blue);
+      outline-offset: 2px;
     }
 
     .sc-dvp-btn-primary {
@@ -1017,6 +1100,60 @@ export function buildDayViewCss(): string {
       background-color: #334155;
     }
 
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-subwrap {
+      position: relative;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-subwrap.is-open > .sc-dv-ctx-item:not(:disabled) {
+      background-color: #2563eb;
+      color: #ffffff;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-subarrow {
+      margin-left: 16px;
+      font-size: 11px;
+      opacity: 0.72;
+      flex-shrink: 0;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-submenu {
+      display: none;
+      position: absolute;
+      top: -5px;
+      left: calc(100% - 2px);
+      min-width: 224px;
+      max-width: 310px;
+      padding: 5px;
+      border-radius: 7px;
+      background-color: #ffffff;
+      border: 1px solid #cbd5e1;
+      color: #0f172a;
+      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
+      box-sizing: border-box;
+      z-index: 1000014;
+    }
+
+    #cronometer-wb-dv-context-menu[data-theme="dark"] .sc-dv-ctx-submenu {
+      background-color: #1e293b;
+      border-color: #334155;
+      color: #f1f5f9;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-subwrap.is-open > .sc-dv-ctx-submenu {
+      display: block;
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-submenu.is-flip-left {
+      left: auto;
+      right: calc(100% - 2px);
+    }
+
+    #cronometer-wb-dv-context-menu .sc-dv-ctx-submenu.is-flip-up {
+      top: auto;
+      bottom: -5px;
+    }
+
     .sc-dv-macro-row {
       display: flex;
       flex-wrap: wrap;
@@ -1058,6 +1195,13 @@ export function buildDayViewCss(): string {
     }
     .sc-dv-food-row.is-dragging {
       opacity: 0.45;
+    }
+    .sc-dv-food-row.is-cut-pending {
+      opacity: 0.52;
+    }
+    .sc-dv-food-row.is-cut-pending td {
+      border-top: 1px dashed var(--dv-blue);
+      border-bottom: 1px dashed var(--dv-blue);
     }
     .sc-dv-food-row.is-drop-before td {
       box-shadow: inset 0 4px 0 0 var(--dv-blue);

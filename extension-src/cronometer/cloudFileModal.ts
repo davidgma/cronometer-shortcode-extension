@@ -23,6 +23,12 @@ import {
 } from '../infrastructure/h2BridgeClient.ts';
 import { escapeHtml } from '../shared/validation.ts';
 import { formatConfigExportFileName } from '../shared/version.ts';
+import {
+  capturePreviouslyFocusedElement,
+  MODAL_SYSTEM_FONT_STACK,
+  MODAL_Z_INDEX,
+  restoreFocusSafely,
+} from './modalShared.ts';
 import { ThemeMode } from './types.ts';
 
 export type CloudFileModalMode = 'open' | 'save' | 'pick-folder';
@@ -54,6 +60,8 @@ export interface CloudFileModalOptions {
 
 export interface CloudFileModalPort {
   open(options: CloudFileModalOptions): Promise<CloudFileSelection | null>;
+  setTheme(theme: ThemeMode): void;
+  isOpen(): boolean;
   dispose(): void;
 }
 
@@ -133,11 +141,35 @@ export class CloudFileModal implements CloudFileModalPort {
   private creatingFolder = false;
   private pendingOverwrite: CloudFileSelection | null = null;
   private loadToken = 0;
+  private openSessionId = 0;
+  private visibleFiles: H2FileEntry[] = [];
+  private previouslyFocusedEl: HTMLElement | null = null;
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
+  public isOpen(): boolean {
+    return this.overlayEl !== null;
+  }
+
+  public setTheme(theme: ThemeMode): void {
+    if (!this.options) return;
+    if (this.options.theme === theme) return;
+    this.options = { ...this.options, theme };
+    if (this.overlayEl) {
+      this.render();
+    }
+  }
+
   public open(options: CloudFileModalOptions): Promise<CloudFileSelection | null> {
-    this.closeWithResult(null);
-    this.options = options;
+    if (options.connectedDrives.length === 0) {
+      this.closeWithResult(null);
+      return Promise.resolve(null);
+    }
+
+    const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+    this.closeWithResult(null, false);
+    this.previouslyFocusedEl = prevFocus;
+    this.openSessionId += 1;
+    this.options = { ...options };
     this.provider = options.connectedDrives.includes(options.initialProvider)
       ? options.initialProvider
       : options.connectedDrives[0];
@@ -145,6 +177,7 @@ export class CloudFileModal implements CloudFileModalPort {
     this.currentFolderId = options.initialFolderId || undefined;
     this.folders = [];
     this.files = [];
+    this.visibleFiles = [];
     this.loading = true;
     this.errorText = null;
     this.infoText = null;
@@ -165,17 +198,25 @@ export class CloudFileModal implements CloudFileModalPort {
   }
 
   public dispose(): void {
-    this.closeWithResult(null);
+    this.closeWithResult(null, false);
   }
 
-  private closeWithResult(result: CloudFileSelection | null): void {
+  private closeWithResult(result: CloudFileSelection | null, restoreFocus = true): void {
+    this.openSessionId += 1;
+    this.loadToken += 1;
     if (this.keydownHandler) {
-      document.removeEventListener('keydown', this.keydownHandler);
+      document.removeEventListener('keydown', this.keydownHandler, true);
       this.keydownHandler = null;
     }
     this.overlayEl?.remove();
     this.overlayEl = null;
     this.options = null;
+    this.visibleFiles = [];
+    const prevFocus = this.previouslyFocusedEl;
+    this.previouslyFocusedEl = null;
+    if (restoreFocus) {
+      restoreFocusSafely(prevFocus);
+    }
     const resolve = this.resolver;
     this.resolver = null;
     resolve?.(result);
@@ -192,8 +233,8 @@ export class CloudFileModal implements CloudFileModalPort {
       alignItems: 'center',
       justifyContent: 'center',
       padding: '16px',
-      zIndex: '1000002',
-      fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+      zIndex: String(MODAL_Z_INDEX.cloudFile),
+      fontFamily: MODAL_SYSTEM_FONT_STACK,
       boxSizing: 'border-box',
     });
 
@@ -206,10 +247,11 @@ export class CloudFileModal implements CloudFileModalPort {
     this.keydownHandler = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         ev.preventDefault();
+        ev.stopPropagation();
         this.closeWithResult(null);
       }
     };
-    document.addEventListener('keydown', this.keydownHandler);
+    document.addEventListener('keydown', this.keydownHandler, true);
 
     document.body.appendChild(overlay);
     this.overlayEl = overlay;
@@ -339,18 +381,21 @@ export class CloudFileModal implements CloudFileModalPort {
       return;
     }
 
+    const sessionId = this.openSessionId;
     this.creatingFolder = true;
     this.errorText = null;
     this.render();
 
     try {
       const created = await this.options.createFolder(this.provider, folderPath);
+      if (sessionId !== this.openSessionId || !this.overlayEl || !this.options) return;
       this.creatingFolder = false;
       this.showNewFolderRow = false;
       this.newFolderName = '';
       this.infoText = `Created folder "${created.folderName}".`;
       await this.loadDirectory(created.relativePath, created.folderId, false);
     } catch (err) {
+      if (sessionId !== this.openSessionId || !this.overlayEl) return;
       this.creatingFolder = false;
       this.errorText = err instanceof Error ? err.message : 'Failed to create cloud folder.';
       this.render();
@@ -376,7 +421,7 @@ export class CloudFileModal implements CloudFileModalPort {
       .map((drv) => {
         const active = drv === this.provider;
         return `
-          <button type="button" data-h2-drive="${drv}" style="
+          <button type="button" data-h2-drive="${drv}" aria-pressed="${active ? 'true' : 'false'}" style="
             padding: 5px 11px;
             border-radius: 6px;
             border: 1px solid ${active ? palette.accentBlue : palette.border};
@@ -404,6 +449,7 @@ export class CloudFileModal implements CloudFileModalPort {
     ].join('');
 
     const visibleFiles = isPickFolder ? [] : this.getVisibleFiles();
+    this.visibleFiles = visibleFiles;
     const listBodyHtml = this.loading
       ? `<div style="padding: 28px 16px; text-align: center; color: ${palette.textMuted}; font-size: 12px;">Loading ${escapeHtml(formatCloudDriveLabel(this.provider))} folder...</div>`
       : this.folders.length === 0 && visibleFiles.length === 0
@@ -482,7 +528,7 @@ export class CloudFileModal implements CloudFileModalPort {
 
     const overwriteBannerHtml = this.pendingOverwrite
       ? `
-        <div style="padding: 10px 14px; background: rgba(220, 38, 38, 0.09); border-top: 1px solid rgba(220, 38, 38, 0.35); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+        <div role="alert" style="padding: 10px 14px; background: rgba(220, 38, 38, 0.09); border-top: 1px solid rgba(220, 38, 38, 0.35); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
           <span style="font-size: 12px; color: ${palette.accentRed}; font-weight: 500;">
             "${escapeHtml(this.pendingOverwrite.relativePath.split('/').pop() || '')}" already exists in this folder. Overwrite it?
           </span>
@@ -544,7 +590,7 @@ export class CloudFileModal implements CloudFileModalPort {
         `;
 
     this.overlayEl.innerHTML = `
-      <div role="dialog" aria-modal="true" style="
+      <div role="dialog" aria-modal="true" aria-labelledby="h2-modal-title" style="
         width: 100%;
         max-width: 640px;
         max-height: 82vh;
@@ -558,7 +604,7 @@ export class CloudFileModal implements CloudFileModalPort {
         overflow: hidden;
       ">
         <div style="padding: 12px 14px; background: ${palette.headerBg}; border-bottom: 1px solid ${palette.border}; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-          <div style="font-size: 14px; font-weight: 600; color: ${palette.textPrimary};">${escapeHtml(title)}</div>
+          <div id="h2-modal-title" style="font-size: 14px; font-weight: 600; color: ${palette.textPrimary};">${escapeHtml(title)}</div>
           <button type="button" id="h2-modal-close-x" aria-label="Close" style="background: transparent; border: none; color: ${palette.textMuted}; font-size: 18px; line-height: 1; padding: 2px 6px; cursor: pointer;">&times;</button>
         </div>
 
@@ -595,17 +641,17 @@ export class CloudFileModal implements CloudFileModalPort {
 
         ${
           this.infoText
-            ? `<div style="padding: 7px 14px; font-size: 11.5px; color: ${palette.accentBlue}; background: rgba(37, 99, 235, 0.08); border-bottom: 1px solid ${palette.border};">${escapeHtml(this.infoText)}</div>`
+            ? `<div role="status" aria-live="polite" style="padding: 7px 14px; font-size: 11.5px; color: ${palette.accentBlue}; background: rgba(37, 99, 235, 0.08); border-bottom: 1px solid ${palette.border};">${escapeHtml(this.infoText)}</div>`
             : ''
         }
 
         ${
           this.errorText
-            ? `<div style="padding: 7px 14px; font-size: 11.5px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border-bottom: 1px solid rgba(220, 38, 38, 0.3);">${escapeHtml(this.errorText)}</div>`
+            ? `<div role="alert" style="padding: 7px 14px; font-size: 11.5px; color: ${palette.accentRed}; background: rgba(220, 38, 38, 0.08); border-bottom: 1px solid rgba(220, 38, 38, 0.3);">${escapeHtml(this.errorText)}</div>`
             : ''
         }
 
-        <div style="flex: 1; min-height: 220px; max-height: 360px; overflow-y: auto; background: ${palette.surface};">
+        <div id="h2-modal-list-body" style="flex: 1; min-height: 220px; max-height: 360px; overflow-y: auto; background: ${palette.surface};">
           ${listBodyHtml}
         </div>
 
@@ -614,10 +660,10 @@ export class CloudFileModal implements CloudFileModalPort {
       </div>
     `;
 
-    this.bindEvents(visibleFiles);
+    this.bindEvents();
   }
 
-  private bindEvents(visibleFiles: H2FileEntry[]): void {
+  private bindEvents(): void {
     const root = this.overlayEl;
     if (!root || !this.options) return;
 
@@ -693,34 +739,42 @@ export class CloudFileModal implements CloudFileModalPort {
       this.render();
     });
 
-    for (const btn of Array.from(root.querySelectorAll<HTMLButtonElement>('[data-h2-folder-idx]'))) {
-      btn.addEventListener('click', () => {
-        const idx = Number.parseInt(btn.dataset.h2FolderIdx ?? '', 10);
+    const listBody = root.querySelector<HTMLElement>('#h2-modal-list-body');
+    listBody?.addEventListener('click', (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      const folderBtn = target?.closest<HTMLButtonElement>('[data-h2-folder-idx]');
+      if (folderBtn) {
+        const idx = Number.parseInt(folderBtn.dataset.h2FolderIdx ?? '', 10);
         const folder = this.folders[idx];
         if (!folder) return;
         this.infoText = null;
         void this.loadDirectory(folder.relativePath, folder.folderId, false);
-      });
-    }
+        return;
+      }
 
-    for (const btn of Array.from(root.querySelectorAll<HTMLButtonElement>('[data-h2-file-idx]'))) {
-      const idx = Number.parseInt(btn.dataset.h2FileIdx ?? '', 10);
-      const file = visibleFiles[idx];
-      if (!file) continue;
-      btn.addEventListener('click', () => {
+      const fileBtn = target?.closest<HTMLButtonElement>('[data-h2-file-idx]');
+      if (fileBtn) {
+        const idx = Number.parseInt(fileBtn.dataset.h2FileIdx ?? '', 10);
+        const file = this.visibleFiles[idx];
+        if (!file) return;
         this.selectedFile = file;
         this.pendingOverwrite = null;
         if (this.options?.mode === 'save') {
           this.fileNameInput = file.name;
         }
         this.render();
-      });
-      btn.addEventListener('dblclick', () => {
-        if (this.options?.mode === 'open') {
-          this.handleSubmitOpen(file);
-        }
-      });
-    }
+      }
+    });
+
+    listBody?.addEventListener('dblclick', (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      const fileBtn = target?.closest<HTMLButtonElement>('[data-h2-file-idx]');
+      if (!fileBtn || this.options?.mode !== 'open') return;
+      const idx = Number.parseInt(fileBtn.dataset.h2FileIdx ?? '', 10);
+      const file = this.visibleFiles[idx];
+      if (!file) return;
+      this.handleSubmitOpen(file);
+    });
 
     const fileNameEl = root.querySelector<HTMLInputElement>('#h2-modal-filename');
     fileNameEl?.addEventListener('input', () => {

@@ -18,7 +18,14 @@ import {
   toIsoDateKey,
 } from './calendarPanel.ts';
 import type { DayMealGroupOption } from './directApiClient.ts';
+import {
+  capturePreviouslyFocusedElement,
+  MODAL_SYSTEM_FONT_STACK,
+  MODAL_Z_INDEX,
+  restoreFocusSafely,
+} from './modalShared.ts';
 import type { ThemeMode } from './types.ts';
+import { escapeHtml } from '../shared/validation.ts';
 
 export const DAY_TRANSFER_FOOD_MODAL_ID = 'cronometer-sc-day-transfer-food-modal';
 const DAY_TRANSFER_FOOD_STYLE_ID = 'cronometer-sc-day-transfer-food-styles';
@@ -69,15 +76,6 @@ export interface DayTransferFoodModalPort {
   dispose(): void;
 }
 
-function escapeHtml(text: string): string {
-  return String(text ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function offsetCalendarDate(base: CalendarDate, deltaDays: number): CalendarDate {
   const js = new Date(base.year, base.month - 1, base.day + deltaDays);
   return {
@@ -108,14 +106,14 @@ function ensureTransferModalStyles(): void {
       --dtf-danger-soft: #fef2f2;
       position: fixed;
       inset: 0;
-      z-index: 1000018;
+      z-index: ${MODAL_Z_INDEX.transferFood};
       background: rgba(15, 23, 42, 0.54);
       backdrop-filter: blur(2px);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 18px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
     }
 
     #${DAY_TRANSFER_FOOD_MODAL_ID}[data-theme="dark"] {
@@ -418,6 +416,13 @@ function ensureTransferModalStyles(): void {
       background: var(--dtf-green-hover);
       border-color: var(--dtf-green-hover);
     }
+
+    .sc-dtf-btn:focus-visible,
+    .sc-dtf-close:focus-visible,
+    .sc-dtf-preset-btn:focus-visible {
+      outline: 2px solid var(--dtf-accent);
+      outline-offset: 2px;
+    }
   `;
   document.head.appendChild(style);
 }
@@ -426,6 +431,7 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
   private overlayEl: HTMLDivElement | null = null;
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
   private submitting = false;
+  private previouslyFocusedEl: HTMLElement | null = null;
 
   public isOpen(): boolean {
     return this.overlayEl !== null;
@@ -438,7 +444,9 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
   }
 
   public openMoveToGroup(options: DayMoveFoodModalOptions): void {
-    this.close();
+    const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+    this.close(false);
+    this.previouslyFocusedEl = prevFocus;
     ensureTransferModalStyles();
 
     const groups = options.mealGroups;
@@ -493,7 +501,7 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
               ${renderGroupOptions()}
             </div>
           </div>
-          <div class="sc-dtf-error" data-dtf-error style="display: none;"></div>
+          <div class="sc-dtf-error" data-dtf-error role="alert" aria-live="assertive" style="display: none;"></div>
         </div>
 
         <div class="sc-dtf-footer">
@@ -544,8 +552,10 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
       }
       try {
         await options.onConfirm(chosen.index, chosen.label);
+        if (this.overlayEl !== overlay) return;
         this.close();
       } catch (err) {
+        if (this.overlayEl !== overlay) return;
         this.submitting = false;
         if (confirmBtn) {
           confirmBtn.disabled = false;
@@ -573,7 +583,9 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
   }
 
   public openCopyToDate(options: DayCopyFoodModalOptions): void {
-    this.close();
+    const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+    this.close(false);
+    this.previouslyFocusedEl = prevFocus;
     ensureTransferModalStyles();
 
     const today = fromLocalJsDate();
@@ -648,7 +660,7 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
             </div>
           </label>
 
-          <div class="sc-dtf-error" data-dtf-error style="display: none;"></div>
+          <div class="sc-dtf-error" data-dtf-error role="alert" aria-live="assertive" style="display: none;"></div>
         </div>
 
         <div class="sc-dtf-footer">
@@ -718,8 +730,10 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
           targetGroupLabel,
           preserveOriginalTime,
         });
+        if (this.overlayEl !== overlay) return;
         this.close();
       } catch (err) {
+        if (this.overlayEl !== overlay) return;
         this.submitting = false;
         if (confirmBtn) {
           confirmBtn.disabled = false;
@@ -746,7 +760,7 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
     dateInput?.focus();
   }
 
-  public close(): void {
+  public close(restoreFocus = true): void {
     this.submitting = false;
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler, true);
@@ -756,10 +770,15 @@ export class DayTransferFoodModal implements DayTransferFoodModalPort {
       this.overlayEl.remove();
       this.overlayEl = null;
     }
+    const prevFocus = this.previouslyFocusedEl;
+    this.previouslyFocusedEl = null;
+    if (restoreFocus) {
+      restoreFocusSafely(prevFocus);
+    }
   }
 
   public dispose(): void {
-    this.close();
+    this.close(false);
     document.getElementById(DAY_TRANSFER_FOOD_STYLE_ID)?.remove();
   }
 

@@ -120,6 +120,36 @@ export interface CloudPrefsHost {
 }
 
 /**
+ * Validates a `webViewLink` returned by Clockie H2 Bridge before opening it in a
+ * browser tab, requiring `https:` and a `google.com` host (or falling back to a
+ * canonical Google Sheets URL when a valid `fileId` is provided).
+ */
+export function sanitizeGoogleSheetsWebViewLink(
+  rawUrl: string | undefined,
+  fileId?: string
+): string {
+  const candidate = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (candidate) {
+    try {
+      const parsed = new URL(candidate);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        parsed.protocol === 'https:' &&
+        (host === 'google.com' || host.endsWith('.google.com'))
+      ) {
+        return parsed.toString();
+      }
+    } catch {
+      // Fall through to safe fileId URL fallback
+    }
+  }
+  const cleanId = typeof fileId === 'string' ? fileId.trim() : '';
+  return cleanId
+    ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(cleanId)}/edit`
+    : '';
+}
+
+/**
  * Coordinates H2 Bridge cloud drives, Google Sheets conversion/fallback,
  * user preference persistence, and local/cloud JSON backup & restore.
  */
@@ -313,11 +343,10 @@ export class CloudPrefsCoordinator {
         );
       }
 
-      const sheetUrl =
-        res.result?.webViewLink ||
-        (res.result?.fileId
-          ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(res.result.fileId)}/edit`
-          : '');
+      const sheetUrl = sanitizeGoogleSheetsWebViewLink(
+        res.result?.webViewLink,
+        res.result?.fileId
+      );
 
       if (sheetUrl) {
         await this.deps.messageBus.sendRuntimeMessage<OpenTabUrlResponse>({

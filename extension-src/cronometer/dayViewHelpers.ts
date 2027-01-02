@@ -67,14 +67,23 @@ export function formatFullDisplayDate(d: CalendarDate): string {
   return `${dow}, ${d.day} ${monthName} ${d.year}`;
 }
 
+const COMPACT_INT_FORMATTER = new Intl.NumberFormat('en-GB', {
+  maximumFractionDigits: 0,
+  minimumFractionDigits: 0,
+});
+
+const COMPACT_ONE_DEC_FORMATTER = new Intl.NumberFormat('en-GB', {
+  maximumFractionDigits: 1,
+  minimumFractionDigits: 0,
+});
+
 /** Formats numeric weights/calories cleanly with grouping and up to 1 decimal place. */
 export function formatCompactMetric(value: number): string {
   if (!Number.isFinite(value)) return '0';
   const rounded = Math.round(value * 10) / 10;
-  return new Intl.NumberFormat('en-GB', {
-    maximumFractionDigits: Number.isInteger(rounded) ? 0 : 1,
-    minimumFractionDigits: 0,
-  }).format(rounded);
+  return (Number.isInteger(rounded) ? COMPACT_INT_FORMATTER : COMPACT_ONE_DEC_FORMATTER).format(
+    rounded
+  );
 }
 
 /** Returns the normalized diary entry kind, defaulting omitted values to "food". */
@@ -214,6 +223,54 @@ export function filterDayFoodItems(
   );
 }
 
+/** Shared column comparator for Day View entries, keeping blank numeric/time cells at the bottom. */
+export function compareDayFoodItems(
+  a: DayFoodItem,
+  b: DayFoodItem,
+  sortKey: DaySortKey,
+  sortDir: DaySortDir
+): number {
+  const factor = sortDir === 'asc' ? 1 : -1;
+  let cmp = 0;
+  if (sortKey === 'time') {
+    if (!a.time && !b.time) {
+      cmp = 0;
+    } else if (!a.time) {
+      return 1;
+    } else if (!b.time) {
+      return -1;
+    } else {
+      cmp = a.time.localeCompare(b.time);
+    }
+  } else if (sortKey === 'name') {
+    cmp = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  } else if (sortKey === 'weight') {
+    if (a.weight === null && b.weight === null) {
+      cmp = 0;
+    } else if (a.weight === null) {
+      return 1;
+    } else if (b.weight === null) {
+      return -1;
+    } else {
+      cmp = a.weight - b.weight;
+    }
+  } else if (sortKey === 'calories') {
+    if (a.calories === null && b.calories === null) {
+      cmp = 0;
+    } else if (a.calories === null) {
+      return 1;
+    } else if (b.calories === null) {
+      return -1;
+    } else {
+      cmp = a.calories - b.calories;
+    }
+  }
+  if (cmp === 0) {
+    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  }
+  return cmp * factor;
+}
+
 /** Sorts diary entries by the chosen file-manager column, keeping blank numeric cells at the bottom. */
 export function sortDayFoodItems(
   items: readonly DayFoodItem[],
@@ -221,45 +278,5 @@ export function sortDayFoodItems(
   sortDir: DaySortDir
 ): DayFoodItem[] {
   if (!sortKey) return [...items];
-  const factor = sortDir === 'asc' ? 1 : -1;
-  return [...items].sort((a, b) => {
-    let cmp = 0;
-    if (sortKey === 'time') {
-      if (!a.time && !b.time) {
-        cmp = 0;
-      } else if (!a.time) {
-        return 1;
-      } else if (!b.time) {
-        return -1;
-      } else {
-        cmp = a.time.localeCompare(b.time);
-      }
-    } else if (sortKey === 'name') {
-      cmp = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-    } else if (sortKey === 'weight') {
-      if (a.weight === null && b.weight === null) {
-        cmp = 0;
-      } else if (a.weight === null) {
-        return 1;
-      } else if (b.weight === null) {
-        return -1;
-      } else {
-        cmp = a.weight - b.weight;
-      }
-    } else if (sortKey === 'calories') {
-      if (a.calories === null && b.calories === null) {
-        cmp = 0;
-      } else if (a.calories === null) {
-        return 1;
-      } else if (b.calories === null) {
-        return -1;
-      } else {
-        cmp = a.calories - b.calories;
-      }
-    }
-    if (cmp === 0) {
-      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-    }
-    return cmp * factor;
-  });
+  return [...items].sort((a, b) => compareDayFoodItems(a, b, sortKey, sortDir));
 }

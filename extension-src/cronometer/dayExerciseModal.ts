@@ -13,7 +13,6 @@
 
 import { escapeHtml } from '../shared/validation.ts';
 import { CalendarDate } from './calendarPanel.ts';
-import { formatLocalTimeHm } from './dayNoteModal.ts';
 import { formatFullDisplayDate } from './dayView.ts';
 import { DayMealGroupOption, RecentExerciseItem } from './directApiClient.ts';
 import {
@@ -23,6 +22,14 @@ import {
   ExerciseCatalogSpec,
   formatExerciseSpecDisplayName,
 } from './directRpcProtocol.ts';
+import {
+  capturePreviouslyFocusedElement,
+  formatCurrentLocalTimeHm as formatLocalTimeHm,
+  MODAL_SYSTEM_FONT_STACK,
+  MODAL_Z_INDEX,
+  normalizeTimeToHm,
+  restoreFocusSafely,
+} from './modalShared.ts';
 import { ThemeMode } from './types.ts';
 
 export const DAY_EXERCISE_MODAL_ID = 'cronometer-sc-day-exercise-modal';
@@ -78,16 +85,6 @@ export interface DayExerciseModalPort {
   close(): void;
   isOpen(): boolean;
   dispose(): void;
-}
-
-function normalizeTimeToHm(raw: string | undefined): string {
-  const trimmed = String(raw ?? '').trim();
-  const match = trimmed.match(/^(\d{1,2}):(\d{2})/);
-  if (!match) return '';
-  const hh = Number.parseInt(match[1], 10);
-  const mm = Number.parseInt(match[2], 10);
-  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
-  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
 function formatKcalInputValue(kcal: number): string {
@@ -173,13 +170,13 @@ function buildExerciseModalCss(): string {
     #${DAY_EXERCISE_MODAL_ID} {
       position: fixed;
       inset: 0;
-      z-index: 2147483644;
+      z-index: ${MODAL_Z_INDEX.crudDialog};
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 20px;
       background: rgba(15, 23, 42, 0.56);
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-family: ${MODAL_SYSTEM_FONT_STACK};
       box-sizing: border-box;
       user-select: text;
     }
@@ -509,6 +506,13 @@ function buildExerciseModalCss(): string {
       background: var(--de-red-bg);
       border-color: var(--de-red);
     }
+
+    .sc-de-btn:focus-visible,
+    .sc-de-close:focus-visible,
+    .sc-de-list-item:focus-visible {
+      outline: 2px solid var(--de-accent);
+      outline-offset: 2px;
+    }
   `;
 }
 
@@ -532,7 +536,9 @@ export class DayExerciseModal implements DayExerciseModalPort {
 
   private catalog: ExerciseCatalogData | null = null;
   private recent: RecentExerciseItem[] = [];
+  private visibleRecent: RecentExerciseItem[] = [];
   private loadingData = false;
+  private catalogLoadError: string | null = null;
 
   private searchQuery = '';
   private selectedGroupFilterId: number | null = null;
@@ -554,10 +560,13 @@ export class DayExerciseModal implements DayExerciseModalPort {
   private timeStr = '';
   private submitting = false;
   private errorText: string | null = null;
+  private previouslyFocusedEl: HTMLElement | null = null;
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
   public open(ctx: DayExerciseModalContext): void {
-    this.close();
+    const prevFocus = this.previouslyFocusedEl ?? capturePreviouslyFocusedElement();
+    this.close(false);
+    this.previouslyFocusedEl = prevFocus;
     ensureExerciseModalStyles();
 
     this.openSessionId += 1;
@@ -566,7 +575,9 @@ export class DayExerciseModal implements DayExerciseModalPort {
     this.ctx = ctx;
     this.catalog = null;
     this.recent = [];
+    this.visibleRecent = [];
     this.loadingData = true;
+    this.catalogLoadError = null;
     this.searchQuery = '';
     this.selectedGroupFilterId = null;
     this.submitting = false;
@@ -654,18 +665,25 @@ export class DayExerciseModal implements DayExerciseModalPort {
     }
   }
 
-  public close(): void {
+  public close(restoreFocus = true): void {
     this.openSessionId += 1;
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler, true);
       this.keydownHandler = null;
     }
     this.ctx = null;
+    this.visibleRecent = [];
     this.submitting = false;
     this.errorText = null;
+    this.catalogLoadError = null;
     if (this.overlayEl) {
       this.overlayEl.remove();
       this.overlayEl = null;
+    }
+    const prevFocus = this.previouslyFocusedEl;
+    this.previouslyFocusedEl = null;
+    if (restoreFocus) {
+      restoreFocusSafely(prevFocus);
     }
   }
 
@@ -674,7 +692,7 @@ export class DayExerciseModal implements DayExerciseModalPort {
   }
 
   public dispose(): void {
-    this.close();
+    this.close(false);
     document.getElementById(DAY_EXERCISE_STYLE_ID)?.remove();
   }
 
@@ -683,13 +701,23 @@ export class DayExerciseModal implements DayExerciseModalPort {
     ctx: DayExerciseModalContext
   ): Promise<void> {
     try {
+      let catalogError: string | null = null;
       const [catalog, recent] = await Promise.all([
-        ctx.loadCatalog().catch(() => null),
-        ctx.loadRecent().catch(() => [] as RecentExerciseItem[]),
+        ctx.loadCatalog().catch((err) => {
+          console.warn('[Cronometer Shortcode] Failed to load exercise catalog:', err);
+          catalogError =
+            err instanceof Error ? err.message : 'Could not load the Cronometer exercise library.';
+          return null;
+        }),
+        ctx.loadRecent().catch((err) => {
+          console.warn('[Cronometer Shortcode] Failed to load recent exercises:', err);
+          return [] as RecentExerciseItem[];
+        }),
       ]);
       if (sessionId !== this.openSessionId || !this.isOpen()) return;
 
       this.catalog = catalog;
+      this.catalogLoadError = catalog ? null : catalogError;
       this.recent = deduplicateRecentExercises(recent);
       this.loadingData = false;
 
@@ -723,9 +751,12 @@ export class DayExerciseModal implements DayExerciseModalPort {
           searchEl.setSelectionRange(len, len);
         }
       }
-    } catch {
+    } catch (err) {
       if (sessionId !== this.openSessionId || !this.isOpen()) return;
+      console.warn('[Cronometer Shortcode] Unexpected error loading exercise data:', err);
       this.loadingData = false;
+      this.catalogLoadError =
+        err instanceof Error ? err.message : 'Could not load Cronometer exercises.';
       this.render();
     }
   }
@@ -847,6 +878,7 @@ export class DayExerciseModal implements DayExerciseModalPort {
   private renderPickerListHtml(): string {
     const query = this.searchQuery.trim();
     const queryLower = query.toLowerCase();
+    this.visibleRecent = [];
 
     if (this.loadingData && !this.catalog && this.recent.length === 0) {
       return '<div class="sc-de-list-empty">Loading Cronometer exercises…</div>';
@@ -854,21 +886,28 @@ export class DayExerciseModal implements DayExerciseModalPort {
 
     const sections: string[] = [];
 
+    if (!this.catalog && this.catalogLoadError) {
+      sections.push(
+        `<div class="sc-de-error" role="alert" style="margin: 8px;">Could not load the exercise library: ${escapeHtml(this.catalogLoadError)}</div>`
+      );
+    }
+
     // Recent exercises (shown when no group filter is active, filtered by query if typed)
     if (this.selectedGroupFilterId === null && this.recent.length > 0) {
       const matchingRecent = queryLower
         ? this.recent.filter((r) => r.name.toLowerCase().includes(queryLower))
         : this.recent;
       if (matchingRecent.length > 0) {
-        const itemsHtml = matchingRecent
-          .slice(0, 12)
+        const shownRecent = matchingRecent.slice(0, 12);
+        this.visibleRecent = shownRecent;
+        const itemsHtml = shownRecent
           .map((item, idx) => {
             const isSelected =
               this.selectedActivityId === item.activityId &&
               this.selectedSpecId === item.activitySpecId &&
               this.selectedDisplayName.toLowerCase() === item.name.toLowerCase();
             return `
-              <button type="button" class="sc-de-list-item ${isSelected ? 'is-selected' : ''}" data-de-recent-idx="${idx}">
+              <button type="button" class="sc-de-list-item ${isSelected ? 'is-selected' : ''}" data-de-recent-idx="${idx}" role="option" aria-selected="${isSelected ? 'true' : 'false'}">
                 <span>${escapeHtml(item.name)}</span>
                 <span class="sc-de-item-meta">${escapeHtml(String(Math.round(item.minutes * 10) / 10))} min · -${Math.round(item.burnedKcal)} kcal</span>
               </button>
@@ -893,7 +932,7 @@ export class DayExerciseModal implements DayExerciseModalPort {
             const isSelected = this.selectedActivityId === act.activityId;
             const meta = act.groupName || act.categoryName || `${act.specs.length} efforts`;
             return `
-              <button type="button" class="sc-de-list-item ${isSelected ? 'is-selected' : ''}" data-de-activity-id="${act.activityId}">
+              <button type="button" class="sc-de-list-item ${isSelected ? 'is-selected' : ''}" data-de-activity-id="${act.activityId}" role="option" aria-selected="${isSelected ? 'true' : 'false'}">
                 <span>${escapeHtml(act.name)}</span>
                 <span class="sc-de-item-meta">${escapeHtml(meta)}</span>
               </button>
@@ -980,7 +1019,7 @@ export class DayExerciseModal implements DayExerciseModalPort {
             ${groupFilterOptionsHtml}
           </select>
         </div>
-        <div class="sc-de-list-box" id="sc-de-picker-list">
+        <div class="sc-de-list-box" id="sc-de-picker-list" role="listbox" aria-label="Exercises">
           ${this.renderPickerListHtml()}
         </div>
       `;
@@ -1097,17 +1136,13 @@ export class DayExerciseModal implements DayExerciseModalPort {
                     value="${escapeHtml(this.timeStr)}"
                     ${this.submitting ? 'disabled' : ''}
                   />
-                  ${
-                    this.timeStr
-                      ? `<button type="button" class="sc-de-btn" id="sc-de-clear-time-btn" title="Clear timestamp" ${this.submitting ? 'disabled' : ''}>Clear</button>`
-                      : ''
-                  }
+                  <button type="button" class="sc-de-btn" id="sc-de-clear-time-btn" title="Clear timestamp"${this.timeStr ? '' : ' hidden'}${this.submitting ? ' disabled' : ''}>Clear</button>
                 </div>
               </div>
             </div>
 
             <div class="sc-de-hint">Press Ctrl+Enter to save or Esc to cancel.</div>
-            ${this.errorText ? `<div class="sc-de-error">${escapeHtml(this.errorText)}</div>` : ''}
+            ${this.errorText ? `<div class="sc-de-error" role="alert">${escapeHtml(this.errorText)}</div>` : ''}
           </div>
 
           <div class="sc-de-footer">
@@ -1146,17 +1181,33 @@ export class DayExerciseModal implements DayExerciseModalPort {
     root.querySelector('#sc-de-delete-btn')?.addEventListener('click', () => {
       if (this.submitting || !ctx.onRequestDelete) return;
       const onDelete = ctx.onRequestDelete;
-      this.close();
+      this.close(false);
       onDelete();
+    });
+
+    const pickerBox = root.querySelector<HTMLElement>('#sc-de-picker-list');
+    pickerBox?.addEventListener('click', (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      const recentBtn = target?.closest<HTMLButtonElement>('[data-de-recent-idx]');
+      if (recentBtn) {
+        const idx = Number.parseInt(recentBtn.dataset.deRecentIdx ?? '', 10);
+        const item = this.visibleRecent[idx];
+        if (item) this.selectRecentExercise(item);
+        return;
+      }
+      const actBtn = target?.closest<HTMLButtonElement>('[data-de-activity-id]');
+      if (actBtn) {
+        const actId = Number.parseInt(actBtn.dataset.deActivityId ?? '', 10);
+        const act = this.catalog?.activitiesById[actId];
+        if (act) this.selectCatalogActivity(act);
+      }
     });
 
     const searchInput = root.querySelector<HTMLInputElement>('#sc-de-search-input');
     searchInput?.addEventListener('input', () => {
       this.searchQuery = searchInput.value;
-      const pickerBox = root.querySelector<HTMLElement>('#sc-de-picker-list');
       if (pickerBox) {
         pickerBox.innerHTML = this.renderPickerListHtml();
-        this.bindPickerItemClicks(pickerBox);
       }
     });
 
@@ -1164,17 +1215,10 @@ export class DayExerciseModal implements DayExerciseModalPort {
     groupFilter?.addEventListener('change', () => {
       const val = Number.parseInt(groupFilter.value, 10);
       this.selectedGroupFilterId = Number.isInteger(val) && val > 0 ? val : null;
-      const pickerBox = root.querySelector<HTMLElement>('#sc-de-picker-list');
       if (pickerBox) {
         pickerBox.innerHTML = this.renderPickerListHtml();
-        this.bindPickerItemClicks(pickerBox);
       }
     });
-
-    const pickerBox = root.querySelector<HTMLElement>('#sc-de-picker-list');
-    if (pickerBox) {
-      this.bindPickerItemClicks(pickerBox);
-    }
 
     const effortSelect = root.querySelector<HTMLSelectElement>('#sc-de-effort-select');
     effortSelect?.addEventListener('change', () => {
@@ -1238,17 +1282,21 @@ export class DayExerciseModal implements DayExerciseModalPort {
     });
 
     const timeInput = root.querySelector<HTMLInputElement>('#sc-de-time-input');
+    const clearTimeBtn = root.querySelector<HTMLButtonElement>('#sc-de-clear-time-btn');
     timeInput?.addEventListener('input', () => {
-      const hadTime = this.timeStr.length > 0;
       this.timeStr = timeInput.value;
-      if (hadTime !== (this.timeStr.length > 0)) {
-        this.render();
+      if (clearTimeBtn) {
+        clearTimeBtn.hidden = this.timeStr.length === 0;
       }
     });
 
-    root.querySelector('#sc-de-clear-time-btn')?.addEventListener('click', () => {
+    clearTimeBtn?.addEventListener('click', () => {
       this.timeStr = '';
-      this.render();
+      if (timeInput) {
+        timeInput.value = '';
+        timeInput.focus();
+      }
+      clearTimeBtn.hidden = true;
     });
 
     const form = root.querySelector<HTMLFormElement>('#sc-de-form');
@@ -1258,32 +1306,10 @@ export class DayExerciseModal implements DayExerciseModalPort {
     });
   }
 
-  private bindPickerItemClicks(container: HTMLElement): void {
-    const queryLower = this.searchQuery.trim().toLowerCase();
-    const matchingRecent = queryLower
-      ? this.recent.filter((r) => r.name.toLowerCase().includes(queryLower))
-      : this.recent;
-
-    for (const btn of Array.from(container.querySelectorAll<HTMLButtonElement>('[data-de-recent-idx]'))) {
-      btn.addEventListener('click', () => {
-        const idx = Number.parseInt(btn.dataset.deRecentIdx ?? '', 10);
-        const item = matchingRecent[idx];
-        if (item) this.selectRecentExercise(item);
-      });
-    }
-
-    for (const btn of Array.from(container.querySelectorAll<HTMLButtonElement>('[data-de-activity-id]'))) {
-      btn.addEventListener('click', () => {
-        const actId = Number.parseInt(btn.dataset.deActivityId ?? '', 10);
-        const act = this.catalog?.activitiesById[actId];
-        if (act) this.selectCatalogActivity(act);
-      });
-    }
-  }
-
   private async handleSubmit(): Promise<void> {
     if (!this.ctx || this.submitting) return;
     const ctx = this.ctx;
+    const sessionId = this.openSessionId;
 
     if (this.selectedActivityId <= 0 || !this.selectedDisplayName.trim()) {
       this.errorText = 'Please select an exercise before saving.';
@@ -1332,8 +1358,10 @@ export class DayExerciseModal implements DayExerciseModalPort {
         order: nextOrder,
         time: normalizeTimeToHm(this.timeStr),
       });
+      if (sessionId !== this.openSessionId || this.ctx !== ctx || !this.overlayEl) return;
       this.close();
     } catch (err) {
+      if (sessionId !== this.openSessionId || this.ctx !== ctx || !this.overlayEl) return;
       this.submitting = false;
       this.errorText =
         err instanceof Error ? err.message : 'Could not save exercise in Cronometer.';
