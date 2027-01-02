@@ -3,7 +3,11 @@
 
 /**
  * Purpose: Composition root factory and React Context provider injecting
- * concrete infrastructure service instances into the downloader SPA.
+ * concrete infrastructure service instances into the downloader SPA and
+ * disposing all owned services on unmount.
+ * Docs:
+ * - React createContext: https://react.dev/reference/react/createContext
+ * - React useEffect Cleanup: https://react.dev/reference/react/useEffect
  */
 
 import React, { createContext, useContext, useEffect, useMemo } from 'react';
@@ -45,6 +49,7 @@ export function AppServicesProvider({
     // Only dispose services created by this provider (caller-injected mocks manage their own lifecycle)
     if (services) return undefined;
     return () => {
+      value.extensionPackager.dispose();
       value.deployScriptDownloader.dispose();
     };
   }, [services, value]);

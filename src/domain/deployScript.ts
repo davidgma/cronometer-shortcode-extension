@@ -4,6 +4,9 @@
 /**
  * Purpose: Pure domain validator verifying that the bundled Bash deployment script
  * matches the single-source version, target directory, and ZIP base name constants.
+ * Docs:
+ * - GNU Bash Manual: https://www.gnu.org/software/bash/manual/
+ * - RegExp Reference: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RegExp
  */
 
 import { ValidationError } from '../../extension-src/shared/errors';

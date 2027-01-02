@@ -77,6 +77,19 @@
     }
     return result;
   }
+  function normalizeHexColor(value, fallback) {
+    if (typeof value !== "string") return fallback;
+    const trimmed = value.trim();
+    if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
+      return trimmed.toLowerCase();
+    }
+    const shortMatch = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
+    if (shortMatch) {
+      const [, r, g, b] = shortMatch;
+      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+    }
+    return fallback;
+  }
 
   // extension-src/cronometer/calendarPanel.ts
   var MONTH_NAMES = [
@@ -137,12 +150,95 @@
     if (!a || !b) return false;
     return a.year === b.year && a.month === b.month && a.day === b.day;
   }
+  function addDaysUtc(d, deltaDays) {
+    const dt = new Date(Date.UTC(d.year, d.month - 1, d.day + deltaDays));
+    return {
+      year: dt.getUTCFullYear(),
+      month: dt.getUTCMonth() + 1,
+      day: dt.getUTCDate()
+    };
+  }
   function normalizeDateRange(a, b) {
     const diff = diffDaysUtc(a, b);
     if (diff >= 0) {
       return { start: a, end: b, dayDiff: diff };
     }
     return { start: b, end: a, dayDiff: Math.abs(diff) };
+  }
+  function applyCalendarArrowStep(input) {
+    const { primary, rangeStart, rangeEnd, rangeActiveEnd, fallbackDate, deltaDays, shiftKey } = input;
+    const hasRange = Boolean(rangeStart && rangeEnd);
+    if (hasRange && rangeStart && rangeEnd) {
+      if (!shiftKey) {
+        const nextStart = addDaysUtc(rangeStart, deltaDays);
+        const nextEnd3 = addDaysUtc(rangeEnd, deltaDays);
+        const nextPrimary = primary ? addDaysUtc(primary, deltaDays) : nextStart;
+        const nextActive = rangeActiveEnd ? addDaysUtc(rangeActiveEnd, deltaDays) : nextEnd3;
+        const focusDate = deltaDays < 0 ? nextStart : nextEnd3;
+        return {
+          primary: nextPrimary,
+          rangeStart: nextStart,
+          rangeEnd: nextEnd3,
+          rangeDiff: Math.abs(diffDaysUtc(nextStart, nextEnd3)),
+          rangeActiveEnd: nextActive,
+          focusDate
+        };
+      }
+      const anchor2 = primary ?? rangeStart;
+      const movingEnd = rangeActiveEnd ?? (isSameCalendarDate(anchor2, rangeStart) ? rangeEnd : rangeStart);
+      const nextEnd2 = addDaysUtc(movingEnd, deltaDays);
+      if (isSameCalendarDate(anchor2, nextEnd2)) {
+        return {
+          primary: anchor2,
+          rangeStart: null,
+          rangeEnd: null,
+          rangeDiff: null,
+          rangeActiveEnd: anchor2,
+          focusDate: anchor2
+        };
+      }
+      const norm2 = normalizeDateRange(anchor2, nextEnd2);
+      return {
+        primary: anchor2,
+        rangeStart: norm2.start,
+        rangeEnd: norm2.end,
+        rangeDiff: norm2.dayDiff,
+        rangeActiveEnd: nextEnd2,
+        focusDate: nextEnd2
+      };
+    }
+    const anchor = primary ?? fallbackDate;
+    if (!shiftKey) {
+      const next = addDaysUtc(anchor, deltaDays);
+      return {
+        primary: next,
+        rangeStart: null,
+        rangeEnd: null,
+        rangeDiff: null,
+        rangeActiveEnd: next,
+        focusDate: next
+      };
+    }
+    const nextEnd = addDaysUtc(anchor, deltaDays);
+    if (isSameCalendarDate(anchor, nextEnd)) {
+      return {
+        primary: anchor,
+        rangeStart: null,
+        rangeEnd: null,
+        rangeDiff: null,
+        rangeActiveEnd: anchor,
+        focusDate: anchor
+      };
+    }
+    const norm = normalizeDateRange(anchor, nextEnd);
+    return {
+      primary: anchor,
+      rangeStart: norm.start,
+      rangeEnd: norm.end,
+      rangeDiff: norm.dayDiff,
+      rangeActiveEnd: nextEnd,
+      focusDate: nextEnd
+    };
   }
   function addMonths(year, month, deltaMonths) {
     const zeroBasedTotal = year * 12 + (month - 1) + deltaMonths;
@@ -677,6 +773,7 @@
       this.rangeStart = null;
       this.rangeEnd = null;
       this.rangeDiff = null;
+      this.rangeActiveEnd = null;
       this.completedIsoDates = /* @__PURE__ */ new Set();
       this.midnightIntervalId = null;
       this.lastRenderSignature = "";
@@ -719,7 +816,9 @@
             this.rangeStart = range.start;
             this.rangeEnd = range.end;
             this.rangeDiff = range.dayDiff;
+            this.rangeActiveEnd = parsed;
             this.syncSelectionInPlace();
+            dayBtn.focus({ preventScroll: true });
             this.callbacks?.onSelectRange?.(range.start, range.end, range.dayDiff);
             return;
           }
@@ -727,7 +826,9 @@
           this.rangeStart = null;
           this.rangeEnd = null;
           this.rangeDiff = null;
+          this.rangeActiveEnd = parsed;
           this.syncSelectionInPlace();
+          dayBtn.focus({ preventScroll: true });
           return;
         }
         const actionBtn = target.closest("[data-cal-action]");
@@ -741,6 +842,7 @@
             this.rangeStart = null;
             this.rangeEnd = null;
             this.rangeDiff = null;
+            this.rangeActiveEnd = this.selectedPrimary;
             this.syncSelectionInPlace();
           }
           return;
@@ -763,8 +865,88 @@
         this.rangeStart = null;
         this.rangeEnd = null;
         this.rangeDiff = null;
+        this.rangeActiveEnd = parsed;
         this.syncSelectionInPlace();
         this.callbacks?.onSelectDate(parsed);
+      };
+      this.handleRootKeyDown = (ev) => {
+        if (!this.rootEl) return;
+        if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        const target = ev.target instanceof HTMLElement ? ev.target : null;
+        if (!target || !this.rootEl.contains(target)) return;
+        if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT") {
+          return;
+        }
+        const focusedDayBtn = target.closest("[data-cal-date]");
+        if (ev.key === "ArrowLeft" || ev.key === "ArrowRight" || ev.key === "ArrowUp" || ev.key === "ArrowDown") {
+          const deltaDays = ev.key === "ArrowLeft" ? -1 : ev.key === "ArrowRight" ? 1 : ev.key === "ArrowUp" ? -7 : 7;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const focusedDate = focusedDayBtn ? parseIsoDateKey(focusedDayBtn.dataset.calDate ?? "") : null;
+          const inPinnedCard = Boolean(focusedDayBtn?.closest(".sc-cal-card-pinned"));
+          const step = applyCalendarArrowStep({
+            primary: this.selectedPrimary,
+            rangeStart: this.rangeStart,
+            rangeEnd: this.rangeEnd,
+            rangeActiveEnd: this.rangeActiveEnd,
+            fallbackDate: focusedDate ?? this.today,
+            deltaDays,
+            shiftKey: ev.shiftKey
+          });
+          this.selectedPrimary = step.primary;
+          this.rangeStart = step.rangeStart;
+          this.rangeEnd = step.rangeEnd;
+          this.rangeDiff = step.rangeDiff;
+          this.rangeActiveEnd = step.rangeActiveEnd;
+          const focusIso = toIsoDateKey(step.focusDate);
+          const preferredCardSelector = inPinnedCard ? ".sc-cal-card-pinned" : ".sc-cal-card-center";
+          let targetBtn = this.rootEl.querySelector(
+            `${preferredCardSelector} [data-cal-date="${focusIso}"][data-cal-highlightable="1"]`
+          ) ?? this.rootEl.querySelector(
+            `[data-cal-date="${focusIso}"][data-cal-highlightable="1"]`
+          );
+          if (!targetBtn) {
+            this.centerYear = step.focusDate.year;
+            this.centerMonth = step.focusDate.month;
+            this.renderCalendarDom();
+            targetBtn = this.rootEl.querySelector(
+              `.sc-cal-card-center [data-cal-date="${focusIso}"][data-cal-highlightable="1"]`
+            ) ?? this.rootEl.querySelector(`[data-cal-date="${focusIso}"]`);
+          } else {
+            this.syncSelectionInPlace();
+          }
+          targetBtn?.focus({ preventScroll: false });
+          if (this.rangeStart && this.rangeEnd && this.rangeDiff !== null) {
+            this.callbacks?.onSelectRange?.(this.rangeStart, this.rangeEnd, this.rangeDiff);
+          }
+          return;
+        }
+        if (ev.key === "Enter" && (focusedDayBtn || target === this.rootEl)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (this.rangeStart && this.rangeEnd) {
+            this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
+          } else {
+            const chosen = this.selectedPrimary ?? (focusedDayBtn ? parseIsoDateKey(focusedDayBtn.dataset.calDate ?? "") : null);
+            if (chosen) {
+              this.callbacks?.onSelectDate(chosen);
+            }
+          }
+          return;
+        }
+        if (ev.key === "Escape" && this.rangeStart && this.rangeEnd) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this.rangeStart = null;
+          this.rangeEnd = null;
+          this.rangeDiff = null;
+          this.rangeActiveEnd = this.selectedPrimary;
+          this.syncSelectionInPlace();
+          if (this.selectedPrimary) {
+            const anchorIso = toIsoDateKey(this.selectedPrimary);
+            this.rootEl.querySelector(`[data-cal-date="${anchorIso}"][data-cal-highlightable="1"]`)?.focus({ preventScroll: true });
+          }
+        }
       };
     }
     mount(hostEl, callbacks) {
@@ -775,9 +957,11 @@
         const root = document.createElement("div");
         root.id = "cronometer-sc-calendar-root";
         root.className = "sc-cal-root";
+        root.tabIndex = -1;
         root.dataset.theme = this.theme;
         root.addEventListener("click", this.handleRootClick);
         root.addEventListener("dblclick", this.handleRootDblClick);
+        root.addEventListener("keydown", this.handleRootKeyDown);
         this.hostEl.innerHTML = "";
         this.hostEl.appendChild(root);
         this.rootEl = root;
@@ -813,6 +997,7 @@
       this.rangeStart = null;
       this.rangeEnd = null;
       this.rangeDiff = null;
+      this.rangeActiveEnd = this.selectedPrimary;
       if (this.rootEl) {
         this.syncSelectionInPlace();
       }
@@ -833,6 +1018,7 @@
       if (this.rootEl) {
         this.rootEl.removeEventListener("click", this.handleRootClick);
         this.rootEl.removeEventListener("dblclick", this.handleRootDblClick);
+        this.rootEl.removeEventListener("keydown", this.handleRootKeyDown);
         this.rootEl.remove();
       }
       this.styleEl?.remove();
@@ -915,7 +1101,7 @@
         }
         const baseDateLabel = formatShortDisplayDate(cell.date);
         const ariaLabel = isComplete ? `${baseDateLabel} (Completed)` : baseDateLabel;
-        const tooltip = `${baseDateLabel}${isComplete ? " \xB7 Completed" : ""} \xB7 Double-click to open Day View \xB7 Shift-click for range`;
+        const tooltip = `${baseDateLabel}${isComplete ? " \xB7 Completed" : ""} \xB7 Double-click or Enter to open Day View \xB7 Arrows / Shift+Arrows to move or select range`;
         const isSelected = classes.includes("sc-cal-day-selected");
         const ariaCurrentAttr = isToday ? ' aria-current="date"' : "";
         return `<button type="button" class="${classes.join(" ")}" data-cal-date="${cell.isoKey}" data-cal-highlightable="${canHighlight ? "1" : "0"}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? "true" : "false"}"${ariaCurrentAttr}>${cell.date.day}</button>`;
@@ -1763,14 +1949,14 @@
 
   // extension-src/shared/version.ts
   var APP_NAME = "Cronometer Shortcode Extension";
-  var APP_VERSION = "1.374";
+  var APP_VERSION = "1.377";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
   var APP_LICENSE_SUMMARY = `${APP_LICENSE_SPDX} \xB7 \xA9 ${APP_COPYRIGHT_YEAR} ${APP_AUTHOR}`;
   var CONFIG_EXPORT_BASE_NAME = "cronometer-shortcodes-config";
   var TARGET_DIRECTORY = "cronometer-helper";
-  var DEPLOY_SCRIPT_VERSION = "1.002";
+  var DEPLOY_SCRIPT_VERSION = "1.003";
   function toManifestVersion(displayVersion) {
     const match = String(displayVersion).trim().match(/^(\d+)\.(\d)(\d)(\d)$/);
     if (!match) {
@@ -2249,6 +2435,210 @@
       this.listeners.length = 0;
     }
   };
+
+  // extension-src/shared/ooxmlWorkbook.ts
+  var SHARED_TEXT_ENCODER = new TextEncoder();
+  var CRC32_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+      }
+      table[i] = c >>> 0;
+    }
+    return table;
+  })();
+  function computeCrc32(bytes) {
+    let crc = 4294967295;
+    for (let i = 0; i < bytes.length; i++) {
+      crc = CRC32_TABLE[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
+    }
+    return (crc ^ 4294967295) >>> 0;
+  }
+  function createStoreZip(entries) {
+    const now = /* @__PURE__ */ new Date();
+    const dosTime = (now.getHours() & 31) << 11 | (now.getMinutes() & 63) << 5 | now.getSeconds() >> 1 & 31;
+    const dosDate = (Math.max(now.getFullYear(), 1980) - 1980 & 127) << 9 | (now.getMonth() + 1 & 15) << 5 | now.getDate() & 31;
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const entry of entries) {
+      const nameBytes = SHARED_TEXT_ENCODER.encode(entry.name);
+      const fileData = entry.data;
+      const crc = computeCrc32(fileData);
+      const size = fileData.length;
+      const localHeader = new Uint8Array(30 + nameBytes.length);
+      const lv = new DataView(localHeader.buffer);
+      lv.setUint32(0, 67324752, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 2048, true);
+      lv.setUint16(8, 0, true);
+      lv.setUint16(10, dosTime, true);
+      lv.setUint16(12, dosDate, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, size, true);
+      lv.setUint32(22, size, true);
+      lv.setUint16(26, nameBytes.length, true);
+      lv.setUint16(28, 0, true);
+      localHeader.set(nameBytes, 30);
+      localParts.push(localHeader, fileData);
+      const centralHeader = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(centralHeader.buffer);
+      cv.setUint32(0, 33639248, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 2048, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, dosTime, true);
+      cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true);
+      cv.setUint32(24, size, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      centralHeader.set(nameBytes, 46);
+      centralParts.push(centralHeader);
+      offset += localHeader.length + fileData.length;
+    }
+    const centralSize = centralParts.reduce((acc, p) => acc + p.length, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 101010256, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, centralSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+    const totalLength = offset + centralSize + eocd.length;
+    const output = new Uint8Array(totalLength);
+    let cursor = 0;
+    for (const part of localParts) {
+      output.set(part, cursor);
+      cursor += part.length;
+    }
+    for (const part of centralParts) {
+      output.set(part, cursor);
+      cursor += part.length;
+    }
+    output.set(eocd, cursor);
+    return output;
+  }
+  function escapeXml(value) {
+    return String(value ?? "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+  }
+  function guardSpreadsheetFormulaText(raw) {
+    return /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  }
+  function sanitizeTsvCell(raw) {
+    const cleaned = String(raw ?? "").replace(/[\t\r\n]+/g, " ").trim();
+    return /^[=+\-@]/.test(cleaned) ? `'${cleaned}` : cleaned;
+  }
+  function toExcelColName(indexZeroBased) {
+    let n = indexZeroBased + 1;
+    let out = "";
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      out = String.fromCharCode(65 + rem) + out;
+      n = Math.floor((n - 1) / 26);
+    }
+    return out;
+  }
+  function sanitizeSheetTabName(raw, fallback = "Sheet") {
+    const cleaned = String(raw || "").replace(/[\\/?*[\]:]/g, " ").replace(/\s+/g, " ").trim();
+    return (cleaned || fallback).slice(0, 31);
+  }
+  function buildWorksheetXml(spec) {
+    const colsXml = spec.colWidths.map(
+      (width, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${width}" customWidth="1"/>`
+    ).join("");
+    const rowsXml = spec.rows.map((cells, rIdx) => {
+      const rowNum = rIdx + 1;
+      const cellsXml = cells.map((cell, cIdx) => {
+        const ref = `${toExcelColName(cIdx)}${rowNum}`;
+        if (cell.kind === "number") {
+          return `<c r="${ref}" s="${cell.styleIndex}"><v>${cell.value}</v></c>`;
+        }
+        if (cell.kind === "formula") {
+          const cachedXml = cell.cachedValue !== void 0 ? `<v>${escapeXml(cell.cachedValue)}</v>` : "";
+          return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml(String(cell.value))}</f>${cachedXml}</c>`;
+        }
+        const safeText = escapeXml(guardSpreadsheetFormulaText(String(cell.value)));
+        return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${safeText}</t></is></c>`;
+      }).join("");
+      return `<row r="${rowNum}">${cellsXml}</row>`;
+    }).join("");
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${rowsXml}</sheetData></worksheet>`;
+  }
+  function buildXlsxWorkbook(sheets, stylesXml) {
+    const contentTypeOverrides = sheets.map(
+      (_s, idx) => `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    ).join("");
+    const contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + contentTypeOverrides + "</Types>";
+    const rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
+    const workbookSheetsXml = sheets.map(
+      (s, idx) => `<sheet name="${escapeXml(s.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
+    ).join("");
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheetsXml}</sheets></workbook>`;
+    const sheetRelsXml = sheets.map(
+      (_s, idx) => `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
+    ).join("");
+    const stylesRelId = `rId${sheets.length + 1}`;
+    const workbookRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheetRelsXml + `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+    const entries = [
+      { name: "[Content_Types].xml", data: SHARED_TEXT_ENCODER.encode(contentTypesXml) },
+      { name: "_rels/.rels", data: SHARED_TEXT_ENCODER.encode(rootRelsXml) },
+      { name: "xl/workbook.xml", data: SHARED_TEXT_ENCODER.encode(workbookXml) },
+      { name: "xl/_rels/workbook.xml.rels", data: SHARED_TEXT_ENCODER.encode(workbookRelsXml) },
+      { name: "xl/styles.xml", data: SHARED_TEXT_ENCODER.encode(stylesXml) },
+      ...sheets.map((s, idx) => ({
+        name: `xl/worksheets/sheet${idx + 1}.xml`,
+        data: SHARED_TEXT_ENCODER.encode(buildWorksheetXml(s))
+      }))
+    ];
+    return createStoreZip(entries);
+  }
+  var pendingBlobDownloadDisposers = /* @__PURE__ */ new Set();
+  function triggerTrackedBlobDownload(blob, fileName, fallbackName = "export.xlsx", revokeDelayMs = 1e3) {
+    const url = URL.createObjectURL(blob);
+    let disposed = false;
+    let timerId = null;
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      URL.revokeObjectURL(url);
+      pendingBlobDownloadDisposers.delete(dispose);
+    };
+    pendingBlobDownloadDisposers.add(dispose);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = sanitizeFileName(fileName, fallbackName);
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    try {
+      anchor.click();
+    } finally {
+      anchor.remove();
+    }
+    timerId = setTimeout(dispose, revokeDelayMs);
+    return dispose;
+  }
+  function disposePendingBlobDownloads() {
+    for (const dispose of Array.from(pendingBlobDownloadDisposers)) {
+      dispose();
+    }
+  }
 
   // extension-src/cronometer/modalShared.ts
   var MODAL_SYSTEM_FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
@@ -7721,6 +8111,1128 @@
     }
   };
 
+  // extension-src/cronometer/daySyncController.ts
+  var SNIFFER_SOURCE = "cronometer-sc-sniffer";
+  var EXT_SOURCE = "cronometer-sc-ext";
+  var FULL_DIARY_ROW_SELECTOR = "div.diary-row, tr.diary-row, .crono-table tbody tr";
+  var DATE_HEADER_SELECTOR = ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date";
+  var MONTH_NAME_TO_NUMBER = {
+    january: 1,
+    jan: 1,
+    february: 2,
+    feb: 2,
+    march: 3,
+    mar: 3,
+    april: 4,
+    apr: 4,
+    may: 5,
+    june: 6,
+    jun: 6,
+    july: 7,
+    jul: 7,
+    august: 8,
+    aug: 8,
+    september: 9,
+    sep: 9,
+    sept: 9,
+    october: 10,
+    oct: 10,
+    november: 11,
+    nov: 11,
+    december: 12,
+    dec: 12
+  };
+  function parseCronometerDateToCalendarDate(rawDateText, now = /* @__PURE__ */ new Date()) {
+    const trimmed = String(rawDateText || "").trim();
+    if (!trimmed) return null;
+    const isoDirect = parseIsoDateKey(trimmed);
+    if (isoDirect) return isoDirect;
+    const lower = trimmed.toLowerCase();
+    if (lower === "today" || lower.includes("today")) {
+      return fromLocalJsDate(now);
+    }
+    if (lower === "yesterday" || lower.includes("yesterday")) {
+      const d = new Date(now);
+      d.setDate(d.getDate() - 1);
+      return fromLocalJsDate(d);
+    }
+    if (lower === "tomorrow" || lower.includes("tomorrow")) {
+      const d = new Date(now);
+      d.setDate(d.getDate() + 1);
+      return fromLocalJsDate(d);
+    }
+    const match = trimmed.match(/([A-Za-z]+)\.?\s+(\d{1,2})(?:,?\s*(\d{4}))?|(\d{1,2})\s+([A-Za-z]+)\.?(?:,?\s*(\d{4}))?/);
+    if (match) {
+      const monthToken = (match[1] ?? match[5] ?? "").toLowerCase();
+      const dayNum = Number.parseInt(match[2] ?? match[4] ?? "0", 10);
+      const explicitYear = match[3] ?? match[6];
+      const fallbackYearMatch = trimmed.match(/\b((?:20|21)\d{2})\b/);
+      const yearNum = explicitYear ? Number.parseInt(explicitYear, 10) : fallbackYearMatch ? Number.parseInt(fallbackYearMatch[1], 10) : now.getFullYear();
+      const monthNum = MONTH_NAME_TO_NUMBER[monthToken];
+      if (monthNum && dayNum >= 1 && dayNum <= 31 && yearNum >= 2e3 && yearNum <= 2199) {
+        const check = new Date(Date.UTC(yearNum, monthNum - 1, dayNum));
+        if (check.getUTCFullYear() === yearNum && check.getUTCMonth() + 1 === monthNum && check.getUTCDate() === dayNum) {
+          return { year: yearNum, month: monthNum, day: dayNum };
+        }
+      }
+    }
+    return null;
+  }
+  function hasExplicitYearInCronometerDateText(rawDateText) {
+    const trimmed = String(rawDateText || "").trim();
+    if (!trimmed) return false;
+    if (parseIsoDateKey(trimmed)) return true;
+    const lower = trimmed.toLowerCase();
+    if (lower === "today" || lower.includes("today") || lower === "yesterday" || lower.includes("yesterday") || lower === "tomorrow" || lower.includes("tomorrow")) {
+      return true;
+    }
+    return /\b(?:19|20|21)\d{2}\b/.test(trimmed);
+  }
+  function resolveCronometerPageDate(rawDateText, lastDayInfoDate, now = /* @__PURE__ */ new Date()) {
+    const trimmed = String(rawDateText || "").trim();
+    const domParsed = trimmed ? parseCronometerDateToCalendarDate(trimmed, now) : null;
+    const hasExplicitYear = trimmed ? hasExplicitYearInCronometerDateText(trimmed) : false;
+    if (domParsed && hasExplicitYear) {
+      return { date: domParsed, yearVerified: true };
+    }
+    if (domParsed && lastDayInfoDate) {
+      if (lastDayInfoDate.month === domParsed.month && lastDayInfoDate.day === domParsed.day) {
+        return { date: { ...lastDayInfoDate }, yearVerified: true };
+      }
+    }
+    if (domParsed) {
+      return { date: domParsed, yearVerified: false };
+    }
+    if (lastDayInfoDate) {
+      return { date: { ...lastDayInfoDate }, yearVerified: true };
+    }
+    return { date: null, yearVerified: false };
+  }
+  function parseGwtDatePickerMonthLabel(rawMonthText) {
+    const trimmed = String(rawMonthText || "").trim();
+    if (!trimmed) return null;
+    const isoYm = trimmed.match(/^(\d{4})[-/](\d{1,2})$/);
+    if (isoYm) {
+      const year2 = Number.parseInt(isoYm[1], 10);
+      const month = Number.parseInt(isoYm[2], 10);
+      if (month >= 1 && month <= 12) return { year: year2, month };
+    }
+    const yearMatch = trimmed.match(/\b(20\d{2}|19\d{2})\b/);
+    if (!yearMatch) return null;
+    const year = Number.parseInt(yearMatch[1], 10);
+    const tokens = trimmed.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
+    for (const token of tokens) {
+      const month = MONTH_NAME_TO_NUMBER[token];
+      if (month) return { year, month };
+    }
+    return null;
+  }
+  function computeMonthNavSteps(current, target) {
+    const currentTotal = current.year * 12 + (current.month - 1);
+    const targetTotal = target.year * 12 + (target.month - 1);
+    const delta = targetTotal - currentTotal;
+    let yearClicks = Math.trunc(delta / 12);
+    let monthClicks = delta - yearClicks * 12;
+    if (monthClicks > 6) {
+      yearClicks += 1;
+      monthClicks -= 12;
+    } else if (monthClicks < -6) {
+      yearClicks -= 1;
+      monthClicks += 12;
+    }
+    return { yearClicks, monthClicks };
+  }
+  function extractEnergyAndUnit(rawEnergyText, fallbackUnit = "kcal") {
+    const trimmed = String(rawEnergyText || "").trim();
+    const numMatch = trimmed.match(/-?\d+(?:,\d{3})*(?:\.\d+)?/);
+    const numeric = numMatch ? Number.parseFloat(numMatch[0].replace(/,/g, "")) : 0;
+    const calories = Number.isFinite(numeric) ? numeric : 0;
+    const unitMatch = trimmed.match(/\b(kcal|kj|cal|calories)\b/i);
+    if (unitMatch) {
+      const rawUnit = unitMatch[1].toLowerCase();
+      if (rawUnit === "kj") return { calories, calorieType: "kJ" };
+      if (rawUnit === "kcal" || rawUnit === "calories") return { calories, calorieType: "kcal" };
+      return { calories, calorieType: unitMatch[1] };
+    }
+    return { calories, calorieType: fallbackUnit || "kcal" };
+  }
+  function parseGetDayInfoDateFromRpcBody(body) {
+    if (typeof body !== "string" || !body.startsWith("7|0|")) return null;
+    const parts = body.split("|");
+    const strCount = Number.parseInt(parts[2] ?? "", 10);
+    if (!Number.isInteger(strCount) || strCount < 4) return null;
+    const table = parts.slice(3, 3 + strCount);
+    if (table[3] !== "getDayInfo") return null;
+    const dayTypeIdx = table.findIndex(
+      (entry) => entry.startsWith("com.cronometer.shared.entries.models.Day/")
+    );
+    if (dayTypeIdx === -1) return null;
+    const dayToken = String(dayTypeIdx + 1);
+    const data = parts.slice(3 + strCount);
+    const paramCount = Number.parseInt(data[4] ?? "", 10);
+    const argStart = Number.isInteger(paramCount) && paramCount >= 1 ? 5 + paramCount : 7;
+    for (let i = argStart; i + 3 < data.length; i++) {
+      if (data[i] !== dayToken) continue;
+      const day = Number.parseInt(data[i + 1] ?? "", 10);
+      const month = Number.parseInt(data[i + 2] ?? "", 10);
+      const year = Number.parseInt(data[i + 3] ?? "", 10);
+      if (day >= 1 && day <= 31 && month >= 1 && month <= 12 && year >= 2e3 && year <= 2199) {
+        return { year, month, day };
+      }
+    }
+    return null;
+  }
+  function shouldFinishDomPollEarly(params) {
+    if (!params.dateMatchesTarget) return false;
+    if (params.currentFoodRowCount > 0 && params.currentFoodSignature !== params.beforeFoodSignature) {
+      return true;
+    }
+    if (params.rpcInFlight) {
+      return false;
+    }
+    const emptyWait = params.cachedEmptyWaitMs ?? 1500;
+    return params.msSinceDateMatched >= emptyWait;
+  }
+  function isExtensionUiElementId(id) {
+    return id.startsWith("cronometer-sc-") || id.startsWith("cronometer-wb-");
+  }
+  function isNodeInsideExtensionUi(node) {
+    let current = node;
+    while (current) {
+      if (current.nodeType === 1) {
+        const el = current;
+        if (el.id && isExtensionUiElementId(el.id)) {
+          return true;
+        }
+      }
+      current = current.parentNode;
+    }
+    return false;
+  }
+  function findStableDiaryObserverRoot(doc = document) {
+    return doc.querySelector("main#cronometerApp, #cronometerApp, #app, main") ?? doc.body ?? doc.documentElement;
+  }
+  var GWT_DATE_PICKER_TRAP_SELECTOR = ".gwt-DatePicker, .gwt-PopupPanel, .datePickerDay, .datePickerMonthSelector, .calendar-date-td, .diary-date-btn, .date-btn";
+  function isGwtDatePickerFocusTrap(el) {
+    if (!el) return false;
+    if (typeof el.closest === "function" && el.closest(GWT_DATE_PICKER_TRAP_SELECTOR)) {
+      return true;
+    }
+    const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
+    if (tag === "INPUT" && typeof el.getAttribute === "function") {
+      if (el.getAttribute("aria-hidden") === "true" || el.getAttribute("tabindex") === "-1") {
+        return true;
+      }
+    }
+    return false;
+  }
+  function normalizeDiaryTime(raw) {
+    const cleaned = String(raw || "").trim();
+    if (!cleaned || cleaned === "--" || cleaned === "\u2014" || cleaned.toLowerCase() === "unknown") {
+      return "";
+    }
+    return cleaned;
+  }
+  function detectDefaultEnergyUnit(doc) {
+    const headerCells = Array.from(
+      doc.querySelectorAll(
+        ".crono-table thead th, .diary-header, .diary-energy-header, th.energy"
+      )
+    );
+    for (const cell of headerCells) {
+      const txt = (cell.textContent ?? "").trim();
+      if (/\bkj\b/i.test(txt)) return "kJ";
+      if (/\bkcal\b/i.test(txt)) return "kcal";
+    }
+    return "kcal";
+  }
+  function classifyDiaryRow(rowHtml, rowClassName = "") {
+    const html = String(rowHtml || "").toLowerCase();
+    const cls = String(rowClassName || "").toLowerCase();
+    if (html.includes("icon-add-biometric") || html.includes("icon-biometric") || html.includes("biometric")) {
+      return "biometric";
+    }
+    if (html.includes("icon-notes") || html.includes("diary-note") || /\bnote\b/.test(cls)) {
+      return "note";
+    }
+    if (html.includes("icon-exercise") || /\bexercise\b/.test(cls) || html.includes('class="exercise') || html.includes("class='exercise") || html.includes("-kcal")) {
+      return "exercise";
+    }
+    return "food";
+  }
+  function normalizeCalorieUnitLabel(rawUnit) {
+    const trimmed = String(rawUnit || "").trim().toLowerCase();
+    if (trimmed === "kj") return "kJ";
+    if (trimmed === "kcal" || trimmed === "calories") return "kcal";
+    if (trimmed === "cal") return "cal";
+    return "";
+  }
+  function scrapeCronometerDaySnapshot(targetDate, doc = document, syncWarning) {
+    const tableRows = doc.querySelectorAll(FULL_DIARY_ROW_SELECTOR);
+    const defaultCalorieUnit = detectDefaultEnergyUnit(doc);
+    const groups = [];
+    const seenGroups = /* @__PURE__ */ new Set();
+    const foods = [];
+    const notes = [];
+    const seenNotes = /* @__PURE__ */ new Set();
+    let currentMeal = "";
+    let foodCount = 0;
+    let exerciseCount = 0;
+    let biometricCount = 0;
+    let noteCount = 0;
+    let totalWeightGrams = 0;
+    let hasGramEquivalentWeight = false;
+    let totalCalories = 0;
+    let exerciseCalories = 0;
+    for (const row of Array.from(tableRows)) {
+      const mealTitleEl = row.querySelector(".diary-group-title, .group-header-name");
+      if (mealTitleEl?.textContent) {
+        const trimmedGroup = mealTitleEl.textContent.replace(/\s+/g, " ").trim();
+        currentMeal = trimmedGroup;
+        if (trimmedGroup) {
+          const key = trimmedGroup.toLowerCase();
+          if (!seenGroups.has(key)) {
+            seenGroups.add(key);
+            groups.push(trimmedGroup);
+          }
+        }
+        continue;
+      }
+      const tds = row.querySelectorAll("td, div.cell");
+      if (!tds || tds.length < 5) continue;
+      const kind = classifyDiaryRow(row.innerHTML, row.className);
+      const nameEl = row.querySelector(".diary-description, .food-name") || tds[2];
+      const originalName = (nameEl?.textContent ?? "").trim();
+      if (!originalName) continue;
+      const timeEl = row.querySelector(".diary-time") || tds[0];
+      const time = normalizeDiaryTime(timeEl?.textContent ?? "");
+      if (kind === "note") {
+        if (!seenNotes.has(originalName)) {
+          seenNotes.add(originalName);
+          notes.push(originalName);
+        }
+        noteCount += 1;
+        foods.push({
+          kind: "note",
+          meal: currentMeal,
+          time,
+          name: originalName,
+          weight: null,
+          weightType: "",
+          calories: null,
+          calorieType: ""
+        });
+        continue;
+      }
+      const amtEl = row.querySelector(".amount, .diary-amount") || tds[3];
+      const rawAmtText = (amtEl?.textContent ?? "").replace(/,/g, "").trim();
+      let parsedAmt = Number.parseFloat(rawAmtText);
+      if (!Number.isFinite(parsedAmt) && amtEl) {
+        const input = amtEl.querySelector("input");
+        if (input?.value) {
+          parsedAmt = Number.parseFloat(input.value.replace(/,/g, "").trim());
+        }
+      }
+      const unitEl = row.querySelector(".unit, .diary-unit") || tds[4];
+      const weightType = (unitEl?.textContent ?? "").trim();
+      if (kind === "biometric") {
+        biometricCount += 1;
+        foods.push({
+          kind: "biometric",
+          meal: currentMeal,
+          time,
+          name: originalName,
+          weight: Number.isFinite(parsedAmt) ? parsedAmt : null,
+          weightType: normalizeBiometricUnitLabel(weightType),
+          calories: null,
+          calorieType: ""
+        });
+        continue;
+      }
+      const weight = Number.isFinite(parsedAmt) ? parsedAmt : 0;
+      const calEl = row.querySelector(".energy, .diary-energy, .calories") || tds[5];
+      const calText = (calEl?.textContent ?? "").trim();
+      const calUnitCell = row.querySelector(".energy-unit, .diary-energy-unit") || tds[6];
+      const explicitUnit = normalizeCalorieUnitLabel(calUnitCell?.textContent ?? "");
+      const fallbackUnit = explicitUnit || defaultCalorieUnit;
+      const extracted = extractEnergyAndUnit(calText, fallbackUnit);
+      if (kind === "exercise") {
+        const burnedCalories = extracted.calories === 0 ? 0 : -Math.abs(extracted.calories);
+        exerciseCount += 1;
+        exerciseCalories += burnedCalories;
+        foods.push({
+          kind: "exercise",
+          meal: currentMeal,
+          time,
+          name: originalName,
+          weight: weight > 0 ? weight : null,
+          weightType,
+          calories: burnedCalories,
+          calorieType: extracted.calorieType
+        });
+        continue;
+      }
+      const calories = extracted.calories;
+      const isNegativeAdj = originalName.toLowerCase().startsWith("negative adj");
+      foodCount += 1;
+      totalCalories += isNegativeAdj ? -calories : calories;
+      const lowerUnit = weightType.toLowerCase();
+      if (lowerUnit === "g" || lowerUnit === "ml" || lowerUnit === "l") {
+        const multiplier = lowerUnit === "l" ? 1e3 : 1;
+        const delta = weight * multiplier;
+        totalWeightGrams += isNegativeAdj ? -delta : delta;
+        hasGramEquivalentWeight = true;
+      }
+      foods.push({
+        kind: "food",
+        meal: currentMeal,
+        time,
+        name: originalName,
+        weight,
+        weightType,
+        calories,
+        calorieType: extracted.calorieType
+      });
+    }
+    const firstUnitEntry = foods.find((entry) => Boolean(entry.calorieType));
+    const macros = scrapeMacroTargets(doc);
+    const calorieTargetKcal = scrapeDiaryCalorieTarget(doc);
+    return {
+      isoDate: toIsoDateKey(targetDate),
+      date: { ...targetDate },
+      groups,
+      foods,
+      notes,
+      foodCount,
+      exerciseCount,
+      biometricCount,
+      noteCount,
+      totalWeightGrams,
+      hasGramEquivalentWeight,
+      totalCalories,
+      exerciseCalories,
+      netCalories: totalCalories + exerciseCalories,
+      calorieType: firstUnitEntry?.calorieType || defaultCalorieUnit,
+      calorieTargetKcal,
+      macros,
+      syncedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
+      syncWarning
+    };
+  }
+  function createMismatchedDaySnapshot(targetDate, syncWarning, doc) {
+    const macros = doc ? scrapeMacroTargets(doc) : void 0;
+    const calorieTargetKcal = doc ? scrapeDiaryCalorieTarget(doc) : null;
+    return {
+      isoDate: toIsoDateKey(targetDate),
+      date: { ...targetDate },
+      groups: [],
+      foods: [],
+      notes: [],
+      foodCount: 0,
+      exerciseCount: 0,
+      biometricCount: 0,
+      noteCount: 0,
+      totalWeightGrams: 0,
+      hasGramEquivalentWeight: false,
+      totalCalories: 0,
+      exerciseCalories: 0,
+      netCalories: 0,
+      calorieType: "kcal",
+      calorieTargetKcal,
+      macros,
+      syncedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
+      syncWarning
+    };
+  }
+  function findDayCellInDatePicker(pickerRoot, day) {
+    const targetText = String(day);
+    const candidates = Array.from(
+      pickerRoot.querySelectorAll(".calendar-date-td .datePickerDay, .datePickerDay")
+    );
+    for (const el of candidates) {
+      if (el.classList.contains("datePickerDayIsFiller") || el.classList.contains("datePickerDayIsDisabled")) {
+        continue;
+      }
+      if ((el.textContent ?? "").trim() === targetText) {
+        return el;
+      }
+    }
+    return null;
+  }
+  function triggerGwtClick(el) {
+    const opts = { bubbles: true, cancelable: true, view: window };
+    el.dispatchEvent(new MouseEvent("mouseover", opts));
+    el.dispatchEvent(new MouseEvent("mousedown", opts));
+    el.dispatchEvent(new MouseEvent("mouseup", opts));
+    el.dispatchEvent(new MouseEvent("click", opts));
+  }
+  function delay(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+  function isElementRendered(el) {
+    if (!el || !el.isConnected) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+  var CronometerDaySyncController = class {
+    constructor() {
+      this.disposed = false;
+      this.lastDayInfoLoadedAt = 0;
+      this.lastDayInfoDate = null;
+      this.inFlightDayInfoStartedAt = 0;
+      this.inFlightDayInfoDate = null;
+      this.dayInfoWaiters = [];
+      this.dayInfoListeners = /* @__PURE__ */ new Set();
+      this.dayCompleteListeners = /* @__PURE__ */ new Set();
+      this.diaryChangeListeners = /* @__PURE__ */ new Set();
+      this.activeSettleCleanups = /* @__PURE__ */ new Set();
+      this.servingsByIsoDate = /* @__PURE__ */ new Map();
+      this.exercisesByIsoDate = /* @__PURE__ */ new Map();
+      this.biometricsByIsoDate = /* @__PURE__ */ new Map();
+      this.notesByIsoDate = /* @__PURE__ */ new Map();
+      this.completeByIsoDate = /* @__PURE__ */ new Map();
+      this.diaryObserver = null;
+      this.diaryDebounceTimer = null;
+      this.lastObservedDiaryState = "";
+      this.handleWindowMessage = (event) => {
+        if (this.disposed) return;
+        if (event.source !== window || event.origin !== window.location.origin) return;
+        const data = event.data;
+        if (data?.source !== SNIFFER_SOURCE) return;
+        if (data.type === "day-info-started") {
+          this.inFlightDayInfoStartedAt = Date.now();
+          this.inFlightDayInfoDate = data.requestBody ? parseGetDayInfoDateFromRpcBody(data.requestBody) : null;
+          return;
+        }
+        if (data.type === "day-complete-updated") {
+          if (typeof data.responseText === "string" && data.responseText.length > 0) {
+            const parsed = parseGetDayInfoResponse(data.responseText);
+            if (parsed.date && typeof parsed.isComplete === "boolean") {
+              const iso = toIsoDateKey(parsed.date);
+              this.setCapturedComplete(iso, parsed.isComplete, true);
+            }
+          }
+          return;
+        }
+        if (data.type === "day-info-loaded") {
+          const requestDate = data.requestBody ? parseGetDayInfoDateFromRpcBody(data.requestBody) : null;
+          let resolvedDate = requestDate;
+          if (typeof data.responseText === "string" && data.responseText.length > 0) {
+            const parsed = parseGetDayInfoResponse(data.responseText);
+            if (parsed.date) {
+              resolvedDate = parsed.date;
+            }
+            if (resolvedDate) {
+              const iso = toIsoDateKey(resolvedDate);
+              this.servingsByIsoDate.set(iso, parsed.servings);
+              this.exercisesByIsoDate.set(iso, parsed.exercises);
+              this.biometricsByIsoDate.set(iso, parsed.biometrics);
+              this.notesByIsoDate.set(iso, parsed.notes);
+              if (typeof parsed.isComplete === "boolean") {
+                this.setCapturedComplete(iso, parsed.isComplete, true);
+              }
+            }
+          }
+          if (data.replayed) {
+            for (const listener of Array.from(this.dayInfoListeners)) {
+              try {
+                listener(resolvedDate);
+              } catch {
+              }
+            }
+            return;
+          }
+          this.lastDayInfoLoadedAt = Date.now();
+          this.lastDayInfoDate = resolvedDate;
+          if (!this.inFlightDayInfoDate || !this.lastDayInfoDate || isSameCalendarDate(this.inFlightDayInfoDate, this.lastDayInfoDate)) {
+            this.inFlightDayInfoStartedAt = 0;
+            this.inFlightDayInfoDate = null;
+          }
+          const waiters = this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length);
+          for (const resolve of waiters) {
+            resolve(this.lastDayInfoDate);
+          }
+          for (const listener of Array.from(this.dayInfoListeners)) {
+            try {
+              listener(this.lastDayInfoDate);
+            } catch {
+            }
+          }
+        }
+      };
+      window.addEventListener("message", this.handleWindowMessage);
+      this.requestDayInfoCacheReplay();
+    }
+    requestDayInfoCacheReplay() {
+      try {
+        window.postMessage(
+          { source: EXT_SOURCE, type: "request-day-info-cache" },
+          window.location.origin
+        );
+      } catch {
+      }
+    }
+    getCapturedServings(isoDate) {
+      const found = this.servingsByIsoDate.get(isoDate);
+      return found ? [...found] : null;
+    }
+    setCapturedServings(isoDate, servings) {
+      this.servingsByIsoDate.set(isoDate, [...servings]);
+    }
+    getCapturedExercises(isoDate) {
+      const found = this.exercisesByIsoDate.get(isoDate);
+      return found ? [...found] : null;
+    }
+    setCapturedExercises(isoDate, exercises) {
+      this.exercisesByIsoDate.set(isoDate, [...exercises]);
+    }
+    getCapturedBiometrics(isoDate) {
+      const found = this.biometricsByIsoDate.get(isoDate);
+      return found ? [...found] : null;
+    }
+    setCapturedBiometrics(isoDate, biometrics) {
+      this.biometricsByIsoDate.set(isoDate, [...biometrics]);
+    }
+    getCapturedNotes(isoDate) {
+      const found = this.notesByIsoDate.get(isoDate);
+      return found ? [...found] : null;
+    }
+    setCapturedNotes(isoDate, notes) {
+      this.notesByIsoDate.set(isoDate, [...notes]);
+    }
+    getCapturedComplete(isoDate) {
+      const val = this.completeByIsoDate.get(isoDate);
+      return typeof val === "boolean" ? val : null;
+    }
+    setCapturedComplete(isoDate, isComplete, notify = true) {
+      const prev = this.completeByIsoDate.get(isoDate);
+      this.completeByIsoDate.set(isoDate, isComplete);
+      if (!notify || prev === isComplete) return;
+      for (const listener of Array.from(this.dayCompleteListeners)) {
+        try {
+          listener(isoDate, isComplete);
+        } catch {
+        }
+      }
+    }
+    onDayCompleteUpdated(listener) {
+      this.dayCompleteListeners.add(listener);
+      return () => {
+        this.dayCompleteListeners.delete(listener);
+      };
+    }
+    onDayInfoLoaded(listener) {
+      this.dayInfoListeners.add(listener);
+      return () => {
+        this.dayInfoListeners.delete(listener);
+      };
+    }
+    observeDiaryChanges(listener, shouldScrape) {
+      const entry = { listener, shouldScrape };
+      this.diaryChangeListeners.add(entry);
+      this.ensureDiaryObserverActive();
+      return () => {
+        this.diaryChangeListeners.delete(entry);
+        if (this.diaryChangeListeners.size === 0) {
+          this.stopDiaryObserver();
+        }
+      };
+    }
+    readCurrentPageDateWithTrust() {
+      const dateEl = document.querySelector(DATE_HEADER_SELECTOR);
+      const raw = dateEl?.textContent?.trim() ?? "";
+      if (raw) {
+        const resolved = resolveCronometerPageDate(raw, this.lastDayInfoDate);
+        if (resolved.date) return resolved;
+      }
+      const fallback = Array.from(document.querySelectorAll('[class*="date"]')).find(
+        (el) => !isNodeInsideExtensionUi(el) && (el.textContent?.trim().length ?? 0) > 0 && (el.textContent?.trim().length ?? 0) < 28
+      );
+      if (fallback?.textContent) {
+        const resolved = resolveCronometerPageDate(
+          fallback.textContent.trim(),
+          this.lastDayInfoDate
+        );
+        if (resolved.date) return resolved;
+      }
+      if (this.lastDayInfoDate) {
+        return { date: { ...this.lastDayInfoDate }, yearVerified: true };
+      }
+      return { date: null, yearVerified: false };
+    }
+    getCurrentPageDate() {
+      return this.readCurrentPageDateWithTrust().date;
+    }
+    readCurrentPageDay(fallbackDate) {
+      const activeDate = fallbackDate ?? this.getCurrentPageDate() ?? fromLocalJsDate();
+      return scrapeCronometerDaySnapshot(activeDate, document);
+    }
+    async syncAndReadDay(targetDate) {
+      if (this.disposed) {
+        return scrapeCronometerDaySnapshot(targetDate, document, "Sync controller disposed.");
+      }
+      const current = this.readCurrentPageDateWithTrust();
+      const currentDate = current.date;
+      if (currentDate && current.yearVerified && isSameCalendarDate(currentDate, targetDate)) {
+        return scrapeCronometerDaySnapshot(targetDate, document);
+      }
+      const beforeSignature = this.captureDiaryDomSignature();
+      const syncStartedAt = Date.now();
+      let clickedNavigation = false;
+      let usedDatePicker = false;
+      let openedPopup = false;
+      try {
+        if (currentDate && current.yearVerified) {
+          const dayDelta = diffDaysUtc(currentDate, targetDate);
+          if (dayDelta === 1 || dayDelta === -1) {
+            const nav = findCronometerDateNavButtons(document);
+            if (nav) {
+              triggerGwtClick(dayDelta === 1 ? nav.nextBtn : nav.prevBtn);
+              clickedNavigation = true;
+            }
+          }
+        }
+        if (!clickedNavigation) {
+          usedDatePicker = true;
+          let picker = this.findVisibleDatePicker();
+          if (!picker) {
+            const trigger = this.findDateHeaderTrigger();
+            if (trigger) {
+              triggerGwtClick(trigger);
+              openedPopup = true;
+              picker = await this.waitForDatePicker(450);
+            }
+          }
+          if (!picker) {
+            return createMismatchedDaySnapshot(
+              targetDate,
+              "Could not find Cronometer\u2019s Diary date picker on this page. Switch to the Cronometer Diary view and click Refresh.",
+              document
+            );
+          }
+          const navigated = await this.navigateDatePickerToDate(picker, targetDate);
+          if (!navigated) {
+            return createMismatchedDaySnapshot(
+              targetDate,
+              "Could not select the requested date in Cronometer\u2019s calendar widget. Switch to the Cronometer Page tab to check the date.",
+              document
+            );
+          }
+          clickedNavigation = true;
+          this.releaseGwtDatePickerFocusAndPopup(openedPopup);
+        }
+        if (clickedNavigation) {
+          await this.waitForDiaryLoad(targetDate, beforeSignature, syncStartedAt);
+        }
+      } finally {
+        if (usedDatePicker || openedPopup) {
+          this.releaseGwtDatePickerFocusAndPopup(openedPopup);
+        }
+      }
+      const afterDate = this.getCurrentPageDate();
+      if (!afterDate || !isSameCalendarDate(afterDate, targetDate)) {
+        const warning = afterDate ? `Cronometer currently displays ${toIsoDateKey(afterDate)} instead of ${toIsoDateKey(targetDate)}. Click Refresh to retry.` : `Could not verify Cronometer\u2019s displayed date for ${toIsoDateKey(targetDate)}. Click Refresh to retry.`;
+        return createMismatchedDaySnapshot(targetDate, warning, document);
+      }
+      return scrapeCronometerDaySnapshot(targetDate, document, void 0);
+    }
+    /**
+     * Dismisses any still-open GWT DatePicker PopupPanel and blurs GWT focus traps
+     * so Chrome tab/reload shortcuts (Ctrl+1..9, Ctrl+Shift+R) are never swallowed.
+     */
+    releaseGwtDatePickerFocusAndPopup(openedPopup) {
+      try {
+        const findOpenDatePopup = () => {
+          const popups = Array.from(document.querySelectorAll(".gwt-PopupPanel"));
+          for (const popup of popups) {
+            if (isElementRendered(popup) && popup.querySelector(".gwt-DatePicker, .datePickerDay, .datePickerMonthSelector")) {
+              return popup;
+            }
+          }
+          return null;
+        };
+        let openPopup = findOpenDatePopup();
+        if (openPopup || openedPopup) {
+          const bodyOpts = { bubbles: true, cancelable: true, view: window };
+          document.body?.dispatchEvent(new MouseEvent("mousedown", bodyOpts));
+          document.body?.dispatchEvent(new MouseEvent("mouseup", bodyOpts));
+          openPopup = findOpenDatePopup();
+          if (openPopup) {
+            const escOpts = {
+              key: "Escape",
+              code: "Escape",
+              keyCode: 27,
+              bubbles: true,
+              cancelable: true
+            };
+            openPopup.dispatchEvent(new KeyboardEvent("keydown", escOpts));
+            document.dispatchEvent(new KeyboardEvent("keydown", escOpts));
+          }
+          if (openedPopup && findOpenDatePopup()) {
+            const trigger = this.findDateHeaderTrigger();
+            if (trigger) triggerGwtClick(trigger);
+          }
+        }
+        const active = document.activeElement;
+        if (active && active !== document.body && (isGwtDatePickerFocusTrap(active) || !isNodeInsideExtensionUi(active))) {
+          active.blur();
+        }
+        const dayViewEl = document.getElementById("cronometer-wb-day-view");
+        if (dayViewEl && isElementRendered(dayViewEl) && (!document.activeElement || !isNodeInsideExtensionUi(document.activeElement))) {
+          if (!dayViewEl.hasAttribute("tabindex")) {
+            dayViewEl.tabIndex = -1;
+          }
+          dayViewEl.focus({ preventScroll: true });
+        }
+      } catch {
+      }
+    }
+    dispose() {
+      this.disposed = true;
+      window.removeEventListener("message", this.handleWindowMessage);
+      this.stopDiaryObserver();
+      for (const cleanup of Array.from(this.activeSettleCleanups)) {
+        cleanup();
+      }
+      this.activeSettleCleanups.clear();
+      this.diaryChangeListeners.clear();
+      this.dayInfoListeners.clear();
+      this.dayCompleteListeners.clear();
+      this.servingsByIsoDate.clear();
+      this.exercisesByIsoDate.clear();
+      this.biometricsByIsoDate.clear();
+      this.notesByIsoDate.clear();
+      this.completeByIsoDate.clear();
+      for (const resolve of this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length)) {
+        resolve(null);
+      }
+    }
+    captureDiaryStateKey() {
+      const pageDate = this.getCurrentPageDate();
+      const dateKey = pageDate ? toIsoDateKey(pageDate) : "";
+      const m = scrapeMacroTargets(document);
+      const targetKcal = scrapeCronometerCalorieTarget(document);
+      return `${dateKey}#${this.captureDiaryDomSignature()}#${m.fatPercent}|${m.carbsPercent}|${m.proteinPercent}|${m.saturatedFat}#${targetKcal ?? ""}`;
+    }
+    ensureDiaryObserverActive() {
+      if (this.disposed || this.diaryObserver || typeof MutationObserver === "undefined") return;
+      const root = findStableDiaryObserverRoot(document);
+      if (!root) return;
+      this.lastObservedDiaryState = this.captureDiaryStateKey();
+      this.diaryObserver = new MutationObserver((mutations) => {
+        if (this.disposed || this.diaryChangeListeners.size === 0) return;
+        let hasExternalMutation = false;
+        for (const mutation of mutations) {
+          if (!isNodeInsideExtensionUi(mutation.target)) {
+            hasExternalMutation = true;
+            break;
+          }
+        }
+        if (!hasExternalMutation) return;
+        if (this.diaryDebounceTimer !== null) {
+          window.clearTimeout(this.diaryDebounceTimer);
+        }
+        this.diaryDebounceTimer = window.setTimeout(() => {
+          this.diaryDebounceTimer = null;
+          if (this.disposed || this.diaryChangeListeners.size === 0) return;
+          const activeListeners = Array.from(this.diaryChangeListeners).filter(
+            (entry) => !entry.shouldScrape || entry.shouldScrape()
+          );
+          if (activeListeners.length === 0) return;
+          const nextState = this.captureDiaryStateKey();
+          if (nextState === this.lastObservedDiaryState) return;
+          this.lastObservedDiaryState = nextState;
+          for (const entry of activeListeners) {
+            try {
+              entry.listener();
+            } catch {
+            }
+          }
+        }, 140);
+      });
+      this.diaryObserver.observe(root, { childList: true, subtree: true, characterData: true });
+    }
+    stopDiaryObserver() {
+      if (this.diaryDebounceTimer !== null) {
+        window.clearTimeout(this.diaryDebounceTimer);
+        this.diaryDebounceTimer = null;
+      }
+      this.diaryObserver?.disconnect();
+      this.diaryObserver = null;
+    }
+    findDateHeaderTrigger() {
+      const candidates = Array.from(document.querySelectorAll(DATE_HEADER_SELECTOR));
+      for (const el of candidates) {
+        if (isElementRendered(el)) return el;
+      }
+      return candidates[0] ?? null;
+    }
+    findVisibleDatePicker() {
+      const pickers = Array.from(
+        document.querySelectorAll(".gwt-DatePicker, table.gwt-DatePicker")
+      );
+      for (const picker of pickers) {
+        if (isElementRendered(picker) && picker.querySelector(".datePickerDay")) {
+          return picker;
+        }
+      }
+      const selectors = Array.from(document.querySelectorAll(".datePickerMonthSelector"));
+      for (const selectorEl of selectors) {
+        if (!isElementRendered(selectorEl)) continue;
+        const parentTable = selectorEl.closest("table, .calendar-sidebar, .gwt-PopupPanel, div") ?? selectorEl.parentElement;
+        if (parentTable && isElementRendered(parentTable) && parentTable.querySelector(".datePickerDay")) {
+          return parentTable;
+        }
+      }
+      return null;
+    }
+    async waitForDatePicker(timeoutMs) {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline && !this.disposed) {
+        const picker = this.findVisibleDatePicker();
+        if (picker) return picker;
+        await delay(30);
+      }
+      return this.findVisibleDatePicker();
+    }
+    readPickerMonth(picker) {
+      const monthEl = picker.querySelector(".datePickerMonth") ?? document.querySelector(".datePickerMonth");
+      if (!monthEl?.textContent) return null;
+      return parseGwtDatePickerMonthLabel(monthEl.textContent);
+    }
+    async navigateDatePickerToDate(picker, targetDate) {
+      const targetYm = { year: targetDate.year, month: targetDate.month };
+      for (let pass = 0; pass < 4; pass++) {
+        if (this.disposed) return false;
+        const displayed = this.readPickerMonth(picker);
+        if (!displayed) break;
+        if (displayed.year === targetYm.year && displayed.month === targetYm.month) {
+          break;
+        }
+        const { yearClicks } = computeMonthNavSteps(displayed, targetYm);
+        if (yearClicks !== 0) {
+          const yearSelect = Array.from(picker.querySelectorAll("select")).find(
+            (sel) => Array.from(sel.options).some((opt) => opt.value === String(targetYm.year) || opt.text.trim() === String(targetYm.year))
+          );
+          if (yearSelect) {
+            const matchingOpt = Array.from(yearSelect.options).find(
+              (opt) => opt.value === String(targetYm.year) || opt.text.trim() === String(targetYm.year)
+            );
+            if (matchingOpt) {
+              yearSelect.value = matchingOpt.value;
+              yearSelect.dispatchEvent(new Event("change", { bubbles: true }));
+              await delay(45);
+            }
+          } else {
+            const maxYearSteps = Math.min(Math.abs(yearClicks), 15);
+            const yearSelector = yearClicks > 0 ? ".datePickerNextYearButton" : ".datePickerPreviousYearButton";
+            for (let i = 0; i < maxYearSteps; i++) {
+              const btn = picker.querySelector(yearSelector) ?? document.querySelector(yearSelector);
+              if (!btn || !isElementRendered(btn)) break;
+              const beforeStep = this.readPickerMonth(picker);
+              triggerGwtClick(btn);
+              await delay(35);
+              const afterStep = this.readPickerMonth(picker);
+              if (beforeStep && afterStep && beforeStep.year === afterStep.year && beforeStep.month === afterStep.month) {
+                break;
+              }
+            }
+          }
+        }
+        const afterYear = this.readPickerMonth(picker) ?? displayed;
+        const remainingMonths = (targetYm.year - afterYear.year) * 12 + (targetYm.month - afterYear.month);
+        if (remainingMonths !== 0) {
+          const maxMonthSteps = Math.min(Math.abs(remainingMonths), 36);
+          const monthSelector = remainingMonths > 0 ? ".datePickerNextButton" : ".datePickerPreviousButton";
+          for (let i = 0; i < maxMonthSteps; i++) {
+            const btn = picker.querySelector(monthSelector) ?? document.querySelector(monthSelector);
+            if (!btn || !isElementRendered(btn)) break;
+            triggerGwtClick(btn);
+            await delay(30);
+            const current = this.readPickerMonth(picker);
+            if (current && current.year === targetYm.year && current.month === targetYm.month) {
+              break;
+            }
+          }
+        }
+        await delay(45);
+      }
+      const finalDisplayed = this.readPickerMonth(picker);
+      if (!finalDisplayed || finalDisplayed.year !== targetYm.year || finalDisplayed.month !== targetYm.month) {
+        return false;
+      }
+      const dayCell = findDayCellInDatePicker(picker, targetDate.day);
+      if (!dayCell) return false;
+      triggerGwtClick(dayCell);
+      return true;
+    }
+    /**
+     * Captures a signature of ONLY the current diary food/note rows (excluding the
+     * header date label) so synchronous date-label changes never look like loaded foods.
+     */
+    captureDiaryDomSignature() {
+      const rows = Array.from(document.querySelectorAll(FULL_DIARY_ROW_SELECTOR));
+      const itemTexts = [];
+      for (const row of rows) {
+        if (row.querySelector(".diary-group-title, .group-header-name")) continue;
+        const tds = row.querySelectorAll("td, div.cell");
+        if (tds.length < 5) continue;
+        const txt = (row.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+        if (txt) itemTexts.push(txt);
+      }
+      return `${itemTexts.length}|${itemTexts[0] ?? ""}|${itemTexts[itemTexts.length - 1] ?? ""}`;
+    }
+    countDiaryEntryRows() {
+      const rows = Array.from(document.querySelectorAll(FULL_DIARY_ROW_SELECTOR));
+      let count = 0;
+      for (const row of rows) {
+        if (row.querySelector(".diary-group-title, .group-header-name")) continue;
+        if (row.querySelectorAll("td, div.cell").length >= 5) count += 1;
+      }
+      return count;
+    }
+    /**
+     * Waits for GWT to finish flushing diary row mutations after `getDayInfo`
+     * resolves, ending once the diary DOM is quiet for `quietMs` (capped at `maxWaitMs`).
+     */
+    waitForGwtDiarySettle(beforeFoodSignature, quietMs = 180, maxWaitMs = 950) {
+      if (this.disposed) return Promise.resolve();
+      return new Promise((resolve) => {
+        const targetRoot = findStableDiaryObserverRoot(document);
+        let settled = false;
+        let quietTimer = null;
+        let maxTimer = null;
+        let observer = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          this.activeSettleCleanups.delete(finish);
+          if (quietTimer !== null) window.clearTimeout(quietTimer);
+          if (maxTimer !== null) window.clearTimeout(maxTimer);
+          observer?.disconnect();
+          resolve();
+        };
+        this.activeSettleCleanups.add(finish);
+        const scheduleQuiet = (ms) => {
+          if (quietTimer !== null) window.clearTimeout(quietTimer);
+          quietTimer = window.setTimeout(finish, ms);
+        };
+        observer = new MutationObserver((mutations) => {
+          for (const mutation of mutations) {
+            if (!isNodeInsideExtensionUi(mutation.target)) {
+              scheduleQuiet(quietMs);
+              break;
+            }
+          }
+        });
+        observer.observe(targetRoot, { childList: true, subtree: true, characterData: true });
+        maxTimer = window.setTimeout(finish, maxWaitMs);
+        const currentSig = this.captureDiaryDomSignature();
+        const initialWait = this.countDiaryEntryRows() > 0 && currentSig !== beforeFoodSignature ? quietMs : 360;
+        scheduleQuiet(initialWait);
+      });
+    }
+    isDayInfoRpcInFlightFor(targetDate, startedAt) {
+      if (this.inFlightDayInfoStartedAt < startedAt) return false;
+      if (this.lastDayInfoLoadedAt >= this.inFlightDayInfoStartedAt) {
+        if (!this.lastDayInfoDate || isSameCalendarDate(this.lastDayInfoDate, targetDate)) {
+          return false;
+        }
+      }
+      return !this.inFlightDayInfoDate || isSameCalendarDate(this.inFlightDayInfoDate, targetDate);
+    }
+    async waitForDiaryLoad(targetDate, beforeFoodSignature, startedAt) {
+      let cancelled = false;
+      let rpcTimeoutId = null;
+      let rpcHandler = null;
+      const cleanupRace = () => {
+        cancelled = true;
+        if (rpcTimeoutId !== null) {
+          window.clearTimeout(rpcTimeoutId);
+          rpcTimeoutId = null;
+        }
+        if (rpcHandler) {
+          const idx = this.dayInfoWaiters.indexOf(rpcHandler);
+          if (idx !== -1) {
+            this.dayInfoWaiters.splice(idx, 1);
+          }
+          rpcHandler = null;
+        }
+      };
+      const rpcPromise = new Promise((resolve) => {
+        if (this.lastDayInfoLoadedAt >= startedAt) {
+          if (!this.lastDayInfoDate || isSameCalendarDate(this.lastDayInfoDate, targetDate)) {
+            resolve("rpc");
+            return;
+          }
+        }
+        rpcTimeoutId = window.setTimeout(() => {
+          rpcTimeoutId = null;
+          if (!cancelled) {
+            resolve("timeout");
+          }
+        }, 4500);
+        rpcHandler = (loadedDate) => {
+          if (cancelled) return;
+          if (loadedDate && !isSameCalendarDate(loadedDate, targetDate)) {
+            if (rpcHandler) {
+              this.dayInfoWaiters.push(rpcHandler);
+            }
+            return;
+          }
+          if (rpcTimeoutId !== null) {
+            window.clearTimeout(rpcTimeoutId);
+            rpcTimeoutId = null;
+          }
+          rpcHandler = null;
+          resolve("rpc");
+        };
+        this.dayInfoWaiters.push(rpcHandler);
+      });
+      const domPollPromise = (async () => {
+        const deadline = Date.now() + 4200;
+        let dateMatchedAt = null;
+        while (Date.now() < deadline && !this.disposed && !cancelled) {
+          const pageDate = this.getCurrentPageDate();
+          const dateMatchesTarget = Boolean(pageDate && isSameCalendarDate(pageDate, targetDate));
+          if (dateMatchesTarget && dateMatchedAt === null) {
+            dateMatchedAt = Date.now();
+          }
+          const currentFoodRowCount = this.countDiaryEntryRows();
+          const currentFoodSignature = this.captureDiaryDomSignature();
+          if (shouldFinishDomPollEarly({
+            dateMatchesTarget,
+            msSinceDateMatched: dateMatchedAt === null ? 0 : Date.now() - dateMatchedAt,
+            currentFoodRowCount,
+            currentFoodSignature,
+            beforeFoodSignature,
+            rpcInFlight: this.isDayInfoRpcInFlightFor(targetDate, startedAt),
+            cachedEmptyWaitMs: 1500
+          })) {
+            return "dom-cached";
+          }
+          await delay(60);
+        }
+        return "dom-timeout";
+      })();
+      let winner;
+      try {
+        winner = await Promise.race([rpcPromise, domPollPromise]);
+      } finally {
+        cleanupRace();
+      }
+      if (!this.disposed) {
+        if (winner === "rpc") {
+          await this.waitForGwtDiarySettle(beforeFoodSignature, 180, 950);
+        } else if (winner === "dom-cached") {
+          await this.waitForGwtDiarySettle(beforeFoodSignature, 140, 450);
+        }
+      }
+    }
+  };
+
   // extension-src/cronometer/svgIcons.ts
   var CUSTOM_RECIPE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#0d7a5f" style="vertical-align: middle; display: inline-block;"><path d="M11 9H9V2H7v7H5V2H3v7c0 2.12 1.66 3.84 3.75 3.97V22h2.5v-8.03C11.34 13.84 13 12.12 13 10V2h-2v7zm5-3v8h2.5v8H21V2c-2.76 0-5 2.24-5 4z"/></svg>';
   var EXERCISE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="#00acc1" style="vertical-align: middle; display: inline-block;"><path d="M13.49 5.48c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm-3.6 13.9 1-4.4 2.1 2v6h2v-7.5l-2.1-2 .6-3c1.3 1.5 3.3 2.5 5.5 2.5v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1l-5.2 2.2v4.7h2v-3.4l1.8-.7-1.6 8.1-4.9-1-.4 2 6.1 1.2z"/></svg>';
@@ -7829,7 +9341,6 @@
     }
     return formatYyyymmdd(now);
   }
-  var EXTENSION_UI_CONTAINER_SELECTOR = '#cronometer-sc-sidebar, #cronometer-sc-toggle, #cronometer-wb-root, [id^="cronometer-sc-"], [id^="cronometer-wb-"]';
   function getCronometerPageDateStr(doc = document, now = /* @__PURE__ */ new Date()) {
     const dateEl = doc.querySelector(
       ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date"
@@ -7838,7 +9349,7 @@
     if (!rawDateText) {
       const candidates = Array.from(doc.querySelectorAll('[class*="date"]'));
       const fallbackEl = candidates.find((el) => {
-        if (el.closest(EXTENSION_UI_CONTAINER_SELECTOR)) return false;
+        if (isNodeInsideExtensionUi(el)) return false;
         const txt = el.textContent?.trim() ?? "";
         return txt.length > 0 && txt.length < 30;
       });
@@ -8107,7 +9618,6 @@
           "nav#sidebar",
           "#sidebar",
           "#cronometer-sc-sidebar",
-          "#cronometer-sc-toggle",
           "[id^='cronometer-sc-']",
           "[class*='cronometer-sc-']",
           "#cronometer-wb-root",
@@ -8209,8 +9719,8 @@ ${clone.outerHTML}`;
   };
 
   // extension-src/cronometer/directApiClient.ts
-  var SNIFFER_SOURCE = "cronometer-sc-sniffer";
-  var EXT_SOURCE = "cronometer-sc-ext";
+  var SNIFFER_SOURCE2 = "cronometer-sc-sniffer";
+  var EXT_SOURCE2 = "cronometer-sc-ext";
   var DEFAULT_RPC_URL = "https://cronometer.com/cronometer/app";
   var DEFAULT_FETCH_TIMEOUT_MS = 2e4;
   var MAX_SEARCH_CACHE_ENTRIES = 200;
@@ -8573,7 +10083,7 @@ ${clone.outerHTML}`;
         if (this.disposed) return;
         if (event.source !== window || event.origin !== window.location.origin) return;
         const payload = event.data;
-        if (payload?.source === SNIFFER_SOURCE && payload.type === "rpc-context" && payload.context && typeof payload.context === "object") {
+        if (payload?.source === SNIFFER_SOURCE2 && payload.type === "rpc-context" && payload.context && typeof payload.context === "object") {
           const sanitized = sanitizeRpcContextPatch(payload.context);
           if (Object.keys(sanitized).length > 0) {
             this.context = { ...this.context, ...sanitized };
@@ -8586,7 +10096,7 @@ ${clone.outerHTML}`;
     requestContextFromSniffer() {
       try {
         window.postMessage(
-          { source: EXT_SOURCE, type: "request-rpc-context" },
+          { source: EXT_SOURCE2, type: "request-rpc-context" },
           window.location.origin
         );
       } catch {
@@ -9983,17 +11493,6 @@ ${clone.outerHTML}`;
     "points",
     "fill"
   ]);
-  function normalizeHexColor(value, fallback) {
-    if (typeof value !== "string") return fallback;
-    const trimmed = value.trim();
-    if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
-    const short = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
-    if (short) {
-      const [, r, g, b] = short;
-      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
-    }
-    return fallback;
-  }
   function normalizeHex(value, fallback) {
     return normalizeHexColor(value, fallback);
   }
@@ -10572,19 +12071,6 @@ ${clone.outerHTML}`;
     }
     return fallback;
   }
-  function normalizeHexColor2(value, fallback) {
-    if (typeof value !== "string") return fallback;
-    const trimmed = value.trim();
-    if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
-      return trimmed.toLowerCase();
-    }
-    const shortMatch = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
-    if (shortMatch) {
-      const [, r, g, b] = shortMatch;
-      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
-    }
-    return fallback;
-  }
   function createDefaultDayViewColors() {
     return {
       light: { ...DEFAULT_DAY_VIEW_COLORS.light },
@@ -10607,9 +12093,9 @@ ${clone.outerHTML}`;
     }
     const obj = raw;
     return {
-      groupHeaderBg: normalizeHexColor2(obj.groupHeaderBg, fallback.groupHeaderBg),
-      noteRowBg: normalizeHexColor2(obj.noteRowBg, fallback.noteRowBg),
-      exerciseRowBg: normalizeHexColor2(obj.exerciseRowBg, fallback.exerciseRowBg)
+      groupHeaderBg: normalizeHexColor(obj.groupHeaderBg, fallback.groupHeaderBg),
+      noteRowBg: normalizeHexColor(obj.noteRowBg, fallback.noteRowBg),
+      exerciseRowBg: normalizeHexColor(obj.exerciseRowBg, fallback.exerciseRowBg)
     };
   }
   function normalizeDayViewColors(raw, fallback = createDefaultDayViewColors()) {
@@ -17159,10 +18645,8 @@ ${clone.outerHTML}`;
       color: #0f172a !important;
       border-color: #cbd5e1 !important;
     }
-    ${host} #cronometer-sc-classic-header,
     ${host} #cronometer-sc-workbench-panel-header,
     ${host} #cronometer-sc-right-workbench-panel-header,
-    ${host} #cronometer-sc-classic-footer,
     ${host} #cronometer-sc-secondary-nav {
       background-color: #f8fafc !important;
       border-color: #cbd5e1 !important;
@@ -17171,9 +18655,6 @@ ${clone.outerHTML}`;
     ${host} #cronometer-sc-workbench-panel-title,
     ${host} #cronometer-sc-right-workbench-panel-title {
       color: #0f172a !important;
-    }
-    ${host} #cronometer-sc-primary-nav-row {
-      background-color: #f8fafc !important;
     }
     ${host} > div[style*="background-color: #0f172a"],
     ${host} > div[style*="background-color: rgb(15, 23, 42)"] {
@@ -17607,21 +19088,6 @@ ${clone.outerHTML}`;
       return `html { width: calc(100% - ${leftOffset + rightOffset}px) !important; margin-left: ${leftOffset}px !important; margin-right: ${rightOffset}px !important; margin-top: ${topOffset}px !important; padding-bottom: ${bottomOffset}px !important; min-height: calc(100vh - ${topOffset + bottomOffset}px) !important; box-sizing: border-box !important; ` + (hidePageScroll ? `overflow: hidden !important; ` : "") + `}body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + compactDiaryCss + modalCss2 + themeCss + WORKBENCH_FOCUS_VISIBLE_CSS + overlayCss;
     }
     const classicBottom = state.watchTarget ? STATUS_BAR_HEIGHT : 0;
-    if (state.classicOpen && state.classicPinned) {
-      const marginProp = state.classicPosition === "left" ? "margin-left" : "margin-right";
-      const clearProp = state.classicPosition === "left" ? "margin-right" : "margin-left";
-      const availableMainWidth = typeof state.viewportWidth === "number" ? state.viewportWidth - state.classicWidth : void 0;
-      const insets2 = {
-        left: state.classicPosition === "left" ? state.classicWidth : 0,
-        right: state.classicPosition === "right" ? state.classicWidth : 0,
-        top: MENU_BAR_HEIGHT,
-        bottom: classicBottom
-      };
-      const modalCss2 = buildCronometerModalViewportCss(insets2);
-      const fixedChromeCss2 = buildCronometerFixedChromeCss(insets2);
-      const compactDiaryCss = buildCronometerCompactDiaryCss(availableMainWidth);
-      return `html { width: calc(100% - ${state.classicWidth}px) !important; ${marginProp}: ${state.classicWidth}px !important; ${clearProp}: 0px !important; margin-top: ${MENU_BAR_HEIGHT}px !important; padding-bottom: ${classicBottom}px !important; transition: width 0.3s, margin 0.3s; }body { width: 100% !important; min-width: 0 !important; }body > div { max-width: 100% !important; }` + fixedChromeCss2 + compactDiaryCss + modalCss2 + themeCss + WORKBENCH_FOCUS_VISIBLE_CSS + overlayCss;
-    }
     const insets = {
       left: 0,
       right: 0,
@@ -17661,12 +19127,16 @@ ${clone.outerHTML}`;
       this.toggleDayCompleteLabelEl = null;
       this.inspectFoodItemEl = null;
       this.defineIconItemEl = null;
+      this.tabsTriggerEl = null;
       this.tabsSubmenuEl = null;
       this.closeActiveTabItemEl = null;
       this.closeAllTabsItemEl = null;
       this.viewMenuBtn = null;
       this.viewDropdownEl = null;
+      this.cronometerPageItemEl = null;
       this.cronometerPageCheckEl = null;
+      this.viewPanelItemEls = [];
+      this.trendsPresetItemEls = [];
       this.toolsMenuBtn = null;
       this.toolsDropdownEl = null;
       this.helpMenuBtn = null;
@@ -17689,6 +19159,7 @@ ${clone.outerHTML}`;
       this.openMenu = null;
       this.isWatchSubmenuOpen = false;
       this.isTabsSubmenuOpen = false;
+      this.isTabsMenuEnabled = false;
       this.isSelectSubmenuOpen = false;
       this.isSelectMenuEnabled = false;
       this.currentPalette = LIGHT_CHROME;
@@ -17911,6 +19382,11 @@ ${clone.outerHTML}`;
         this.defineIconItemEl,
         isDayTabActive && (state.daySelectedRowCount ?? 0) === 1
       );
+      this.isTabsMenuEnabled = isWorkbench;
+      if (!isWorkbench && this.isTabsSubmenuOpen) {
+        this.setTabsSubmenuOpen(false);
+      }
+      setMenuBtnEnabled(this.tabsTriggerEl, isWorkbench);
       if (this.closeActiveTabItemEl) {
         const disabled = !isWorkbench || state.activeMainTab === null;
         this.closeActiveTabItemEl.disabled = disabled;
@@ -17923,10 +19399,17 @@ ${clone.outerHTML}`;
         this.closeAllTabsItemEl.style.opacity = disabled ? "0.45" : "1";
         this.closeAllTabsItemEl.style.cursor = disabled ? "default" : "pointer";
       }
+      setMenuBtnEnabled(this.cronometerPageItemEl, isWorkbench);
       if (this.cronometerPageCheckEl) {
         const isCronometerVisible = !isWorkbench || state.openMainTabs.includes("cronometer") && state.activeMainTab === "cronometer";
         this.cronometerPageCheckEl.style.visibility = isCronometerVisible ? "visible" : "hidden";
         this.cronometerPageCheckEl.style.color = palette.accentGreen;
+      }
+      for (const panelBtn of this.viewPanelItemEls) {
+        setMenuBtnEnabled(panelBtn, isWorkbench);
+      }
+      for (const trendBtn of this.trendsPresetItemEls) {
+        setMenuBtnEnabled(trendBtn, isWorkbench);
       }
       if (this.viewDropdownEl) {
         const tabs2 = ["log", "manage", "spreadsheet", "calendar"];
@@ -17935,7 +19418,7 @@ ${clone.outerHTML}`;
             `[data-wb-menu-check="${tab}"]`
           );
           if (check) {
-            const isCurrent = isWorkbench && (state.workbenchSideOpen && state.activeTab === tab || rightOpen && rightActiveTab === tab) || !isWorkbench && state.classicOpen && state.activeTab === tab;
+            const isCurrent = isWorkbench && (state.workbenchSideOpen && state.activeTab === tab || rightOpen && rightActiveTab === tab);
             check.style.visibility = isCurrent ? "visible" : "hidden";
             check.style.color = palette.accentGreen;
           }
@@ -18007,12 +19490,16 @@ ${clone.outerHTML}`;
       this.toggleDayCompleteLabelEl = null;
       this.inspectFoodItemEl = null;
       this.defineIconItemEl = null;
+      this.tabsTriggerEl = null;
       this.tabsSubmenuEl = null;
       this.closeActiveTabItemEl = null;
       this.closeAllTabsItemEl = null;
       this.viewMenuBtn = null;
       this.viewDropdownEl = null;
+      this.cronometerPageItemEl = null;
       this.cronometerPageCheckEl = null;
+      this.viewPanelItemEls = [];
+      this.trendsPresetItemEls = [];
       this.toolsMenuBtn = null;
       this.toolsDropdownEl = null;
       this.helpMenuBtn = null;
@@ -18701,6 +20188,7 @@ ${clone.outerHTML}`;
         label: "Tabs",
         hint: "\u25B8",
         onClick: () => {
+          if (!this.isTabsMenuEnabled) return;
           this.setSelectSubmenuOpen(false);
           this.setTabsSubmenuOpen(!this.isTabsSubmenuOpen);
         }
@@ -18729,6 +20217,7 @@ ${clone.outerHTML}`;
       tabsSubmenu.appendChild(closeActiveItem);
       tabsSubmenu.appendChild(closeAllItem);
       tabsWrapper.addEventListener("mouseenter", () => {
+        if (!this.isTabsMenuEnabled) return;
         this.setSelectSubmenuOpen(false);
         this.setTabsSubmenuOpen(true);
       });
@@ -18770,29 +20259,34 @@ ${clone.outerHTML}`;
         label: "Cronometer Page",
         checkAttr: ["data-wb-cronometer-check", "true"],
         onClick: () => {
+          if (cronometerPageItem.disabled) return;
           this.closeMenus();
           this.callbacks?.onOpenCronometerPage();
         }
       });
+      this.cronometerPageItemEl = cronometerPageItem;
       this.cronometerPageCheckEl = cronometerPageItem.querySelector(
         "[data-wb-cronometer-check]"
       );
       viewGroup.dropdown.appendChild(cronometerPageItem);
       viewGroup.dropdown.appendChild(this.createDivider());
+      const viewPanelItemEls = [];
       const tabs = ["log", "manage", "spreadsheet", "calendar"];
       for (const tab of tabs) {
-        viewGroup.dropdown.appendChild(
-          this.createMenuItem({
-            label: PRIMARY_TAB_LABELS[tab],
-            checkAttr: ["data-wb-menu-check", tab],
-            onClick: () => {
-              this.closeMenus();
-              this.callbacks?.onSelectMenuTab(tab);
-            }
-          })
-        );
+        const panelBtn = this.createMenuItem({
+          label: PRIMARY_TAB_LABELS[tab],
+          checkAttr: ["data-wb-menu-check", tab],
+          onClick: () => {
+            if (panelBtn.disabled) return;
+            this.closeMenus();
+            this.callbacks?.onSelectMenuTab(tab);
+          }
+        });
+        viewPanelItemEls.push(panelBtn);
+        viewGroup.dropdown.appendChild(panelBtn);
       }
       viewGroup.dropdown.appendChild(this.createDivider());
+      const trendsPresetItemEls = [];
       const trendPresets = [
         { preset: "7d", label: "Trends: Last 7 Days" },
         { preset: "14d", label: "Trends: Last 14 Days" },
@@ -18801,16 +20295,17 @@ ${clone.outerHTML}`;
         { preset: "thisMonth", label: "Trends: This Month" }
       ];
       for (const item of trendPresets) {
-        viewGroup.dropdown.appendChild(
-          this.createMenuItem({
-            id: `cronometer-wb-menu-trends-${item.preset}`,
-            label: item.label,
-            onClick: () => {
-              this.closeMenus();
-              this.callbacks?.onOpenTrendsPreset?.(item.preset);
-            }
-          })
-        );
+        const trendBtn = this.createMenuItem({
+          id: `cronometer-wb-menu-trends-${item.preset}`,
+          label: item.label,
+          onClick: () => {
+            if (trendBtn.disabled) return;
+            this.closeMenus();
+            this.callbacks?.onOpenTrendsPreset?.(item.preset);
+          }
+        });
+        trendsPresetItemEls.push(trendBtn);
+        viewGroup.dropdown.appendChild(trendBtn);
       }
       const toolsGroup = this.createTopMenu(
         "tools",
@@ -18932,11 +20427,14 @@ ${clone.outerHTML}`;
       this.toggleDayCompleteLabelEl = toggleDayCompleteLabel;
       this.inspectFoodItemEl = inspectFoodItem;
       this.defineIconItemEl = defineIconItem;
+      this.tabsTriggerEl = tabsTrigger;
       this.tabsSubmenuEl = tabsSubmenu;
       this.closeActiveTabItemEl = closeActiveItem;
       this.closeAllTabsItemEl = closeAllItem;
       this.viewMenuBtn = viewGroup.button;
       this.viewDropdownEl = viewGroup.dropdown;
+      this.viewPanelItemEls = viewPanelItemEls;
+      this.trendsPresetItemEls = trendsPresetItemEls;
       this.toolsMenuBtn = toolsGroup.button;
       this.toolsDropdownEl = toolsGroup.dropdown;
       this.helpMenuBtn = helpGroup.button;
@@ -19529,6 +21027,7 @@ ${clone.outerHTML}`;
       this.styleEl = null;
       this.resizeObserver = null;
       this.keydownHandler = null;
+      this.containerMouseDownHandler = null;
       this.patternModalEl = null;
       this.contextMenuEl = null;
       this.contextMenuCleanup = null;
@@ -19609,10 +21108,22 @@ ${clone.outerHTML}`;
         flexDirection: "column",
         boxSizing: "border-box",
         zIndex: "999998",
-        overflow: "hidden"
+        overflow: "hidden",
+        outline: "none"
       });
+      container.tabIndex = -1;
       document.body.appendChild(container);
       this.containerEl = container;
+      this.containerMouseDownHandler = (ev) => {
+        const target = ev.target instanceof HTMLElement ? ev.target : null;
+        if (target && target.closest('input, textarea, select, button, a, [contenteditable="true"]')) {
+          return;
+        }
+        if (!container.contains(document.activeElement)) {
+          container.focus({ preventScroll: true });
+        }
+      };
+      container.addEventListener("mousedown", this.containerMouseDownHandler);
       if (typeof ResizeObserver !== "undefined") {
         this.resizeObserver = new ResizeObserver(() => {
           this.handleContainerResize();
@@ -19903,6 +21414,10 @@ ${clone.outerHTML}`;
       if (this.keydownHandler) {
         window.removeEventListener("keydown", this.keydownHandler, true);
         this.keydownHandler = null;
+      }
+      if (this.containerMouseDownHandler && this.containerEl) {
+        this.containerEl.removeEventListener("mousedown", this.containerMouseDownHandler);
+        this.containerMouseDownHandler = null;
       }
       this.resizeObserver?.disconnect();
       this.resizeObserver = null;
@@ -21295,7 +22810,7 @@ ${clone.outerHTML}`;
         return;
       }
       const activeEl = document.activeElement;
-      if (this.isVisibleExtensionInput(activeEl)) {
+      if (this.isVisibleExtensionInput(activeEl) || this.isFocusInExternalExtensionSurface(activeEl)) {
         return;
       }
       if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "a") {
@@ -21473,9 +22988,27 @@ ${clone.outerHTML}`;
       if (!isEditable) return false;
       return Boolean(
         activeEl.closest(
-          '#cronometer-wb-day-view, #cronometer-sc-sidebar, #cronometer-wb-menubar, [id^="cronometer-sc-"], [id^="cronometer-wb-"], [id^="cronometer-dv-"]'
+          '#cronometer-wb-day-view, #cronometer-sc-sidebar, #cronometer-sc-right-sidebar, #cronometer-wb-menubar, [id^="cronometer-sc-"], [id^="cronometer-wb-"], [id^="cronometer-dv-"]'
         )
       );
+    }
+    /**
+     * Returns true when keyboard focus currently sits inside a visible non-Day-View
+     * extension surface (such as the Calendar side panel, Workbench sidebars, menu bar,
+     * or tab bar), so Day View yields arrow/Enter/shortcut keys to that surface.
+     */
+    isFocusInExternalExtensionSurface(activeEl) {
+      if (!activeEl) return false;
+      if (this.containerEl && this.containerEl.contains(activeEl)) return false;
+      const surface = activeEl.closest(
+        "#cronometer-sc-calendar-root, #cronometer-sc-sidebar, #cronometer-sc-right-sidebar, #cronometer-wb-menubar, #cronometer-wb-tabbar, #cronometer-wb-activity-bar, #cronometer-wb-right-activity-bar"
+      );
+      if (!surface || !surface.isConnected) return false;
+      const computed = typeof window !== "undefined" ? window.getComputedStyle(surface) : null;
+      if (computed && (computed.display === "none" || computed.visibility === "hidden")) {
+        return false;
+      }
+      return surface.style.display !== "none";
     }
     openPatternModal() {
       const state = this.lastState;
@@ -26599,20 +28132,14 @@ ${clone.outerHTML}`;
             hideOverlayForCapture: () => {
               const sb = this.host.getSidebarEl();
               const rightSb = this.host.getRightSidebarEl?.() ?? null;
-              const btn = this.host.getToggleBtn();
               const styleEl = this.host.getLayoutStyleEl();
               if (sb) sb.style.display = "none";
               if (rightSb) rightSb.style.display = "none";
-              if (btn) btn.style.display = "none";
               if (styleEl) {
                 styleEl.textContent = "html { width: 100% !important; margin-left: 0px !important; margin-right: 0px !important; }";
               }
             },
             restoreOverlayAfterCapture: () => {
-              const sb = this.host.getSidebarEl();
-              const btn = this.host.getToggleBtn();
-              if (sb) sb.style.display = "flex";
-              if (btn) btn.style.display = "flex";
               this.host.updatePinnedUI();
             }
           }
@@ -27006,15 +28533,6 @@ ${clone.outerHTML}`;
     netCarbs: NUTRIENT_CATALOG.find((e) => e.key === "net_carbs"),
     protein: NUTRIENT_CATALOG.find((e) => e.key === "protein")
   };
-  function addDaysUtc(date, deltaDays) {
-    const ms = Date.UTC(date.year, date.month - 1, date.day + deltaDays);
-    const d = new Date(ms);
-    return {
-      year: d.getUTCFullYear(),
-      month: d.getUTCMonth() + 1,
-      day: d.getUTCDate()
-    };
-  }
   function enumerateDateRange(rawStart, rawEnd, maxDays = TRENDS_MAX_RANGE_DAYS) {
     const safeMax = Math.max(1, Math.floor(maxDays));
     const { start, end } = normalizeDateRange(rawStart, rawEnd);
@@ -28098,52 +29616,13 @@ ${clone.outerHTML}`;
   // extension-src/cronometer/sidebarTemplate.ts
   function buildCronometerSidebarHtml() {
     return `
-      <!-- Sidebar Title Header (Classic View) -->
-      <div id="cronometer-sc-classic-header" style="padding: 12px 14px; border-bottom: 1px solid #334155; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; background-color: #0f172a; flex-shrink: 0;">
-        <h3 style="margin: 0; font-size: 14px; font-weight: 600; color: #4caf50; display: flex; align-items: center; gap: 6px; min-width: 0;">
-          <span>\u2328\uFE0F</span><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Shortcode Input Sidebar</span>
-        </h3>
-        <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
-          <button id="cronometer-sc-position" type="button" style="background: none; border: none; display: flex; align-items: center; justify-content: center; padding: 4px; cursor: pointer; transition: background-color 0.2s; border-radius: 4px;" title="Toggle Sidebar Position" aria-label="Toggle Sidebar Position">
-            <svg id="cronometer-sc-position-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 14px; height: 14px; color: #94a3b8; transition: transform 0.2s, color 0.2s;" aria-hidden="true">
-              <line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline>
-            </svg>
-          </button>
-          <button id="cronometer-sc-pin" type="button" style="background: none; border: none; display: flex; align-items: center; justify-content: center; padding: 4px; cursor: pointer; transition: background-color 0.2s; border-radius: 4px;" title="Pin Sidebar" aria-label="Pin Sidebar">
-            <svg id="cronometer-sc-pin-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 14px; height: 14px; color: #94a3b8; transition: transform 0.2s, color 0.2s;" aria-hidden="true">
-              <line x1="12" y1="17" x2="12" y2="22"></line>
-              <path d="M5 17h14v-1.76a2 2 0 0 0-.44-1.24l-2.33-2.9A2 2 0 0 1 15.79 9.9V5a1 1 0 0 0-1-1H9.21a1 1 0 0 0-1 1v4.9a2 2 0 0 1-.44 1.21l-2.33 2.9a2 2 0 0 0-.44 1.24V17Z"></path>
-            </svg>
-          </button>
-          <button id="cronometer-sc-close" type="button" style="background: none; border: none; color: #94a3b8; font-size: 20px; cursor: pointer; padding: 4px; line-height: 1; display: flex; align-items: center; justify-content: center;" title="Close Panel" aria-label="Close Panel">&times;</button>
-        </div>
-      </div>
-
       <!-- Compact Side Panel Title Header (Workbench View) -->
-      <div id="cronometer-sc-workbench-panel-header" style="display: none; min-height: 36px; box-sizing: border-box; padding: 4px 12px; border-bottom: 1px solid #334155; justify-content: space-between; align-items: center; gap: 6px; background-color: #0f172a; flex-shrink: 0;">
+      <div id="cronometer-sc-workbench-panel-header" style="display: flex; min-height: 36px; box-sizing: border-box; padding: 4px 12px; border-bottom: 1px solid #334155; justify-content: space-between; align-items: center; gap: 6px; background-color: #0f172a; flex-shrink: 0;">
         <span id="cronometer-sc-workbench-panel-title" style="font-size: 12px; font-weight: 600; color: #cbd5e1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;">Log Food</span>
         <button id="cronometer-sc-workbench-collapse" type="button" title="Collapse side panel" aria-label="Collapse side panel" style="background: none; border: none; color: #94a3b8; font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 4px; line-height: 1; flex-shrink: 0;">&laquo;</button>
       </div>
 
-      <!-- Primary Icon Navigation (Classic View) -->
-      <div id="cronometer-sc-primary-nav-wrap" style="display: flex; flex-direction: column; background-color: #0f172a; border-bottom: 1px solid #334155; flex-shrink: 0;">
-        <div id="cronometer-sc-primary-nav-row" style="display: flex; flex-wrap: wrap; width: 100%;">
-          <button id="cronometer-sc-tabbtn-log" type="button" title="Log Food" aria-label="Log Food" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid #4caf50; color: #4caf50; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-          </button>
-          <button id="cronometer-sc-tabbtn-manage" type="button" title="Manage" aria-label="Manage" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;" aria-hidden="true"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/></svg>
-          </button>
-          <button id="cronometer-sc-tabbtn-spreadsheet" type="button" title="Spreadsheet output" aria-label="Spreadsheet output" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><line x1="3" x2="21" y1="9" y2="9" /><line x1="3" x2="21" y1="15" y2="15" /><line x1="9" x2="9" y1="9" y2="21" /><line x1="15" x2="15" y1="9" y2="21" /></svg>
-          </button>
-          <button id="cronometer-sc-tabbtn-calendar" type="button" title="Calendar" aria-label="Calendar" style="flex: 1 1 38px; min-width: 36px; padding: 10px 6px; background: none; border: none; cursor: pointer; transition: all 0.2s; border-bottom: 2px solid transparent; color: #94a3b8; display: flex; align-items: center; justify-content: center;">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px;" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-          </button>
-        </div>
-      </div>
-
-      <!-- Dockable Pane Host (Left / Classic Sidebar) -->
+      <!-- Dockable Pane Host (Left Sidebar) -->
       <div id="cronometer-sc-left-pane-host" style="display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden;">
 
       <!-- TAB 1: Log Food Pane -->
@@ -28363,12 +29842,7 @@ ${clone.outerHTML}`;
 
       </div>
 
-      <!-- Footer (Classic View) -->
-      <div id="cronometer-sc-classic-footer" style="padding: 10px 12px; border-top: 1px solid #334155; background-color: #0f172a; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px; font-size: 10px; color: #94a3b8; flex-shrink: 0;">
-        <span>Configure shortcuts in real-time</span>
-        <span style="color: #4caf50; font-weight: bold;">Live sidebar</span>
-      </div>
-      <div id="cronometer-sc-resizer" style="position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 999999; background: transparent;"></div>
+      <div id="cronometer-sc-resizer" style="position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; cursor: col-resize; z-index: 999999; background: transparent;"></div>
   `;
   }
   function buildCronometerRightSidebarHtml() {
@@ -28385,8 +29859,8 @@ ${clone.outerHTML}`;
   }
 
   // extension-src/cronometer/cronometerSidebar.ts
-  var SNIFFER_SOURCE2 = "cronometer-sc-sniffer";
-  var EXT_SOURCE2 = "cronometer-sc-ext";
+  var SNIFFER_SOURCE3 = "cronometer-sc-sniffer";
+  var EXT_SOURCE3 = "cronometer-sc-ext";
   var SYSTEM_UI_FONT_STACK = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   var WORKBENCH_OFFSET_ELEMENT_IDS = [
     "cronometer-wb-tabbar",
@@ -28420,11 +29894,7 @@ ${clone.outerHTML}`;
       this.drinks = [];
       this.endings = [];
       this.exclusions = [];
-      this.isOpen = false;
-      this.isPinned = false;
-      this.position = "right";
-      this.width = 350;
-      this.viewMode = "classic";
+      this.viewMode = "workbench";
       this.theme = "light";
       this.workbenchSideOpen = true;
       this.workbenchSideWidth = DEFAULT_WORKBENCH_SIDE_WIDTH;
@@ -28498,7 +29968,6 @@ ${clone.outerHTML}`;
         activeLabel: "",
         lastError: null
       };
-      this.toggleBtn = null;
       this.sidebarEl = null;
       this.rightSidebarEl = null;
       this.layoutStyleEl = null;
@@ -28621,7 +30090,6 @@ ${clone.outerHTML}`;
         {
           getSidebarEl: () => this.sidebarEl,
           getRightSidebarEl: () => this.rightSidebarEl,
-          getToggleBtn: () => this.toggleBtn,
           getLayoutStyleEl: () => this.layoutStyleEl,
           getShortcodes: () => this.shortcodes,
           getMappings: () => this.mappings,
@@ -28786,7 +30254,6 @@ ${clone.outerHTML}`;
       );
     }
     async start() {
-      this.createToggleButton();
       this.deps.preferencesView.mount({
         onSelectSubTab: (subTab) => {
           this.activePreferencesSubTab = subTab;
@@ -29121,14 +30588,14 @@ ${clone.outerHTML}`;
       const onSnifferTrace = (event) => {
         if (event.source !== window || event.origin !== window.location.origin) return;
         const data = event.data;
-        if (data?.source === SNIFFER_SOURCE2 && data.type === "network-trace" && data.trace) {
+        if (data?.source === SNIFFER_SOURCE3 && data.type === "network-trace" && data.trace) {
           this.handleObservedNetworkTrace(data.trace);
         }
       };
       window.addEventListener("message", onSnifferTrace);
       this.cleanups.push(() => window.removeEventListener("message", onSnifferTrace));
       const onWindowResize = () => {
-        if (this.viewMode === "workbench" || this.isOpen && this.isPinned) {
+        if (this.viewMode === "workbench") {
           this.updatePinnedUI();
         }
       };
@@ -29270,7 +30737,7 @@ ${clone.outerHTML}`;
             if (this.viewMode === "workbench") {
               this.setWorkbenchSideOpen(!this.workbenchSideOpen);
             } else {
-              this.toggleSidebar();
+              this.toggleViewMode();
             }
             return { status: "toggled" };
           }
@@ -29313,7 +30780,6 @@ ${clone.outerHTML}`;
       this.deps.iconCatalog.dispose();
       this.deps.storage.dispose();
       this.deps.messageBus.dispose();
-      this.toggleBtn?.remove();
       this.sidebarEl?.remove();
       this.rightSidebarEl?.remove();
       this.rightSidebarEl = null;
@@ -29349,17 +30815,8 @@ ${clone.outerHTML}`;
       if (mode === "change" && has("exclusions")) {
         this.exclusions = toSafeStringArray(values.exclusions);
       }
-      if (has("sc_pinned")) {
-        this.isPinned = Boolean(values.sc_pinned);
-      }
-      if (has("sc_position")) {
-        this.position = values.sc_position === "left" ? "left" : "right";
-      }
-      if (has("sc_width")) {
-        this.width = Number(values.sc_width) || 350;
-      }
       if (has("sc_view_mode")) {
-        this.viewMode = values.sc_view_mode === "workbench" ? "workbench" : "classic";
+        this.viewMode = values.sc_view_mode === "classic" ? "classic" : "workbench";
         if (mode === "change" && this.viewMode === "workbench") {
           this.ensureSidebarBuilt();
         }
@@ -29533,9 +30990,6 @@ ${clone.outerHTML}`;
         "mappings",
         "drinks",
         "endings",
-        "sc_pinned",
-        "sc_position",
-        "sc_width",
         "sc_view_mode",
         "sc_theme",
         "sc_workbench_side_open",
@@ -29594,62 +31048,23 @@ ${clone.outerHTML}`;
       void this.refreshH2BridgeStatus(false);
       void this.refreshNutrientCacheCount();
     }
-    createToggleButton() {
-      const btn = document.createElement("button");
-      btn.id = "cronometer-sc-toggle";
-      btn.type = "button";
-      btn.title = "Toggle Cronometer Shortcodes";
-      btn.setAttribute("aria-label", "Toggle Cronometer Shortcodes");
-      btn.setAttribute("aria-expanded", "false");
-      btn.textContent = "\u2328\uFE0F";
-      Object.assign(btn.style, {
-        position: "fixed",
-        bottom: "20px",
-        right: "20px",
-        width: "48px",
-        height: "48px",
-        borderRadius: "50%",
-        backgroundColor: "#4caf50",
-        color: "white",
-        border: "none",
-        boxShadow: "0 4px 10px rgba(0,0,0,0.25)",
-        fontSize: "22px",
-        cursor: "pointer",
-        zIndex: "999999",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        transition: "transform 0.2s ease"
-      });
-      btn.addEventListener("mouseenter", () => {
-        btn.style.transform = "scale(1.08)";
-      });
-      btn.addEventListener("mouseleave", () => {
-        btn.style.transform = "scale(1)";
-      });
-      btn.addEventListener("click", () => this.toggleSidebar());
-      document.body.appendChild(btn);
-      this.toggleBtn = btn;
-    }
     ensureSidebarBuilt() {
       if (this.sidebarEl) return;
       const sidebar = document.createElement("div");
       sidebar.id = "cronometer-sc-sidebar";
-      sidebar.dataset.isOpen = "false";
       Object.assign(sidebar.style, {
         position: "fixed",
-        top: "0",
-        width: `${this.width}px`,
-        height: "100%",
+        top: `${MENU_BAR_HEIGHT}px`,
+        left: `${ACTIVITY_BAR_WIDTH}px`,
+        width: `${this.workbenchSideWidth}px`,
+        height: `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`,
         backgroundColor: "#1e293b",
         color: "#f8fafc",
-        boxShadow: "-4px 0 20px rgba(0,0,0,0.3)",
         zIndex: "999998",
-        transition: "transform 0.3s cubic-bezier(0.16, 1, 0.3, 1)",
-        display: "flex",
+        display: "none",
         flexDirection: "column",
         fontFamily: SYSTEM_UI_FONT_STACK,
-        transform: this.position === "left" ? "translateX(-150%)" : "translateX(150%)"
+        boxSizing: "border-box"
       });
       sidebar.innerHTML = buildCronometerSidebarHtml();
       document.body.appendChild(sidebar);
@@ -29713,23 +31128,8 @@ ${clone.outerHTML}`;
       const on = (selector, event, handler) => {
         el.querySelector(selector)?.addEventListener(event, handler);
       };
-      on("#cronometer-sc-close", "click", () => this.toggleSidebar());
       on("#cronometer-sc-workbench-collapse", "click", () => this.setWorkbenchSideOpen(false));
-      on("#cronometer-sc-pin", "click", () => {
-        this.isPinned = !this.isPinned;
-        void this.deps.storage.set({ sc_pinned: this.isPinned });
-        this.updatePinnedUI();
-      });
-      on("#cronometer-sc-position", "click", () => {
-        this.position = this.position === "right" ? "left" : "right";
-        void this.deps.storage.set({ sc_position: this.position });
-        this.updatePinnedUI();
-      });
       this.bindResizeHandle(el);
-      const primaryTabs = ["log", "manage", "spreadsheet", "calendar"];
-      for (const tab of primaryTabs) {
-        on(`#cronometer-sc-tabbtn-${tab}`, "click", () => this.switchPrimaryTab(tab));
-      }
       const secTabs = ["mappings", "drinks", "endings", "water", "summary"];
       for (const tab of secTabs) {
         on(`#cronometer-sc-tabbtn-${tab}`, "click", () => this.switchSecondaryTab(tab));
@@ -29842,24 +31242,13 @@ ${clone.outerHTML}`;
       let latestClientX = 0;
       const flushResizeFrame = () => {
         pendingRafId = null;
-        if (!isResizing) return;
-        if (this.viewMode === "workbench") {
-          const delta2 = latestClientX - resizeStartX;
-          this.workbenchSideWidth = clampWorkbenchSideWidth(resizeStartWidth + delta2);
-          this.applyWorkbenchResizeGeometry();
-          return;
-        }
-        const delta = this.position === "left" ? latestClientX - resizeStartX : resizeStartX - latestClientX;
-        const newWidth = Math.max(200, Math.min(800, resizeStartWidth + delta));
-        this.width = newWidth;
-        sidebar.style.width = `${newWidth}px`;
-        if (this.isPinned) {
-          document.body.style.marginLeft = this.position === "left" ? `${newWidth}px` : "0px";
-          document.body.style.marginRight = this.position === "right" ? `${newWidth}px` : "0px";
-        }
+        if (!isResizing || this.viewMode !== "workbench") return;
+        const delta = latestClientX - resizeStartX;
+        this.workbenchSideWidth = clampWorkbenchSideWidth(resizeStartWidth + delta);
+        this.applyWorkbenchResizeGeometry();
       };
       const onMove = (ev) => {
-        if (!isResizing) return;
+        if (!isResizing || this.viewMode !== "workbench") return;
         latestClientX = ev.clientX;
         if (pendingRafId === null) {
           pendingRafId = window.requestAnimationFrame(flushResizeFrame);
@@ -29874,27 +31263,20 @@ ${clone.outerHTML}`;
         }
         isResizing = false;
         document.body.style.cursor = "";
-        if (this.viewMode === "workbench") {
-          const finalWidth2 = clampWorkbenchSideWidth(
-            parseInt(getComputedStyle(sidebar).width, 10) || DEFAULT_WORKBENCH_SIDE_WIDTH
-          );
-          this.workbenchSideWidth = finalWidth2;
-          void this.deps.storage.set({ sc_workbench_side_width: finalWidth2 }).finally(() => this.updatePinnedUI());
-          return;
-        }
-        const finalWidth = parseInt(getComputedStyle(sidebar).width, 10) || 350;
-        this.width = finalWidth;
-        void this.deps.storage.set({ sc_width: finalWidth }).finally(() => this.updatePinnedUI());
+        if (this.viewMode !== "workbench") return;
+        const finalWidth = clampWorkbenchSideWidth(
+          parseInt(getComputedStyle(sidebar).width, 10) || DEFAULT_WORKBENCH_SIDE_WIDTH
+        );
+        this.workbenchSideWidth = finalWidth;
+        void this.deps.storage.set({ sc_workbench_side_width: finalWidth }).finally(() => this.updatePinnedUI());
       };
       resizer.addEventListener("mousedown", (ev) => {
+        if (this.viewMode !== "workbench") return;
         isResizing = true;
         resizeStartX = ev.clientX;
         latestClientX = ev.clientX;
-        resizeStartWidth = parseInt(getComputedStyle(sidebar).width, 10) || (this.viewMode === "workbench" ? this.workbenchSideWidth : this.width);
+        resizeStartWidth = parseInt(getComputedStyle(sidebar).width, 10) || this.workbenchSideWidth;
         document.body.style.cursor = "col-resize";
-        if (this.isPinned && this.viewMode === "classic") {
-          document.body.style.transition = "none";
-        }
       });
       document.addEventListener("mousemove", onMove);
       document.addEventListener("mouseup", onUp);
@@ -31057,7 +32439,7 @@ ${clone.outerHTML}`;
     postWatchModeToSniffer(active) {
       try {
         window.postMessage(
-          { source: EXT_SOURCE2, type: "set-watch-mode", active },
+          { source: EXT_SOURCE3, type: "set-watch-mode", active },
           window.location.origin
         );
       } catch {
@@ -31141,33 +32523,24 @@ ${clone.outerHTML}`;
       }
     }
     handleMenuSelectTab(tabId) {
+      if (this.viewMode !== "workbench") return;
       this.ensureSidebarBuilt();
-      if (this.viewMode === "workbench") {
-        if (this.workbenchRightOpen && this.rightActivePrimaryTab === tabId) {
-          this.focusPrimaryTabInput(tabId);
-          return;
-        }
-        if (this.rightActivePrimaryTab === tabId) {
-          this.rightActivePrimaryTab = this.activePrimaryTab !== tabId ? this.activePrimaryTab : pickDistinctPrimaryTab(tabId);
-        }
-        this.workbenchSideOpen = true;
-        this.activePrimaryTab = tabId;
-        void this.deps.storage.set({
-          sc_workbench_side_open: true,
-          sc_active_tab: this.activePrimaryTab,
-          sc_workbench_right_tab: this.rightActivePrimaryTab
-        });
-        this.syncDockedPanes();
+      if (this.workbenchRightOpen && this.rightActivePrimaryTab === tabId) {
         this.focusPrimaryTabInput(tabId);
-        this.updatePinnedUI();
         return;
       }
-      if (!this.isOpen) {
-        this.isOpen = true;
-        if (this.sidebarEl) this.sidebarEl.dataset.isOpen = "true";
-        if (this.toggleBtn) this.toggleBtn.textContent = "\u274C";
+      if (this.rightActivePrimaryTab === tabId) {
+        this.rightActivePrimaryTab = this.activePrimaryTab !== tabId ? this.activePrimaryTab : pickDistinctPrimaryTab(tabId);
       }
-      this.switchPrimaryTab(tabId);
+      this.workbenchSideOpen = true;
+      this.activePrimaryTab = tabId;
+      void this.deps.storage.set({
+        sc_workbench_side_open: true,
+        sc_active_tab: this.activePrimaryTab,
+        sc_workbench_right_tab: this.rightActivePrimaryTab
+      });
+      this.syncDockedPanes();
+      this.focusPrimaryTabInput(tabId);
       this.updatePinnedUI();
     }
     handleActivityBarClick(tabId) {
@@ -31236,10 +32609,6 @@ ${clone.outerHTML}`;
       return {
         viewMode: this.viewMode,
         theme: this.theme,
-        classicOpen: this.isOpen,
-        classicPinned: this.isPinned,
-        classicPosition: this.position,
-        classicWidth: this.width,
         workbenchSideOpen: this.workbenchSideOpen,
         workbenchSideWidth: eff.leftWidth,
         activeTab: this.activePrimaryTab,
@@ -31272,30 +32641,9 @@ ${clone.outerHTML}`;
         viewportWidth: typeof window !== "undefined" ? window.innerWidth : void 0
       };
     }
-    toggleSidebar() {
-      this.ensureSidebarBuilt();
-      this.isOpen = !this.isOpen;
-      if (this.sidebarEl) {
-        this.sidebarEl.dataset.isOpen = this.isOpen ? "true" : "false";
-      }
-      if (this.toggleBtn) {
-        this.toggleBtn.textContent = this.isOpen ? "\u274C" : "\u2328\uFE0F";
-        this.toggleBtn.setAttribute("aria-expanded", this.isOpen ? "true" : "false");
-      }
-      this.updatePinnedUI();
-      if (this.isOpen) {
-        this.renderAllViews();
-        this.schedule(() => {
-          this.querySidebar("#cronometer-sc-input")?.focus();
-        }, 150);
-      }
-    }
     updatePinnedUI() {
       const layoutState = this.getLayoutState();
       const isWorkbench = layoutState.viewMode === "workbench";
-      if (this.toggleBtn) {
-        this.toggleBtn.style.display = isWorkbench ? "none" : "flex";
-      }
       if (!this.layoutStyleEl) {
         this.layoutStyleEl = document.createElement("style");
         this.layoutStyleEl.id = "cronometer-sc-layout-style";
@@ -31309,110 +32657,50 @@ ${clone.outerHTML}`;
       this.trendsCoordinator.renderActiveTrendsView();
       this.renderCalendarPanel();
       if (!this.sidebarEl) return;
+      if (!isWorkbench) {
+        this.sidebarEl.style.display = "none";
+        if (this.rightSidebarEl) {
+          this.rightSidebarEl.style.display = "none";
+        }
+        return;
+      }
       this.syncDockedPanes();
       this.sidebarEl.dataset.theme = this.theme;
       const borderColor = this.theme === "light" ? "#cbd5e1" : "#334155";
       const resizer = this.sidebarEl.querySelector("#cronometer-sc-resizer");
-      const classicHeader = this.sidebarEl.querySelector("#cronometer-sc-classic-header");
-      const primaryNavWrap = this.sidebarEl.querySelector(
-        "#cronometer-sc-primary-nav-wrap"
-      );
-      const primaryNavRow = this.sidebarEl.querySelector("#cronometer-sc-primary-nav-row");
-      const classicFooter = this.sidebarEl.querySelector("#cronometer-sc-classic-footer");
-      const wbPanelHeader = this.sidebarEl.querySelector(
-        "#cronometer-sc-workbench-panel-header"
-      );
       const wbPanelTitle = this.sidebarEl.querySelector(
         "#cronometer-sc-workbench-panel-title"
       );
-      if (isWorkbench) {
-        if (classicHeader) classicHeader.style.display = "none";
-        if (primaryNavWrap) primaryNavWrap.style.display = "none";
-        if (primaryNavRow) primaryNavRow.style.display = "none";
-        if (classicFooter) classicFooter.style.display = "none";
-        if (wbPanelHeader) wbPanelHeader.style.display = "flex";
-        if (wbPanelTitle) wbPanelTitle.textContent = PRIMARY_TAB_LABELS[this.activePrimaryTab];
-        this.sidebarEl.style.display = this.workbenchSideOpen ? "flex" : "none";
-        this.sidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
-        this.sidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`;
-        this.sidebarEl.style.left = `${ACTIVITY_BAR_WIDTH}px`;
-        this.sidebarEl.style.right = "auto";
-        this.sidebarEl.style.width = `${layoutState.workbenchSideWidth}px`;
-        this.sidebarEl.style.transform = "translateX(0)";
-        this.sidebarEl.style.boxShadow = "none";
-        this.sidebarEl.style.borderLeft = "none";
-        this.sidebarEl.style.borderRight = `1px solid ${borderColor}`;
-        if (resizer) {
-          resizer.style.left = "auto";
-          resizer.style.right = "-4px";
-        }
-        if (this.rightSidebarEl) {
-          this.rightSidebarEl.dataset.theme = this.theme;
-          this.rightSidebarEl.style.display = this.workbenchRightOpen ? "flex" : "none";
-          this.rightSidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
-          this.rightSidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`;
-          this.rightSidebarEl.style.right = `${ACTIVITY_BAR_WIDTH}px`;
-          this.rightSidebarEl.style.left = "auto";
-          this.rightSidebarEl.style.width = `${layoutState.workbenchRightWidth ?? DEFAULT_WORKBENCH_SIDE_WIDTH}px`;
-          this.rightSidebarEl.style.borderLeft = `1px solid ${borderColor}`;
-          this.rightSidebarEl.style.borderRight = "none";
-          const rightTitle = this.rightSidebarEl.querySelector(
-            "#cronometer-sc-right-workbench-panel-title"
-          );
-          if (rightTitle) {
-            rightTitle.textContent = PRIMARY_TAB_LABELS[this.rightActivePrimaryTab];
-          }
-        }
-        return;
+      if (wbPanelTitle) wbPanelTitle.textContent = PRIMARY_TAB_LABELS[this.activePrimaryTab];
+      this.sidebarEl.style.display = this.workbenchSideOpen ? "flex" : "none";
+      this.sidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
+      this.sidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`;
+      this.sidebarEl.style.left = `${ACTIVITY_BAR_WIDTH}px`;
+      this.sidebarEl.style.right = "auto";
+      this.sidebarEl.style.width = `${layoutState.workbenchSideWidth}px`;
+      this.sidebarEl.style.boxShadow = "none";
+      this.sidebarEl.style.borderLeft = "none";
+      this.sidebarEl.style.borderRight = `1px solid ${borderColor}`;
+      if (resizer) {
+        resizer.style.left = "auto";
+        resizer.style.right = "-4px";
       }
       if (this.rightSidebarEl) {
-        this.rightSidebarEl.style.display = "none";
-      }
-      if (classicHeader) classicHeader.style.display = "flex";
-      if (primaryNavWrap) primaryNavWrap.style.display = "flex";
-      if (primaryNavRow) primaryNavRow.style.display = "flex";
-      if (classicFooter) classicFooter.style.display = "flex";
-      if (wbPanelHeader) wbPanelHeader.style.display = "none";
-      this.sidebarEl.style.display = "flex";
-      this.sidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
-      this.sidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT}px)`;
-      this.sidebarEl.style.width = `${this.width}px`;
-      this.sidebarEl.style.boxShadow = this.theme === "light" ? "-4px 0 18px rgba(15,23,42,0.12)" : "-4px 0 20px rgba(0,0,0,0.3)";
-      if (this.position === "left") {
-        this.sidebarEl.style.left = "0";
-        this.sidebarEl.style.right = "auto";
-        this.sidebarEl.style.borderRight = `1px solid ${borderColor}`;
-        this.sidebarEl.style.borderLeft = "none";
-        if (resizer) {
-          resizer.style.left = "auto";
-          resizer.style.right = "-4px";
+        this.rightSidebarEl.dataset.theme = this.theme;
+        this.rightSidebarEl.style.display = this.workbenchRightOpen ? "flex" : "none";
+        this.rightSidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
+        this.rightSidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`;
+        this.rightSidebarEl.style.right = `${ACTIVITY_BAR_WIDTH}px`;
+        this.rightSidebarEl.style.left = "auto";
+        this.rightSidebarEl.style.width = `${layoutState.workbenchRightWidth ?? DEFAULT_WORKBENCH_SIDE_WIDTH}px`;
+        this.rightSidebarEl.style.borderLeft = `1px solid ${borderColor}`;
+        this.rightSidebarEl.style.borderRight = "none";
+        const rightTitle = this.rightSidebarEl.querySelector(
+          "#cronometer-sc-right-workbench-panel-title"
+        );
+        if (rightTitle) {
+          rightTitle.textContent = PRIMARY_TAB_LABELS[this.rightActivePrimaryTab];
         }
-      } else {
-        this.sidebarEl.style.right = "0";
-        this.sidebarEl.style.left = "auto";
-        this.sidebarEl.style.borderLeft = `1px solid ${borderColor}`;
-        this.sidebarEl.style.borderRight = "none";
-        if (resizer) {
-          resizer.style.right = "auto";
-          resizer.style.left = "-4px";
-        }
-      }
-      this.sidebarEl.style.transform = this.isOpen ? "translateX(0)" : this.position === "left" ? "translateX(-150%)" : "translateX(150%)";
-      const pinSvg = this.sidebarEl.querySelector("#cronometer-sc-pin-svg");
-      if (pinSvg) {
-        if (this.isPinned) {
-          pinSvg.style.color = "#4caf50";
-          pinSvg.style.transform = "rotate(45deg)";
-          pinSvg.setAttribute("fill", "rgba(76, 175, 80, 0.2)");
-        } else {
-          pinSvg.style.color = "#94a3b8";
-          pinSvg.style.transform = "none";
-          pinSvg.setAttribute("fill", "none");
-        }
-      }
-      const posSvg = this.sidebarEl.querySelector("#cronometer-sc-position-svg");
-      if (posSvg) {
-        posSvg.innerHTML = this.position === "left" ? '<path d="M5 12h14"/><path d="m13 18 6-6-6-6"/>' : '<path d="m11 18-6-6 6-6"/><path d="M5 12h14"/>';
       }
     }
     renderCalendarPanel() {
@@ -31476,19 +32764,6 @@ ${clone.outerHTML}`;
         } else {
           btn.style.color = "#64748b";
           btn.style.borderBottom = "2px solid transparent";
-        }
-      }
-      for (const t of allTabs) {
-        const btn = this.sidebarEl.querySelector(`#cronometer-sc-tabbtn-${t}`);
-        if (!btn) continue;
-        if (t === this.activePrimaryTab) {
-          btn.style.color = "#4caf50";
-          btn.style.borderBottom = "2px solid #4caf50";
-          btn.style.fontWeight = "600";
-        } else {
-          btn.style.color = "#94a3b8";
-          btn.style.borderBottom = "2px solid transparent";
-          btn.style.fontWeight = "500";
         }
       }
     }
@@ -34121,123 +35396,7 @@ ${clone.outerHTML}`;
     }
   };
 
-  // extension-src/grocery/xlsxBuilder.ts
-  var CRC32_TABLE = (() => {
-    const table = new Uint32Array(256);
-    for (let i = 0; i < 256; i++) {
-      let c = i;
-      for (let k = 0; k < 8; k++) {
-        c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
-      }
-      table[i] = c >>> 0;
-    }
-    return table;
-  })();
-  function computeCrc32(bytes) {
-    let crc = 4294967295;
-    for (let i = 0; i < bytes.length; i++) {
-      crc = CRC32_TABLE[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
-    }
-    return (crc ^ 4294967295) >>> 0;
-  }
-  function createStoreZip(entries) {
-    const encoder = new TextEncoder();
-    const now = /* @__PURE__ */ new Date();
-    const dosTime = (now.getHours() & 31) << 11 | (now.getMinutes() & 63) << 5 | now.getSeconds() >> 1 & 31;
-    const dosDate = (Math.max(now.getFullYear(), 1980) - 1980 & 127) << 9 | (now.getMonth() + 1 & 15) << 5 | now.getDate() & 31;
-    const localParts = [];
-    const centralParts = [];
-    let offset = 0;
-    for (const entry of entries) {
-      const nameBytes = encoder.encode(entry.name);
-      const fileData = entry.data;
-      const crc = computeCrc32(fileData);
-      const size = fileData.length;
-      const localHeader = new Uint8Array(30 + nameBytes.length);
-      const lv = new DataView(localHeader.buffer);
-      lv.setUint32(0, 67324752, true);
-      lv.setUint16(4, 20, true);
-      lv.setUint16(6, 2048, true);
-      lv.setUint16(8, 0, true);
-      lv.setUint16(10, dosTime, true);
-      lv.setUint16(12, dosDate, true);
-      lv.setUint32(14, crc, true);
-      lv.setUint32(18, size, true);
-      lv.setUint32(22, size, true);
-      lv.setUint16(26, nameBytes.length, true);
-      lv.setUint16(28, 0, true);
-      localHeader.set(nameBytes, 30);
-      const centralHeader = new Uint8Array(46 + nameBytes.length);
-      const cv = new DataView(centralHeader.buffer);
-      cv.setUint32(0, 33639248, true);
-      cv.setUint16(4, 20, true);
-      cv.setUint16(6, 20, true);
-      cv.setUint16(8, 2048, true);
-      cv.setUint16(10, 0, true);
-      cv.setUint16(12, dosTime, true);
-      cv.setUint16(14, dosDate, true);
-      cv.setUint32(16, crc, true);
-      cv.setUint32(20, size, true);
-      cv.setUint32(24, size, true);
-      cv.setUint16(28, nameBytes.length, true);
-      cv.setUint16(30, 0, true);
-      cv.setUint16(32, 0, true);
-      cv.setUint16(34, 0, true);
-      cv.setUint16(36, 0, true);
-      cv.setUint32(38, 0, true);
-      cv.setUint32(42, offset, true);
-      centralHeader.set(nameBytes, 46);
-      localParts.push(localHeader, fileData);
-      centralParts.push(centralHeader);
-      offset += localHeader.length + fileData.length;
-    }
-    const centralDirSize = centralParts.reduce((acc, part) => acc + part.length, 0);
-    const eocd = new Uint8Array(22);
-    const ev = new DataView(eocd.buffer);
-    ev.setUint32(0, 101010256, true);
-    ev.setUint16(4, 0, true);
-    ev.setUint16(6, 0, true);
-    ev.setUint16(8, entries.length, true);
-    ev.setUint16(10, entries.length, true);
-    ev.setUint32(12, centralDirSize, true);
-    ev.setUint32(16, offset, true);
-    ev.setUint16(20, 0, true);
-    const output = new Uint8Array(offset + centralDirSize + eocd.length);
-    let cursor = 0;
-    for (const part of localParts) {
-      output.set(part, cursor);
-      cursor += part.length;
-    }
-    for (const part of centralParts) {
-      output.set(part, cursor);
-      cursor += part.length;
-    }
-    output.set(eocd, cursor);
-    return output;
-  }
-
   // extension-src/cronometer/nutrientSpreadsheetExporter.ts
-  function escapeXml(str) {
-    return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
-  }
-  function toExcelColName(indexZeroBased) {
-    let n = indexZeroBased + 1;
-    let out = "";
-    while (n > 0) {
-      const rem = (n - 1) % 26;
-      out = String.fromCharCode(65 + rem) + out;
-      n = Math.floor((n - 1) / 26);
-    }
-    return out;
-  }
-  function sanitizeSheetTabName(raw) {
-    const cleaned = raw.replace(/[\\/?*[\]:]/g, " ").replace(/\s+/g, " ").trim();
-    return (cleaned || "Nutrients").slice(0, 31);
-  }
-  function sanitizeTsvCell(raw) {
-    const cleaned = raw.replace(/[\t\r\n]+/g, " ").trim();
-    return /^[=+\-@]/.test(cleaned) ? `'${cleaned}` : cleaned;
-  }
   function roundNum(value, decimals = 4) {
     if (!Number.isFinite(value)) return 0;
     const factor = Math.pow(10, decimals);
@@ -34378,28 +35537,6 @@ ${clone.outerHTML}`;
       ].join("	")
     );
     return lines.join("\n");
-  }
-  function buildWorksheetXml(sheet) {
-    const colsXml = sheet.colWidths.map(
-      (width, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${width}" customWidth="1"/>`
-    ).join("");
-    const rowsXml = sheet.rows.map((cells, rowIdx) => {
-      const r = rowIdx + 1;
-      const cellsXml = cells.map((cell, colIdx) => {
-        const ref = `${toExcelColName(colIdx)}${r}`;
-        if (cell.kind === "number") {
-          return `<c r="${ref}" s="${cell.styleIndex}"><v>${cell.value}</v></c>`;
-        }
-        if (cell.kind === "formula") {
-          return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml(String(cell.value))}</f></c>`;
-        }
-        return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml(
-          String(cell.value)
-        )}</t></is></c>`;
-      }).join("");
-      return `<row r="${r}">${cellsXml}</row>`;
-    }).join("");
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${rowsXml}</sheetData></worksheet>`;
   }
   function buildStylesXml() {
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.##"/><numFmt numFmtId="165" formatCode="0.0%"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1D4ED8"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1"/><xf numFmtId="164" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/><xf numFmtId="165" fontId="1" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"/></cellXfs></styleSheet>';
@@ -34558,33 +35695,7 @@ ${clone.outerHTML}`;
       matrixSheet.name = sanitizeSheetTabName(`${matrixSheet.name} Matrix`);
     }
     sheets.push(matrixSheet);
-    const encoder = new TextEncoder();
-    const contentTypeOverrides = sheets.map(
-      (_s, idx) => `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
-    ).join("");
-    const contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + contentTypeOverrides + "</Types>";
-    const rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
-    const workbookSheetsXml = sheets.map(
-      (s, idx) => `<sheet name="${escapeXml(s.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
-    ).join("");
-    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheetsXml}</sheets></workbook>`;
-    const sheetRelsXml = sheets.map(
-      (_s, idx) => `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
-    ).join("");
-    const stylesRelId = `rId${sheets.length + 1}`;
-    const workbookRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheetRelsXml + `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
-    const entries = [
-      { name: "[Content_Types].xml", data: encoder.encode(contentTypesXml) },
-      { name: "_rels/.rels", data: encoder.encode(rootRelsXml) },
-      { name: "xl/workbook.xml", data: encoder.encode(workbookXml) },
-      { name: "xl/_rels/workbook.xml.rels", data: encoder.encode(workbookRelsXml) },
-      { name: "xl/styles.xml", data: encoder.encode(buildStylesXml()) },
-      ...sheets.map((s, idx) => ({
-        name: `xl/worksheets/sheet${idx + 1}.xml`,
-        data: encoder.encode(buildWorksheetXml(s))
-      }))
-    ];
-    return createStoreZip(entries);
+    return buildXlsxWorkbook(sheets, buildStylesXml());
   }
   function downloadXlsxBytes(bytes, fileName) {
     const safeBytes = new Uint8Array(bytes.byteLength);
@@ -34592,15 +35703,7 @@ ${clone.outerHTML}`;
     const blob = new Blob([safeBytes.buffer], {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = sanitizeFileName(fileName);
-    anchor.style.display = "none";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1e3);
+    return triggerTrackedBlobDownload(blob, fileName, "cronometer-export.xlsx");
   }
 
   // extension-src/cronometer/dayFoodInspectorModal.ts
@@ -35400,1128 +36503,6 @@ ${clone.outerHTML}`;
           Boolean(this.ctx.loading),
           this.ctx.errorMessage ?? null
         );
-      }
-    }
-  };
-
-  // extension-src/cronometer/daySyncController.ts
-  var SNIFFER_SOURCE3 = "cronometer-sc-sniffer";
-  var EXT_SOURCE3 = "cronometer-sc-ext";
-  var FULL_DIARY_ROW_SELECTOR = "div.diary-row, tr.diary-row, .crono-table tbody tr";
-  var DATE_HEADER_SELECTOR = ".diary-date-btn, [data-test='diary-date'], .date-btn, .diary-date";
-  var MONTH_NAME_TO_NUMBER = {
-    january: 1,
-    jan: 1,
-    february: 2,
-    feb: 2,
-    march: 3,
-    mar: 3,
-    april: 4,
-    apr: 4,
-    may: 5,
-    june: 6,
-    jun: 6,
-    july: 7,
-    jul: 7,
-    august: 8,
-    aug: 8,
-    september: 9,
-    sep: 9,
-    sept: 9,
-    october: 10,
-    oct: 10,
-    november: 11,
-    nov: 11,
-    december: 12,
-    dec: 12
-  };
-  function parseCronometerDateToCalendarDate(rawDateText, now = /* @__PURE__ */ new Date()) {
-    const trimmed = String(rawDateText || "").trim();
-    if (!trimmed) return null;
-    const isoDirect = parseIsoDateKey(trimmed);
-    if (isoDirect) return isoDirect;
-    const lower = trimmed.toLowerCase();
-    if (lower === "today" || lower.includes("today")) {
-      return fromLocalJsDate(now);
-    }
-    if (lower === "yesterday" || lower.includes("yesterday")) {
-      const d = new Date(now);
-      d.setDate(d.getDate() - 1);
-      return fromLocalJsDate(d);
-    }
-    if (lower === "tomorrow" || lower.includes("tomorrow")) {
-      const d = new Date(now);
-      d.setDate(d.getDate() + 1);
-      return fromLocalJsDate(d);
-    }
-    const match = trimmed.match(/([A-Za-z]+)\.?\s+(\d{1,2})(?:,?\s*(\d{4}))?|(\d{1,2})\s+([A-Za-z]+)\.?(?:,?\s*(\d{4}))?/);
-    if (match) {
-      const monthToken = (match[1] ?? match[5] ?? "").toLowerCase();
-      const dayNum = Number.parseInt(match[2] ?? match[4] ?? "0", 10);
-      const explicitYear = match[3] ?? match[6];
-      const fallbackYearMatch = trimmed.match(/\b((?:20|21)\d{2})\b/);
-      const yearNum = explicitYear ? Number.parseInt(explicitYear, 10) : fallbackYearMatch ? Number.parseInt(fallbackYearMatch[1], 10) : now.getFullYear();
-      const monthNum = MONTH_NAME_TO_NUMBER[monthToken];
-      if (monthNum && dayNum >= 1 && dayNum <= 31 && yearNum >= 2e3 && yearNum <= 2199) {
-        const check = new Date(Date.UTC(yearNum, monthNum - 1, dayNum));
-        if (check.getUTCFullYear() === yearNum && check.getUTCMonth() + 1 === monthNum && check.getUTCDate() === dayNum) {
-          return { year: yearNum, month: monthNum, day: dayNum };
-        }
-      }
-    }
-    return null;
-  }
-  function hasExplicitYearInCronometerDateText(rawDateText) {
-    const trimmed = String(rawDateText || "").trim();
-    if (!trimmed) return false;
-    if (parseIsoDateKey(trimmed)) return true;
-    const lower = trimmed.toLowerCase();
-    if (lower === "today" || lower.includes("today") || lower === "yesterday" || lower.includes("yesterday") || lower === "tomorrow" || lower.includes("tomorrow")) {
-      return true;
-    }
-    return /\b(?:19|20|21)\d{2}\b/.test(trimmed);
-  }
-  function resolveCronometerPageDate(rawDateText, lastDayInfoDate, now = /* @__PURE__ */ new Date()) {
-    const trimmed = String(rawDateText || "").trim();
-    const domParsed = trimmed ? parseCronometerDateToCalendarDate(trimmed, now) : null;
-    const hasExplicitYear = trimmed ? hasExplicitYearInCronometerDateText(trimmed) : false;
-    if (domParsed && hasExplicitYear) {
-      return { date: domParsed, yearVerified: true };
-    }
-    if (domParsed && lastDayInfoDate) {
-      if (lastDayInfoDate.month === domParsed.month && lastDayInfoDate.day === domParsed.day) {
-        return { date: { ...lastDayInfoDate }, yearVerified: true };
-      }
-    }
-    if (domParsed) {
-      return { date: domParsed, yearVerified: false };
-    }
-    if (lastDayInfoDate) {
-      return { date: { ...lastDayInfoDate }, yearVerified: true };
-    }
-    return { date: null, yearVerified: false };
-  }
-  function parseGwtDatePickerMonthLabel(rawMonthText) {
-    const trimmed = String(rawMonthText || "").trim();
-    if (!trimmed) return null;
-    const isoYm = trimmed.match(/^(\d{4})[-/](\d{1,2})$/);
-    if (isoYm) {
-      const year2 = Number.parseInt(isoYm[1], 10);
-      const month = Number.parseInt(isoYm[2], 10);
-      if (month >= 1 && month <= 12) return { year: year2, month };
-    }
-    const yearMatch = trimmed.match(/\b(20\d{2}|19\d{2})\b/);
-    if (!yearMatch) return null;
-    const year = Number.parseInt(yearMatch[1], 10);
-    const tokens = trimmed.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
-    for (const token of tokens) {
-      const month = MONTH_NAME_TO_NUMBER[token];
-      if (month) return { year, month };
-    }
-    return null;
-  }
-  function computeMonthNavSteps(current, target) {
-    const currentTotal = current.year * 12 + (current.month - 1);
-    const targetTotal = target.year * 12 + (target.month - 1);
-    const delta = targetTotal - currentTotal;
-    let yearClicks = Math.trunc(delta / 12);
-    let monthClicks = delta - yearClicks * 12;
-    if (monthClicks > 6) {
-      yearClicks += 1;
-      monthClicks -= 12;
-    } else if (monthClicks < -6) {
-      yearClicks -= 1;
-      monthClicks += 12;
-    }
-    return { yearClicks, monthClicks };
-  }
-  function extractEnergyAndUnit(rawEnergyText, fallbackUnit = "kcal") {
-    const trimmed = String(rawEnergyText || "").trim();
-    const numMatch = trimmed.match(/-?\d+(?:,\d{3})*(?:\.\d+)?/);
-    const numeric = numMatch ? Number.parseFloat(numMatch[0].replace(/,/g, "")) : 0;
-    const calories = Number.isFinite(numeric) ? numeric : 0;
-    const unitMatch = trimmed.match(/\b(kcal|kj|cal|calories)\b/i);
-    if (unitMatch) {
-      const rawUnit = unitMatch[1].toLowerCase();
-      if (rawUnit === "kj") return { calories, calorieType: "kJ" };
-      if (rawUnit === "kcal" || rawUnit === "calories") return { calories, calorieType: "kcal" };
-      return { calories, calorieType: unitMatch[1] };
-    }
-    return { calories, calorieType: fallbackUnit || "kcal" };
-  }
-  function parseGetDayInfoDateFromRpcBody(body) {
-    if (typeof body !== "string" || !body.startsWith("7|0|")) return null;
-    const parts = body.split("|");
-    const strCount = Number.parseInt(parts[2] ?? "", 10);
-    if (!Number.isInteger(strCount) || strCount < 4) return null;
-    const table = parts.slice(3, 3 + strCount);
-    if (table[3] !== "getDayInfo") return null;
-    const dayTypeIdx = table.findIndex(
-      (entry) => entry.startsWith("com.cronometer.shared.entries.models.Day/")
-    );
-    if (dayTypeIdx === -1) return null;
-    const dayToken = String(dayTypeIdx + 1);
-    const data = parts.slice(3 + strCount);
-    const paramCount = Number.parseInt(data[4] ?? "", 10);
-    const argStart = Number.isInteger(paramCount) && paramCount >= 1 ? 5 + paramCount : 7;
-    for (let i = argStart; i + 3 < data.length; i++) {
-      if (data[i] !== dayToken) continue;
-      const day = Number.parseInt(data[i + 1] ?? "", 10);
-      const month = Number.parseInt(data[i + 2] ?? "", 10);
-      const year = Number.parseInt(data[i + 3] ?? "", 10);
-      if (day >= 1 && day <= 31 && month >= 1 && month <= 12 && year >= 2e3 && year <= 2199) {
-        return { year, month, day };
-      }
-    }
-    return null;
-  }
-  function shouldFinishDomPollEarly(params) {
-    if (!params.dateMatchesTarget) return false;
-    if (params.currentFoodRowCount > 0 && params.currentFoodSignature !== params.beforeFoodSignature) {
-      return true;
-    }
-    if (params.rpcInFlight) {
-      return false;
-    }
-    const emptyWait = params.cachedEmptyWaitMs ?? 1500;
-    return params.msSinceDateMatched >= emptyWait;
-  }
-  function isExtensionUiElementId(id) {
-    return id.startsWith("cronometer-sc-") || id.startsWith("cronometer-wb-");
-  }
-  function isNodeInsideExtensionUi(node) {
-    let current = node;
-    while (current) {
-      if (current.nodeType === 1) {
-        const el = current;
-        if (el.id && isExtensionUiElementId(el.id)) {
-          return true;
-        }
-      }
-      current = current.parentNode;
-    }
-    return false;
-  }
-  function findStableDiaryObserverRoot(doc = document) {
-    return doc.querySelector("main#cronometerApp, #cronometerApp, #app, main") ?? doc.body ?? doc.documentElement;
-  }
-  var GWT_DATE_PICKER_TRAP_SELECTOR = ".gwt-DatePicker, .gwt-PopupPanel, .datePickerDay, .datePickerMonthSelector, .calendar-date-td, .diary-date-btn, .date-btn";
-  function isGwtDatePickerFocusTrap(el) {
-    if (!el) return false;
-    if (typeof el.closest === "function" && el.closest(GWT_DATE_PICKER_TRAP_SELECTOR)) {
-      return true;
-    }
-    const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
-    if (tag === "INPUT" && typeof el.getAttribute === "function") {
-      if (el.getAttribute("aria-hidden") === "true" || el.getAttribute("tabindex") === "-1") {
-        return true;
-      }
-    }
-    return false;
-  }
-  function normalizeDiaryTime(raw) {
-    const cleaned = String(raw || "").trim();
-    if (!cleaned || cleaned === "--" || cleaned === "\u2014" || cleaned.toLowerCase() === "unknown") {
-      return "";
-    }
-    return cleaned;
-  }
-  function detectDefaultEnergyUnit(doc) {
-    const headerCells = Array.from(
-      doc.querySelectorAll(
-        ".crono-table thead th, .diary-header, .diary-energy-header, th.energy"
-      )
-    );
-    for (const cell of headerCells) {
-      const txt = (cell.textContent ?? "").trim();
-      if (/\bkj\b/i.test(txt)) return "kJ";
-      if (/\bkcal\b/i.test(txt)) return "kcal";
-    }
-    return "kcal";
-  }
-  function classifyDiaryRow(rowHtml, rowClassName = "") {
-    const html = String(rowHtml || "").toLowerCase();
-    const cls = String(rowClassName || "").toLowerCase();
-    if (html.includes("icon-add-biometric") || html.includes("icon-biometric") || html.includes("biometric")) {
-      return "biometric";
-    }
-    if (html.includes("icon-notes") || html.includes("diary-note") || /\bnote\b/.test(cls)) {
-      return "note";
-    }
-    if (html.includes("icon-exercise") || /\bexercise\b/.test(cls) || html.includes('class="exercise') || html.includes("class='exercise") || html.includes("-kcal")) {
-      return "exercise";
-    }
-    return "food";
-  }
-  function normalizeCalorieUnitLabel(rawUnit) {
-    const trimmed = String(rawUnit || "").trim().toLowerCase();
-    if (trimmed === "kj") return "kJ";
-    if (trimmed === "kcal" || trimmed === "calories") return "kcal";
-    if (trimmed === "cal") return "cal";
-    return "";
-  }
-  function scrapeCronometerDaySnapshot(targetDate, doc = document, syncWarning) {
-    const tableRows = doc.querySelectorAll(FULL_DIARY_ROW_SELECTOR);
-    const defaultCalorieUnit = detectDefaultEnergyUnit(doc);
-    const groups = [];
-    const seenGroups = /* @__PURE__ */ new Set();
-    const foods = [];
-    const notes = [];
-    const seenNotes = /* @__PURE__ */ new Set();
-    let currentMeal = "";
-    let foodCount = 0;
-    let exerciseCount = 0;
-    let biometricCount = 0;
-    let noteCount = 0;
-    let totalWeightGrams = 0;
-    let hasGramEquivalentWeight = false;
-    let totalCalories = 0;
-    let exerciseCalories = 0;
-    for (const row of Array.from(tableRows)) {
-      const mealTitleEl = row.querySelector(".diary-group-title, .group-header-name");
-      if (mealTitleEl?.textContent) {
-        const trimmedGroup = mealTitleEl.textContent.replace(/\s+/g, " ").trim();
-        currentMeal = trimmedGroup;
-        if (trimmedGroup) {
-          const key = trimmedGroup.toLowerCase();
-          if (!seenGroups.has(key)) {
-            seenGroups.add(key);
-            groups.push(trimmedGroup);
-          }
-        }
-        continue;
-      }
-      const tds = row.querySelectorAll("td, div.cell");
-      if (!tds || tds.length < 5) continue;
-      const kind = classifyDiaryRow(row.innerHTML, row.className);
-      const nameEl = row.querySelector(".diary-description, .food-name") || tds[2];
-      const originalName = (nameEl?.textContent ?? "").trim();
-      if (!originalName) continue;
-      const timeEl = row.querySelector(".diary-time") || tds[0];
-      const time = normalizeDiaryTime(timeEl?.textContent ?? "");
-      if (kind === "note") {
-        if (!seenNotes.has(originalName)) {
-          seenNotes.add(originalName);
-          notes.push(originalName);
-        }
-        noteCount += 1;
-        foods.push({
-          kind: "note",
-          meal: currentMeal,
-          time,
-          name: originalName,
-          weight: null,
-          weightType: "",
-          calories: null,
-          calorieType: ""
-        });
-        continue;
-      }
-      const amtEl = row.querySelector(".amount, .diary-amount") || tds[3];
-      const rawAmtText = (amtEl?.textContent ?? "").replace(/,/g, "").trim();
-      let parsedAmt = Number.parseFloat(rawAmtText);
-      if (!Number.isFinite(parsedAmt) && amtEl) {
-        const input = amtEl.querySelector("input");
-        if (input?.value) {
-          parsedAmt = Number.parseFloat(input.value.replace(/,/g, "").trim());
-        }
-      }
-      const unitEl = row.querySelector(".unit, .diary-unit") || tds[4];
-      const weightType = (unitEl?.textContent ?? "").trim();
-      if (kind === "biometric") {
-        biometricCount += 1;
-        foods.push({
-          kind: "biometric",
-          meal: currentMeal,
-          time,
-          name: originalName,
-          weight: Number.isFinite(parsedAmt) ? parsedAmt : null,
-          weightType: normalizeBiometricUnitLabel(weightType),
-          calories: null,
-          calorieType: ""
-        });
-        continue;
-      }
-      const weight = Number.isFinite(parsedAmt) ? parsedAmt : 0;
-      const calEl = row.querySelector(".energy, .diary-energy, .calories") || tds[5];
-      const calText = (calEl?.textContent ?? "").trim();
-      const calUnitCell = row.querySelector(".energy-unit, .diary-energy-unit") || tds[6];
-      const explicitUnit = normalizeCalorieUnitLabel(calUnitCell?.textContent ?? "");
-      const fallbackUnit = explicitUnit || defaultCalorieUnit;
-      const extracted = extractEnergyAndUnit(calText, fallbackUnit);
-      if (kind === "exercise") {
-        const burnedCalories = extracted.calories === 0 ? 0 : -Math.abs(extracted.calories);
-        exerciseCount += 1;
-        exerciseCalories += burnedCalories;
-        foods.push({
-          kind: "exercise",
-          meal: currentMeal,
-          time,
-          name: originalName,
-          weight: weight > 0 ? weight : null,
-          weightType,
-          calories: burnedCalories,
-          calorieType: extracted.calorieType
-        });
-        continue;
-      }
-      const calories = extracted.calories;
-      const isNegativeAdj = originalName.toLowerCase().startsWith("negative adj");
-      foodCount += 1;
-      totalCalories += isNegativeAdj ? -calories : calories;
-      const lowerUnit = weightType.toLowerCase();
-      if (lowerUnit === "g" || lowerUnit === "ml" || lowerUnit === "l") {
-        const multiplier = lowerUnit === "l" ? 1e3 : 1;
-        const delta = weight * multiplier;
-        totalWeightGrams += isNegativeAdj ? -delta : delta;
-        hasGramEquivalentWeight = true;
-      }
-      foods.push({
-        kind: "food",
-        meal: currentMeal,
-        time,
-        name: originalName,
-        weight,
-        weightType,
-        calories,
-        calorieType: extracted.calorieType
-      });
-    }
-    const firstUnitEntry = foods.find((entry) => Boolean(entry.calorieType));
-    const macros = scrapeMacroTargets(doc);
-    const calorieTargetKcal = scrapeDiaryCalorieTarget(doc);
-    return {
-      isoDate: toIsoDateKey(targetDate),
-      date: { ...targetDate },
-      groups,
-      foods,
-      notes,
-      foodCount,
-      exerciseCount,
-      biometricCount,
-      noteCount,
-      totalWeightGrams,
-      hasGramEquivalentWeight,
-      totalCalories,
-      exerciseCalories,
-      netCalories: totalCalories + exerciseCalories,
-      calorieType: firstUnitEntry?.calorieType || defaultCalorieUnit,
-      calorieTargetKcal,
-      macros,
-      syncedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
-      syncWarning
-    };
-  }
-  function createMismatchedDaySnapshot(targetDate, syncWarning, doc) {
-    const macros = doc ? scrapeMacroTargets(doc) : void 0;
-    const calorieTargetKcal = doc ? scrapeDiaryCalorieTarget(doc) : null;
-    return {
-      isoDate: toIsoDateKey(targetDate),
-      date: { ...targetDate },
-      groups: [],
-      foods: [],
-      notes: [],
-      foodCount: 0,
-      exerciseCount: 0,
-      biometricCount: 0,
-      noteCount: 0,
-      totalWeightGrams: 0,
-      hasGramEquivalentWeight: false,
-      totalCalories: 0,
-      exerciseCalories: 0,
-      netCalories: 0,
-      calorieType: "kcal",
-      calorieTargetKcal,
-      macros,
-      syncedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
-      syncWarning
-    };
-  }
-  function findDayCellInDatePicker(pickerRoot, day) {
-    const targetText = String(day);
-    const candidates = Array.from(
-      pickerRoot.querySelectorAll(".calendar-date-td .datePickerDay, .datePickerDay")
-    );
-    for (const el of candidates) {
-      if (el.classList.contains("datePickerDayIsFiller") || el.classList.contains("datePickerDayIsDisabled")) {
-        continue;
-      }
-      if ((el.textContent ?? "").trim() === targetText) {
-        return el;
-      }
-    }
-    return null;
-  }
-  function triggerGwtClick(el) {
-    const opts = { bubbles: true, cancelable: true, view: window };
-    el.dispatchEvent(new MouseEvent("mouseover", opts));
-    el.dispatchEvent(new MouseEvent("mousedown", opts));
-    el.dispatchEvent(new MouseEvent("mouseup", opts));
-    el.dispatchEvent(new MouseEvent("click", opts));
-  }
-  function delay(ms) {
-    return new Promise((resolve) => window.setTimeout(resolve, ms));
-  }
-  function isElementRendered(el) {
-    if (!el || !el.isConnected) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === "none" || style.visibility === "hidden") return false;
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  }
-  var CronometerDaySyncController = class {
-    constructor() {
-      this.disposed = false;
-      this.lastDayInfoLoadedAt = 0;
-      this.lastDayInfoDate = null;
-      this.inFlightDayInfoStartedAt = 0;
-      this.inFlightDayInfoDate = null;
-      this.dayInfoWaiters = [];
-      this.dayInfoListeners = /* @__PURE__ */ new Set();
-      this.dayCompleteListeners = /* @__PURE__ */ new Set();
-      this.diaryChangeListeners = /* @__PURE__ */ new Set();
-      this.activeSettleCleanups = /* @__PURE__ */ new Set();
-      this.servingsByIsoDate = /* @__PURE__ */ new Map();
-      this.exercisesByIsoDate = /* @__PURE__ */ new Map();
-      this.biometricsByIsoDate = /* @__PURE__ */ new Map();
-      this.notesByIsoDate = /* @__PURE__ */ new Map();
-      this.completeByIsoDate = /* @__PURE__ */ new Map();
-      this.diaryObserver = null;
-      this.diaryDebounceTimer = null;
-      this.lastObservedDiaryState = "";
-      this.handleWindowMessage = (event) => {
-        if (this.disposed) return;
-        if (event.source !== window || event.origin !== window.location.origin) return;
-        const data = event.data;
-        if (data?.source !== SNIFFER_SOURCE3) return;
-        if (data.type === "day-info-started") {
-          this.inFlightDayInfoStartedAt = Date.now();
-          this.inFlightDayInfoDate = data.requestBody ? parseGetDayInfoDateFromRpcBody(data.requestBody) : null;
-          return;
-        }
-        if (data.type === "day-complete-updated") {
-          if (typeof data.responseText === "string" && data.responseText.length > 0) {
-            const parsed = parseGetDayInfoResponse(data.responseText);
-            if (parsed.date && typeof parsed.isComplete === "boolean") {
-              const iso = toIsoDateKey(parsed.date);
-              this.setCapturedComplete(iso, parsed.isComplete, true);
-            }
-          }
-          return;
-        }
-        if (data.type === "day-info-loaded") {
-          const requestDate = data.requestBody ? parseGetDayInfoDateFromRpcBody(data.requestBody) : null;
-          let resolvedDate = requestDate;
-          if (typeof data.responseText === "string" && data.responseText.length > 0) {
-            const parsed = parseGetDayInfoResponse(data.responseText);
-            if (parsed.date) {
-              resolvedDate = parsed.date;
-            }
-            if (resolvedDate) {
-              const iso = toIsoDateKey(resolvedDate);
-              this.servingsByIsoDate.set(iso, parsed.servings);
-              this.exercisesByIsoDate.set(iso, parsed.exercises);
-              this.biometricsByIsoDate.set(iso, parsed.biometrics);
-              this.notesByIsoDate.set(iso, parsed.notes);
-              if (typeof parsed.isComplete === "boolean") {
-                this.setCapturedComplete(iso, parsed.isComplete, true);
-              }
-            }
-          }
-          if (data.replayed) {
-            for (const listener of Array.from(this.dayInfoListeners)) {
-              try {
-                listener(resolvedDate);
-              } catch {
-              }
-            }
-            return;
-          }
-          this.lastDayInfoLoadedAt = Date.now();
-          this.lastDayInfoDate = resolvedDate;
-          if (!this.inFlightDayInfoDate || !this.lastDayInfoDate || isSameCalendarDate(this.inFlightDayInfoDate, this.lastDayInfoDate)) {
-            this.inFlightDayInfoStartedAt = 0;
-            this.inFlightDayInfoDate = null;
-          }
-          const waiters = this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length);
-          for (const resolve of waiters) {
-            resolve(this.lastDayInfoDate);
-          }
-          for (const listener of Array.from(this.dayInfoListeners)) {
-            try {
-              listener(this.lastDayInfoDate);
-            } catch {
-            }
-          }
-        }
-      };
-      window.addEventListener("message", this.handleWindowMessage);
-      this.requestDayInfoCacheReplay();
-    }
-    requestDayInfoCacheReplay() {
-      try {
-        window.postMessage(
-          { source: EXT_SOURCE3, type: "request-day-info-cache" },
-          window.location.origin
-        );
-      } catch {
-      }
-    }
-    getCapturedServings(isoDate) {
-      const found = this.servingsByIsoDate.get(isoDate);
-      return found ? [...found] : null;
-    }
-    setCapturedServings(isoDate, servings) {
-      this.servingsByIsoDate.set(isoDate, [...servings]);
-    }
-    getCapturedExercises(isoDate) {
-      const found = this.exercisesByIsoDate.get(isoDate);
-      return found ? [...found] : null;
-    }
-    setCapturedExercises(isoDate, exercises) {
-      this.exercisesByIsoDate.set(isoDate, [...exercises]);
-    }
-    getCapturedBiometrics(isoDate) {
-      const found = this.biometricsByIsoDate.get(isoDate);
-      return found ? [...found] : null;
-    }
-    setCapturedBiometrics(isoDate, biometrics) {
-      this.biometricsByIsoDate.set(isoDate, [...biometrics]);
-    }
-    getCapturedNotes(isoDate) {
-      const found = this.notesByIsoDate.get(isoDate);
-      return found ? [...found] : null;
-    }
-    setCapturedNotes(isoDate, notes) {
-      this.notesByIsoDate.set(isoDate, [...notes]);
-    }
-    getCapturedComplete(isoDate) {
-      const val = this.completeByIsoDate.get(isoDate);
-      return typeof val === "boolean" ? val : null;
-    }
-    setCapturedComplete(isoDate, isComplete, notify = true) {
-      const prev = this.completeByIsoDate.get(isoDate);
-      this.completeByIsoDate.set(isoDate, isComplete);
-      if (!notify || prev === isComplete) return;
-      for (const listener of Array.from(this.dayCompleteListeners)) {
-        try {
-          listener(isoDate, isComplete);
-        } catch {
-        }
-      }
-    }
-    onDayCompleteUpdated(listener) {
-      this.dayCompleteListeners.add(listener);
-      return () => {
-        this.dayCompleteListeners.delete(listener);
-      };
-    }
-    onDayInfoLoaded(listener) {
-      this.dayInfoListeners.add(listener);
-      return () => {
-        this.dayInfoListeners.delete(listener);
-      };
-    }
-    observeDiaryChanges(listener, shouldScrape) {
-      const entry = { listener, shouldScrape };
-      this.diaryChangeListeners.add(entry);
-      this.ensureDiaryObserverActive();
-      return () => {
-        this.diaryChangeListeners.delete(entry);
-        if (this.diaryChangeListeners.size === 0) {
-          this.stopDiaryObserver();
-        }
-      };
-    }
-    readCurrentPageDateWithTrust() {
-      const dateEl = document.querySelector(DATE_HEADER_SELECTOR);
-      const raw = dateEl?.textContent?.trim() ?? "";
-      if (raw) {
-        const resolved = resolveCronometerPageDate(raw, this.lastDayInfoDate);
-        if (resolved.date) return resolved;
-      }
-      const fallback = Array.from(document.querySelectorAll('[class*="date"]')).find(
-        (el) => !isNodeInsideExtensionUi(el) && (el.textContent?.trim().length ?? 0) > 0 && (el.textContent?.trim().length ?? 0) < 28
-      );
-      if (fallback?.textContent) {
-        const resolved = resolveCronometerPageDate(
-          fallback.textContent.trim(),
-          this.lastDayInfoDate
-        );
-        if (resolved.date) return resolved;
-      }
-      if (this.lastDayInfoDate) {
-        return { date: { ...this.lastDayInfoDate }, yearVerified: true };
-      }
-      return { date: null, yearVerified: false };
-    }
-    getCurrentPageDate() {
-      return this.readCurrentPageDateWithTrust().date;
-    }
-    readCurrentPageDay(fallbackDate) {
-      const activeDate = fallbackDate ?? this.getCurrentPageDate() ?? fromLocalJsDate();
-      return scrapeCronometerDaySnapshot(activeDate, document);
-    }
-    async syncAndReadDay(targetDate) {
-      if (this.disposed) {
-        return scrapeCronometerDaySnapshot(targetDate, document, "Sync controller disposed.");
-      }
-      const current = this.readCurrentPageDateWithTrust();
-      const currentDate = current.date;
-      if (currentDate && current.yearVerified && isSameCalendarDate(currentDate, targetDate)) {
-        return scrapeCronometerDaySnapshot(targetDate, document);
-      }
-      const beforeSignature = this.captureDiaryDomSignature();
-      const syncStartedAt = Date.now();
-      let clickedNavigation = false;
-      let usedDatePicker = false;
-      let openedPopup = false;
-      try {
-        if (currentDate && current.yearVerified) {
-          const dayDelta = diffDaysUtc(currentDate, targetDate);
-          if (dayDelta === 1 || dayDelta === -1) {
-            const nav = findCronometerDateNavButtons(document);
-            if (nav) {
-              triggerGwtClick(dayDelta === 1 ? nav.nextBtn : nav.prevBtn);
-              clickedNavigation = true;
-            }
-          }
-        }
-        if (!clickedNavigation) {
-          usedDatePicker = true;
-          let picker = this.findVisibleDatePicker();
-          if (!picker) {
-            const trigger = this.findDateHeaderTrigger();
-            if (trigger) {
-              triggerGwtClick(trigger);
-              openedPopup = true;
-              picker = await this.waitForDatePicker(450);
-            }
-          }
-          if (!picker) {
-            return createMismatchedDaySnapshot(
-              targetDate,
-              "Could not find Cronometer\u2019s Diary date picker on this page. Switch to the Cronometer Diary view and click Refresh.",
-              document
-            );
-          }
-          const navigated = await this.navigateDatePickerToDate(picker, targetDate);
-          if (!navigated) {
-            return createMismatchedDaySnapshot(
-              targetDate,
-              "Could not select the requested date in Cronometer\u2019s calendar widget. Switch to the Cronometer Page tab to check the date.",
-              document
-            );
-          }
-          clickedNavigation = true;
-          this.releaseGwtDatePickerFocusAndPopup(openedPopup);
-        }
-        if (clickedNavigation) {
-          await this.waitForDiaryLoad(targetDate, beforeSignature, syncStartedAt);
-        }
-      } finally {
-        if (usedDatePicker || openedPopup) {
-          this.releaseGwtDatePickerFocusAndPopup(openedPopup);
-        }
-      }
-      const afterDate = this.getCurrentPageDate();
-      if (!afterDate || !isSameCalendarDate(afterDate, targetDate)) {
-        const warning = afterDate ? `Cronometer currently displays ${toIsoDateKey(afterDate)} instead of ${toIsoDateKey(targetDate)}. Click Refresh to retry.` : `Could not verify Cronometer\u2019s displayed date for ${toIsoDateKey(targetDate)}. Click Refresh to retry.`;
-        return createMismatchedDaySnapshot(targetDate, warning, document);
-      }
-      return scrapeCronometerDaySnapshot(targetDate, document, void 0);
-    }
-    /**
-     * Dismisses any still-open GWT DatePicker PopupPanel and blurs GWT focus traps
-     * so Chrome tab/reload shortcuts (Ctrl+1..9, Ctrl+Shift+R) are never swallowed.
-     */
-    releaseGwtDatePickerFocusAndPopup(openedPopup) {
-      try {
-        const findOpenDatePopup = () => {
-          const popups = Array.from(document.querySelectorAll(".gwt-PopupPanel"));
-          for (const popup of popups) {
-            if (isElementRendered(popup) && popup.querySelector(".gwt-DatePicker, .datePickerDay, .datePickerMonthSelector")) {
-              return popup;
-            }
-          }
-          return null;
-        };
-        let openPopup = findOpenDatePopup();
-        if (openPopup || openedPopup) {
-          const bodyOpts = { bubbles: true, cancelable: true, view: window };
-          document.body?.dispatchEvent(new MouseEvent("mousedown", bodyOpts));
-          document.body?.dispatchEvent(new MouseEvent("mouseup", bodyOpts));
-          openPopup = findOpenDatePopup();
-          if (openPopup) {
-            const escOpts = {
-              key: "Escape",
-              code: "Escape",
-              keyCode: 27,
-              bubbles: true,
-              cancelable: true
-            };
-            openPopup.dispatchEvent(new KeyboardEvent("keydown", escOpts));
-            document.dispatchEvent(new KeyboardEvent("keydown", escOpts));
-          }
-          if (openedPopup && findOpenDatePopup()) {
-            const trigger = this.findDateHeaderTrigger();
-            if (trigger) triggerGwtClick(trigger);
-          }
-        }
-        const active = document.activeElement;
-        if (active && active !== document.body && (isGwtDatePickerFocusTrap(active) || !isNodeInsideExtensionUi(active))) {
-          active.blur();
-        }
-        const dayViewEl = document.getElementById("cronometer-wb-day-view");
-        if (dayViewEl && isElementRendered(dayViewEl) && (!document.activeElement || !isNodeInsideExtensionUi(document.activeElement))) {
-          if (!dayViewEl.hasAttribute("tabindex")) {
-            dayViewEl.tabIndex = -1;
-          }
-          dayViewEl.focus({ preventScroll: true });
-        }
-      } catch {
-      }
-    }
-    dispose() {
-      this.disposed = true;
-      window.removeEventListener("message", this.handleWindowMessage);
-      this.stopDiaryObserver();
-      for (const cleanup of Array.from(this.activeSettleCleanups)) {
-        cleanup();
-      }
-      this.activeSettleCleanups.clear();
-      this.diaryChangeListeners.clear();
-      this.dayInfoListeners.clear();
-      this.dayCompleteListeners.clear();
-      this.servingsByIsoDate.clear();
-      this.exercisesByIsoDate.clear();
-      this.biometricsByIsoDate.clear();
-      this.notesByIsoDate.clear();
-      this.completeByIsoDate.clear();
-      for (const resolve of this.dayInfoWaiters.splice(0, this.dayInfoWaiters.length)) {
-        resolve(null);
-      }
-    }
-    captureDiaryStateKey() {
-      const pageDate = this.getCurrentPageDate();
-      const dateKey = pageDate ? toIsoDateKey(pageDate) : "";
-      const m = scrapeMacroTargets(document);
-      const targetKcal = scrapeCronometerCalorieTarget(document);
-      return `${dateKey}#${this.captureDiaryDomSignature()}#${m.fatPercent}|${m.carbsPercent}|${m.proteinPercent}|${m.saturatedFat}#${targetKcal ?? ""}`;
-    }
-    ensureDiaryObserverActive() {
-      if (this.disposed || this.diaryObserver || typeof MutationObserver === "undefined") return;
-      const root = findStableDiaryObserverRoot(document);
-      if (!root) return;
-      this.lastObservedDiaryState = this.captureDiaryStateKey();
-      this.diaryObserver = new MutationObserver((mutations) => {
-        if (this.disposed || this.diaryChangeListeners.size === 0) return;
-        let hasExternalMutation = false;
-        for (const mutation of mutations) {
-          if (!isNodeInsideExtensionUi(mutation.target)) {
-            hasExternalMutation = true;
-            break;
-          }
-        }
-        if (!hasExternalMutation) return;
-        if (this.diaryDebounceTimer !== null) {
-          window.clearTimeout(this.diaryDebounceTimer);
-        }
-        this.diaryDebounceTimer = window.setTimeout(() => {
-          this.diaryDebounceTimer = null;
-          if (this.disposed || this.diaryChangeListeners.size === 0) return;
-          const activeListeners = Array.from(this.diaryChangeListeners).filter(
-            (entry) => !entry.shouldScrape || entry.shouldScrape()
-          );
-          if (activeListeners.length === 0) return;
-          const nextState = this.captureDiaryStateKey();
-          if (nextState === this.lastObservedDiaryState) return;
-          this.lastObservedDiaryState = nextState;
-          for (const entry of activeListeners) {
-            try {
-              entry.listener();
-            } catch {
-            }
-          }
-        }, 140);
-      });
-      this.diaryObserver.observe(root, { childList: true, subtree: true, characterData: true });
-    }
-    stopDiaryObserver() {
-      if (this.diaryDebounceTimer !== null) {
-        window.clearTimeout(this.diaryDebounceTimer);
-        this.diaryDebounceTimer = null;
-      }
-      this.diaryObserver?.disconnect();
-      this.diaryObserver = null;
-    }
-    findDateHeaderTrigger() {
-      const candidates = Array.from(document.querySelectorAll(DATE_HEADER_SELECTOR));
-      for (const el of candidates) {
-        if (isElementRendered(el)) return el;
-      }
-      return candidates[0] ?? null;
-    }
-    findVisibleDatePicker() {
-      const pickers = Array.from(
-        document.querySelectorAll(".gwt-DatePicker, table.gwt-DatePicker")
-      );
-      for (const picker of pickers) {
-        if (isElementRendered(picker) && picker.querySelector(".datePickerDay")) {
-          return picker;
-        }
-      }
-      const selectors = Array.from(document.querySelectorAll(".datePickerMonthSelector"));
-      for (const selectorEl of selectors) {
-        if (!isElementRendered(selectorEl)) continue;
-        const parentTable = selectorEl.closest("table, .calendar-sidebar, .gwt-PopupPanel, div") ?? selectorEl.parentElement;
-        if (parentTable && isElementRendered(parentTable) && parentTable.querySelector(".datePickerDay")) {
-          return parentTable;
-        }
-      }
-      return null;
-    }
-    async waitForDatePicker(timeoutMs) {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline && !this.disposed) {
-        const picker = this.findVisibleDatePicker();
-        if (picker) return picker;
-        await delay(30);
-      }
-      return this.findVisibleDatePicker();
-    }
-    readPickerMonth(picker) {
-      const monthEl = picker.querySelector(".datePickerMonth") ?? document.querySelector(".datePickerMonth");
-      if (!monthEl?.textContent) return null;
-      return parseGwtDatePickerMonthLabel(monthEl.textContent);
-    }
-    async navigateDatePickerToDate(picker, targetDate) {
-      const targetYm = { year: targetDate.year, month: targetDate.month };
-      for (let pass = 0; pass < 4; pass++) {
-        if (this.disposed) return false;
-        const displayed = this.readPickerMonth(picker);
-        if (!displayed) break;
-        if (displayed.year === targetYm.year && displayed.month === targetYm.month) {
-          break;
-        }
-        const { yearClicks } = computeMonthNavSteps(displayed, targetYm);
-        if (yearClicks !== 0) {
-          const yearSelect = Array.from(picker.querySelectorAll("select")).find(
-            (sel) => Array.from(sel.options).some((opt) => opt.value === String(targetYm.year) || opt.text.trim() === String(targetYm.year))
-          );
-          if (yearSelect) {
-            const matchingOpt = Array.from(yearSelect.options).find(
-              (opt) => opt.value === String(targetYm.year) || opt.text.trim() === String(targetYm.year)
-            );
-            if (matchingOpt) {
-              yearSelect.value = matchingOpt.value;
-              yearSelect.dispatchEvent(new Event("change", { bubbles: true }));
-              await delay(45);
-            }
-          } else {
-            const maxYearSteps = Math.min(Math.abs(yearClicks), 15);
-            const yearSelector = yearClicks > 0 ? ".datePickerNextYearButton" : ".datePickerPreviousYearButton";
-            for (let i = 0; i < maxYearSteps; i++) {
-              const btn = picker.querySelector(yearSelector) ?? document.querySelector(yearSelector);
-              if (!btn || !isElementRendered(btn)) break;
-              const beforeStep = this.readPickerMonth(picker);
-              triggerGwtClick(btn);
-              await delay(35);
-              const afterStep = this.readPickerMonth(picker);
-              if (beforeStep && afterStep && beforeStep.year === afterStep.year && beforeStep.month === afterStep.month) {
-                break;
-              }
-            }
-          }
-        }
-        const afterYear = this.readPickerMonth(picker) ?? displayed;
-        const remainingMonths = (targetYm.year - afterYear.year) * 12 + (targetYm.month - afterYear.month);
-        if (remainingMonths !== 0) {
-          const maxMonthSteps = Math.min(Math.abs(remainingMonths), 36);
-          const monthSelector = remainingMonths > 0 ? ".datePickerNextButton" : ".datePickerPreviousButton";
-          for (let i = 0; i < maxMonthSteps; i++) {
-            const btn = picker.querySelector(monthSelector) ?? document.querySelector(monthSelector);
-            if (!btn || !isElementRendered(btn)) break;
-            triggerGwtClick(btn);
-            await delay(30);
-            const current = this.readPickerMonth(picker);
-            if (current && current.year === targetYm.year && current.month === targetYm.month) {
-              break;
-            }
-          }
-        }
-        await delay(45);
-      }
-      const finalDisplayed = this.readPickerMonth(picker);
-      if (!finalDisplayed || finalDisplayed.year !== targetYm.year || finalDisplayed.month !== targetYm.month) {
-        return false;
-      }
-      const dayCell = findDayCellInDatePicker(picker, targetDate.day);
-      if (!dayCell) return false;
-      triggerGwtClick(dayCell);
-      return true;
-    }
-    /**
-     * Captures a signature of ONLY the current diary food/note rows (excluding the
-     * header date label) so synchronous date-label changes never look like loaded foods.
-     */
-    captureDiaryDomSignature() {
-      const rows = Array.from(document.querySelectorAll(FULL_DIARY_ROW_SELECTOR));
-      const itemTexts = [];
-      for (const row of rows) {
-        if (row.querySelector(".diary-group-title, .group-header-name")) continue;
-        const tds = row.querySelectorAll("td, div.cell");
-        if (tds.length < 5) continue;
-        const txt = (row.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
-        if (txt) itemTexts.push(txt);
-      }
-      return `${itemTexts.length}|${itemTexts[0] ?? ""}|${itemTexts[itemTexts.length - 1] ?? ""}`;
-    }
-    countDiaryEntryRows() {
-      const rows = Array.from(document.querySelectorAll(FULL_DIARY_ROW_SELECTOR));
-      let count = 0;
-      for (const row of rows) {
-        if (row.querySelector(".diary-group-title, .group-header-name")) continue;
-        if (row.querySelectorAll("td, div.cell").length >= 5) count += 1;
-      }
-      return count;
-    }
-    /**
-     * Waits for GWT to finish flushing diary row mutations after `getDayInfo`
-     * resolves, ending once the diary DOM is quiet for `quietMs` (capped at `maxWaitMs`).
-     */
-    waitForGwtDiarySettle(beforeFoodSignature, quietMs = 180, maxWaitMs = 950) {
-      if (this.disposed) return Promise.resolve();
-      return new Promise((resolve) => {
-        const targetRoot = findStableDiaryObserverRoot(document);
-        let settled = false;
-        let quietTimer = null;
-        let maxTimer = null;
-        let observer = null;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          this.activeSettleCleanups.delete(finish);
-          if (quietTimer !== null) window.clearTimeout(quietTimer);
-          if (maxTimer !== null) window.clearTimeout(maxTimer);
-          observer?.disconnect();
-          resolve();
-        };
-        this.activeSettleCleanups.add(finish);
-        const scheduleQuiet = (ms) => {
-          if (quietTimer !== null) window.clearTimeout(quietTimer);
-          quietTimer = window.setTimeout(finish, ms);
-        };
-        observer = new MutationObserver((mutations) => {
-          for (const mutation of mutations) {
-            if (!isNodeInsideExtensionUi(mutation.target)) {
-              scheduleQuiet(quietMs);
-              break;
-            }
-          }
-        });
-        observer.observe(targetRoot, { childList: true, subtree: true, characterData: true });
-        maxTimer = window.setTimeout(finish, maxWaitMs);
-        const currentSig = this.captureDiaryDomSignature();
-        const initialWait = this.countDiaryEntryRows() > 0 && currentSig !== beforeFoodSignature ? quietMs : 360;
-        scheduleQuiet(initialWait);
-      });
-    }
-    isDayInfoRpcInFlightFor(targetDate, startedAt) {
-      if (this.inFlightDayInfoStartedAt < startedAt) return false;
-      if (this.lastDayInfoLoadedAt >= this.inFlightDayInfoStartedAt) {
-        if (!this.lastDayInfoDate || isSameCalendarDate(this.lastDayInfoDate, targetDate)) {
-          return false;
-        }
-      }
-      return !this.inFlightDayInfoDate || isSameCalendarDate(this.inFlightDayInfoDate, targetDate);
-    }
-    async waitForDiaryLoad(targetDate, beforeFoodSignature, startedAt) {
-      let cancelled = false;
-      let rpcTimeoutId = null;
-      let rpcHandler = null;
-      const cleanupRace = () => {
-        cancelled = true;
-        if (rpcTimeoutId !== null) {
-          window.clearTimeout(rpcTimeoutId);
-          rpcTimeoutId = null;
-        }
-        if (rpcHandler) {
-          const idx = this.dayInfoWaiters.indexOf(rpcHandler);
-          if (idx !== -1) {
-            this.dayInfoWaiters.splice(idx, 1);
-          }
-          rpcHandler = null;
-        }
-      };
-      const rpcPromise = new Promise((resolve) => {
-        if (this.lastDayInfoLoadedAt >= startedAt) {
-          if (!this.lastDayInfoDate || isSameCalendarDate(this.lastDayInfoDate, targetDate)) {
-            resolve("rpc");
-            return;
-          }
-        }
-        rpcTimeoutId = window.setTimeout(() => {
-          rpcTimeoutId = null;
-          if (!cancelled) {
-            resolve("timeout");
-          }
-        }, 4500);
-        rpcHandler = (loadedDate) => {
-          if (cancelled) return;
-          if (loadedDate && !isSameCalendarDate(loadedDate, targetDate)) {
-            if (rpcHandler) {
-              this.dayInfoWaiters.push(rpcHandler);
-            }
-            return;
-          }
-          if (rpcTimeoutId !== null) {
-            window.clearTimeout(rpcTimeoutId);
-            rpcTimeoutId = null;
-          }
-          rpcHandler = null;
-          resolve("rpc");
-        };
-        this.dayInfoWaiters.push(rpcHandler);
-      });
-      const domPollPromise = (async () => {
-        const deadline = Date.now() + 4200;
-        let dateMatchedAt = null;
-        while (Date.now() < deadline && !this.disposed && !cancelled) {
-          const pageDate = this.getCurrentPageDate();
-          const dateMatchesTarget = Boolean(pageDate && isSameCalendarDate(pageDate, targetDate));
-          if (dateMatchesTarget && dateMatchedAt === null) {
-            dateMatchedAt = Date.now();
-          }
-          const currentFoodRowCount = this.countDiaryEntryRows();
-          const currentFoodSignature = this.captureDiaryDomSignature();
-          if (shouldFinishDomPollEarly({
-            dateMatchesTarget,
-            msSinceDateMatched: dateMatchedAt === null ? 0 : Date.now() - dateMatchedAt,
-            currentFoodRowCount,
-            currentFoodSignature,
-            beforeFoodSignature,
-            rpcInFlight: this.isDayInfoRpcInFlightFor(targetDate, startedAt),
-            cachedEmptyWaitMs: 1500
-          })) {
-            return "dom-cached";
-          }
-          await delay(60);
-        }
-        return "dom-timeout";
-      })();
-      let winner;
-      try {
-        winner = await Promise.race([rpcPromise, domPollPromise]);
-      } finally {
-        cleanupRace();
-      }
-      if (!this.disposed) {
-        if (winner === "rpc") {
-          await this.waitForGwtDiarySettle(beforeFoodSignature, 180, 950);
-        } else if (winner === "dom-cached") {
-          await this.waitForGwtDiarySettle(beforeFoodSignature, 140, 450);
-        }
       }
     }
   };
@@ -39013,11 +38994,11 @@ ${clone.outerHTML}`;
       const headingTitle = isDefaultMode ? `${ENTRY_TYPE_META.find((m) => m.kind === this.selection.entryKind)?.label ?? "Food"} default icon` : isExistingRule ? "Edit icon rule" : "New icon rule";
       const headingDesc = isDefaultMode ? ENTRY_TYPE_META.find((m) => m.kind === this.selection.entryKind)?.description ?? "" : "Assign a custom icon whenever a food, exercise, or note name matches this regular expression (case-insensitive).";
       const previewRowKind = isDefaultMode ? this.selection.entryKind : draft.target === "any" ? "food" : draft.target;
-      const lightRowBg = normalizeHexColor2(
+      const lightRowBg = normalizeHexColor(
         previewRowKind === "note" ? colors.light.noteRowBg : previewRowKind === "exercise" ? colors.light.exerciseRowBg : previewRowKind === "biometric" ? "#eff6ff" : "#ffffff",
         "#ffffff"
       );
-      const darkRowBg = normalizeHexColor2(
+      const darkRowBg = normalizeHexColor(
         previewRowKind === "note" ? colors.dark.noteRowBg : previewRowKind === "exercise" ? colors.dark.exerciseRowBg : previewRowKind === "biometric" ? "#0c1f3f" : "#0f172a",
         "#0f172a"
       );
@@ -39165,11 +39146,11 @@ ${clone.outerHTML}`;
     }
     buildLucidePickerHtml(icon, theme, palette) {
       const status = this.catalog.getStatus();
-      const lightColor = normalizeHexColor2(
+      const lightColor = normalizeHexColor(
         icon.kind === "lucide" ? icon.lightColor : void 0,
         "#16a34a"
       );
-      const darkColor = normalizeHexColor2(
+      const darkColor = normalizeHexColor(
         icon.kind === "lucide" ? icon.darkColor : void 0,
         "#4ade80"
       );
@@ -39624,7 +39605,7 @@ ${clone.outerHTML}`;
         const curName = this.editorDraft.icon.kind === "lucide" ? this.editorDraft.icon.value : "apple";
         const curLight = this.editorDraft.icon.lightColor || "#16a34a";
         const curDark = this.editorDraft.icon.darkColor || "#4ade80";
-        const nextHex = normalizeHexColor2(pickerEl.value, mode === "dark" ? curDark : curLight);
+        const nextHex = normalizeHexColor(pickerEl.value, mode === "dark" ? curDark : curLight);
         this.editorDraft.icon = {
           kind: "lucide",
           value: curName,
@@ -39642,7 +39623,7 @@ ${clone.outerHTML}`;
         const curName = this.editorDraft.icon.kind === "lucide" ? this.editorDraft.icon.value : "apple";
         const curLight = this.editorDraft.icon.lightColor || "#16a34a";
         const curDark = this.editorDraft.icon.darkColor || "#4ade80";
-        const nextHex = normalizeHexColor2(hexEl.value, mode === "dark" ? curDark : curLight);
+        const nextHex = normalizeHexColor(hexEl.value, mode === "dark" ? curDark : curLight);
         this.editorDraft.icon = {
           kind: "lucide",
           value: curName,
@@ -39843,8 +39824,8 @@ ${clone.outerHTML}`;
         return {
           kind: "lucide",
           value: icon.value,
-          lightColor: normalizeHexColor2(icon.lightColor, "#16a34a"),
-          darkColor: normalizeHexColor2(icon.darkColor, "#4ade80")
+          lightColor: normalizeHexColor(icon.lightColor, "#16a34a"),
+          darkColor: normalizeHexColor(icon.darkColor, "#4ade80")
         };
       }
       if (icon.kind === "emoji") {
@@ -41153,8 +41134,8 @@ ${clone.outerHTML}`;
       font-size: 11.5px;
     `;
       const rowsHtml = colorRows.map((row) => {
-        const lightHex = normalizeHexColor2(draft.dayViewColors.light[row.field], "#ffffff");
-        const darkHex = normalizeHexColor2(draft.dayViewColors.dark[row.field], "#0f172a");
+        const lightHex = normalizeHexColor(draft.dayViewColors.light[row.field], "#ffffff");
+        const darkHex = normalizeHexColor(draft.dayViewColors.dark[row.field], "#0f172a");
         const activeHex = draft.theme === "dark" ? darkHex : lightHex;
         const previewTextColor = draft.theme === "dark" ? "#f8fafc" : "#0f172a";
         return `
@@ -41703,7 +41684,7 @@ ${clone.outerHTML}`;
         if (mode !== "light" && mode !== "dark" || !field) continue;
         picker.addEventListener("input", () => {
           if (!this.draftPrefs) return;
-          const nextHex = normalizeHexColor2(picker.value, this.draftPrefs.dayViewColors[mode][field]);
+          const nextHex = normalizeHexColor(picker.value, this.draftPrefs.dayViewColors[mode][field]);
           this.draftPrefs = {
             ...this.draftPrefs,
             dayViewColors: {
@@ -41736,7 +41717,7 @@ ${clone.outerHTML}`;
         hexInput.addEventListener("change", () => {
           if (!this.draftPrefs) return;
           const currentHex = this.draftPrefs.dayViewColors[mode][field];
-          const nextHex = normalizeHexColor2(hexInput.value, currentHex);
+          const nextHex = normalizeHexColor(hexInput.value, currentHex);
           this.draftPrefs = {
             ...this.draftPrefs,
             dayViewColors: {
@@ -42903,33 +42884,6 @@ ${clone.outerHTML}`;
   }
 
   // extension-src/cronometer/trendsExporter.ts
-  function escapeTrendsXml(str) {
-    return str.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
-  }
-  function guardSpreadsheetFormulaText(raw) {
-    return /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-  }
-  function escapeXml2(str) {
-    return escapeTrendsXml(str);
-  }
-  function toExcelColName2(indexZeroBased) {
-    let n = indexZeroBased + 1;
-    let out = "";
-    while (n > 0) {
-      const rem = (n - 1) % 26;
-      out = String.fromCharCode(65 + rem) + out;
-      n = Math.floor((n - 1) / 26);
-    }
-    return out;
-  }
-  function sanitizeSheetTabName2(raw) {
-    const cleaned = raw.replace(/[\\/?*[\]:]/g, " ").replace(/\s+/g, " ").trim();
-    return (cleaned || "Trends").slice(0, 31);
-  }
-  function sanitizeTsvCell2(raw) {
-    const cleaned = raw.replace(/[\t\r\n]+/g, " ").trim();
-    return /^[=+\-@]/.test(cleaned) ? `'${cleaned}` : cleaned;
-  }
   function roundNum2(value, decimals = 2) {
     if (!Number.isFinite(value)) return 0;
     const factor = Math.pow(10, decimals);
@@ -42974,9 +42928,9 @@ ${clone.outerHTML}`;
       for (const row of group.rows) {
         lines.push(
           [
-            sanitizeTsvCell2(group.label),
-            sanitizeTsvCell2(row.name),
-            sanitizeTsvCell2(row.unit),
+            sanitizeTsvCell(group.label),
+            sanitizeTsvCell(row.name),
+            sanitizeTsvCell(row.unit),
             String(roundNum2(row.avgAmount, 3)),
             String(roundNum2(row.minAmount, 3)),
             String(roundNum2(row.maxAmount, 3)),
@@ -42997,8 +42951,8 @@ ${clone.outerHTML}`;
       for (const s of biometricSeries) {
         lines.push(
           [
-            sanitizeTsvCell2(s.name),
-            sanitizeTsvCell2(s.unit),
+            sanitizeTsvCell(s.name),
+            sanitizeTsvCell(s.unit),
             String(s.loggedDays),
             String(roundNum2(s.avg, 2)),
             String(roundNum2(s.min, 2)),
@@ -43013,26 +42967,6 @@ ${clone.outerHTML}`;
   }
   function buildStylesXml2() {
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="0.0%"/><numFmt numFmtId="166" formatCode="#,##0"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="13"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDBEAFE"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="9"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyNumberFormat="1"/><xf numFmtId="165" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyNumberFormat="1"/><xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>';
-  }
-  function buildWorksheetXml2(spec) {
-    const colsXml = spec.colWidths.map(
-      (width, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${width}" customWidth="1"/>`
-    ).join("");
-    const rowsXml = spec.rows.map((cells, rIdx) => {
-      const rowNum = rIdx + 1;
-      const cellsXml = cells.map((cell, cIdx) => {
-        const ref = `${toExcelColName2(cIdx)}${rowNum}`;
-        if (cell.kind === "number") {
-          return `<c r="${ref}" s="${cell.styleIndex}"><v>${cell.value}</v></c>`;
-        }
-        if (cell.kind === "formula") {
-          return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml2(String(cell.value))}</f></c>`;
-        }
-        return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml2(guardSpreadsheetFormulaText(String(cell.value)))}</t></is></c>`;
-      }).join("");
-      return `<row r="${rowNum}">${cellsXml}</row>`;
-    }).join("");
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${rowsXml}</sheetData></worksheet>`;
   }
   function buildSummarySheet(comp) {
     const startIso = toIsoDateKey(comp.start);
@@ -43103,7 +43037,7 @@ ${clone.outerHTML}`;
       ]
     ];
     return {
-      name: sanitizeSheetTabName2("Summary"),
+      name: sanitizeSheetTabName("Summary"),
       colWidths: [32, 22, 48],
       rows
     };
@@ -43146,7 +43080,7 @@ ${clone.outerHTML}`;
       }
     }
     return {
-      name: sanitizeSheetTabName2("Nutrient Averages"),
+      name: sanitizeSheetTabName("Nutrient Averages"),
       colWidths: [18, 28, 10, 13, 13, 13, 14, 13, 13, 13, 11, 14, 12],
       rows
     };
@@ -43241,7 +43175,7 @@ ${clone.outerHTML}`;
       ]);
     }
     return {
-      name: sanitizeSheetTabName2("Daily Totals"),
+      name: sanitizeSheetTabName("Daily Totals"),
       colWidths: [13, 9, 9, 11, 11, 9, 14, 14, 13, 11, 14, 12, 10, 12, 11],
       rows
     };
@@ -43275,7 +43209,7 @@ ${clone.outerHTML}`;
         { kind: "text", value: "Average", styleIndex: 5 },
         ...biometricSeries.map(
           (_s, idx) => {
-            const col = toExcelColName2(idx + 1);
+            const col = toExcelColName(idx + 1);
             return {
               kind: "formula",
               value: `AVERAGE(${col}${firstDataRow}:${col}${lastDataRow})`,
@@ -43288,7 +43222,7 @@ ${clone.outerHTML}`;
         { kind: "text", value: "Min", styleIndex: 5 },
         ...biometricSeries.map(
           (_s, idx) => {
-            const col = toExcelColName2(idx + 1);
+            const col = toExcelColName(idx + 1);
             return {
               kind: "formula",
               value: `MIN(${col}${firstDataRow}:${col}${lastDataRow})`,
@@ -43301,7 +43235,7 @@ ${clone.outerHTML}`;
         { kind: "text", value: "Max", styleIndex: 5 },
         ...biometricSeries.map(
           (_s, idx) => {
-            const col = toExcelColName2(idx + 1);
+            const col = toExcelColName(idx + 1);
             return {
               kind: "formula",
               value: `MAX(${col}${firstDataRow}:${col}${lastDataRow})`,
@@ -43312,7 +43246,7 @@ ${clone.outerHTML}`;
       ]);
     }
     return {
-      name: sanitizeSheetTabName2("Biometrics"),
+      name: sanitizeSheetTabName("Biometrics"),
       colWidths: [14, ...biometricSeries.map(() => 20)],
       rows
     };
@@ -43327,33 +43261,7 @@ ${clone.outerHTML}`;
     if (biometricSeries.length > 0) {
       sheets.push(buildBiometricsSheet(params.computation, biometricSeries));
     }
-    const encoder = new TextEncoder();
-    const contentTypeOverrides = sheets.map(
-      (_s, idx) => `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
-    ).join("");
-    const contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + contentTypeOverrides + "</Types>";
-    const rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
-    const workbookSheetsXml = sheets.map(
-      (s, idx) => `<sheet name="${escapeXml2(s.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
-    ).join("");
-    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheetsXml}</sheets></workbook>`;
-    const sheetRelsXml = sheets.map(
-      (_s, idx) => `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
-    ).join("");
-    const stylesRelId = `rId${sheets.length + 1}`;
-    const workbookRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheetRelsXml + `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
-    const entries = [
-      { name: "[Content_Types].xml", data: encoder.encode(contentTypesXml) },
-      { name: "_rels/.rels", data: encoder.encode(rootRelsXml) },
-      { name: "xl/workbook.xml", data: encoder.encode(workbookXml) },
-      { name: "xl/_rels/workbook.xml.rels", data: encoder.encode(workbookRelsXml) },
-      { name: "xl/styles.xml", data: encoder.encode(buildStylesXml2()) },
-      ...sheets.map((s, idx) => ({
-        name: `xl/worksheets/sheet${idx + 1}.xml`,
-        data: encoder.encode(buildWorksheetXml2(s))
-      }))
-    ];
-    return createStoreZip(entries);
+    return buildXlsxWorkbook(sheets, buildStylesXml2());
   }
 
   // extension-src/cronometer/trendsView.ts
@@ -44657,6 +44565,13 @@ ${clone.outerHTML}`;
         console.error("[CronometerShortcodes] Failed to start sidebar controller:", err);
       });
     };
+    const handlePageHide = (event) => {
+      if (event.persisted) return;
+      window.removeEventListener("pagehide", handlePageHide);
+      disposePendingBlobDownloads();
+      controller.dispose();
+    };
+    window.addEventListener("pagehide", handlePageHide);
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", mount, { once: true });
     } else {

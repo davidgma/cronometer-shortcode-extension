@@ -255,6 +255,7 @@ export class CronometerDayView implements DayViewPort {
   private styleEl: HTMLStyleElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
+  private containerMouseDownHandler: ((ev: MouseEvent) => void) | null = null;
   private patternModalEl: HTMLDivElement | null = null;
   private contextMenuEl: HTMLDivElement | null = null;
   private contextMenuCleanup: (() => void) | null = null;
@@ -345,10 +346,23 @@ export class CronometerDayView implements DayViewPort {
       boxSizing: 'border-box',
       zIndex: '999998',
       overflow: 'hidden',
+      outline: 'none',
     });
+    container.tabIndex = -1;
 
     document.body.appendChild(container);
     this.containerEl = container;
+
+    this.containerMouseDownHandler = (ev: MouseEvent): void => {
+      const target = ev.target instanceof HTMLElement ? ev.target : null;
+      if (target && target.closest('input, textarea, select, button, a, [contenteditable="true"]')) {
+        return;
+      }
+      if (!container.contains(document.activeElement)) {
+        container.focus({ preventScroll: true });
+      }
+    };
+    container.addEventListener('mousedown', this.containerMouseDownHandler);
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
@@ -699,6 +713,10 @@ export class CronometerDayView implements DayViewPort {
     if (this.keydownHandler) {
       window.removeEventListener('keydown', this.keydownHandler, true);
       this.keydownHandler = null;
+    }
+    if (this.containerMouseDownHandler && this.containerEl) {
+      this.containerEl.removeEventListener('mousedown', this.containerMouseDownHandler);
+      this.containerMouseDownHandler = null;
     }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
@@ -2421,7 +2439,7 @@ export class CronometerDayView implements DayViewPort {
     }
 
     const activeEl = document.activeElement as HTMLElement | null;
-    if (this.isVisibleExtensionInput(activeEl)) {
+    if (this.isVisibleExtensionInput(activeEl) || this.isFocusInExternalExtensionSurface(activeEl)) {
       return;
     }
 
@@ -2683,9 +2701,28 @@ export class CronometerDayView implements DayViewPort {
     if (!isEditable) return false;
     return Boolean(
       activeEl.closest(
-        '#cronometer-wb-day-view, #cronometer-sc-sidebar, #cronometer-wb-menubar, [id^="cronometer-sc-"], [id^="cronometer-wb-"], [id^="cronometer-dv-"]'
+        '#cronometer-wb-day-view, #cronometer-sc-sidebar, #cronometer-sc-right-sidebar, #cronometer-wb-menubar, [id^="cronometer-sc-"], [id^="cronometer-wb-"], [id^="cronometer-dv-"]'
       )
     );
+  }
+
+  /**
+   * Returns true when keyboard focus currently sits inside a visible non-Day-View
+   * extension surface (such as the Calendar side panel, Workbench sidebars, menu bar,
+   * or tab bar), so Day View yields arrow/Enter/shortcut keys to that surface.
+   */
+  private isFocusInExternalExtensionSurface(activeEl: HTMLElement | null): boolean {
+    if (!activeEl) return false;
+    if (this.containerEl && this.containerEl.contains(activeEl)) return false;
+    const surface = activeEl.closest<HTMLElement>(
+      '#cronometer-sc-calendar-root, #cronometer-sc-sidebar, #cronometer-sc-right-sidebar, #cronometer-wb-menubar, #cronometer-wb-tabbar, #cronometer-wb-activity-bar, #cronometer-wb-right-activity-bar'
+    );
+    if (!surface || !surface.isConnected) return false;
+    const computed = typeof window !== 'undefined' ? window.getComputedStyle(surface) : null;
+    if (computed && (computed.display === 'none' || computed.visibility === 'hidden')) {
+      return false;
+    }
+    return surface.style.display !== 'none';
   }
 
   private openPatternModal(): void {

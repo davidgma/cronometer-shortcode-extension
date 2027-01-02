@@ -1,8 +1,16 @@
+// Copyright (C) 2026 David Ma
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 /**
  * Purpose: Builds Chrome MV3 extension bundles from extension-src/ using esbuild,
  * syncs the single-source version (with 4-part MV3 manifest mapping) into
- * extension/manifest.json and popup.html, and regenerates the downloadable ZIP
- * and src/data/defaultFiles.ts bundle.
+ * extension/manifest.json and popup.html, validates build-time Lucide SVG fragments,
+ * mirrors extension/ cleanly to public/extension/, creates a DEFLATE-compressed ZIP,
+ * and generates the lightweight src/data/extensionManifest.ts descriptor.
+ * Docs:
+ * - esbuild Build API: https://esbuild.github.io/api/#build
+ * - JSZip API: https://stuk.github.io/jszip/documentation/api_jszip.html
+ * - Node.js fs API: https://nodejs.org/api/fs.html
  */
 
 import fs from 'fs';
@@ -14,7 +22,34 @@ const EXTENSION_DIR = path.resolve('extension');
 const EXTENSION_SRC_DIR = path.resolve('extension-src');
 const PUBLIC_EXTENSION_DIR = path.resolve('public/extension');
 const ZIP_PATH = path.resolve('public/assets/aistudio/cronometer_shortcode_companion_0f67f9f1.zip');
-const DEFAULT_FILES_PATH = path.resolve('src/data/defaultFiles.ts');
+const EXTENSION_MANIFEST_MODULE_PATH = path.resolve('src/data/extensionManifest.ts');
+
+const ALLOWED_SVG_TAGS = new Set([
+  'path',
+  'circle',
+  'rect',
+  'line',
+  'polyline',
+  'polygon',
+  'ellipse',
+  'g',
+]);
+
+const UNSAFE_SVG_PATTERN = /<\s*(?:script|foreignObject|iframe|object|embed)\b|\bon[a-z]+\s*=|javascript\s*:/i;
+
+/** Validates that extracted Lucide inner SVG markup contains only safe static geometry elements. */
+export function assertSafeLucideInnerSvg(iconName, innerSvg) {
+  if (UNSAFE_SVG_PATTERN.test(innerSvg)) {
+    throw new Error(`Unsafe SVG markup detected in Lucide icon "${iconName}".`);
+  }
+  const tagMatches = innerSvg.matchAll(/<\/?\s*([a-zA-Z0-9:_-]+)/g);
+  for (const match of tagMatches) {
+    const tag = match[1].toLowerCase();
+    if (!ALLOWED_SVG_TAGS.has(tag)) {
+      throw new Error(`Disallowed SVG tag <${tag}> detected in Lucide icon "${iconName}".`);
+    }
+  }
+}
 
 /** Reads APP_VERSION from extension-src/shared/version.ts and derives the 4-part MV3 manifest version. */
 function readVersionInfo() {
@@ -56,21 +91,24 @@ function syncLicenseFiles() {
   }
 }
 
-/** Updates the version badge in extension/popup.html if present. */
+/** Updates the version badge in extension/popup.html and fails loudly if the badge marker drifts. */
 function syncPopupVersion(displayVersion) {
   const popupPath = path.join(EXTENSION_DIR, 'popup.html');
-  if (!fs.existsSync(popupPath)) return;
+  if (!fs.existsSync(popupPath)) {
+    throw new Error(`Required extension popup file missing: ${popupPath}`);
+  }
   const html = fs.readFileSync(popupPath, 'utf-8');
-  const updated = html.replace(
-    /(<span[^>]*id="popup-version"[^>]*>)[^<]*(<\/span>)/,
-    `$1v${displayVersion}$2`
-  );
+  const badgeRegex = /(<span[^>]*id="popup-version"[^>]*>)[^<]*(<\/span>)/;
+  if (!badgeRegex.test(html)) {
+    throw new Error('Could not locate <span id="popup-version"> badge in extension/popup.html');
+  }
+  const updated = html.replace(badgeRegex, `$1v${displayVersion}$2`);
   if (updated !== html) {
     fs.writeFileSync(popupPath, updated, 'utf-8');
   }
 }
 
-/** Bundles any existing TypeScript entry points under extension-src/ into extension/. */
+/** Bundles all TypeScript entry points under extension-src/ into extension/. */
 async function bundleExtensionEntries() {
   const entries = [
     { src: 'background/index.ts', out: 'background.js', format: 'esm' },
@@ -81,12 +119,15 @@ async function bundleExtensionEntries() {
     { src: 'cronometer/pageRpcSniffer.ts', out: 'cronometer_rpc_sniffer.js', format: 'iife' },
   ];
 
-  const activeEntries = entries.filter((entry) =>
-    fs.existsSync(path.join(EXTENSION_SRC_DIR, entry.src))
-  );
+  for (const entry of entries) {
+    const entryPath = path.join(EXTENSION_SRC_DIR, entry.src);
+    if (!fs.existsSync(entryPath)) {
+      throw new Error(`Required extension entry point missing: ${entryPath}`);
+    }
+  }
 
   await Promise.all(
-    activeEntries.map((entry) =>
+    entries.map((entry) =>
       build({
         entryPoints: [path.join(EXTENSION_SRC_DIR, entry.src)],
         outfile: path.join(EXTENSION_DIR, entry.out),
@@ -101,13 +142,11 @@ async function bundleExtensionEntries() {
     )
   );
 
-  if (activeEntries.length > 0) {
-    console.log(
-      `[Rebuild] Bundled ${activeEntries.length} extension entry point(s): ${activeEntries
-        .map((e) => e.out)
-        .join(', ')}`
-    );
-  }
+  console.log(
+    `[Rebuild] Bundled ${entries.length} extension entry point(s): ${entries
+      .map((e) => e.out)
+      .join(', ')}`
+  );
 }
 
 function copyDir(src, dest) {
@@ -121,6 +160,23 @@ function copyDir(src, dest) {
       fs.copyFileSync(srcPath, destPath);
     }
   }
+}
+
+/** Collects deterministic, POSIX-normalized relative file paths beneath a directory. */
+function listRelativeFiles(rootDir, currentDir = rootDir) {
+  const results = [];
+  const entries = fs
+    .readdirSync(currentDir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const fullPath = path.join(currentDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listRelativeFiles(rootDir, fullPath));
+    } else {
+      results.push(path.relative(rootDir, fullPath).split(path.sep).join('/'));
+    }
+  }
+  return results;
 }
 
 function addDirToZip(zipFolder, folderPath) {
@@ -141,7 +197,7 @@ function generateIconCatalogAssets() {
     fs.mkdirSync(dataDir, { recursive: true });
   }
 
-  // 1. Lucide catalog from installed lucide-static package (names, tags, and inner SVG primitives)
+  // 1. Lucide catalog from installed lucide-static package (names, tags, and validated inner SVG primitives)
   const lucideDir = path.resolve('node_modules/lucide-static');
   const lucidePkg = JSON.parse(fs.readFileSync(path.join(lucideDir, 'package.json'), 'utf-8'));
   const lucideTags = JSON.parse(fs.readFileSync(path.join(lucideDir, 'tags.json'), 'utf-8'));
@@ -159,6 +215,7 @@ function generateIconCatalogAssets() {
     const match = rawSvg.match(/<svg[^>]*>([\s\S]*?)<\/svg>/i);
     if (!match) continue;
     const innerSvg = match[1].replace(/\s+/g, ' ').replace(/>\s+</g, '><').trim();
+    assertSafeLucideInnerSvg(iconName, innerSvg);
     const tagsList = Array.isArray(lucideTags[iconName])
       ? lucideTags[iconName].filter((t) => typeof t === 'string').join(' ')
       : '';
@@ -199,6 +256,30 @@ function generateIconCatalogAssets() {
   );
 }
 
+const REQUIRED_EXTENSION_FILES = [
+  'manifest.json',
+  'LICENSE',
+  'THIRD_PARTY_NOTICES.txt',
+  'content.js',
+  'cronometer_rpc_sniffer.js',
+  'content.css',
+  'waitrose_content.js',
+  'ocado_content.js',
+  'background.js',
+  'popup.html',
+  'popup.js',
+  'shortcodes.json',
+  'mappings.json',
+  'drinks.json',
+  'endings.json',
+  'exclusions.json',
+  'icons/icon16.png',
+  'icons/icon48.png',
+  'icons/icon128.png',
+  'data/lucide-catalog.json',
+  'data/emoji-catalog.json',
+];
+
 async function rebuild() {
   const { displayVersion, manifestVersion } = readVersionInfo();
   syncManifestVersion(displayVersion, manifestVersion);
@@ -207,66 +288,64 @@ async function rebuild() {
   generateIconCatalogAssets();
   await bundleExtensionEntries();
 
-  // 1. Copy compiled extension files to public/extension
+  for (const relPath of REQUIRED_EXTENSION_FILES) {
+    const absPath = path.join(EXTENSION_DIR, relPath);
+    if (!fs.existsSync(absPath)) {
+      throw new Error(`Required compiled extension asset missing: ${relPath}`);
+    }
+  }
+
+  // 1. Cleanly mirror compiled extension files to public/extension (removing stale artefacts)
+  fs.rmSync(PUBLIC_EXTENSION_DIR, { recursive: true, force: true });
   copyDir(EXTENSION_DIR, PUBLIC_EXTENSION_DIR);
 
-  // 2. Build ZIP archive
+  // 2. Build DEFLATE-compressed ZIP archive
   const zip = new JSZip();
   addDirToZip(zip, EXTENSION_DIR);
   const zipDir = path.dirname(ZIP_PATH);
   if (!fs.existsSync(zipDir)) fs.mkdirSync(zipDir, { recursive: true });
-  fs.writeFileSync(ZIP_PATH, await zip.generateAsync({ type: 'nodebuffer' }));
-  console.log(`[Rebuild] Updated ZIP at ${ZIP_PATH}`);
-
-  // 3. Generate src/data/defaultFiles.ts
-  const shortcodesRaw = fs.readFileSync(path.join(EXTENSION_DIR, 'shortcodes.json'), 'utf-8');
-  const mappingsRaw = fs.readFileSync(path.join(EXTENSION_DIR, 'mappings.json'), 'utf-8');
-  const drinksRaw = fs.readFileSync(path.join(EXTENSION_DIR, 'drinks.json'), 'utf-8');
-  const endingsRaw = fs.readFileSync(path.join(EXTENSION_DIR, 'endings.json'), 'utf-8');
-  const exclusionsRaw = fs.readFileSync(path.join(EXTENSION_DIR, 'exclusions.json'), 'utf-8');
-
-  const filesToInclude = [
-    'manifest.json',
-    'LICENSE',
-    'THIRD_PARTY_NOTICES.txt',
-    'content.js',
-    'cronometer_rpc_sniffer.js',
-    'content.css',
-    'waitrose_content.js',
-    'ocado_content.js',
-    'background.js',
-    'popup.html',
-    'popup.js',
-    'shortcodes.json',
-    'mappings.json',
-    'drinks.json',
-    'endings.json',
-    'exclusions.json',
-  ];
-
-  let tsContent = `// Copyright (C) 2026 David Ma\n// SPDX-License-Identifier: GPL-3.0-or-later\n\nimport { ShortcodeItem } from '../types/extension';\nexport type { ShortcodeItem };\n\n`;
-  tsContent += `export const DEFAULT_SHORTCODES: Record<string, ShortcodeItem> = ${shortcodesRaw};\n\n`;
-  tsContent += `export const DEFAULT_MAPPINGS: Record<string, string> = ${mappingsRaw};\n\n`;
-  tsContent += `export const DEFAULT_DRINKS: string[] = ${drinksRaw};\n\n`;
-  tsContent += `export const DEFAULT_ENDINGS: string[] = ${endingsRaw};\n\n`;
-  tsContent += `export const DEFAULT_EXCLUSIONS: string[] = ${exclusionsRaw};\n\n`;
-  tsContent += `export const DEFAULT_FILES: Record<string, string> = {\n`;
-
-  filesToInclude.forEach((fileName, idx) => {
-    const filePath = path.join(EXTENSION_DIR, fileName);
-    if (fs.existsSync(filePath)) {
-      const fileCode = fs.readFileSync(filePath, 'utf-8');
-      const isLast = idx === filesToInclude.length - 1;
-      tsContent += `  ${JSON.stringify(fileName)}: ${JSON.stringify(fileCode)}${isLast ? '' : ','}\n`;
-    }
+  const zipBuffer = await zip.generateAsync({
+    type: 'nodebuffer',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 9 },
   });
+  fs.writeFileSync(ZIP_PATH, zipBuffer);
+  console.log(`[Rebuild] Updated compressed ZIP at ${ZIP_PATH} (${zipBuffer.length} bytes)`);
 
-  tsContent += `};\n\nexport const DEFAULT_FILE_CONTENTS = DEFAULT_FILES;\n`;
-  fs.writeFileSync(DEFAULT_FILES_PATH, tsContent, 'utf-8');
-  console.log('[Rebuild] Generated clean defaultFiles.ts successfully.');
+  // 3. Generate lightweight src/data/extensionManifest.ts (avoids inlining multi-MB scripts into the SPA bundle)
+  const manifestRaw = fs.readFileSync(path.join(EXTENSION_DIR, 'manifest.json'), 'utf-8');
+  const assetList = listRelativeFiles(EXTENSION_DIR);
+  const moduleContent = [
+    '// Copyright (C) 2026 David Ma',
+    '// SPDX-License-Identifier: GPL-3.0-or-later',
+    '',
+    '/**',
+    ' * Auto-generated by scripts/rebuild-assets.js — do not edit manually.',
+    ' * Holds manifest metadata for initial render and the exact list of compiled',
+    ' * extension assets fetched on demand from /extension/* when creating a ZIP.',
+    ' * Docs:',
+    ' * - Vite Static Assets (public/): https://vite.dev/guide/assets.html#the-public-directory',
+    ' */',
+    '',
+    `export const EXTENSION_MANIFEST_JSON: string = ${JSON.stringify(manifestRaw)};`,
+    '',
+    `export const EXTENSION_PACKAGE_ASSETS: readonly string[] = ${JSON.stringify(assetList, null, 2)};`,
+    '',
+  ].join('\n');
+
+  fs.writeFileSync(EXTENSION_MANIFEST_MODULE_PATH, moduleContent, 'utf-8');
+  console.log(
+    `[Rebuild] Generated lightweight src/data/extensionManifest.ts (${assetList.length} assets).`
+  );
 }
 
-rebuild().catch((err) => {
-  console.error('[Rebuild] Failed:', err);
-  process.exit(1);
-});
+const isDirectExecution =
+  typeof process.argv[1] === 'string' &&
+  path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+
+if (isDirectExecution) {
+  rebuild().catch((err) => {
+    console.error('[Rebuild] Failed:', err);
+    process.exit(1);
+  });
+}

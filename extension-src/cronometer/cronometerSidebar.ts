@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Purpose: OOP controller managing the Cronometer Shortcode Extension sidebar,
- * restoring v1.3.0 slide transitions, pin/position behaviour, auto-focus rules,
- * CRUD auto-edit lookaheads, water adjustment workflow, Config folder sync,
- * and legacy CronometerSummaryFolderDB compatibility.
+ * Purpose: OOP controller coordinating the Cronometer Shortcode Extension Workbench
+ * shell, dual docked side panels (Log Food, Manage, Spreadsheet output, Calendar),
+ * multi-tab Day View / Trends / Preferences / Nutrient Sheet workspace, Direct RPC
+ * sync queue, and local/cloud Config folder sync.
  * Docs:
  * - Chrome Storage API: https://developer.chrome.com/docs/extensions/reference/api/storage
  * - MDN MutationObserver: https://developer.mozilla.org/en-US/docs/Web/API/MutationObserver
@@ -162,7 +162,6 @@ import {
   PrimaryTabId,
   SecondaryTabId,
   ShortcodesMap,
-  SidebarPosition,
   ThemeMode,
   ToastTone,
   TrendsMainTabId,
@@ -281,11 +280,7 @@ export class CronometerSidebarController {
   private endings: string[] = [];
   private exclusions: string[] = [];
 
-  private isOpen = false;
-  private isPinned = false;
-  private position: SidebarPosition = 'right';
-  private width = 350;
-  private viewMode: ViewMode = 'classic';
+  private viewMode: ViewMode = 'workbench';
   private theme: ThemeMode = 'light';
   private workbenchSideOpen = true;
   private workbenchSideWidth = DEFAULT_WORKBENCH_SIDE_WIDTH;
@@ -361,7 +356,6 @@ export class CronometerSidebarController {
     lastError: null,
   };
 
-  private toggleBtn: HTMLButtonElement | null = null;
   private sidebarEl: HTMLDivElement | null = null;
   private rightSidebarEl: HTMLDivElement | null = null;
   private layoutStyleEl: HTMLStyleElement | null = null;
@@ -499,7 +493,6 @@ export class CronometerSidebarController {
       {
         getSidebarEl: () => this.sidebarEl,
         getRightSidebarEl: () => this.rightSidebarEl,
-        getToggleBtn: () => this.toggleBtn,
         getLayoutStyleEl: () => this.layoutStyleEl,
         getShortcodes: () => this.shortcodes,
         getMappings: () => this.mappings,
@@ -680,7 +673,6 @@ export class CronometerSidebarController {
   }
 
   public async start(): Promise<void> {
-    this.createToggleButton();
     this.deps.preferencesView.mount({
       onSelectSubTab: (subTab) => {
         this.activePreferencesSubTab = subTab;
@@ -1048,7 +1040,7 @@ export class CronometerSidebarController {
     this.cleanups.push(() => window.removeEventListener('message', onSnifferTrace));
 
     const onWindowResize = (): void => {
-      if (this.viewMode === 'workbench' || (this.isOpen && this.isPinned)) {
+      if (this.viewMode === 'workbench') {
         this.updatePinnedUI();
       }
     };
@@ -1221,7 +1213,7 @@ export class CronometerSidebarController {
           if (this.viewMode === 'workbench') {
             this.setWorkbenchSideOpen(!this.workbenchSideOpen);
           } else {
-            this.toggleSidebar();
+            this.toggleViewMode();
           }
           return { status: 'toggled' };
         }
@@ -1265,7 +1257,6 @@ export class CronometerSidebarController {
     this.deps.iconCatalog.dispose();
     this.deps.storage.dispose();
     this.deps.messageBus.dispose();
-    this.toggleBtn?.remove();
     this.sidebarEl?.remove();
     this.rightSidebarEl?.remove();
     this.rightSidebarEl = null;
@@ -1310,17 +1301,8 @@ export class CronometerSidebarController {
     if (mode === 'change' && has('exclusions')) {
       this.exclusions = toSafeStringArray(values.exclusions);
     }
-    if (has('sc_pinned')) {
-      this.isPinned = Boolean(values.sc_pinned);
-    }
-    if (has('sc_position')) {
-      this.position = values.sc_position === 'left' ? 'left' : 'right';
-    }
-    if (has('sc_width')) {
-      this.width = Number(values.sc_width) || 350;
-    }
     if (has('sc_view_mode')) {
-      this.viewMode = values.sc_view_mode === 'workbench' ? 'workbench' : 'classic';
+      this.viewMode = values.sc_view_mode === 'classic' ? 'classic' : 'workbench';
       if (mode === 'change' && this.viewMode === 'workbench') {
         this.ensureSidebarBuilt();
       }
@@ -1557,9 +1539,6 @@ export class CronometerSidebarController {
       mappings?: MappingsMap;
       drinks?: string[];
       endings?: string[];
-      sc_pinned?: boolean;
-      sc_position?: SidebarPosition;
-      sc_width?: number;
       sc_view_mode?: ViewMode;
       sc_theme?: ThemeMode;
       sc_workbench_side_open?: boolean;
@@ -1606,9 +1585,6 @@ export class CronometerSidebarController {
       'mappings',
       'drinks',
       'endings',
-      'sc_pinned',
-      'sc_position',
-      'sc_width',
       'sc_view_mode',
       'sc_theme',
       'sc_workbench_side_open',
@@ -1671,65 +1647,24 @@ export class CronometerSidebarController {
     void this.refreshNutrientCacheCount();
   }
 
-  private createToggleButton(): void {
-    const btn = document.createElement('button');
-    btn.id = 'cronometer-sc-toggle';
-    btn.type = 'button';
-    btn.title = 'Toggle Cronometer Shortcodes';
-    btn.setAttribute('aria-label', 'Toggle Cronometer Shortcodes');
-    btn.setAttribute('aria-expanded', 'false');
-    btn.textContent = '⌨️';
-    Object.assign(btn.style, {
-      position: 'fixed',
-      bottom: '20px',
-      right: '20px',
-      width: '48px',
-      height: '48px',
-      borderRadius: '50%',
-      backgroundColor: '#4caf50',
-      color: 'white',
-      border: 'none',
-      boxShadow: '0 4px 10px rgba(0,0,0,0.25)',
-      fontSize: '22px',
-      cursor: 'pointer',
-      zIndex: '999999',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      transition: 'transform 0.2s ease',
-    });
-
-    btn.addEventListener('mouseenter', () => {
-      btn.style.transform = 'scale(1.08)';
-    });
-    btn.addEventListener('mouseleave', () => {
-      btn.style.transform = 'scale(1)';
-    });
-    btn.addEventListener('click', () => this.toggleSidebar());
-    document.body.appendChild(btn);
-    this.toggleBtn = btn;
-  }
-
   private ensureSidebarBuilt(): void {
     if (this.sidebarEl) return;
 
     const sidebar = document.createElement('div');
     sidebar.id = 'cronometer-sc-sidebar';
-    sidebar.dataset.isOpen = 'false';
     Object.assign(sidebar.style, {
       position: 'fixed',
-      top: '0',
-      width: `${this.width}px`,
-      height: '100%',
+      top: `${MENU_BAR_HEIGHT}px`,
+      left: `${ACTIVITY_BAR_WIDTH}px`,
+      width: `${this.workbenchSideWidth}px`,
+      height: `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`,
       backgroundColor: '#1e293b',
       color: '#f8fafc',
-      boxShadow: '-4px 0 20px rgba(0,0,0,0.3)',
       zIndex: '999998',
-      transition: 'transform 0.3s cubic-bezier(0.16, 1, 0.3, 1)',
-      display: 'flex',
+      display: 'none',
       flexDirection: 'column',
       fontFamily: SYSTEM_UI_FONT_STACK,
-      transform: this.position === 'left' ? 'translateX(-150%)' : 'translateX(150%)',
+      boxSizing: 'border-box',
     });
 
     sidebar.innerHTML = buildCronometerSidebarHtml();
@@ -1812,26 +1747,9 @@ export class CronometerSidebarController {
       el.querySelector<HTMLElement>(selector)?.addEventListener(event, handler);
     };
 
-    on('#cronometer-sc-close', 'click', () => this.toggleSidebar());
     on('#cronometer-sc-workbench-collapse', 'click', () => this.setWorkbenchSideOpen(false));
-    on('#cronometer-sc-pin', 'click', () => {
-      this.isPinned = !this.isPinned;
-      void this.deps.storage.set({ sc_pinned: this.isPinned });
-      this.updatePinnedUI();
-    });
-    on('#cronometer-sc-position', 'click', () => {
-      this.position = this.position === 'right' ? 'left' : 'right';
-      void this.deps.storage.set({ sc_position: this.position });
-      this.updatePinnedUI();
-    });
 
     this.bindResizeHandle(el);
-
-    // Primary tabs
-    const primaryTabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
-    for (const tab of primaryTabs) {
-      on(`#cronometer-sc-tabbtn-${tab}`, 'click', () => this.switchPrimaryTab(tab));
-    }
 
     // Secondary tabs (Spreadsheet output section)
     const secTabs: SecondaryTabId[] = ['mappings', 'drinks', 'endings', 'water', 'summary'];
@@ -1962,27 +1880,14 @@ export class CronometerSidebarController {
 
     const flushResizeFrame = (): void => {
       pendingRafId = null;
-      if (!isResizing) return;
-      if (this.viewMode === 'workbench') {
-        const delta = latestClientX - resizeStartX;
-        this.workbenchSideWidth = clampWorkbenchSideWidth(resizeStartWidth + delta);
-        this.applyWorkbenchResizeGeometry();
-        return;
-      }
-
-      const delta =
-        this.position === 'left' ? latestClientX - resizeStartX : resizeStartX - latestClientX;
-      const newWidth = Math.max(200, Math.min(800, resizeStartWidth + delta));
-      this.width = newWidth;
-      sidebar.style.width = `${newWidth}px`;
-      if (this.isPinned) {
-        document.body.style.marginLeft = this.position === 'left' ? `${newWidth}px` : '0px';
-        document.body.style.marginRight = this.position === 'right' ? `${newWidth}px` : '0px';
-      }
+      if (!isResizing || this.viewMode !== 'workbench') return;
+      const delta = latestClientX - resizeStartX;
+      this.workbenchSideWidth = clampWorkbenchSideWidth(resizeStartWidth + delta);
+      this.applyWorkbenchResizeGeometry();
     };
 
     const onMove = (ev: MouseEvent): void => {
-      if (!isResizing) return;
+      if (!isResizing || this.viewMode !== 'workbench') return;
       latestClientX = ev.clientX;
       if (pendingRafId === null) {
         pendingRafId = window.requestAnimationFrame(flushResizeFrame);
@@ -1998,33 +1903,24 @@ export class CronometerSidebarController {
       }
       isResizing = false;
       document.body.style.cursor = '';
-      if (this.viewMode === 'workbench') {
-        const finalWidth = clampWorkbenchSideWidth(
-          parseInt(getComputedStyle(sidebar).width, 10) || DEFAULT_WORKBENCH_SIDE_WIDTH
-        );
-        this.workbenchSideWidth = finalWidth;
-        void this.deps.storage
-          .set({ sc_workbench_side_width: finalWidth })
-          .finally(() => this.updatePinnedUI());
-        return;
-      }
-
-      const finalWidth = parseInt(getComputedStyle(sidebar).width, 10) || 350;
-      this.width = finalWidth;
-      void this.deps.storage.set({ sc_width: finalWidth }).finally(() => this.updatePinnedUI());
+      if (this.viewMode !== 'workbench') return;
+      const finalWidth = clampWorkbenchSideWidth(
+        parseInt(getComputedStyle(sidebar).width, 10) || DEFAULT_WORKBENCH_SIDE_WIDTH
+      );
+      this.workbenchSideWidth = finalWidth;
+      void this.deps.storage
+        .set({ sc_workbench_side_width: finalWidth })
+        .finally(() => this.updatePinnedUI());
     };
 
     resizer.addEventListener('mousedown', (ev) => {
+      if (this.viewMode !== 'workbench') return;
       isResizing = true;
       resizeStartX = ev.clientX;
       latestClientX = ev.clientX;
       resizeStartWidth =
-        parseInt(getComputedStyle(sidebar).width, 10) ||
-        (this.viewMode === 'workbench' ? this.workbenchSideWidth : this.width);
+        parseInt(getComputedStyle(sidebar).width, 10) || this.workbenchSideWidth;
       document.body.style.cursor = 'col-resize';
-      if (this.isPinned && this.viewMode === 'classic') {
-        document.body.style.transition = 'none';
-      }
     });
 
     document.addEventListener('mousemove', onMove);
@@ -3560,36 +3456,26 @@ export class CronometerSidebarController {
   }
 
   private handleMenuSelectTab(tabId: PrimaryTabId): void {
+    if (this.viewMode !== 'workbench') return;
     this.ensureSidebarBuilt();
 
-    if (this.viewMode === 'workbench') {
-      if (this.workbenchRightOpen && this.rightActivePrimaryTab === tabId) {
-        this.focusPrimaryTabInput(tabId);
-        return;
-      }
-      if (this.rightActivePrimaryTab === tabId) {
-        this.rightActivePrimaryTab =
-          this.activePrimaryTab !== tabId ? this.activePrimaryTab : pickDistinctPrimaryTab(tabId);
-      }
-      this.workbenchSideOpen = true;
-      this.activePrimaryTab = tabId;
-      void this.deps.storage.set({
-        sc_workbench_side_open: true,
-        sc_active_tab: this.activePrimaryTab,
-        sc_workbench_right_tab: this.rightActivePrimaryTab,
-      });
-      this.syncDockedPanes();
+    if (this.workbenchRightOpen && this.rightActivePrimaryTab === tabId) {
       this.focusPrimaryTabInput(tabId);
-      this.updatePinnedUI();
       return;
     }
-
-    if (!this.isOpen) {
-      this.isOpen = true;
-      if (this.sidebarEl) this.sidebarEl.dataset.isOpen = 'true';
-      if (this.toggleBtn) this.toggleBtn.textContent = '❌';
+    if (this.rightActivePrimaryTab === tabId) {
+      this.rightActivePrimaryTab =
+        this.activePrimaryTab !== tabId ? this.activePrimaryTab : pickDistinctPrimaryTab(tabId);
     }
-    this.switchPrimaryTab(tabId);
+    this.workbenchSideOpen = true;
+    this.activePrimaryTab = tabId;
+    void this.deps.storage.set({
+      sc_workbench_side_open: true,
+      sc_active_tab: this.activePrimaryTab,
+      sc_workbench_right_tab: this.rightActivePrimaryTab,
+    });
+    this.syncDockedPanes();
+    this.focusPrimaryTabInput(tabId);
     this.updatePinnedUI();
   }
 
@@ -3662,10 +3548,6 @@ export class CronometerSidebarController {
     return {
       viewMode: this.viewMode,
       theme: this.theme,
-      classicOpen: this.isOpen,
-      classicPinned: this.isPinned,
-      classicPosition: this.position,
-      classicWidth: this.width,
       workbenchSideOpen: this.workbenchSideOpen,
       workbenchSideWidth: eff.leftWidth,
       activeTab: this.activePrimaryTab,
@@ -3705,36 +3587,9 @@ export class CronometerSidebarController {
     };
   }
 
-  private toggleSidebar(): void {
-    this.ensureSidebarBuilt();
-    this.isOpen = !this.isOpen;
-
-    if (this.sidebarEl) {
-      this.sidebarEl.dataset.isOpen = this.isOpen ? 'true' : 'false';
-    }
-
-    if (this.toggleBtn) {
-      this.toggleBtn.textContent = this.isOpen ? '❌' : '⌨️';
-      this.toggleBtn.setAttribute('aria-expanded', this.isOpen ? 'true' : 'false');
-    }
-
-    this.updatePinnedUI();
-
-    if (this.isOpen) {
-      this.renderAllViews();
-      this.schedule(() => {
-        this.querySidebar<HTMLInputElement>('#cronometer-sc-input')?.focus();
-      }, 150);
-    }
-  }
-
   private updatePinnedUI(): void {
     const layoutState = this.getLayoutState();
     const isWorkbench = layoutState.viewMode === 'workbench';
-
-    if (this.toggleBtn) {
-      this.toggleBtn.style.display = isWorkbench ? 'none' : 'flex';
-    }
 
     if (!this.layoutStyleEl) {
       this.layoutStyleEl = document.createElement('style');
@@ -3751,129 +3606,55 @@ export class CronometerSidebarController {
 
     if (!this.sidebarEl) return;
 
+    if (!isWorkbench) {
+      this.sidebarEl.style.display = 'none';
+      if (this.rightSidebarEl) {
+        this.rightSidebarEl.style.display = 'none';
+      }
+      return;
+    }
+
     this.syncDockedPanes();
 
     this.sidebarEl.dataset.theme = this.theme;
     const borderColor = this.theme === 'light' ? '#cbd5e1' : '#334155';
 
     const resizer = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-resizer');
-    const classicHeader = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-classic-header');
-    const primaryNavWrap = this.sidebarEl.querySelector<HTMLElement>(
-      '#cronometer-sc-primary-nav-wrap'
-    );
-    const primaryNavRow = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-primary-nav-row');
-    const classicFooter = this.sidebarEl.querySelector<HTMLElement>('#cronometer-sc-classic-footer');
-    const wbPanelHeader = this.sidebarEl.querySelector<HTMLElement>(
-      '#cronometer-sc-workbench-panel-header'
-    );
     const wbPanelTitle = this.sidebarEl.querySelector<HTMLElement>(
       '#cronometer-sc-workbench-panel-title'
     );
+    if (wbPanelTitle) wbPanelTitle.textContent = PRIMARY_TAB_LABELS[this.activePrimaryTab];
 
-    if (isWorkbench) {
-      if (classicHeader) classicHeader.style.display = 'none';
-      if (primaryNavWrap) primaryNavWrap.style.display = 'none';
-      if (primaryNavRow) primaryNavRow.style.display = 'none';
-      if (classicFooter) classicFooter.style.display = 'none';
-      if (wbPanelHeader) wbPanelHeader.style.display = 'flex';
-      if (wbPanelTitle) wbPanelTitle.textContent = PRIMARY_TAB_LABELS[this.activePrimaryTab];
-
-      this.sidebarEl.style.display = this.workbenchSideOpen ? 'flex' : 'none';
-      this.sidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
-      this.sidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`;
-      this.sidebarEl.style.left = `${ACTIVITY_BAR_WIDTH}px`;
-      this.sidebarEl.style.right = 'auto';
-      this.sidebarEl.style.width = `${layoutState.workbenchSideWidth}px`;
-      this.sidebarEl.style.transform = 'translateX(0)';
-      this.sidebarEl.style.boxShadow = 'none';
-      this.sidebarEl.style.borderLeft = 'none';
-      this.sidebarEl.style.borderRight = `1px solid ${borderColor}`;
-      if (resizer) {
-        resizer.style.left = 'auto';
-        resizer.style.right = '-4px';
-      }
-
-      if (this.rightSidebarEl) {
-        this.rightSidebarEl.dataset.theme = this.theme;
-        this.rightSidebarEl.style.display = this.workbenchRightOpen ? 'flex' : 'none';
-        this.rightSidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
-        this.rightSidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`;
-        this.rightSidebarEl.style.right = `${ACTIVITY_BAR_WIDTH}px`;
-        this.rightSidebarEl.style.left = 'auto';
-        this.rightSidebarEl.style.width = `${layoutState.workbenchRightWidth ?? DEFAULT_WORKBENCH_SIDE_WIDTH}px`;
-        this.rightSidebarEl.style.borderLeft = `1px solid ${borderColor}`;
-        this.rightSidebarEl.style.borderRight = 'none';
-        const rightTitle = this.rightSidebarEl.querySelector<HTMLElement>(
-          '#cronometer-sc-right-workbench-panel-title'
-        );
-        if (rightTitle) {
-          rightTitle.textContent = PRIMARY_TAB_LABELS[this.rightActivePrimaryTab];
-        }
-      }
-      return;
+    this.sidebarEl.style.display = this.workbenchSideOpen ? 'flex' : 'none';
+    this.sidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
+    this.sidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`;
+    this.sidebarEl.style.left = `${ACTIVITY_BAR_WIDTH}px`;
+    this.sidebarEl.style.right = 'auto';
+    this.sidebarEl.style.width = `${layoutState.workbenchSideWidth}px`;
+    this.sidebarEl.style.boxShadow = 'none';
+    this.sidebarEl.style.borderLeft = 'none';
+    this.sidebarEl.style.borderRight = `1px solid ${borderColor}`;
+    if (resizer) {
+      resizer.style.left = 'auto';
+      resizer.style.right = '-4px';
     }
 
     if (this.rightSidebarEl) {
-      this.rightSidebarEl.style.display = 'none';
-    }
-
-    if (classicHeader) classicHeader.style.display = 'flex';
-    if (primaryNavWrap) primaryNavWrap.style.display = 'flex';
-    if (primaryNavRow) primaryNavRow.style.display = 'flex';
-    if (classicFooter) classicFooter.style.display = 'flex';
-    if (wbPanelHeader) wbPanelHeader.style.display = 'none';
-
-    this.sidebarEl.style.display = 'flex';
-    this.sidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
-    this.sidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT}px)`;
-    this.sidebarEl.style.width = `${this.width}px`;
-    this.sidebarEl.style.boxShadow =
-      this.theme === 'light' ? '-4px 0 18px rgba(15,23,42,0.12)' : '-4px 0 20px rgba(0,0,0,0.3)';
-    if (this.position === 'left') {
-      this.sidebarEl.style.left = '0';
-      this.sidebarEl.style.right = 'auto';
-      this.sidebarEl.style.borderRight = `1px solid ${borderColor}`;
-      this.sidebarEl.style.borderLeft = 'none';
-      if (resizer) {
-        resizer.style.left = 'auto';
-        resizer.style.right = '-4px';
+      this.rightSidebarEl.dataset.theme = this.theme;
+      this.rightSidebarEl.style.display = this.workbenchRightOpen ? 'flex' : 'none';
+      this.rightSidebarEl.style.top = `${MENU_BAR_HEIGHT}px`;
+      this.rightSidebarEl.style.height = `calc(100vh - ${MENU_BAR_HEIGHT + STATUS_BAR_HEIGHT}px)`;
+      this.rightSidebarEl.style.right = `${ACTIVITY_BAR_WIDTH}px`;
+      this.rightSidebarEl.style.left = 'auto';
+      this.rightSidebarEl.style.width = `${layoutState.workbenchRightWidth ?? DEFAULT_WORKBENCH_SIDE_WIDTH}px`;
+      this.rightSidebarEl.style.borderLeft = `1px solid ${borderColor}`;
+      this.rightSidebarEl.style.borderRight = 'none';
+      const rightTitle = this.rightSidebarEl.querySelector<HTMLElement>(
+        '#cronometer-sc-right-workbench-panel-title'
+      );
+      if (rightTitle) {
+        rightTitle.textContent = PRIMARY_TAB_LABELS[this.rightActivePrimaryTab];
       }
-    } else {
-      this.sidebarEl.style.right = '0';
-      this.sidebarEl.style.left = 'auto';
-      this.sidebarEl.style.borderLeft = `1px solid ${borderColor}`;
-      this.sidebarEl.style.borderRight = 'none';
-      if (resizer) {
-        resizer.style.right = 'auto';
-        resizer.style.left = '-4px';
-      }
-    }
-
-    this.sidebarEl.style.transform = this.isOpen
-      ? 'translateX(0)'
-      : this.position === 'left'
-        ? 'translateX(-150%)'
-        : 'translateX(150%)';
-
-    const pinSvg = this.sidebarEl.querySelector<SVGElement>('#cronometer-sc-pin-svg');
-    if (pinSvg) {
-      if (this.isPinned) {
-        pinSvg.style.color = '#4caf50';
-        pinSvg.style.transform = 'rotate(45deg)';
-        pinSvg.setAttribute('fill', 'rgba(76, 175, 80, 0.2)');
-      } else {
-        pinSvg.style.color = '#94a3b8';
-        pinSvg.style.transform = 'none';
-        pinSvg.setAttribute('fill', 'none');
-      }
-    }
-
-    const posSvg = this.sidebarEl.querySelector<SVGElement>('#cronometer-sc-position-svg');
-    if (posSvg) {
-      posSvg.innerHTML =
-        this.position === 'left'
-          ? '<path d="M5 12h14"/><path d="m13 18 6-6-6-6"/>'
-          : '<path d="m11 18-6-6 6-6"/><path d="M5 12h14"/>';
     }
   }
 
@@ -3950,21 +3731,6 @@ export class CronometerSidebarController {
       } else {
         btn.style.color = '#64748b';
         btn.style.borderBottom = '2px solid transparent';
-      }
-    }
-
-    // Sync Classic view primary tab highlight
-    for (const t of allTabs) {
-      const btn = this.sidebarEl.querySelector<HTMLElement>(`#cronometer-sc-tabbtn-${t}`);
-      if (!btn) continue;
-      if (t === this.activePrimaryTab) {
-        btn.style.color = '#4caf50';
-        btn.style.borderBottom = '2px solid #4caf50';
-        btn.style.fontWeight = '600';
-      } else {
-        btn.style.color = '#94a3b8';
-        btn.style.borderBottom = '2px solid transparent';
-        btn.style.fontWeight = '500';
       }
     }
   }

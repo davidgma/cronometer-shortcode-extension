@@ -179,3 +179,18 @@ export function validateStringMap(raw: unknown, label: string): Record<string, s
   }
   return result;
 }
+
+/** Validates and normalizes a 3- or 6-digit CSS hex colour string to lowercase `#rrggbb`. */
+export function normalizeHexColor(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  const shortMatch = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
+  if (shortMatch) {
+    const [, r, g, b] = shortMatch;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return fallback;
+}

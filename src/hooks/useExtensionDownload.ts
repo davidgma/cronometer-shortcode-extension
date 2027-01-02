@@ -3,11 +3,17 @@
 
 /**
  * Purpose: Thin React lifecycle glue hook bridging manifest domain metadata
- * and the injected ExtensionPackagerPort into declarative UI state.
+ * and injected downloader services into declarative UI state with re-entry guards.
+ * Docs:
+ * - React Hooks Reference: https://react.dev/reference/react/hooks
+ * - React useRef: https://react.dev/reference/react/useRef
  */
 
-import { useCallback, useMemo, useState } from 'react';
-import { DEFAULT_FILE_CONTENTS } from '../data/defaultFiles';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  EXTENSION_MANIFEST_JSON,
+  EXTENSION_PACKAGE_ASSETS,
+} from '../data/extensionManifest';
 import {
   ExtensionManifestMetadata,
   parseManifestMetadata,
@@ -19,6 +25,7 @@ export interface UseExtensionDownloadResult {
   deployScriptFileName: string;
   deployScriptVersion: string;
   isDownloading: boolean;
+  statusMessage: string | null;
   errorMessage: string | null;
   downloadExtensionZip: () => Promise<void>;
   downloadDeployScript: () => void;
@@ -27,10 +34,12 @@ export interface UseExtensionDownloadResult {
 export function useExtensionDownload(): UseExtensionDownloadResult {
   const { extensionPackager, deployScriptDownloader } = useAppServices();
   const [isDownloading, setIsDownloading] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const isDownloadingRef = useRef(false);
 
   const metadata = useMemo(
-    () => parseManifestMetadata(DEFAULT_FILE_CONTENTS['manifest.json']),
+    () => parseManifestMetadata(EXTENSION_MANIFEST_JSON),
     []
   );
 
@@ -45,19 +54,24 @@ export function useExtensionDownload(): UseExtensionDownloadResult {
   );
 
   const downloadExtensionZip = useCallback(async () => {
+    if (isDownloadingRef.current) return;
+    isDownloadingRef.current = true;
     try {
       setErrorMessage(null);
+      setStatusMessage(null);
       setIsDownloading(true);
-      await extensionPackager.packageAndDownload(
-        DEFAULT_FILE_CONTENTS,
+      const savedName = await extensionPackager.packageAssetsAndDownload(
+        EXTENSION_PACKAGE_ASSETS,
         metadata.zipFileName
       );
+      setStatusMessage(`Started download of ${savedName}.`);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Error creating extension ZIP file.';
       console.error('[useExtensionDownload] Failed to package extension:', err);
       setErrorMessage(message);
     } finally {
+      isDownloadingRef.current = false;
       setIsDownloading(false);
     }
   }, [extensionPackager, metadata.zipFileName]);
@@ -65,7 +79,8 @@ export function useExtensionDownload(): UseExtensionDownloadResult {
   const downloadDeployScript = useCallback(() => {
     try {
       setErrorMessage(null);
-      deployScriptDownloader.downloadScript();
+      const savedName = deployScriptDownloader.downloadScript();
+      setStatusMessage(`Started download of ${savedName}.`);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Error downloading deployment script.';
@@ -79,6 +94,7 @@ export function useExtensionDownload(): UseExtensionDownloadResult {
     deployScriptFileName,
     deployScriptVersion,
     isDownloading,
+    statusMessage,
     errorMessage,
     downloadExtensionZip,
     downloadDeployScript,

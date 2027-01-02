@@ -14,6 +14,7 @@ import { IndexedDbFolderStore } from '../infrastructure/folderHandleStore.ts';
 import { IndexedDbFoodNutrientCache } from '../infrastructure/foodNutrientCache.ts';
 import { ChromeMessageBus } from '../infrastructure/messageBus.ts';
 import { ChromeStorageRepository } from '../infrastructure/storageRepository.ts';
+import { disposePendingBlobDownloads } from '../shared/ooxmlWorkbook.ts';
 import { CronometerCalendarPanel } from './calendarPanel.ts';
 import { CloudFileModal } from './cloudFileModal.ts';
 import { CronometerSidebarController } from './cronometerSidebar.ts';
@@ -112,6 +113,14 @@ if (!window.hasCronometerShortcodeCompanion) {
       console.error('[CronometerShortcodes] Failed to start sidebar controller:', err);
     });
   };
+
+  const handlePageHide = (event: PageTransitionEvent): void => {
+    if (event.persisted) return;
+    window.removeEventListener('pagehide', handlePageHide);
+    disposePendingBlobDownloads();
+    controller.dispose();
+  };
+  window.addEventListener('pagehide', handlePageHide);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', mount, { once: true });

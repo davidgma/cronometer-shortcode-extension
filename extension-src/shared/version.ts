@@ -12,7 +12,7 @@ import { ValidationError } from './errors.ts';
 export const APP_NAME = 'Cronometer Shortcode Extension';
 
 /** Canonical display version bumped by +0.001 on every code-changing turn. */
-export const APP_VERSION = '1.374';
+export const APP_VERSION = '1.377';
 
 /** Single source of truth for copyright and GPLv3 licensing metadata. */
 export const APP_AUTHOR = 'David Ma';
@@ -24,7 +24,7 @@ export const APP_LICENSE_SUMMARY = `${APP_LICENSE_SPDX} · © ${APP_COPYRIGHT_YE
 export const ZIP_BASE_NAME = 'cronometer-shortcodes';
 export const CONFIG_EXPORT_BASE_NAME = 'cronometer-shortcodes-config';
 export const TARGET_DIRECTORY = 'cronometer-helper';
-export const DEPLOY_SCRIPT_VERSION = '1.002';
+export const DEPLOY_SCRIPT_VERSION = '1.003';
 
 /**
  * Converts a major.XYZ version string (e.g. "1.301") into Chrome MV3's numeric

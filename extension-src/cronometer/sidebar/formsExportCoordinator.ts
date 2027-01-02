@@ -54,7 +54,6 @@ export interface FormsExportCoordinatorDeps {
 export interface FormsExportHost {
   getSidebarEl(): HTMLDivElement | null;
   getRightSidebarEl?(): HTMLDivElement | null;
-  getToggleBtn(): HTMLButtonElement | null;
   getLayoutStyleEl(): HTMLStyleElement | null;
   getShortcodes(): ShortcodesMap;
   getMappings(): MappingsMap;
@@ -891,21 +890,15 @@ export class FormsExportCoordinator {
           hideOverlayForCapture: () => {
             const sb = this.host.getSidebarEl();
             const rightSb = this.host.getRightSidebarEl?.() ?? null;
-            const btn = this.host.getToggleBtn();
             const styleEl = this.host.getLayoutStyleEl();
             if (sb) sb.style.display = 'none';
             if (rightSb) rightSb.style.display = 'none';
-            if (btn) btn.style.display = 'none';
             if (styleEl) {
               styleEl.textContent =
                 'html { width: 100% !important; margin-left: 0px !important; margin-right: 0px !important; }';
             }
           },
           restoreOverlayAfterCapture: () => {
-            const sb = this.host.getSidebarEl();
-            const btn = this.host.getToggleBtn();
-            if (sb) sb.style.display = 'flex';
-            if (btn) btn.style.display = 'flex';
             this.host.updatePinnedUI();
           },
         },

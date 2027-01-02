@@ -38,7 +38,6 @@ import {
   NutrientGroupId,
   NutrientSheetMainTabId,
   PrimaryTabId,
-  SidebarPosition,
   ThemeMode,
   TrendsMainTabId,
   ViewMode,
@@ -226,10 +225,6 @@ const DARK_CHROME: ChromePalette = {
 export interface WorkbenchLayoutState {
   viewMode: ViewMode;
   theme: ThemeMode;
-  classicOpen: boolean;
-  classicPinned: boolean;
-  classicPosition: SidebarPosition;
-  classicWidth: number;
   workbenchSideOpen: boolean;
   workbenchSideWidth: number;
   activeTab: PrimaryTabId;
@@ -510,10 +505,8 @@ export function buildSidebarThemeCss(theme: ThemeMode): string {
       color: #0f172a !important;
       border-color: #cbd5e1 !important;
     }
-    ${host} #cronometer-sc-classic-header,
     ${host} #cronometer-sc-workbench-panel-header,
     ${host} #cronometer-sc-right-workbench-panel-header,
-    ${host} #cronometer-sc-classic-footer,
     ${host} #cronometer-sc-secondary-nav {
       background-color: #f8fafc !important;
       border-color: #cbd5e1 !important;
@@ -522,9 +515,6 @@ export function buildSidebarThemeCss(theme: ThemeMode): string {
     ${host} #cronometer-sc-workbench-panel-title,
     ${host} #cronometer-sc-right-workbench-panel-title {
       color: #0f172a !important;
-    }
-    ${host} #cronometer-sc-primary-nav-row {
-      background-color: #f8fafc !important;
     }
     ${host} > div[style*="background-color: #0f172a"],
     ${host} > div[style*="background-color: rgb(15, 23, 42)"] {
@@ -1055,42 +1045,6 @@ export function buildWorkbenchLayoutCss(state: WorkbenchLayoutState): string {
 
   const classicBottom = state.watchTarget ? STATUS_BAR_HEIGHT : 0;
 
-  if (state.classicOpen && state.classicPinned) {
-    const marginProp = state.classicPosition === 'left' ? 'margin-left' : 'margin-right';
-    const clearProp = state.classicPosition === 'left' ? 'margin-right' : 'margin-left';
-    const availableMainWidth =
-      typeof state.viewportWidth === 'number'
-        ? state.viewportWidth - state.classicWidth
-        : undefined;
-    const insets: ModalViewportInsets = {
-      left: state.classicPosition === 'left' ? state.classicWidth : 0,
-      right: state.classicPosition === 'right' ? state.classicWidth : 0,
-      top: MENU_BAR_HEIGHT,
-      bottom: classicBottom,
-    };
-    const modalCss = buildCronometerModalViewportCss(insets);
-    const fixedChromeCss = buildCronometerFixedChromeCss(insets);
-    const compactDiaryCss = buildCronometerCompactDiaryCss(availableMainWidth);
-    return (
-      `html { ` +
-      `width: calc(100% - ${state.classicWidth}px) !important; ` +
-      `${marginProp}: ${state.classicWidth}px !important; ` +
-      `${clearProp}: 0px !important; ` +
-      `margin-top: ${MENU_BAR_HEIGHT}px !important; ` +
-      `padding-bottom: ${classicBottom}px !important; ` +
-      `transition: width 0.3s, margin 0.3s; ` +
-      `}` +
-      `body { width: 100% !important; min-width: 0 !important; }` +
-      `body > div { max-width: 100% !important; }` +
-      fixedChromeCss +
-      compactDiaryCss +
-      modalCss +
-      themeCss +
-      WORKBENCH_FOCUS_VISIBLE_CSS +
-      overlayCss
-    );
-  }
-
   const insets: ModalViewportInsets = {
     left: 0,
     right: 0,
@@ -1152,12 +1106,16 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private toggleDayCompleteLabelEl: HTMLSpanElement | null = null;
   private inspectFoodItemEl: HTMLButtonElement | null = null;
   private defineIconItemEl: HTMLButtonElement | null = null;
+  private tabsTriggerEl: HTMLButtonElement | null = null;
   private tabsSubmenuEl: HTMLDivElement | null = null;
   private closeActiveTabItemEl: HTMLButtonElement | null = null;
   private closeAllTabsItemEl: HTMLButtonElement | null = null;
   private viewMenuBtn: HTMLButtonElement | null = null;
   private viewDropdownEl: HTMLDivElement | null = null;
+  private cronometerPageItemEl: HTMLButtonElement | null = null;
   private cronometerPageCheckEl: HTMLSpanElement | null = null;
+  private viewPanelItemEls: HTMLButtonElement[] = [];
+  private trendsPresetItemEls: HTMLButtonElement[] = [];
   private toolsMenuBtn: HTMLButtonElement | null = null;
   private toolsDropdownEl: HTMLDivElement | null = null;
   private helpMenuBtn: HTMLButtonElement | null = null;
@@ -1180,6 +1138,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
   private openMenu: OpenMenuId = null;
   private isWatchSubmenuOpen = false;
   private isTabsSubmenuOpen = false;
+  private isTabsMenuEnabled = false;
   private isSelectSubmenuOpen = false;
   private isSelectMenuEnabled = false;
   private currentPalette: ChromePalette = LIGHT_CHROME;
@@ -1451,6 +1410,12 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       isDayTabActive && (state.daySelectedRowCount ?? 0) === 1
     );
 
+    this.isTabsMenuEnabled = isWorkbench;
+    if (!isWorkbench && this.isTabsSubmenuOpen) {
+      this.setTabsSubmenuOpen(false);
+    }
+    setMenuBtnEnabled(this.tabsTriggerEl, isWorkbench);
+
     if (this.closeActiveTabItemEl) {
       const disabled = !isWorkbench || state.activeMainTab === null;
       this.closeActiveTabItemEl.disabled = disabled;
@@ -1464,12 +1429,20 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       this.closeAllTabsItemEl.style.cursor = disabled ? 'default' : 'pointer';
     }
 
+    setMenuBtnEnabled(this.cronometerPageItemEl, isWorkbench);
     if (this.cronometerPageCheckEl) {
       const isCronometerVisible =
         !isWorkbench ||
         (state.openMainTabs.includes('cronometer') && state.activeMainTab === 'cronometer');
       this.cronometerPageCheckEl.style.visibility = isCronometerVisible ? 'visible' : 'hidden';
       this.cronometerPageCheckEl.style.color = palette.accentGreen;
+    }
+
+    for (const panelBtn of this.viewPanelItemEls) {
+      setMenuBtnEnabled(panelBtn, isWorkbench);
+    }
+    for (const trendBtn of this.trendsPresetItemEls) {
+      setMenuBtnEnabled(trendBtn, isWorkbench);
     }
 
     if (this.viewDropdownEl) {
@@ -1480,10 +1453,9 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
         );
         if (check) {
           const isCurrent =
-            (isWorkbench &&
-              ((state.workbenchSideOpen && state.activeTab === tab) ||
-                (rightOpen && rightActiveTab === tab))) ||
-            (!isWorkbench && state.classicOpen && state.activeTab === tab);
+            isWorkbench &&
+            ((state.workbenchSideOpen && state.activeTab === tab) ||
+              (rightOpen && rightActiveTab === tab));
           check.style.visibility = isCurrent ? 'visible' : 'hidden';
           check.style.color = palette.accentGreen;
         }
@@ -1560,12 +1532,16 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.toggleDayCompleteLabelEl = null;
     this.inspectFoodItemEl = null;
     this.defineIconItemEl = null;
+    this.tabsTriggerEl = null;
     this.tabsSubmenuEl = null;
     this.closeActiveTabItemEl = null;
     this.closeAllTabsItemEl = null;
     this.viewMenuBtn = null;
     this.viewDropdownEl = null;
+    this.cronometerPageItemEl = null;
     this.cronometerPageCheckEl = null;
+    this.viewPanelItemEls = [];
+    this.trendsPresetItemEls = [];
     this.toolsMenuBtn = null;
     this.toolsDropdownEl = null;
     this.helpMenuBtn = null;
@@ -2333,6 +2309,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       label: 'Tabs',
       hint: '▸',
       onClick: () => {
+        if (!this.isTabsMenuEnabled) return;
         this.setSelectSubmenuOpen(false);
         this.setTabsSubmenuOpen(!this.isTabsSubmenuOpen);
       },
@@ -2363,6 +2340,7 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     tabsSubmenu.appendChild(closeAllItem);
 
     tabsWrapper.addEventListener('mouseenter', () => {
+      if (!this.isTabsMenuEnabled) return;
       this.setSelectSubmenuOpen(false);
       this.setTabsSubmenuOpen(true);
     });
@@ -2408,31 +2386,36 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       label: 'Cronometer Page',
       checkAttr: ['data-wb-cronometer-check', 'true'],
       onClick: () => {
+        if (cronometerPageItem.disabled) return;
         this.closeMenus();
         this.callbacks?.onOpenCronometerPage();
       },
     });
+    this.cronometerPageItemEl = cronometerPageItem;
     this.cronometerPageCheckEl = cronometerPageItem.querySelector<HTMLSpanElement>(
       '[data-wb-cronometer-check]'
     );
     viewGroup.dropdown.appendChild(cronometerPageItem);
     viewGroup.dropdown.appendChild(this.createDivider());
 
+    const viewPanelItemEls: HTMLButtonElement[] = [];
     const tabs: PrimaryTabId[] = ['log', 'manage', 'spreadsheet', 'calendar'];
     for (const tab of tabs) {
-      viewGroup.dropdown.appendChild(
-        this.createMenuItem({
-          label: PRIMARY_TAB_LABELS[tab],
-          checkAttr: ['data-wb-menu-check', tab],
-          onClick: () => {
-            this.closeMenus();
-            this.callbacks?.onSelectMenuTab(tab);
-          },
-        })
-      );
+      const panelBtn = this.createMenuItem({
+        label: PRIMARY_TAB_LABELS[tab],
+        checkAttr: ['data-wb-menu-check', tab],
+        onClick: () => {
+          if (panelBtn.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onSelectMenuTab(tab);
+        },
+      });
+      viewPanelItemEls.push(panelBtn);
+      viewGroup.dropdown.appendChild(panelBtn);
     }
 
     viewGroup.dropdown.appendChild(this.createDivider());
+    const trendsPresetItemEls: HTMLButtonElement[] = [];
     const trendPresets: Array<{ preset: TrendsPresetId; label: string }> = [
       { preset: '7d', label: 'Trends: Last 7 Days' },
       { preset: '14d', label: 'Trends: Last 14 Days' },
@@ -2441,16 +2424,17 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
       { preset: 'thisMonth', label: 'Trends: This Month' },
     ];
     for (const item of trendPresets) {
-      viewGroup.dropdown.appendChild(
-        this.createMenuItem({
-          id: `cronometer-wb-menu-trends-${item.preset}`,
-          label: item.label,
-          onClick: () => {
-            this.closeMenus();
-            this.callbacks?.onOpenTrendsPreset?.(item.preset);
-          },
-        })
-      );
+      const trendBtn = this.createMenuItem({
+        id: `cronometer-wb-menu-trends-${item.preset}`,
+        label: item.label,
+        onClick: () => {
+          if (trendBtn.disabled) return;
+          this.closeMenus();
+          this.callbacks?.onOpenTrendsPreset?.(item.preset);
+        },
+      });
+      trendsPresetItemEls.push(trendBtn);
+      viewGroup.dropdown.appendChild(trendBtn);
     }
 
     // Tools menu with cascading "Watch for..." submenu
@@ -2586,11 +2570,14 @@ export class CronometerWorkbenchShell implements WorkbenchShellPort {
     this.toggleDayCompleteLabelEl = toggleDayCompleteLabel;
     this.inspectFoodItemEl = inspectFoodItem;
     this.defineIconItemEl = defineIconItem;
+    this.tabsTriggerEl = tabsTrigger;
     this.tabsSubmenuEl = tabsSubmenu;
     this.closeActiveTabItemEl = closeActiveItem;
     this.closeAllTabsItemEl = closeAllItem;
     this.viewMenuBtn = viewGroup.button;
     this.viewDropdownEl = viewGroup.dropdown;
+    this.viewPanelItemEls = viewPanelItemEls;
+    this.trendsPresetItemEls = trendsPresetItemEls;
     this.toolsMenuBtn = toolsGroup.button;
     this.toolsDropdownEl = toolsGroup.dropdown;
     this.helpMenuBtn = helpGroup.button;

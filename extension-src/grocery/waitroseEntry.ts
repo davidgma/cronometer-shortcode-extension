@@ -3,15 +3,13 @@
 
 /**
  * Purpose: Composition root for the Waitrose content script (waitrose_content.js),
- * wiring WaitroseOrderScraper and infrastructure adapters into GrocerySidebarController.
+ * delegating service wiring, single-instance guard, and pagehide disposal to mountGrocerySidebar().
+ * Docs:
+ * - Chrome Content Scripts: https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts
+ * - MDN pagehide Event: https://developer.mozilla.org/en-US/docs/Web/API/Window/pagehide_event
  */
 
-import { getChromeApi } from '../shared/chromeEnv.ts';
-import { IndexedDbFolderStore } from '../infrastructure/folderHandleStore.ts';
-import { ExtensionImageFetcher } from '../infrastructure/imageFetcher.ts';
-import { ChromeMessageBus } from '../infrastructure/messageBus.ts';
-import { ChromeStorageRepository } from '../infrastructure/storageRepository.ts';
-import { GrocerySidebarController } from './grocerySidebar.ts';
+import { mountGrocerySidebar } from './grocerySidebar.ts';
 import { GrocerySiteConfig } from './types.ts';
 import { WaitroseOrderScraper } from './waitroseScraper.ts';
 
@@ -46,25 +44,4 @@ const WAITROSE_CONFIG: GrocerySiteConfig = {
   },
 };
 
-function createWaitroseSidebar(): GrocerySidebarController {
-  const chromeApi = getChromeApi();
-  const messageBus = new ChromeMessageBus(chromeApi);
-  const storage = new ChromeStorageRepository(chromeApi);
-  const folderStore = new IndexedDbFolderStore();
-  const imageFetcher = new ExtensionImageFetcher(WAITROSE_CONFIG.origin, messageBus);
-  const scraper = new WaitroseOrderScraper();
-  return new GrocerySidebarController(
-    WAITROSE_CONFIG,
-    scraper,
-    storage,
-    folderStore,
-    imageFetcher,
-    messageBus
-  );
-}
-
-const win = window as unknown as Record<string, unknown>;
-if (!win[WAITROSE_CONFIG.windowGuardKey]) {
-  win[WAITROSE_CONFIG.windowGuardKey] = true;
-  createWaitroseSidebar().start();
-}
+mountGrocerySidebar(WAITROSE_CONFIG, new WaitroseOrderScraper());

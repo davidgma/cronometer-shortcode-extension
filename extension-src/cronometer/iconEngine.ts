@@ -12,7 +12,8 @@
  * - MDN SVG Elements: https://developer.mozilla.org/en-US/docs/Web/SVG/Element
  */
 
-import { escapeHtml } from '../shared/validation.ts';
+import { escapeHtml, normalizeHexColor } from '../shared/validation.ts';
+export { normalizeHexColor };
 import {
   DayViewIconPreferences,
   EntryIconRule,
@@ -113,19 +114,6 @@ const SAFE_SVG_ATTRS = new Set([
   'points',
   'fill',
 ]);
-
-/** Normalizes a 3- or 6-digit hex color string to lowercase `#rrggbb`, returning `fallback` if invalid. */
-export function normalizeHexColor(value: unknown, fallback: string): string {
-  if (typeof value !== 'string') return fallback;
-  const trimmed = value.trim();
-  if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
-  const short = trimmed.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
-  if (short) {
-    const [, r, g, b] = short;
-    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
-  }
-  return fallback;
-}
 
 function normalizeHex(value: unknown, fallback: string): string {
   return normalizeHexColor(value, fallback);

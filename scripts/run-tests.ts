@@ -60,6 +60,7 @@ import {
   XLSX_MIME_TYPE,
 } from '../extension-src/infrastructure/h2BridgeClient.ts';
 import {
+  normalizeHexColor as normalizeSharedHexColor,
   resolveToggleActionForUrl,
   sanitizeFileName,
   sanitizeImageContentType,
@@ -67,6 +68,11 @@ import {
   validateStringArray,
   validateStringMap,
 } from '../extension-src/shared/validation.ts';
+import {
+  escapeXml as escapeOoxmlXml,
+  guardSpreadsheetFormulaText as guardOoxmlFormulaText,
+  sanitizeTsvCell as sanitizeOoxmlTsvCell,
+} from '../extension-src/shared/ooxmlWorkbook.ts';
 import { isTermExcluded, mergeUniqueExclusions } from '../extension-src/shared/exclusions.ts';
 import { runWithConcurrency } from '../extension-src/shared/concurrency.ts';
 import {
@@ -381,7 +387,9 @@ import {
   guardSpreadsheetFormulaText,
 } from '../extension-src/cronometer/trendsExporter.ts';
 import {
+  addDaysUtc,
   addMonths,
+  applyCalendarArrowStep,
   buildCalendarPanelCss,
   buildCompactMonthGrid,
   buildMonthGrid,
@@ -395,6 +403,7 @@ import {
   resolvePinnedFutureMonth,
   toIsoDateKey,
 } from '../extension-src/cronometer/calendarPanel.ts';
+import { buildCronometerSidebarHtml } from '../extension-src/cronometer/sidebarTemplate.ts';
 import {
   buildDaySnapshotFromRpc,
   findFoodIdsNeedingProfileOrMeasures,
@@ -450,7 +459,12 @@ import {
 import { PreferencesIconsTab } from '../extension-src/cronometer/preferencesIconsTab.ts';
 import { validateDeployScriptSource } from '../src/domain/deployScript.ts';
 import { parseManifestMetadata } from '../src/domain/extensionManifest.ts';
-import { BrowserExtensionPackager } from '../src/services/extensionPackager.ts';
+import {
+  assertSafeZipEntryPath,
+  BrowserExtensionPackager,
+  isValidPngBytes,
+} from '../src/services/extensionPackager.ts';
+import { assertSafeLucideInnerSvg } from './rebuild-assets.js';
 
 let passed = 0;
 
@@ -474,7 +488,8 @@ async function runAll(): Promise<void> {
   await test('standardized ZIP, deploy script, and timestamped config export filenames match spec', () => {
     assert.equal(ZIP_BASE_NAME, 'cronometer-shortcodes');
     assert.equal(CONFIG_EXPORT_BASE_NAME, 'cronometer-shortcodes-config');
-    assert.equal(DEPLOY_SCRIPT_VERSION, '1.002');
+    assert.equal(DEPLOY_SCRIPT_VERSION, '1.003');
+    assert.equal(DEPLOY_SCRIPT_FILE_NAME, 'deploy-cronometer-helper_v1.003.sh');
     assert.equal(getExtensionZipFileName('1.336'), 'cronometer-shortcodes_v1.336.zip');
     assert.equal(
       formatConfigExportFileName(new Date(2026, 11, 24, 15, 12)),
@@ -827,13 +842,9 @@ async function runAll(): Promise<void> {
       false
     );
 
-    const classicUnpinned = buildWorkbenchLayoutCss({
+    const originalViewLight = buildWorkbenchLayoutCss({
       viewMode: 'classic',
       theme: 'light',
-      classicOpen: false,
-      classicPinned: false,
-      classicPosition: 'right',
-      classicWidth: 380,
       workbenchSideOpen: true,
       workbenchSideWidth: 340,
       activeTab: 'log',
@@ -844,11 +855,13 @@ async function runAll(): Promise<void> {
       hideCookiePreferencesButton: true,
       hideSupportButton: true,
     });
-    assert.ok(classicUnpinned.includes(`margin-top: ${MENU_BAR_HEIGHT}px !important;`));
-    assert.ok(classicUnpinned.includes('width: 100% !important;'));
-    assert.ok(classicUnpinned.includes('#cronometer-sc-sidebar[data-theme="light"]'));
-    assert.ok(classicUnpinned.includes('button.CookiebotWidget-logo'));
-    assert.ok(classicUnpinned.includes('iframe#launcher'));
+    assert.ok(originalViewLight.includes(`margin-top: ${MENU_BAR_HEIGHT}px !important;`));
+    assert.ok(originalViewLight.includes('width: 100% !important;'));
+    assert.ok(originalViewLight.includes('margin-left: 0px !important;'));
+    assert.ok(originalViewLight.includes('margin-right: 0px !important;'));
+    assert.ok(originalViewLight.includes('#cronometer-sc-sidebar[data-theme="light"]'));
+    assert.ok(originalViewLight.includes('button.CookiebotWidget-logo'));
+    assert.ok(originalViewLight.includes('iframe#launcher'));
 
     assert.equal(buildPageOverlayHideCss(false, false), '');
     assert.ok(buildPageOverlayHideCss(true, false).includes('CookiebotWidget-logo'));
@@ -862,13 +875,9 @@ async function runAll(): Promise<void> {
     assert.ok(lightCss.includes('.sc-glossary-name'));
     assert.ok(lightCss.includes('.sc-glossary-qty'));
 
-    const classicPinnedRight = buildWorkbenchLayoutCss({
+    const originalViewWatchDark = buildWorkbenchLayoutCss({
       viewMode: 'classic',
       theme: 'dark',
-      classicOpen: true,
-      classicPinned: true,
-      classicPosition: 'right',
-      classicWidth: 400,
       workbenchSideOpen: true,
       workbenchSideWidth: 340,
       activeTab: 'log',
@@ -879,41 +888,18 @@ async function runAll(): Promise<void> {
       hideCookiePreferencesButton: false,
       hideSupportButton: false,
     });
-    assert.ok(classicPinnedRight.includes('width: calc(100% - 400px) !important;'));
-    assert.ok(classicPinnedRight.includes('margin-right: 400px !important;'));
-    assert.ok(classicPinnedRight.includes(`margin-top: ${MENU_BAR_HEIGHT}px !important;`));
-    assert.ok(classicPinnedRight.includes(`padding-bottom: ${STATUS_BAR_HEIGHT}px !important;`));
-    assert.equal(classicPinnedRight.includes('[data-theme="light"]'), false);
-    assert.equal(classicPinnedRight.includes('CookiebotWidget-logo'), false);
-    assert.equal(classicPinnedRight.includes('iframe#launcher'), false);
-
-    const classicPinnedLeft = buildWorkbenchLayoutCss({
-      viewMode: 'classic',
-      theme: 'light',
-      classicOpen: true,
-      classicPinned: true,
-      classicPosition: 'left',
-      classicWidth: 360,
-      workbenchSideOpen: true,
-      workbenchSideWidth: 340,
-      activeTab: 'manage',
-      openMainTabs: ['cronometer'],
-      activeMainTab: 'cronometer',
-      watchTarget: null,
-      watchCaptureCount: 0,
-      hideCookiePreferencesButton: true,
-      hideSupportButton: false,
-    });
-    assert.ok(classicPinnedLeft.includes('margin-left: 360px !important;'));
-    assert.ok(classicPinnedLeft.includes('margin-right: 0px !important;'));
+    assert.ok(originalViewWatchDark.includes('width: 100% !important;'));
+    assert.ok(originalViewWatchDark.includes('margin-left: 0px !important;'));
+    assert.ok(originalViewWatchDark.includes('margin-right: 0px !important;'));
+    assert.ok(originalViewWatchDark.includes(`margin-top: ${MENU_BAR_HEIGHT}px !important;`));
+    assert.ok(originalViewWatchDark.includes(`padding-bottom: ${STATUS_BAR_HEIGHT}px !important;`));
+    assert.equal(originalViewWatchDark.includes('[data-theme="light"]'), false);
+    assert.equal(originalViewWatchDark.includes('CookiebotWidget-logo'), false);
+    assert.equal(originalViewWatchDark.includes('iframe#launcher'), false);
 
     const workbenchOpen = buildWorkbenchLayoutCss({
       viewMode: 'workbench',
       theme: 'light',
-      classicOpen: false,
-      classicPinned: false,
-      classicPosition: 'right',
-      classicWidth: 380,
       workbenchSideOpen: true,
       workbenchSideWidth: 350,
       activeTab: 'log',
@@ -981,10 +967,6 @@ async function runAll(): Promise<void> {
     const workbenchCollapsed = buildWorkbenchLayoutCss({
       viewMode: 'workbench',
       theme: 'dark',
-      classicOpen: false,
-      classicPinned: false,
-      classicPosition: 'right',
-      classicWidth: 380,
       workbenchSideOpen: false,
       workbenchSideWidth: 350,
       activeTab: 'spreadsheet',
@@ -2175,12 +2157,24 @@ async function runAll(): Promise<void> {
         const text = fs.readFileSync(publicEmojiPath, 'utf8');
         return { ok: true, status: 200, text: async () => text, blob: async () => Buffer.from(text) };
       }
+      if (url.startsWith('/extension/icons/')) {
+        const iconName = url.slice('/extension/icons/'.length);
+        const iconPath = path.resolve(process.cwd(), 'public/extension/icons', iconName);
+        if (fs.existsSync(iconPath)) {
+          const buf = fs.readFileSync(iconPath);
+          return { ok: true, status: 200, text: async () => '', blob: async () => new Uint8Array(buf) };
+        }
+      }
       return { ok: false, status: 404, text: async () => '', blob: async () => new Uint8Array() };
     });
     const packagedBlob = await packager.createZipBlob({ 'manifest.json': '{"manifest_version":3}' });
     const packagedZip = await JSZip.loadAsync(await packagedBlob.arrayBuffer());
     assert.ok(packagedZip.file('data/lucide-catalog.json'), 'Packaged ZIP must include data/lucide-catalog.json');
     assert.ok(packagedZip.file('data/emoji-catalog.json'), 'Packaged ZIP must include data/emoji-catalog.json');
+    assert.ok(packagedZip.file('icons/icon16.png'), 'Packaged ZIP must include icons/icon16.png');
+    assert.ok(packagedZip.file('icons/icon48.png'), 'Packaged ZIP must include icons/icon48.png');
+    assert.ok(packagedZip.file('icons/icon128.png'), 'Packaged ZIP must include icons/icon128.png');
+    packager.dispose();
 
     // Packager must fail loudly if a required catalog asset is missing
     const brokenPackager = new BrowserExtensionPackager(async () => ({
@@ -3100,7 +3094,7 @@ async function runAll(): Promise<void> {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           walk(full);
-        } else if (/\.(ts|tsx|js|css|html)$/.test(entry.name) && entry.name !== 'defaultFiles.ts') {
+        } else if (/\.(ts|tsx|js|css|html)$/.test(entry.name)) {
           const content = fs.readFileSync(full, 'utf8');
           for (const regex of forbidden) {
             assert.equal(
@@ -6185,10 +6179,6 @@ async function runAll(): Promise<void> {
     const dualCss = buildWorkbenchLayoutCss({
       viewMode: 'workbench',
       theme: 'light',
-      classicOpen: false,
-      classicPinned: false,
-      classicPosition: 'right',
-      classicWidth: 350,
       workbenchSideOpen: true,
       workbenchSideWidth: 320,
       activeTab: 'calendar',
@@ -6263,10 +6253,6 @@ async function runAll(): Promise<void> {
     const dualNarrowMiddleCss = buildWorkbenchLayoutCss({
       viewMode: 'workbench',
       theme: 'light',
-      classicOpen: false,
-      classicPinned: false,
-      classicPosition: 'right',
-      classicWidth: 350,
       workbenchSideOpen: true,
       workbenchSideWidth: 320,
       activeTab: 'calendar',
@@ -6287,10 +6273,6 @@ async function runAll(): Promise<void> {
     const collapsedWideMiddleCss = buildWorkbenchLayoutCss({
       viewMode: 'workbench',
       theme: 'light',
-      classicOpen: false,
-      classicPinned: false,
-      classicPosition: 'right',
-      classicWidth: 350,
       workbenchSideOpen: false,
       workbenchSideWidth: 320,
       activeTab: 'calendar',
@@ -6307,15 +6289,11 @@ async function runAll(): Promise<void> {
     });
     assert.ok(!collapsedWideMiddleCss.includes('.calendar-sidebar { display: none !important; }'));
 
-    // Classic pinned mode shrinking middle width below 1400px also activates compact diary CSS
-    const classicPinnedNarrowCss = buildWorkbenchLayoutCss({
+    // Original Cronometer view on a wide viewport has no sidebar offsets, so no compact diary override
+    const originalWideCss = buildWorkbenchLayoutCss({
       viewMode: 'classic',
       theme: 'light',
-      classicOpen: true,
-      classicPinned: true,
-      classicPosition: 'right',
-      classicWidth: 420,
-      workbenchSideOpen: false,
+      workbenchSideOpen: true,
       workbenchSideWidth: 320,
       activeTab: 'calendar',
       openMainTabs: ['cronometer'],
@@ -6326,7 +6304,7 @@ async function runAll(): Promise<void> {
       hideSupportButton: false,
       viewportWidth: 1700,
     });
-    assert.ok(classicPinnedNarrowCss.includes('.row:has(> .calendar-sidebar) > .calendar-sidebar { display: none !important; }'));
+    assert.ok(!originalWideCss.includes('.row:has(> .calendar-sidebar) > .calendar-sidebar { display: none !important; }'));
 
     // Cronometer modal viewport CSS resets min-width and constrains inner Add Food containers between dual panels
     const dualModalCss = buildCronometerModalViewportCss({
@@ -8409,6 +8387,461 @@ async function runAll(): Promise<void> {
       assert.ok(!/text-transform\s*:\s*uppercase/i.test(dvCss), 'Day View CSS must not set text-transform: uppercase');
     }
   );
+
+  await test('v1.375: Calendar keyboard arrow navigation helpers and retired Classic sidebar cleanup work accurately', () => {
+    // 1. addDaysUtc crosses month, year, and leap-year boundaries accurately
+    assert.deepEqual(addDaysUtc({ year: 2026, month: 12, day: 31 }, 1), {
+      year: 2027,
+      month: 1,
+      day: 1,
+    });
+    assert.deepEqual(addDaysUtc({ year: 2027, month: 1, day: 1 }, -1), {
+      year: 2026,
+      month: 12,
+      day: 31,
+    });
+    assert.deepEqual(addDaysUtc({ year: 2028, month: 2, day: 28 }, 1), {
+      year: 2028,
+      month: 2,
+      day: 29,
+    });
+    assert.deepEqual(addDaysUtc({ year: 2028, month: 2, day: 28 }, 7), {
+      year: 2028,
+      month: 3,
+      day: 6,
+    });
+
+    const today = { year: 2027, month: 1, day: 2 };
+
+    // 2. Single-date navigation with plain arrows (±1 day, ±7 days)
+    const stepRight = applyCalendarArrowStep({
+      primary: { year: 2027, month: 1, day: 2 },
+      rangeStart: null,
+      rangeEnd: null,
+      rangeActiveEnd: null,
+      fallbackDate: today,
+      deltaDays: 1,
+      shiftKey: false,
+    });
+    assert.deepEqual(stepRight.primary, { year: 2027, month: 1, day: 3 });
+    assert.equal(stepRight.rangeStart, null);
+    assert.equal(stepRight.rangeEnd, null);
+    assert.deepEqual(stepRight.focusDate, { year: 2027, month: 1, day: 3 });
+
+    const stepUp = applyCalendarArrowStep({
+      primary: { year: 2027, month: 1, day: 2 },
+      rangeStart: null,
+      rangeEnd: null,
+      rangeActiveEnd: null,
+      fallbackDate: today,
+      deltaDays: -7,
+      shiftKey: false,
+    });
+    assert.deepEqual(stepUp.primary, { year: 2026, month: 12, day: 26 });
+    assert.equal(stepUp.rangeStart, null);
+
+    // 3. Whole-range shifting with plain arrows preserves span length
+    const shiftRangeRight = applyCalendarArrowStep({
+      primary: { year: 2027, month: 1, day: 5 },
+      rangeStart: { year: 2027, month: 1, day: 5 },
+      rangeEnd: { year: 2027, month: 1, day: 8 },
+      rangeActiveEnd: { year: 2027, month: 1, day: 8 },
+      fallbackDate: today,
+      deltaDays: 1,
+      shiftKey: false,
+    });
+    assert.deepEqual(shiftRangeRight.rangeStart, { year: 2027, month: 1, day: 6 });
+    assert.deepEqual(shiftRangeRight.rangeEnd, { year: 2027, month: 1, day: 9 });
+    assert.deepEqual(shiftRangeRight.primary, { year: 2027, month: 1, day: 6 });
+    assert.deepEqual(shiftRangeRight.rangeActiveEnd, { year: 2027, month: 1, day: 9 });
+    assert.deepEqual(shiftRangeRight.focusDate, { year: 2027, month: 1, day: 9 });
+
+    const shiftRangeDown = applyCalendarArrowStep({
+      primary: shiftRangeRight.primary,
+      rangeStart: shiftRangeRight.rangeStart,
+      rangeEnd: shiftRangeRight.rangeEnd,
+      rangeActiveEnd: shiftRangeRight.rangeActiveEnd,
+      fallbackDate: today,
+      deltaDays: 7,
+      shiftKey: false,
+    });
+    assert.deepEqual(shiftRangeDown.rangeStart, { year: 2027, month: 1, day: 13 });
+    assert.deepEqual(shiftRangeDown.rangeEnd, { year: 2027, month: 1, day: 16 });
+    assert.equal(shiftRangeDown.rangeDiff, 3);
+
+    // 4. Shift + Arrow starts a range from a single selected date, expands, shrinks, collapses, and flips
+    const startRange = applyCalendarArrowStep({
+      primary: { year: 2027, month: 1, day: 10 },
+      rangeStart: null,
+      rangeEnd: null,
+      rangeActiveEnd: null,
+      fallbackDate: today,
+      deltaDays: 1,
+      shiftKey: true,
+    });
+    assert.deepEqual(startRange.primary, { year: 2027, month: 1, day: 10 });
+    assert.deepEqual(startRange.rangeStart, { year: 2027, month: 1, day: 10 });
+    assert.deepEqual(startRange.rangeEnd, { year: 2027, month: 1, day: 11 });
+    assert.deepEqual(startRange.rangeActiveEnd, { year: 2027, month: 1, day: 11 });
+
+    // Expand by 1 week
+    const expandRange = applyCalendarArrowStep({
+      primary: startRange.primary,
+      rangeStart: startRange.rangeStart,
+      rangeEnd: startRange.rangeEnd,
+      rangeActiveEnd: startRange.rangeActiveEnd,
+      fallbackDate: today,
+      deltaDays: 7,
+      shiftKey: true,
+    });
+    assert.deepEqual(expandRange.rangeStart, { year: 2027, month: 1, day: 10 });
+    assert.deepEqual(expandRange.rangeEnd, { year: 2027, month: 1, day: 18 });
+    assert.equal(expandRange.rangeDiff, 8);
+
+    // Collapse active end back onto anchor -> clears range cleanly
+    const collapseRange = applyCalendarArrowStep({
+      primary: startRange.primary,
+      rangeStart: startRange.rangeStart,
+      rangeEnd: startRange.rangeEnd,
+      rangeActiveEnd: startRange.rangeActiveEnd,
+      fallbackDate: today,
+      deltaDays: -1,
+      shiftKey: true,
+    });
+    assert.deepEqual(collapseRange.primary, { year: 2027, month: 1, day: 10 });
+    assert.equal(collapseRange.rangeStart, null);
+    assert.equal(collapseRange.rangeEnd, null);
+    assert.equal(collapseRange.rangeDiff, null);
+    assert.deepEqual(collapseRange.rangeActiveEnd, { year: 2027, month: 1, day: 10 });
+
+    // Flip active end across the anchor to before the anchor
+    const flipRange = applyCalendarArrowStep({
+      primary: startRange.primary,
+      rangeStart: startRange.rangeStart,
+      rangeEnd: startRange.rangeEnd,
+      rangeActiveEnd: startRange.rangeActiveEnd,
+      fallbackDate: today,
+      deltaDays: -3,
+      shiftKey: true,
+    });
+    assert.deepEqual(flipRange.primary, { year: 2027, month: 1, day: 10 });
+    assert.deepEqual(flipRange.rangeStart, { year: 2027, month: 1, day: 8 });
+    assert.deepEqual(flipRange.rangeEnd, { year: 2027, month: 1, day: 10 });
+    assert.deepEqual(flipRange.rangeActiveEnd, { year: 2027, month: 1, day: 8 });
+    assert.deepEqual(flipRange.focusDate, { year: 2027, month: 1, day: 8 });
+
+    // 5. Retired Classic sidebar chrome is absent from sidebarTemplate HTML while Workbench panel host stays intact
+    const sidebarHtml = buildCronometerSidebarHtml();
+    assert.equal(sidebarHtml.includes('cronometer-sc-classic-header'), false);
+    assert.equal(sidebarHtml.includes('cronometer-sc-classic-footer'), false);
+    assert.equal(sidebarHtml.includes('cronometer-sc-primary-nav-row'), false);
+    assert.equal(sidebarHtml.includes('cronometer-sc-pin'), false);
+    assert.equal(sidebarHtml.includes('cronometer-sc-position'), false);
+    assert.equal(sidebarHtml.includes('cronometer-sc-close'), false);
+    assert.ok(sidebarHtml.includes('cronometer-sc-workbench-panel-header'));
+    assert.ok(sidebarHtml.includes('cronometer-sc-left-pane-host'));
+    assert.ok(sidebarHtml.includes('cronometer-sc-tab-log'));
+    assert.ok(sidebarHtml.includes('cronometer-sc-tab-calendar'));
+
+    // 6. Original Cronometer view CSS renders full-width unobstructed layout without Classic sidebar offsets
+    const originalCss = buildWorkbenchLayoutCss({
+      viewMode: 'classic',
+      theme: 'light',
+      workbenchSideOpen: true,
+      workbenchSideWidth: 360,
+      activeTab: 'calendar',
+      openMainTabs: ['cronometer'],
+      activeMainTab: 'cronometer',
+      watchTarget: null,
+      watchCaptureCount: 0,
+      hideCookiePreferencesButton: false,
+      hideSupportButton: false,
+    });
+    assert.ok(originalCss.includes('width: 100% !important;'));
+    assert.ok(originalCss.includes('margin-left: 0px !important;'));
+    assert.ok(originalCss.includes('margin-right: 0px !important;'));
+    assert.ok(originalCss.includes(`margin-top: ${MENU_BAR_HEIGHT}px !important;`));
+    assert.equal(originalCss.includes(`padding-bottom: ${STATUS_BAR_HEIGHT}px !important;`), false);
+  });
+
+  await test('Audit Pass 5: Download SPA packager, build SVG guard, deploy script safety, and lightweight manifest work accurately', async () => {
+    // 1. parseManifestMetadata handles 4-part MV3 versions without version_name and invalid JSON cleanly
+    const fourPartOnly = parseManifestMetadata(JSON.stringify({ name: 'Test Ext', version: '1.3.7.6' }));
+    assert.equal(fourPartOnly.name, 'Test Ext');
+    assert.equal(fourPartOnly.version, APP_VERSION);
+    assert.equal(fourPartOnly.manifestVersion, '1.3.7.6');
+    assert.equal(fourPartOnly.zipFileName, getExtensionZipFileName(APP_VERSION));
+
+    const brokenJsonMeta = parseManifestMetadata('{invalid json');
+    assert.equal(brokenJsonMeta.name, APP_NAME);
+    assert.equal(brokenJsonMeta.version, APP_VERSION);
+
+    // 2. ZIP entry path validator & PNG signature guard
+    assert.equal(assertSafeZipEntryPath('icons/icon48.png'), 'icons/icon48.png');
+    assert.throws(() => assertSafeZipEntryPath('../evil.js'), ValidationError);
+    assert.throws(() => assertSafeZipEntryPath('/etc/passwd'), ValidationError);
+    assert.throws(() => assertSafeZipEntryPath('foo\\bar.js'), ValidationError);
+    assert.throws(() => assertSafeZipEntryPath('a//b.js'), ValidationError);
+
+    const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+    assert.equal(isValidPngBytes(pngHeader), true);
+    assert.equal(isValidPngBytes(new TextEncoder().encode('<!doctype html>')), false);
+
+    // 3. BrowserExtensionPackager rejects HTML-disguised PNG icons and supports on-demand asset list packaging
+    const htmlFallbackPackager = new BrowserExtensionPackager(async (url) => {
+      if (url.endsWith('.json')) {
+        return { ok: true, status: 200, text: async () => '{}', blob: async () => new Uint8Array() };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<html>not a png</html>',
+        blob: async () => new TextEncoder().encode('<html>not a png</html>'),
+      };
+    });
+    await assert.rejects(
+      () => htmlFallbackPackager.createZipBlob({ 'manifest.json': '{}' }),
+      ValidationError
+    );
+    await assert.rejects(
+      () => htmlFallbackPackager.createZipBlob({ '../escape.txt': 'x' }),
+      ValidationError
+    );
+
+    const publicExtDir = path.resolve(process.cwd(), 'public/extension');
+    const onDemandPackager = new BrowserExtensionPackager(async (url) => {
+      assert.ok(url.startsWith('/extension/'));
+      const rel = url.slice('/extension/'.length);
+      const abs = path.join(publicExtDir, rel);
+      if (!fs.existsSync(abs)) {
+        return { ok: false, status: 404, text: async () => '', blob: async () => new Uint8Array() };
+      }
+      const buf = fs.readFileSync(abs);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => buf.toString('utf8'),
+        blob: async () => new Uint8Array(buf),
+      };
+    });
+    const manifestModule = await import('../src/data/extensionManifest.ts');
+    assert.ok(manifestModule.EXTENSION_PACKAGE_ASSETS.includes('manifest.json'));
+    assert.ok(manifestModule.EXTENSION_PACKAGE_ASSETS.includes('icons/icon48.png'));
+    assert.ok(manifestModule.EXTENSION_PACKAGE_ASSETS.includes('data/lucide-catalog.json'));
+
+    const onDemandBlob = await onDemandPackager.createZipBlobFromAssetList(
+      manifestModule.EXTENSION_PACKAGE_ASSETS
+    );
+    const onDemandZip = await JSZip.loadAsync(await onDemandBlob.arrayBuffer());
+    assert.ok(onDemandZip.file('manifest.json'));
+    assert.ok(onDemandZip.file('content.js'));
+    assert.ok(onDemandZip.file('icons/icon128.png'));
+    assert.ok(onDemandZip.file('data/emoji-catalog.json'));
+    onDemandPackager.dispose();
+
+    // 4. Build-time Lucide SVG sanitizer accepts static geometry and rejects active/unsafe markup
+    assert.doesNotThrow(() =>
+      assertSafeLucideInnerSvg('check', '<path d="M20 6 9 17l-5-5" /><circle cx="12" cy="12" r="2" />')
+    );
+    assert.throws(() => assertSafeLucideInnerSvg('bad1', '<script>alert(1)</script>'));
+    assert.throws(() => assertSafeLucideInnerSvg('bad2', '<foreignObject><div>x</div></foreignObject>'));
+    assert.throws(() => assertSafeLucideInnerSvg('bad3', '<path d="M0 0" onload="alert(1)" />'));
+    assert.throws(() => assertSafeLucideInnerSvg('bad4', '<image href="javascript:alert(1)" />'));
+
+    // 5. Lightweight extensionManifest.ts (< 10 KB), DEFLATE pre-built ZIP, and no Google Fonts in index.html
+    const manifestModSize = fs.statSync(path.resolve(process.cwd(), 'src/data/extensionManifest.ts')).size;
+    assert.ok(manifestModSize < 10_000, `Expected lightweight extensionManifest.ts (<10KB), got ${manifestModSize} bytes`);
+
+    const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+    assert.equal(indexHtml.includes('fonts.googleapis.com'), false, 'index.html must not load unused Google Fonts');
+    assert.equal(indexHtml.includes('fonts.gstatic.com'), false, 'index.html must not preconnect to Google Fonts');
+
+    const prebuiltZipBytes = fs.readFileSync(
+      path.resolve(process.cwd(), 'public/assets/aistudio/cronometer_shortcode_companion_0f67f9f1.zip')
+    );
+    // ZIP local file header compression method bytes at offset 8..9 (little-endian 8 = DEFLATE)
+    const compressionMethod = prebuiltZipBytes.readUInt16LE(8);
+    assert.equal(compressionMethod, 8, 'Pre-built ZIP should use DEFLATE compression (method 8)');
+
+    // 6. Deploy script rejects archives missing top-level manifest.json without modifying existing targets
+    const scriptPath = path.resolve(process.cwd(), `scripts/deploy-${TARGET_DIRECTORY}.sh`);
+    const liveYear = execFileSync('date', ['+%Y'], { encoding: 'utf8' }).trim();
+    const guardHome = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-script-guard-'));
+    try {
+      const downloadsDir = path.join(guardHome, `pCloudDrive/${liveYear}/downloads`);
+      const localTargetDir = path.join(guardHome, 'local/setup/chrome', TARGET_DIRECTORY);
+      const pcloudTargetDir = path.join(
+        guardHome,
+        `pCloudDrive/${liveYear}/subjects/computers/setup/chrome`,
+        TARGET_DIRECTORY
+      );
+      fs.mkdirSync(downloadsDir, { recursive: true });
+      fs.mkdirSync(localTargetDir, { recursive: true });
+      fs.mkdirSync(pcloudTargetDir, { recursive: true });
+      fs.writeFileSync(path.join(localTargetDir, 'keep.txt'), 'preserved');
+
+      const noManifestZip = new JSZip();
+      noManifestZip.file('nested/manifest.json', '{}');
+      fs.writeFileSync(
+        path.join(downloadsDir, `${ZIP_BASE_NAME}_v9.000.zip`),
+        await noManifestZip.generateAsync({ type: 'nodebuffer' })
+      );
+
+      let rejectedMissingManifest = false;
+      try {
+        execFileSync('bash', [scriptPath], {
+          env: { ...process.env, HOME: guardHome },
+          stdio: 'pipe',
+        });
+      } catch {
+        rejectedMissingManifest = true;
+      }
+      assert.equal(rejectedMissingManifest, true, 'Deploy script must reject ZIP missing top-level manifest.json');
+      assert.equal(
+        fs.readFileSync(path.join(localTargetDir, 'keep.txt'), 'utf8'),
+        'preserved',
+        'Existing local Chrome folder must remain untouched when archive validation fails'
+      );
+    } finally {
+      fs.rmSync(guardHome, { recursive: true, force: true });
+    }
+  });
+
+  await test('Audit Pass 6 (Stage 6A): Shared OOXML hardening, helper deduplication, and pagehide lifecycle wiring', async () => {
+    // 1. Shared single-source-of-truth references across domain modules
+    assert.strictEqual(normalizeSharedHexColor, normalizeHexColor);
+    assert.strictEqual(normalizeSharedHexColor, normalizeIconHexColor);
+    assert.strictEqual(escapeOoxmlXml, escapeTrendsXml);
+    assert.strictEqual(guardOoxmlFormulaText, guardSpreadsheetFormulaText);
+    assert.strictEqual(sanitizeOoxmlTsvCell, sanitizeTsvCell);
+
+    // 2. Nutrient .xlsx workbook strips XML 1.0 control chars and guards formula-injection food names
+    const riskyFoodName = '=SUM(A1:A2)\x07 & <script>';
+    const nutrientXlsx = buildNutrientWorkbookXlsx({
+      dateLabel: '2027-01-02',
+      matrix: {
+        scope: 'vitamins',
+        label: 'Vitamins',
+        mode: 'servings',
+        nutrients: [
+          {
+            key: 'vitaminC',
+            name: 'Vitamin C',
+            group: 'vitamins',
+            indent: 0,
+            amount: 45,
+            unit: 'mg',
+            rda: 90,
+            max: 2000,
+            percentRda: 50,
+            barPercent: 50,
+            status: 'under',
+          },
+        ],
+        rows: [
+          {
+            id: 'row-1',
+            foodId: 101,
+            foodName: riskyFoodName,
+            servingCount: 1,
+            times: ['08:30'],
+            grams: 100,
+            values: { vitaminC: 45 },
+          },
+        ],
+        totalGrams: 100,
+        missingFoodIds: [],
+      },
+    });
+    const nutrientZip = await JSZip.loadAsync(nutrientXlsx);
+    const nutrientSheet1 = await nutrientZip.file('xl/worksheets/sheet1.xml')!.async('string');
+    assert.equal(nutrientSheet1.includes('\x07'), false, 'Illegal XML 1.0 control char must be stripped');
+    assert.ok(
+      nutrientSheet1.includes('&apos;=SUM(A1:A2) &amp; &lt;script&gt;'),
+      'Formula-triggering food name must be single-quote guarded and XML-escaped'
+    );
+
+    // 3. Grocery .xlsx workbook guards scraped names/prices while preserving legitimate SUM formula cell
+    const groceryXlsx = buildOrderCalculationXlsx({
+      rawDateText: '2 Jan 2027',
+      dateStr: '2027-01-02',
+      htmlFileName: 'waitrose-2027-01-02.html',
+      orderNumber: 'WTR-123',
+      status: 'Delivered',
+      deliveryDateTime: '2027-01-02 10:00',
+      totalCost: '£2.50',
+      totalOriginalCount: 2,
+      totalExcludedCount: 1,
+      categoryGroups: [
+        {
+          categoryName: '+Category\x0b',
+          items: [
+            {
+              name: '=HYPERLINK("https://evil.example")\x00',
+              size: '500g',
+              price: '£2.50',
+              totalPrice: '£2.50',
+              quantity: '1',
+              imageUrl: '',
+              imageFileName: '',
+              productUrl: '',
+            },
+          ],
+        },
+      ],
+      excludedItems: [
+        {
+          name: '@SUM(1,2)',
+          size: '1 pack',
+          price: '£1.00',
+          totalPrice: '£1.00',
+          quantity: '1',
+          imageUrl: '',
+          imageFileName: '',
+          productUrl: '',
+          category: 'Excluded',
+        },
+      ],
+    });
+    const groceryZip = await JSZip.loadAsync(groceryXlsx);
+    const grocerySheet1 = await groceryZip.file('xl/worksheets/sheet1.xml')!.async('string');
+    const grocerySheet2 = await groceryZip.file('xl/worksheets/sheet2.xml')!.async('string');
+    assert.equal(grocerySheet1.includes('\x00'), false);
+    assert.equal(grocerySheet1.includes('\x0b'), false);
+    assert.ok(grocerySheet1.includes('&apos;=HYPERLINK(&quot;https://evil.example&quot;)'));
+    assert.ok(grocerySheet1.includes('&apos;+Category'));
+    assert.ok(grocerySheet1.includes('<f>SUM(B2:B2)</f><v>2.50</v>'));
+    assert.ok(grocerySheet2.includes('&apos;@SUM(1,2)'));
+
+    // 4. Cross-domain dependency & lifecycle hygiene verification
+    const readSrc = (rel: string): string => fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+    assert.equal(
+      readSrc('extension-src/cronometer/nutrientSpreadsheetExporter.ts').includes('../grocery/xlsxBuilder'),
+      false
+    );
+    assert.equal(
+      readSrc('extension-src/cronometer/trendsExporter.ts').includes('../grocery/xlsxBuilder'),
+      false
+    );
+    const diaryExporterSrc = readSrc('extension-src/cronometer/diaryExporter.ts');
+    assert.equal(diaryExporterSrc.includes('#cronometer-sc-toggle'), false);
+    assert.ok(diaryExporterSrc.includes('isNodeInsideExtensionUi'));
+
+    const trendsEngineSrc = readSrc('extension-src/cronometer/trendsEngine.ts');
+    assert.equal(trendsEngineSrc.includes('function addDaysUtc('), false);
+    assert.ok(trendsEngineSrc.includes('addDaysUtc'));
+
+    const cronEntrySrc = readSrc('extension-src/cronometer/entry.ts');
+    assert.ok(cronEntrySrc.includes("'pagehide'"));
+    assert.ok(cronEntrySrc.includes('disposePendingBlobDownloads'));
+    assert.ok(cronEntrySrc.includes('controller.dispose()'));
+
+    const grocerySidebarSrc = readSrc('extension-src/grocery/grocerySidebar.ts');
+    assert.ok(grocerySidebarSrc.includes('export function mountGrocerySidebar'));
+    assert.ok(grocerySidebarSrc.includes("'pagehide'"));
+    assert.ok(readSrc('extension-src/grocery/waitroseEntry.ts').includes('mountGrocerySidebar'));
+    assert.ok(readSrc('extension-src/grocery/ocadoEntry.ts').includes('mountGrocerySidebar'));
+  });
 
   console.log(`\nAll ${passed} unit test groups passed.`);
 }

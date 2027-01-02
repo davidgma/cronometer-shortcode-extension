@@ -143,6 +143,16 @@ export function isSameCalendarDate(a: CalendarDate | null, b: CalendarDate | nul
   return a.year === b.year && a.month === b.month && a.day === b.day;
 }
 
+/** Offsets a CalendarDate by `deltaDays` using pure UTC math (immune to DST). */
+export function addDaysUtc(d: CalendarDate, deltaDays: number): CalendarDate {
+  const dt = new Date(Date.UTC(d.year, d.month - 1, d.day + deltaDays));
+  return {
+    year: dt.getUTCFullYear(),
+    month: dt.getUTCMonth() + 1,
+    day: dt.getUTCDate(),
+  };
+}
+
 /** Normalizes any two clicked dates into chronological start..end with exact UTC day difference. */
 export function normalizeDateRange(
   a: CalendarDate,
@@ -153,6 +163,115 @@ export function normalizeDateRange(
     return { start: a, end: b, dayDiff: diff };
   }
   return { start: b, end: a, dayDiff: Math.abs(diff) };
+}
+
+export interface CalendarKeyboardStepInput {
+  primary: CalendarDate | null;
+  rangeStart: CalendarDate | null;
+  rangeEnd: CalendarDate | null;
+  rangeActiveEnd: CalendarDate | null;
+  fallbackDate: CalendarDate;
+  deltaDays: number;
+  shiftKey: boolean;
+}
+
+export interface CalendarKeyboardStepResult {
+  primary: CalendarDate;
+  rangeStart: CalendarDate | null;
+  rangeEnd: CalendarDate | null;
+  rangeDiff: number | null;
+  rangeActiveEnd: CalendarDate;
+  focusDate: CalendarDate;
+}
+
+/**
+ * Pure keyboard step resolver for Calendar arrow navigation:
+ * - Single date + plain Arrow: moves single date by `deltaDays`.
+ * - Multi-day range + plain Arrow: shifts the entire range by `deltaDays` while preserving its length.
+ * - Single date or range + Shift+Arrow: extends or shrinks the active end of the range around `primary`.
+ */
+export function applyCalendarArrowStep(
+  input: CalendarKeyboardStepInput
+): CalendarKeyboardStepResult {
+  const { primary, rangeStart, rangeEnd, rangeActiveEnd, fallbackDate, deltaDays, shiftKey } =
+    input;
+  const hasRange = Boolean(rangeStart && rangeEnd);
+
+  if (hasRange && rangeStart && rangeEnd) {
+    if (!shiftKey) {
+      const nextStart = addDaysUtc(rangeStart, deltaDays);
+      const nextEnd = addDaysUtc(rangeEnd, deltaDays);
+      const nextPrimary = primary ? addDaysUtc(primary, deltaDays) : nextStart;
+      const nextActive = rangeActiveEnd ? addDaysUtc(rangeActiveEnd, deltaDays) : nextEnd;
+      const focusDate = deltaDays < 0 ? nextStart : nextEnd;
+      return {
+        primary: nextPrimary,
+        rangeStart: nextStart,
+        rangeEnd: nextEnd,
+        rangeDiff: Math.abs(diffDaysUtc(nextStart, nextEnd)),
+        rangeActiveEnd: nextActive,
+        focusDate,
+      };
+    }
+
+    const anchor = primary ?? rangeStart;
+    const movingEnd =
+      rangeActiveEnd ?? (isSameCalendarDate(anchor, rangeStart) ? rangeEnd : rangeStart);
+    const nextEnd = addDaysUtc(movingEnd, deltaDays);
+    if (isSameCalendarDate(anchor, nextEnd)) {
+      return {
+        primary: anchor,
+        rangeStart: null,
+        rangeEnd: null,
+        rangeDiff: null,
+        rangeActiveEnd: anchor,
+        focusDate: anchor,
+      };
+    }
+    const norm = normalizeDateRange(anchor, nextEnd);
+    return {
+      primary: anchor,
+      rangeStart: norm.start,
+      rangeEnd: norm.end,
+      rangeDiff: norm.dayDiff,
+      rangeActiveEnd: nextEnd,
+      focusDate: nextEnd,
+    };
+  }
+
+  const anchor = primary ?? fallbackDate;
+  if (!shiftKey) {
+    const next = addDaysUtc(anchor, deltaDays);
+    return {
+      primary: next,
+      rangeStart: null,
+      rangeEnd: null,
+      rangeDiff: null,
+      rangeActiveEnd: next,
+      focusDate: next,
+    };
+  }
+
+  const nextEnd = addDaysUtc(anchor, deltaDays);
+  if (isSameCalendarDate(anchor, nextEnd)) {
+    return {
+      primary: anchor,
+      rangeStart: null,
+      rangeEnd: null,
+      rangeDiff: null,
+      rangeActiveEnd: anchor,
+      focusDate: anchor,
+    };
+  }
+  const norm = normalizeDateRange(anchor, nextEnd);
+  return {
+    primary: anchor,
+    rangeStart: norm.start,
+    rangeEnd: norm.end,
+    rangeDiff: norm.dayDiff,
+    rangeActiveEnd: nextEnd,
+    focusDate: nextEnd,
+  };
 }
 
 /** Offsets a 1-based (year, month) pair by `deltaMonths` (positive or negative). */
@@ -786,6 +905,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
   private rangeStart: CalendarDate | null = null;
   private rangeEnd: CalendarDate | null = null;
   private rangeDiff: number | null = null;
+  private rangeActiveEnd: CalendarDate | null = null;
   private completedIsoDates: ReadonlySet<string> = new Set<string>();
 
   private midnightIntervalId: number | null = null;
@@ -833,7 +953,9 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
         this.rangeStart = range.start;
         this.rangeEnd = range.end;
         this.rangeDiff = range.dayDiff;
+        this.rangeActiveEnd = parsed;
         this.syncSelectionInPlace();
+        dayBtn.focus({ preventScroll: true });
         this.callbacks?.onSelectRange?.(range.start, range.end, range.dayDiff);
         return;
       }
@@ -842,7 +964,9 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
       this.rangeStart = null;
       this.rangeEnd = null;
       this.rangeDiff = null;
+      this.rangeActiveEnd = parsed;
       this.syncSelectionInPlace();
+      dayBtn.focus({ preventScroll: true });
       return;
     }
 
@@ -857,6 +981,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
         this.rangeStart = null;
         this.rangeEnd = null;
         this.rangeDiff = null;
+        this.rangeActiveEnd = this.selectedPrimary;
         this.syncSelectionInPlace();
       }
       return;
@@ -889,8 +1014,126 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
     this.rangeStart = null;
     this.rangeEnd = null;
     this.rangeDiff = null;
+    this.rangeActiveEnd = parsed;
     this.syncSelectionInPlace();
     this.callbacks?.onSelectDate(parsed);
+  };
+
+  private readonly handleRootKeyDown = (ev: KeyboardEvent): void => {
+    if (!this.rootEl) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+
+    const target = ev.target instanceof HTMLElement ? ev.target : null;
+    if (!target || !this.rootEl.contains(target)) return;
+    if (
+      target.tagName === 'INPUT' ||
+      target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT'
+    ) {
+      return;
+    }
+
+    const focusedDayBtn = target.closest<HTMLButtonElement>('[data-cal-date]');
+
+    if (
+      ev.key === 'ArrowLeft' ||
+      ev.key === 'ArrowRight' ||
+      ev.key === 'ArrowUp' ||
+      ev.key === 'ArrowDown'
+    ) {
+      const deltaDays =
+        ev.key === 'ArrowLeft'
+          ? -1
+          : ev.key === 'ArrowRight'
+            ? 1
+            : ev.key === 'ArrowUp'
+              ? -7
+              : 7;
+      ev.preventDefault();
+      ev.stopPropagation();
+
+      const focusedDate = focusedDayBtn ? parseIsoDateKey(focusedDayBtn.dataset.calDate ?? '') : null;
+      const inPinnedCard = Boolean(focusedDayBtn?.closest('.sc-cal-card-pinned'));
+
+      const step = applyCalendarArrowStep({
+        primary: this.selectedPrimary,
+        rangeStart: this.rangeStart,
+        rangeEnd: this.rangeEnd,
+        rangeActiveEnd: this.rangeActiveEnd,
+        fallbackDate: focusedDate ?? this.today,
+        deltaDays,
+        shiftKey: ev.shiftKey,
+      });
+
+      this.selectedPrimary = step.primary;
+      this.rangeStart = step.rangeStart;
+      this.rangeEnd = step.rangeEnd;
+      this.rangeDiff = step.rangeDiff;
+      this.rangeActiveEnd = step.rangeActiveEnd;
+
+      const focusIso = toIsoDateKey(step.focusDate);
+      const preferredCardSelector = inPinnedCard ? '.sc-cal-card-pinned' : '.sc-cal-card-center';
+      let targetBtn =
+        this.rootEl.querySelector<HTMLButtonElement>(
+          `${preferredCardSelector} [data-cal-date="${focusIso}"][data-cal-highlightable="1"]`
+        ) ??
+        this.rootEl.querySelector<HTMLButtonElement>(
+          `[data-cal-date="${focusIso}"][data-cal-highlightable="1"]`
+        );
+
+      if (!targetBtn) {
+        // Re-centre the main calendar card when keyboard stepping moves past the visible grid
+        this.centerYear = step.focusDate.year;
+        this.centerMonth = step.focusDate.month;
+        this.renderCalendarDom();
+        targetBtn =
+          this.rootEl.querySelector<HTMLButtonElement>(
+            `.sc-cal-card-center [data-cal-date="${focusIso}"][data-cal-highlightable="1"]`
+          ) ??
+          this.rootEl.querySelector<HTMLButtonElement>(`[data-cal-date="${focusIso}"]`);
+      } else {
+        this.syncSelectionInPlace();
+      }
+
+      targetBtn?.focus({ preventScroll: false });
+
+      if (this.rangeStart && this.rangeEnd && this.rangeDiff !== null) {
+        this.callbacks?.onSelectRange?.(this.rangeStart, this.rangeEnd, this.rangeDiff);
+      }
+      return;
+    }
+
+    if (ev.key === 'Enter' && (focusedDayBtn || target === this.rootEl)) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (this.rangeStart && this.rangeEnd) {
+        this.callbacks?.onOpenTrendsRange?.(this.rangeStart, this.rangeEnd);
+      } else {
+        const chosen =
+          this.selectedPrimary ??
+          (focusedDayBtn ? parseIsoDateKey(focusedDayBtn.dataset.calDate ?? '') : null);
+        if (chosen) {
+          this.callbacks?.onSelectDate(chosen);
+        }
+      }
+      return;
+    }
+
+    if (ev.key === 'Escape' && this.rangeStart && this.rangeEnd) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.rangeStart = null;
+      this.rangeEnd = null;
+      this.rangeDiff = null;
+      this.rangeActiveEnd = this.selectedPrimary;
+      this.syncSelectionInPlace();
+      if (this.selectedPrimary) {
+        const anchorIso = toIsoDateKey(this.selectedPrimary);
+        this.rootEl
+          .querySelector<HTMLButtonElement>(`[data-cal-date="${anchorIso}"][data-cal-highlightable="1"]`)
+          ?.focus({ preventScroll: true });
+      }
+    }
   };
 
   public mount(hostEl: HTMLElement, callbacks: CalendarPanelCallbacks): void {
@@ -902,9 +1145,11 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
       const root = document.createElement('div');
       root.id = 'cronometer-sc-calendar-root';
       root.className = 'sc-cal-root';
+      root.tabIndex = -1;
       root.dataset.theme = this.theme;
       root.addEventListener('click', this.handleRootClick);
       root.addEventListener('dblclick', this.handleRootDblClick);
+      root.addEventListener('keydown', this.handleRootKeyDown);
       this.hostEl.innerHTML = '';
       this.hostEl.appendChild(root);
       this.rootEl = root;
@@ -947,6 +1192,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
     this.rangeStart = null;
     this.rangeEnd = null;
     this.rangeDiff = null;
+    this.rangeActiveEnd = this.selectedPrimary;
     if (this.rootEl) {
       this.syncSelectionInPlace();
     }
@@ -969,6 +1215,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
     if (this.rootEl) {
       this.rootEl.removeEventListener('click', this.handleRootClick);
       this.rootEl.removeEventListener('dblclick', this.handleRootDblClick);
+      this.rootEl.removeEventListener('keydown', this.handleRootKeyDown);
       this.rootEl.remove();
     }
     this.styleEl?.remove();
@@ -1073,7 +1320,7 @@ export class CronometerCalendarPanel implements CalendarPanelPort {
 
         const baseDateLabel = formatShortDisplayDate(cell.date);
         const ariaLabel = isComplete ? `${baseDateLabel} (Completed)` : baseDateLabel;
-        const tooltip = `${baseDateLabel}${isComplete ? ' · Completed' : ''} · Double-click to open Day View · Shift-click for range`;
+        const tooltip = `${baseDateLabel}${isComplete ? ' · Completed' : ''} · Double-click or Enter to open Day View · Arrows / Shift+Arrows to move or select range`;
         const isSelected = classes.includes('sc-cal-day-selected');
         const ariaCurrentAttr = isToday ? ' aria-current="date"' : '';
         return `<button type="button" class="${classes.join(' ')}" data-cal-date="${cell.isoKey}" data-cal-highlightable="${canHighlight ? '1' : '0'}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(ariaLabel)}" aria-pressed="${isSelected ? 'true' : 'false'}"${ariaCurrentAttr}>${cell.date.day}</button>`;

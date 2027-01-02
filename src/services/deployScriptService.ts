@@ -4,34 +4,39 @@
 /**
  * Purpose: OOP infrastructure service validating and downloading the versioned
  * Bash deployment script with tracked Blob object URL cleanup via dispose().
+ * Docs:
+ * - Blob API: https://developer.mozilla.org/en-US/docs/Web/API/Blob
+ * - URL.createObjectURL(): https://developer.mozilla.org/en-US/docs/Web/API/URL/createObjectURL_static
  */
 
-import { sanitizeFileName } from '../../extension-src/shared/validation';
 import {
   DeployScriptExpectations,
   ValidatedDeployScript,
   validateDeployScriptSource,
 } from '../domain/deployScript';
+import { TrackedBlobDownloader } from './blobDownload';
 
 export interface DeployScriptDownloaderPort {
   getFileName(): string;
   getScriptVersion(): string;
-  downloadScript(): void;
+  downloadScript(): string;
   dispose(): void;
 }
-
-const URL_REVOKE_DELAY_MS = 1000;
 
 export class BrowserDeployScriptDownloader implements DeployScriptDownloaderPort {
   private readonly rawScript: string;
   private readonly expected?: DeployScriptExpectations;
-  private readonly activeUrls = new Set<string>();
-  private readonly cleanupTimers = new Set<number>();
+  private readonly blobDownloader: TrackedBlobDownloader;
   private cachedValidation: ValidatedDeployScript | null = null;
 
-  constructor(rawScript: string, expected?: DeployScriptExpectations) {
+  constructor(
+    rawScript: string,
+    expected?: DeployScriptExpectations,
+    blobDownloader: TrackedBlobDownloader = new TrackedBlobDownloader()
+  ) {
     this.rawScript = rawScript;
     this.expected = expected;
+    this.blobDownloader = blobDownloader;
   }
 
   private getValidated(): ValidatedDeployScript {
@@ -50,46 +55,16 @@ export class BrowserDeployScriptDownloader implements DeployScriptDownloaderPort
   }
 
   /** Creates a Unix-LF shell script Blob, triggers download, and tracks the object URL for disposal. */
-  public downloadScript(): void {
+  public downloadScript(): string {
     const validated = this.getValidated();
-    const safeName = sanitizeFileName(validated.fileName, 'deploy-extension.sh');
     const blob = new Blob([validated.content], {
       type: 'text/x-shellscript;charset=utf-8',
     });
-
-    const objectUrl = URL.createObjectURL(blob);
-    this.activeUrls.add(objectUrl);
-
-    const anchor = document.createElement('a');
-    anchor.href = objectUrl;
-    anchor.download = safeName;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-
-    const timerId = window.setTimeout(() => {
-      this.cleanupTimers.delete(timerId);
-      this.revokeTrackedUrl(objectUrl);
-    }, URL_REVOKE_DELAY_MS);
-    this.cleanupTimers.add(timerId);
-  }
-
-  private revokeTrackedUrl(objectUrl: string): void {
-    if (!this.activeUrls.has(objectUrl)) return;
-    URL.revokeObjectURL(objectUrl);
-    this.activeUrls.delete(objectUrl);
+    return this.blobDownloader.download(blob, validated.fileName, 'deploy-extension.sh');
   }
 
   /** Immediately revokes all pending Blob object URLs and clears scheduled cleanup timers. */
   public dispose(): void {
-    for (const timerId of this.cleanupTimers) {
-      window.clearTimeout(timerId);
-    }
-    this.cleanupTimers.clear();
-
-    for (const url of this.activeUrls) {
-      URL.revokeObjectURL(url);
-    }
-    this.activeUrls.clear();
+    this.blobDownloader.dispose();
   }
 }

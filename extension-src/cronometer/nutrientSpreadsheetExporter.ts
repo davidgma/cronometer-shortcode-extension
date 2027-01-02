@@ -10,12 +10,22 @@
  * - MDN Blob & Object URLs: https://developer.mozilla.org/en-US/docs/Web/API/URL/createObjectURL_static
  */
 
-import { createStoreZip } from '../grocery/xlsxBuilder.ts';
+import {
+  buildXlsxWorkbook,
+  sanitizeSheetTabName,
+  sanitizeTsvCell,
+  toExcelColName,
+  triggerTrackedBlobDownload,
+  XlsxCell,
+  XlsxSheetSpec,
+} from '../shared/ooxmlWorkbook.ts';
 import { sanitizeFileName } from '../shared/validation.ts';
 import {
   NutrientBreakdownResult,
   NutrientGroupMatrixResult,
 } from './nutrientEngine.ts';
+
+export { sanitizeTsvCell };
 
 export type NutrientSheetValueMode = 'amount' | 'percentTotal' | 'percentRda';
 
@@ -40,48 +50,6 @@ export interface CreateGoogleSheetResult {
 export type CreateGoogleSheetHandler = (
   request: CreateGoogleSheetRequest
 ) => Promise<CreateGoogleSheetResult>;
-
-interface XlsxCell {
-  kind: 'text' | 'number' | 'formula';
-  value: string | number;
-  styleIndex: number;
-}
-
-interface XlsxSheetSpec {
-  name: string;
-  colWidths: number[];
-  rows: XlsxCell[][];
-}
-
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function toExcelColName(indexZeroBased: number): string {
-  let n = indexZeroBased + 1;
-  let out = '';
-  while (n > 0) {
-    const rem = (n - 1) % 26;
-    out = String.fromCharCode(65 + rem) + out;
-    n = Math.floor((n - 1) / 26);
-  }
-  return out;
-}
-
-function sanitizeSheetTabName(raw: string): string {
-  const cleaned = raw.replace(/[\\/?*[\]:]/g, ' ').replace(/\s+/g, ' ').trim();
-  return (cleaned || 'Nutrients').slice(0, 31);
-}
-
-export function sanitizeTsvCell(raw: string): string {
-  const cleaned = raw.replace(/[\t\r\n]+/g, ' ').trim();
-  return /^[=+\-@]/.test(cleaned) ? `'${cleaned}` : cleaned;
-}
 
 function roundNum(value: number, decimals = 4): number {
   if (!Number.isFinite(value)) return 0;
@@ -285,44 +253,6 @@ export function buildNutrientGroupMatrixTsv(
   );
 
   return lines.join('\n');
-}
-
-function buildWorksheetXml(sheet: XlsxSheetSpec): string {
-  const colsXml = sheet.colWidths
-    .map(
-      (width, idx) =>
-        `<col min="${idx + 1}" max="${idx + 1}" width="${width}" customWidth="1"/>`
-    )
-    .join('');
-
-  const rowsXml = sheet.rows
-    .map((cells, rowIdx) => {
-      const r = rowIdx + 1;
-      const cellsXml = cells
-        .map((cell, colIdx) => {
-          const ref = `${toExcelColName(colIdx)}${r}`;
-          if (cell.kind === 'number') {
-            return `<c r="${ref}" s="${cell.styleIndex}"><v>${cell.value}</v></c>`;
-          }
-          if (cell.kind === 'formula') {
-            return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml(String(cell.value))}</f></c>`;
-          }
-          return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml(
-            String(cell.value)
-          )}</t></is></c>`;
-        })
-        .join('');
-      return `<row r="${r}">${cellsXml}</row>`;
-    })
-    .join('');
-
-  return (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-    `<cols>${colsXml}</cols>` +
-    `<sheetData>${rowsXml}</sheetData>` +
-    '</worksheet>'
-  );
 }
 
 // Style indices:
@@ -591,89 +521,15 @@ export function buildNutrientWorkbookXlsx(params: {
     matrixSheet.name = sanitizeSheetTabName(`${matrixSheet.name} Matrix`);
   }
   sheets.push(matrixSheet);
-
-  const encoder = new TextEncoder();
-  const contentTypeOverrides = sheets
-    .map(
-      (_s, idx) =>
-        `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
-    )
-    .join('');
-
-  const contentTypesXml =
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
-    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
-    '<Default Extension="xml" ContentType="application/xml"/>' +
-    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
-    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
-    contentTypeOverrides +
-    '</Types>';
-
-  const rootRelsXml =
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
-    '</Relationships>';
-
-  const workbookSheetsXml = sheets
-    .map(
-      (s, idx) =>
-        `<sheet name="${escapeXml(s.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
-    )
-    .join('');
-
-  const workbookXml =
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
-    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-    `<sheets>${workbookSheetsXml}</sheets>` +
-    '</workbook>';
-
-  const sheetRelsXml = sheets
-    .map(
-      (_s, idx) =>
-        `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
-    )
-    .join('');
-  const stylesRelId = `rId${sheets.length + 1}`;
-
-  const workbookRelsXml =
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-    sheetRelsXml +
-    `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
-    '</Relationships>';
-
-  const entries = [
-    { name: '[Content_Types].xml', data: encoder.encode(contentTypesXml) },
-    { name: '_rels/.rels', data: encoder.encode(rootRelsXml) },
-    { name: 'xl/workbook.xml', data: encoder.encode(workbookXml) },
-    { name: 'xl/_rels/workbook.xml.rels', data: encoder.encode(workbookRelsXml) },
-    { name: 'xl/styles.xml', data: encoder.encode(buildStylesXml()) },
-    ...sheets.map((s, idx) => ({
-      name: `xl/worksheets/sheet${idx + 1}.xml`,
-      data: encoder.encode(buildWorksheetXml(s)),
-    })),
-  ];
-
-  return createStoreZip(entries);
+  return buildXlsxWorkbook(sheets, buildStylesXml());
 }
 
-/** Triggers a clean browser download for generated `.xlsx` bytes and revokes the object URL. */
-export function downloadXlsxBytes(bytes: Uint8Array, fileName: string): void {
+/** Triggers a clean browser download for generated `.xlsx` bytes with tracked URL disposal. */
+export function downloadXlsxBytes(bytes: Uint8Array, fileName: string): () => void {
   const safeBytes = new Uint8Array(bytes.byteLength);
   safeBytes.set(bytes);
   const blob = new Blob([safeBytes.buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = sanitizeFileName(fileName);
-  anchor.style.display = 'none';
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return triggerTrackedBlobDownload(blob, fileName, 'cronometer-export.xlsx');
 }

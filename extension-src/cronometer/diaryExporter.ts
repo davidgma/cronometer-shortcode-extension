@@ -8,6 +8,7 @@
 
 import { FolderHandleStorePort } from '../infrastructure/folderHandleStore.ts';
 import { DirectoryHandleLike } from '../shared/chromeEnv.ts';
+import { isNodeInsideExtensionUi } from './daySyncController.ts';
 import { DETAIL_EXPORT_BASE_STYLE, CUSTOM_RECIPE_SVG, EXERCISE_SVG } from './svgIcons.ts';
 import {
   DetailExportFormat,
@@ -90,9 +91,6 @@ export function parseCronometerDateText(rawDateText: string, now: Date = new Dat
   return formatYyyymmdd(now);
 }
 
-const EXTENSION_UI_CONTAINER_SELECTOR =
-  '#cronometer-sc-sidebar, #cronometer-sc-toggle, #cronometer-wb-root, [id^="cronometer-sc-"], [id^="cronometer-wb-"]';
-
 /** Reads the active diary date from the Cronometer DOM header. */
 export function getCronometerPageDateStr(doc: Document = document, now: Date = new Date()): string {
   const dateEl = doc.querySelector(
@@ -103,7 +101,7 @@ export function getCronometerPageDateStr(doc: Document = document, now: Date = n
   if (!rawDateText) {
     const candidates = Array.from(doc.querySelectorAll('[class*="date"]'));
     const fallbackEl = candidates.find((el) => {
-      if (el.closest(EXTENSION_UI_CONTAINER_SELECTOR)) return false;
+      if (isNodeInsideExtensionUi(el)) return false;
       const txt = el.textContent?.trim() ?? '';
       return txt.length > 0 && txt.length < 30;
     });
@@ -498,7 +496,6 @@ export class CronometerDetailExporter {
         'nav#sidebar',
         '#sidebar',
         '#cronometer-sc-sidebar',
-        '#cronometer-sc-toggle',
         "[id^='cronometer-sc-']",
         "[class*='cronometer-sc-']",
         '#cronometer-wb-root',

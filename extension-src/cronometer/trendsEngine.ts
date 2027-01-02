@@ -12,6 +12,7 @@
 
 import { CachedFoodNutrientProfile } from '../infrastructure/foodNutrientCache.ts';
 import {
+  addDaysUtc,
   CalendarDate,
   fromLocalJsDate,
   normalizeDateRange,
@@ -157,16 +158,6 @@ export interface RangeNutrientDrilldownResult {
   dailyPoints: RangeNutrientDayPoint[];
   totalAmount: number;
   divisorDays: number;
-}
-
-function addDaysUtc(date: CalendarDate, deltaDays: number): CalendarDate {
-  const ms = Date.UTC(date.year, date.month - 1, date.day + deltaDays);
-  const d = new Date(ms);
-  return {
-    year: d.getUTCFullYear(),
-    month: d.getUTCMonth() + 1,
-    day: d.getUTCDate(),
-  };
 }
 
 /**

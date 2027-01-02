@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 David Ma
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # Purpose: Standalone local deployment script for Cronometer Shortcode Extension.
 # Finds the highest-versioned ZIP in downloads (leaving the original ZIP untouched),
-# verifies archive integrity, extracts into a temporary staging folder, and syncs
-# cleanly to both the local Chrome unpacked folder and pCloud mirror.
+# verifies archive integrity, validates staged contents (top-level manifest.json and
+# no symlinks), and syncs cleanly to both the local Chrome unpacked folder and pCloud mirror.
+# Docs:
+# - GNU Bash Manual: https://www.gnu.org/software/bash/manual/
+# - rsync Manual: https://download.samba.org/pub/rsync/rsync.1
 set -euo pipefail
 
 # Script & extension identifiers (kept in sync with extension-src/shared/version.ts)
-scriptVersion="1.002"
+scriptVersion="1.003"
 targetDirectory="cronometer-helper"
 zipBaseName="cronometer-shortcodes"
 currentYear="$(date +%Y)"
@@ -18,6 +24,17 @@ pcloudBaseDirectory="$HOME/pCloudDrive/${currentYear}/subjects/computers/setup/c
 
 if [[ -z "$scriptVersion" || -z "$targetDirectory" || -z "$zipBaseName" ]]; then
   echo "Error: scriptVersion, targetDirectory, and zipBaseName must be non-empty." >&2
+  exit 1
+fi
+
+# Reject path separators, parent-dir references, or unexpected shell/regex characters
+if [[ ! "$targetDirectory" =~ ^[A-Za-z0-9._-]+$ || "$targetDirectory" == "." || "$targetDirectory" == ".." ]]; then
+  echo "Error: Invalid targetDirectory '${targetDirectory}'. Must be a single safe folder name." >&2
+  exit 1
+fi
+
+if [[ ! "$zipBaseName" =~ ^[A-Za-z0-9._-]+$ || "$zipBaseName" == "." || "$zipBaseName" == ".." ]]; then
+  echo "Error: Invalid zipBaseName '${zipBaseName}'. Must be a safe filename prefix." >&2
   exit 1
 fi
 
@@ -56,7 +73,9 @@ if (( ${#candidates[@]} == 0 )); then
   exit 1
 fi
 
-zipPattern="^${zipBaseName}_v([0-9]+(\.[0-9]+)*)( \([0-9]+\))?\.zip$"
+# Escape dots in zipBaseName before embedding in ERE pattern
+escapedZipBaseName="${zipBaseName//./\\.}"
+zipPattern="^${escapedZipBaseName}_v([0-9]+(\.[0-9]+)*)( \([0-9]+\))?\.zip$"
 
 # Sort by parsed version number first (sort -V) and tie-break by newest modification time
 latestZip="$(
@@ -91,6 +110,17 @@ cleanup() {
 trap cleanup EXIT
 
 unzip -oq "$latestZip" -d "$stagingDir"
+
+# Safety checks on staged archive contents before touching destination folders
+if [[ -n "$(find "$stagingDir" -type l -print -quit)" ]]; then
+  echo "Error: Refusing to deploy archive containing symbolic links: $(basename "$latestZip")" >&2
+  exit 1
+fi
+
+if [[ ! -f "$stagingDir/manifest.json" ]]; then
+  echo "Error: Refusing to deploy archive missing top-level manifest.json: $(basename "$latestZip")" >&2
+  exit 1
+fi
 
 # Sync helper: prefer rsync -a --delete with a safe find + cp -a fallback
 sync_directory() {

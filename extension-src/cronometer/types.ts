@@ -35,7 +35,6 @@ export type MainTabId =
   | NutrientSheetMainTabId
   | TrendsMainTabId;
 export type PreferencesSubTabId = 'general' | 'icons' | 'nutrients' | 'apiProfiles' | ConfigSectionKey;
-export type SidebarPosition = 'left' | 'right';
 export type ViewMode = 'classic' | 'workbench';
 export type ThemeMode = 'light' | 'dark';
 export type ApiWatchTarget = 'foodSearch' | 'foodData' | 'addServing' | 'dayData' | 'exercise' | 'all';

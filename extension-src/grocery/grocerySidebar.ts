@@ -7,14 +7,14 @@
  * exclusions CRUD + JSON import/export, .xlsx export, and explicit dispose().
  */
 
-import { DirectoryHandleLike } from '../shared/chromeEnv.ts';
+import { DirectoryHandleLike, getChromeApi } from '../shared/chromeEnv.ts';
 import { runWithConcurrency } from '../shared/concurrency.ts';
 import { DEFAULT_EXCLUSIONS, mergeUniqueExclusions } from '../shared/exclusions.ts';
 import { escapeHtml, validateStringArray } from '../shared/validation.ts';
-import { FolderHandleStorePort } from '../infrastructure/folderHandleStore.ts';
-import { ImageFetcherPort } from '../infrastructure/imageFetcher.ts';
-import { MessageBusPort } from '../infrastructure/messageBus.ts';
-import { StorageRepositoryPort } from '../infrastructure/storageRepository.ts';
+import { FolderHandleStorePort, IndexedDbFolderStore } from '../infrastructure/folderHandleStore.ts';
+import { ExtensionImageFetcher, ImageFetcherPort } from '../infrastructure/imageFetcher.ts';
+import { ChromeMessageBus, MessageBusPort } from '../infrastructure/messageBus.ts';
+import { ChromeStorageRepository, StorageRepositoryPort } from '../infrastructure/storageRepository.ts';
 import { GroceryItem, GroceryScraperPort, GrocerySiteConfig } from './types.ts';
 import { buildOrderCalculationXlsx } from './xlsxBuilder.ts';
 
@@ -912,4 +912,44 @@ export class GrocerySidebarController {
     this.storage.dispose();
     this.folderStore.dispose();
   }
+}
+
+/**
+ * Shared composition root mounting a GrocerySidebarController once per window
+ * with automatic pagehide disposal when the page is permanently unloaded.
+ */
+export function mountGrocerySidebar(
+  config: GrocerySiteConfig,
+  scraper: GroceryScraperPort
+): GrocerySidebarController | null {
+  const win = window as unknown as Record<string, unknown>;
+  if (win[config.windowGuardKey]) {
+    return null;
+  }
+  win[config.windowGuardKey] = true;
+
+  const chromeApi = getChromeApi();
+  const messageBus = new ChromeMessageBus(chromeApi);
+  const storage = new ChromeStorageRepository(chromeApi);
+  const folderStore = new IndexedDbFolderStore();
+  const imageFetcher = new ExtensionImageFetcher(config.origin, messageBus);
+
+  const controller = new GrocerySidebarController(
+    config,
+    scraper,
+    storage,
+    folderStore,
+    imageFetcher,
+    messageBus
+  );
+  controller.start();
+
+  const handlePageHide = (event: PageTransitionEvent): void => {
+    if (event.persisted) return;
+    window.removeEventListener('pagehide', handlePageHide);
+    controller.dispose();
+  };
+  window.addEventListener('pagehide', handlePageHide);
+
+  return controller;
 }

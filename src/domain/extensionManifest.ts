@@ -3,7 +3,11 @@
 
 /**
  * Purpose: Pure domain helper parsing and validating bundled Chrome extension
- * manifest metadata for display and ZIP archive naming.
+ * manifest metadata for display and ZIP archive naming, falling back safely to
+ * canonical constants if manifest JSON or version fields are malformed.
+ * Docs:
+ * - Chrome MV3 Manifest Format: https://developer.chrome.com/docs/extensions/reference/manifest
+ * - JSON.parse(): https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/parse
  */
 
 import {
@@ -22,13 +26,14 @@ export interface ExtensionManifestMetadata {
   licenseSummary: string;
 }
 
+const DISPLAY_VERSION_PATTERN = /^\d+\.\d{3}$/;
+
 /**
- * Parses `manifest.json` text into normalized display metadata, preferring
- * `version_name` (major.XYZ) while falling back to the single source of truth.
+ * Parses `manifest.json` text into normalized display metadata, preferring a
+ * valid `version_name` (major.XYZ) while falling back safely to the canonical version.
  */
 export function parseManifestMetadata(rawManifestJson?: string): ExtensionManifestMetadata {
-  const fallbackName = APP_NAME;
-  let name = fallbackName;
+  let name = APP_NAME;
   let version = APP_VERSION;
   let manifestVersion = MANIFEST_VERSION;
 
@@ -42,13 +47,23 @@ export function parseManifestMetadata(rawManifestJson?: string): ExtensionManife
       if (typeof parsed.name === 'string' && parsed.name.trim()) {
         name = parsed.name.trim();
       }
-      if (typeof parsed.version_name === 'string' && parsed.version_name.trim()) {
-        version = parsed.version_name.trim();
-      } else if (typeof parsed.version === 'string' && parsed.version.trim()) {
-        version = parsed.version.trim();
+
+      const rawVersionName =
+        typeof parsed.version_name === 'string' ? parsed.version_name.trim() : '';
+      const rawVersion = typeof parsed.version === 'string' ? parsed.version.trim() : '';
+
+      if (rawVersionName && DISPLAY_VERSION_PATTERN.test(rawVersionName)) {
+        version = rawVersionName;
+      } else if (rawVersion && DISPLAY_VERSION_PATTERN.test(rawVersion)) {
+        version = rawVersion;
+      } else if (rawVersionName || rawVersion) {
+        console.warn(
+          `[ManifestDomain] Manifest version ("${rawVersionName || rawVersion}") does not match major.XYZ; falling back to ${APP_VERSION}.`
+        );
       }
-      if (typeof parsed.version === 'string' && parsed.version.trim()) {
-        manifestVersion = parsed.version.trim();
+
+      if (rawVersion) {
+        manifestVersion = rawVersion;
       }
     } catch (err) {
       console.warn('[ManifestDomain] Could not parse manifest.json metadata:', err);

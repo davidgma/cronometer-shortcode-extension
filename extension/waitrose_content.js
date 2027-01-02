@@ -5,8 +5,85 @@
     return globalObj.chrome ?? null;
   }
   function getShowDirectoryPicker() {
-    const win2 = globalThis;
-    return typeof win2.showDirectoryPicker === "function" ? win2.showDirectoryPicker.bind(win2) : null;
+    const win = globalThis;
+    return typeof win.showDirectoryPicker === "function" ? win.showDirectoryPicker.bind(win) : null;
+  }
+
+  // extension-src/shared/concurrency.ts
+  async function runWithConcurrency(items, concurrency, worker, onProgress) {
+    const total = items.length;
+    if (total === 0) return [];
+    const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, total));
+    const results = new Array(total);
+    let nextIndex = 0;
+    let completed = 0;
+    async function runWorker() {
+      while (nextIndex < total) {
+        const current = nextIndex++;
+        let outcome;
+        try {
+          const value = await worker(items[current], current);
+          outcome = { index: current, status: "fulfilled", value };
+        } catch (reason) {
+          outcome = { index: current, status: "rejected", reason };
+        }
+        results[current] = outcome;
+        completed++;
+        if (onProgress) {
+          onProgress(completed, total, outcome);
+        }
+      }
+    }
+    const workers = [];
+    for (let i = 0; i < limit; i++) {
+      workers.push(runWorker());
+    }
+    await Promise.all(workers);
+    return results;
+  }
+
+  // extension-src/shared/exclusions.ts
+  var DEFAULT_EXCLUSIONS = [
+    "*toilet roll*",
+    "*toilet block*",
+    "*sanitary*",
+    "*kitchen roll*"
+  ];
+  function mergeUniqueExclusions(...lists) {
+    const seen = /* @__PURE__ */ new Set();
+    const merged = [];
+    for (const list of lists) {
+      if (!Array.isArray(list)) continue;
+      for (const raw of list) {
+        if (typeof raw !== "string") continue;
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(trimmed);
+        }
+      }
+    }
+    return merged;
+  }
+  function isTermExcluded(productName, terms) {
+    if (!productName || !terms || terms.length === 0) return false;
+    const lowerName = productName.toLowerCase().trim();
+    return terms.some((rawTerm) => {
+      if (!rawTerm || !rawTerm.trim()) return false;
+      const term = rawTerm.trim().toLowerCase();
+      if (!term.includes("*")) {
+        return lowerName.includes(term);
+      }
+      const escapedParts = term.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      const pattern = `^${escapedParts.join(".*")}$`;
+      try {
+        return new RegExp(pattern, "i").test(lowerName);
+      } catch {
+        return lowerName.includes(term.replace(/\*/g, ""));
+      }
+    });
   }
 
   // extension-src/shared/errors.ts
@@ -356,13 +433,13 @@
   };
 
   // extension-src/shared/version.ts
-  var APP_VERSION = "1.374";
+  var APP_VERSION = "1.377";
   var APP_AUTHOR = "David Ma";
   var APP_COPYRIGHT_YEAR = "2026";
   var APP_LICENSE_SPDX = "GPL-3.0-or-later";
   var APP_LICENSE_SUMMARY = `${APP_LICENSE_SPDX} \xB7 \xA9 ${APP_COPYRIGHT_YEAR} ${APP_AUTHOR}`;
   var TARGET_DIRECTORY = "cronometer-helper";
-  var DEPLOY_SCRIPT_VERSION = "1.002";
+  var DEPLOY_SCRIPT_VERSION = "1.003";
   function toManifestVersion(displayVersion) {
     const match = String(displayVersion).trim().match(/^(\d+)\.(\d)(\d)(\d)$/);
     if (!match) {
@@ -540,50 +617,6 @@
     }
   };
 
-  // extension-src/shared/exclusions.ts
-  var DEFAULT_EXCLUSIONS = [
-    "*toilet roll*",
-    "*toilet block*",
-    "*sanitary*",
-    "*kitchen roll*"
-  ];
-  function mergeUniqueExclusions(...lists) {
-    const seen = /* @__PURE__ */ new Set();
-    const merged = [];
-    for (const list of lists) {
-      if (!Array.isArray(list)) continue;
-      for (const raw of list) {
-        if (typeof raw !== "string") continue;
-        const trimmed = raw.trim();
-        if (!trimmed) continue;
-        const key = trimmed.toLowerCase();
-        if (!seen.has(key)) {
-          seen.add(key);
-          merged.push(trimmed);
-        }
-      }
-    }
-    return merged;
-  }
-  function isTermExcluded(productName, terms) {
-    if (!productName || !terms || terms.length === 0) return false;
-    const lowerName = productName.toLowerCase().trim();
-    return terms.some((rawTerm) => {
-      if (!rawTerm || !rawTerm.trim()) return false;
-      const term = rawTerm.trim().toLowerCase();
-      if (!term.includes("*")) {
-        return lowerName.includes(term);
-      }
-      const escapedParts = term.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-      const pattern = `^${escapedParts.join(".*")}$`;
-      try {
-        return new RegExp(pattern, "i").test(lowerName);
-      } catch {
-        return lowerName.includes(term.replace(/\*/g, ""));
-      }
-    });
-  }
-
   // extension-src/infrastructure/storageRepository.ts
   var ChromeStorageRepository = class {
     constructor(chromeApi = getChromeApi()) {
@@ -726,37 +759,170 @@
     }
   };
 
-  // extension-src/shared/concurrency.ts
-  async function runWithConcurrency(items, concurrency, worker, onProgress) {
-    const total = items.length;
-    if (total === 0) return [];
-    const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, total));
-    const results = new Array(total);
-    let nextIndex = 0;
-    let completed = 0;
-    async function runWorker() {
-      while (nextIndex < total) {
-        const current = nextIndex++;
-        let outcome;
-        try {
-          const value = await worker(items[current], current);
-          outcome = { index: current, status: "fulfilled", value };
-        } catch (reason) {
-          outcome = { index: current, status: "rejected", reason };
-        }
-        results[current] = outcome;
-        completed++;
-        if (onProgress) {
-          onProgress(completed, total, outcome);
-        }
+  // extension-src/shared/ooxmlWorkbook.ts
+  var SHARED_TEXT_ENCODER = new TextEncoder();
+  var CRC32_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
       }
+      table[i] = c >>> 0;
     }
-    const workers = [];
-    for (let i = 0; i < limit; i++) {
-      workers.push(runWorker());
+    return table;
+  })();
+  function computeCrc32(bytes) {
+    let crc = 4294967295;
+    for (let i = 0; i < bytes.length; i++) {
+      crc = CRC32_TABLE[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
     }
-    await Promise.all(workers);
-    return results;
+    return (crc ^ 4294967295) >>> 0;
+  }
+  function createStoreZip(entries) {
+    const now = /* @__PURE__ */ new Date();
+    const dosTime = (now.getHours() & 31) << 11 | (now.getMinutes() & 63) << 5 | now.getSeconds() >> 1 & 31;
+    const dosDate = (Math.max(now.getFullYear(), 1980) - 1980 & 127) << 9 | (now.getMonth() + 1 & 15) << 5 | now.getDate() & 31;
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const entry of entries) {
+      const nameBytes = SHARED_TEXT_ENCODER.encode(entry.name);
+      const fileData = entry.data;
+      const crc = computeCrc32(fileData);
+      const size = fileData.length;
+      const localHeader = new Uint8Array(30 + nameBytes.length);
+      const lv = new DataView(localHeader.buffer);
+      lv.setUint32(0, 67324752, true);
+      lv.setUint16(4, 20, true);
+      lv.setUint16(6, 2048, true);
+      lv.setUint16(8, 0, true);
+      lv.setUint16(10, dosTime, true);
+      lv.setUint16(12, dosDate, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, size, true);
+      lv.setUint32(22, size, true);
+      lv.setUint16(26, nameBytes.length, true);
+      lv.setUint16(28, 0, true);
+      localHeader.set(nameBytes, 30);
+      localParts.push(localHeader, fileData);
+      const centralHeader = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(centralHeader.buffer);
+      cv.setUint32(0, 33639248, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 2048, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, dosTime, true);
+      cv.setUint16(14, dosDate, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true);
+      cv.setUint32(24, size, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      centralHeader.set(nameBytes, 46);
+      centralParts.push(centralHeader);
+      offset += localHeader.length + fileData.length;
+    }
+    const centralSize = centralParts.reduce((acc, p) => acc + p.length, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 101010256, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, centralSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+    const totalLength = offset + centralSize + eocd.length;
+    const output = new Uint8Array(totalLength);
+    let cursor = 0;
+    for (const part of localParts) {
+      output.set(part, cursor);
+      cursor += part.length;
+    }
+    for (const part of centralParts) {
+      output.set(part, cursor);
+      cursor += part.length;
+    }
+    output.set(eocd, cursor);
+    return output;
+  }
+  function escapeXml(value) {
+    return String(value ?? "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+  }
+  function guardSpreadsheetFormulaText(raw) {
+    return /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  }
+  function toExcelColName(indexZeroBased) {
+    let n = indexZeroBased + 1;
+    let out = "";
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      out = String.fromCharCode(65 + rem) + out;
+      n = Math.floor((n - 1) / 26);
+    }
+    return out;
+  }
+  function sanitizeSheetTabName(raw, fallback = "Sheet") {
+    const cleaned = String(raw || "").replace(/[\\/?*[\]:]/g, " ").replace(/\s+/g, " ").trim();
+    return (cleaned || fallback).slice(0, 31);
+  }
+  function buildWorksheetXml(spec) {
+    const colsXml = spec.colWidths.map(
+      (width, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${width}" customWidth="1"/>`
+    ).join("");
+    const rowsXml = spec.rows.map((cells, rIdx) => {
+      const rowNum = rIdx + 1;
+      const cellsXml = cells.map((cell, cIdx) => {
+        const ref = `${toExcelColName(cIdx)}${rowNum}`;
+        if (cell.kind === "number") {
+          return `<c r="${ref}" s="${cell.styleIndex}"><v>${cell.value}</v></c>`;
+        }
+        if (cell.kind === "formula") {
+          const cachedXml = cell.cachedValue !== void 0 ? `<v>${escapeXml(cell.cachedValue)}</v>` : "";
+          return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml(String(cell.value))}</f>${cachedXml}</c>`;
+        }
+        const safeText = escapeXml(guardSpreadsheetFormulaText(String(cell.value)));
+        return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${safeText}</t></is></c>`;
+      }).join("");
+      return `<row r="${rowNum}">${cellsXml}</row>`;
+    }).join("");
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols>${colsXml}</cols><sheetData>${rowsXml}</sheetData></worksheet>`;
+  }
+  function buildXlsxWorkbook(sheets, stylesXml) {
+    const contentTypeOverrides = sheets.map(
+      (_s, idx) => `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    ).join("");
+    const contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + contentTypeOverrides + "</Types>";
+    const rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
+    const workbookSheetsXml = sheets.map(
+      (s, idx) => `<sheet name="${escapeXml(s.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
+    ).join("");
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheetsXml}</sheets></workbook>`;
+    const sheetRelsXml = sheets.map(
+      (_s, idx) => `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
+    ).join("");
+    const stylesRelId = `rId${sheets.length + 1}`;
+    const workbookRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheetRelsXml + `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+    const entries = [
+      { name: "[Content_Types].xml", data: SHARED_TEXT_ENCODER.encode(contentTypesXml) },
+      { name: "_rels/.rels", data: SHARED_TEXT_ENCODER.encode(rootRelsXml) },
+      { name: "xl/workbook.xml", data: SHARED_TEXT_ENCODER.encode(workbookXml) },
+      { name: "xl/_rels/workbook.xml.rels", data: SHARED_TEXT_ENCODER.encode(workbookRelsXml) },
+      { name: "xl/styles.xml", data: SHARED_TEXT_ENCODER.encode(stylesXml) },
+      ...sheets.map((s, idx) => ({
+        name: `xl/worksheets/sheet${idx + 1}.xml`,
+        data: SHARED_TEXT_ENCODER.encode(buildWorksheetXml(s))
+      }))
+    ];
+    return createStoreZip(entries);
   }
 
   // extension-src/grocery/priceParser.ts
@@ -786,125 +952,47 @@
   }
 
   // extension-src/grocery/xlsxBuilder.ts
-  var CRC32_TABLE = (() => {
-    const table = new Uint32Array(256);
-    for (let i = 0; i < 256; i++) {
-      let c = i;
-      for (let k = 0; k < 8; k++) {
-        c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
-      }
-      table[i] = c >>> 0;
-    }
-    return table;
-  })();
-  function computeCrc32(bytes) {
-    let crc = 4294967295;
-    for (let i = 0; i < bytes.length; i++) {
-      crc = CRC32_TABLE[(crc ^ bytes[i]) & 255] ^ crc >>> 8;
-    }
-    return (crc ^ 4294967295) >>> 0;
-  }
-  function createStoreZip(entries) {
-    const encoder = new TextEncoder();
-    const now = /* @__PURE__ */ new Date();
-    const dosTime = (now.getHours() & 31) << 11 | (now.getMinutes() & 63) << 5 | now.getSeconds() >> 1 & 31;
-    const dosDate = (Math.max(now.getFullYear(), 1980) - 1980 & 127) << 9 | (now.getMonth() + 1 & 15) << 5 | now.getDate() & 31;
-    const localParts = [];
-    const centralParts = [];
-    let offset = 0;
-    for (const entry of entries) {
-      const nameBytes = encoder.encode(entry.name);
-      const fileData = entry.data;
-      const crc = computeCrc32(fileData);
-      const size = fileData.length;
-      const localHeader = new Uint8Array(30 + nameBytes.length);
-      const lv = new DataView(localHeader.buffer);
-      lv.setUint32(0, 67324752, true);
-      lv.setUint16(4, 20, true);
-      lv.setUint16(6, 2048, true);
-      lv.setUint16(8, 0, true);
-      lv.setUint16(10, dosTime, true);
-      lv.setUint16(12, dosDate, true);
-      lv.setUint32(14, crc, true);
-      lv.setUint32(18, size, true);
-      lv.setUint32(22, size, true);
-      lv.setUint16(26, nameBytes.length, true);
-      lv.setUint16(28, 0, true);
-      localHeader.set(nameBytes, 30);
-      const centralHeader = new Uint8Array(46 + nameBytes.length);
-      const cv = new DataView(centralHeader.buffer);
-      cv.setUint32(0, 33639248, true);
-      cv.setUint16(4, 20, true);
-      cv.setUint16(6, 20, true);
-      cv.setUint16(8, 2048, true);
-      cv.setUint16(10, 0, true);
-      cv.setUint16(12, dosTime, true);
-      cv.setUint16(14, dosDate, true);
-      cv.setUint32(16, crc, true);
-      cv.setUint32(20, size, true);
-      cv.setUint32(24, size, true);
-      cv.setUint16(28, nameBytes.length, true);
-      cv.setUint16(30, 0, true);
-      cv.setUint16(32, 0, true);
-      cv.setUint16(34, 0, true);
-      cv.setUint16(36, 0, true);
-      cv.setUint32(38, 0, true);
-      cv.setUint32(42, offset, true);
-      centralHeader.set(nameBytes, 46);
-      localParts.push(localHeader, fileData);
-      centralParts.push(centralHeader);
-      offset += localHeader.length + fileData.length;
-    }
-    const centralDirSize = centralParts.reduce((acc, part) => acc + part.length, 0);
-    const eocd = new Uint8Array(22);
-    const ev = new DataView(eocd.buffer);
-    ev.setUint32(0, 101010256, true);
-    ev.setUint16(4, 0, true);
-    ev.setUint16(6, 0, true);
-    ev.setUint16(8, entries.length, true);
-    ev.setUint16(10, entries.length, true);
-    ev.setUint32(12, centralDirSize, true);
-    ev.setUint32(16, offset, true);
-    ev.setUint16(20, 0, true);
-    const output = new Uint8Array(offset + centralDirSize + eocd.length);
-    let cursor = 0;
-    for (const part of localParts) {
-      output.set(part, cursor);
-      cursor += part.length;
-    }
-    for (const part of centralParts) {
-      output.set(part, cursor);
-      cursor += part.length;
-    }
-    output.set(eocd, cursor);
-    return output;
-  }
-  function xmlEscape(value) {
-    return String(value ?? "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
-  }
-  function buildBreakdownWorksheetXml(items, totalLabel) {
-    const rowsXml = [
-      '<row r="1"><c r="A1" t="inlineStr" s="1"><is><t>Item Name</t></is></c><c r="B1" t="inlineStr" s="1"><is><t>Cost</t></is></c><c r="C1" t="inlineStr" s="1"><is><t>Scraped Price Text</t></is></c><c r="D1" t="inlineStr" s="1"><is><t>Category</t></is></c></row>'
+  var GROCERY_STYLES_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;\xA3&quot;#,##0.00"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FF334155"/></top><bottom style="double"><color rgb="FF334155"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="1" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1"/></cellXfs></styleSheet>';
+  function buildBreakdownSheetSpec(sheetName, items, totalLabel) {
+    const rows = [
+      [
+        { kind: "text", value: "Item Name", styleIndex: 1 },
+        { kind: "text", value: "Cost", styleIndex: 1 },
+        { kind: "text", value: "Scraped Price Text", styleIndex: 1 },
+        { kind: "text", value: "Category", styleIndex: 1 }
+      ]
     ];
     let sum = 0;
-    items.forEach((item, index) => {
-      const rowNum = index + 2;
+    for (const item of items) {
       const rawPrice = item.totalPrice || item.price || "";
       const costNum = parseRawPriceValue(rawPrice);
       sum += costNum;
-      rowsXml.push(
-        `<row r="${rowNum}"><c r="A${rowNum}" t="inlineStr" s="0"><is><t xml:space="preserve">${xmlEscape(item.name)}</t></is></c><c r="B${rowNum}" s="2"><v>${costNum.toFixed(2)}</v></c><c r="C${rowNum}" t="inlineStr" s="0"><is><t xml:space="preserve">${xmlEscape(rawPrice)}</t></is></c><c r="D${rowNum}" t="inlineStr" s="0"><is><t xml:space="preserve">${xmlEscape(item.category)}</t></is></c></row>`
-      );
-    });
-    const totalRowNum = items.length + 2;
-    const totalFormulaCell = items.length > 0 ? `<c r="B${totalRowNum}" s="3"><f>SUM(B2:B${items.length + 1})</f><v>${sum.toFixed(2)}</v></c>` : `<c r="B${totalRowNum}" s="3"><v>0.00</v></c>`;
-    rowsXml.push(
-      `<row r="${totalRowNum}"><c r="A${totalRowNum}" t="inlineStr" s="4"><is><t>${xmlEscape(totalLabel)}</t></is></c>` + totalFormulaCell + `<c r="C${totalRowNum}" t="inlineStr" s="4"><is><t></t></is></c><c r="D${totalRowNum}" t="inlineStr" s="4"><is><t></t></is></c></row>`
-    );
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="52" customWidth="1"/><col min="2" max="2" width="14" customWidth="1"/><col min="3" max="3" width="22" customWidth="1"/><col min="4" max="4" width="30" customWidth="1"/></cols><sheetData>${rowsXml.join("")}</sheetData></worksheet>`;
+      rows.push([
+        { kind: "text", value: item.name, styleIndex: 0 },
+        { kind: "number", value: costNum.toFixed(2), styleIndex: 2 },
+        { kind: "text", value: rawPrice, styleIndex: 0 },
+        { kind: "text", value: item.category, styleIndex: 0 }
+      ]);
+    }
+    const totalCostCell = items.length > 0 ? {
+      kind: "formula",
+      value: `SUM(B2:B${items.length + 1})`,
+      cachedValue: sum.toFixed(2),
+      styleIndex: 3
+    } : { kind: "number", value: "0.00", styleIndex: 3 };
+    rows.push([
+      { kind: "text", value: totalLabel, styleIndex: 4 },
+      totalCostCell,
+      { kind: "text", value: "", styleIndex: 4 },
+      { kind: "text", value: "", styleIndex: 4 }
+    ]);
+    return {
+      name: sanitizeSheetTabName(sheetName, "Calculation"),
+      colWidths: [52, 14, 22, 30],
+      rows
+    };
   }
   function buildOrderCalculationXlsx(orderData) {
-    const encoder = new TextEncoder();
     const includedItems = [];
     if (orderData.totalOriginalCount > 0) {
       for (const group of orderData.categoryGroups) {
@@ -924,20 +1012,13 @@
       totalPrice: item.totalPrice,
       category: item.category
     }));
-    const contentTypesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>';
-    const rootRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
-    const workbookRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
-    const workbookXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Calculation" sheetId="1" r:id="rId1"/><sheet name="Excluded Items" sheetId="2" r:id="rId2"/></sheets></workbook>';
-    const stylesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;\xA3&quot;#,##0.00"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FF334155"/></top><bottom style="double"><color rgb="FF334155"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="1" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1"/></cellXfs></styleSheet>';
-    return createStoreZip([
-      { name: "[Content_Types].xml", data: encoder.encode(contentTypesXml) },
-      { name: "_rels/.rels", data: encoder.encode(rootRelsXml) },
-      { name: "xl/_rels/workbook.xml.rels", data: encoder.encode(workbookRelsXml) },
-      { name: "xl/workbook.xml", data: encoder.encode(workbookXml) },
-      { name: "xl/styles.xml", data: encoder.encode(stylesXml) },
-      { name: "xl/worksheets/sheet1.xml", data: encoder.encode(buildBreakdownWorksheetXml(includedItems, "Total")) },
-      { name: "xl/worksheets/sheet2.xml", data: encoder.encode(buildBreakdownWorksheetXml(excludedItems, "Excluded Total")) }
-    ]);
+    return buildXlsxWorkbook(
+      [
+        buildBreakdownSheetSpec("Calculation", includedItems, "Total"),
+        buildBreakdownSheetSpec("Excluded Items", excludedItems, "Excluded Total")
+      ],
+      GROCERY_STYLES_XML
+    );
   }
 
   // extension-src/grocery/grocerySidebar.ts
@@ -1706,6 +1787,34 @@
       this.folderStore.dispose();
     }
   };
+  function mountGrocerySidebar(config, scraper) {
+    const win = window;
+    if (win[config.windowGuardKey]) {
+      return null;
+    }
+    win[config.windowGuardKey] = true;
+    const chromeApi = getChromeApi();
+    const messageBus = new ChromeMessageBus(chromeApi);
+    const storage = new ChromeStorageRepository(chromeApi);
+    const folderStore = new IndexedDbFolderStore();
+    const imageFetcher = new ExtensionImageFetcher(config.origin, messageBus);
+    const controller = new GrocerySidebarController(
+      config,
+      scraper,
+      storage,
+      folderStore,
+      imageFetcher,
+      messageBus
+    );
+    controller.start();
+    const handlePageHide = (event) => {
+      if (event.persisted) return;
+      window.removeEventListener("pagehide", handlePageHide);
+      controller.dispose();
+    };
+    window.addEventListener("pagehide", handlePageHide);
+    return controller;
+  }
 
   // extension-src/grocery/dateParser.ts
   var MONTH_INDEX_MAP = {
@@ -2139,25 +2248,5 @@
       badgeTextHex: "#4ade80"
     }
   };
-  function createWaitroseSidebar() {
-    const chromeApi = getChromeApi();
-    const messageBus = new ChromeMessageBus(chromeApi);
-    const storage = new ChromeStorageRepository(chromeApi);
-    const folderStore = new IndexedDbFolderStore();
-    const imageFetcher = new ExtensionImageFetcher(WAITROSE_CONFIG.origin, messageBus);
-    const scraper = new WaitroseOrderScraper();
-    return new GrocerySidebarController(
-      WAITROSE_CONFIG,
-      scraper,
-      storage,
-      folderStore,
-      imageFetcher,
-      messageBus
-    );
-  }
-  var win = window;
-  if (!win[WAITROSE_CONFIG.windowGuardKey]) {
-    win[WAITROSE_CONFIG.windowGuardKey] = true;
-    createWaitroseSidebar().start();
-  }
+  mountGrocerySidebar(WAITROSE_CONFIG, new WaitroseOrderScraper());
 })();

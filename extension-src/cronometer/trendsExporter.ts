@@ -10,64 +10,22 @@
  * - MDN Clipboard API: https://developer.mozilla.org/en-US/docs/Web/API/Clipboard/writeText
  */
 
-import { createStoreZip } from '../grocery/xlsxBuilder.ts';
+import {
+  buildXlsxWorkbook,
+  escapeXml as escapeTrendsXml,
+  guardSpreadsheetFormulaText,
+  sanitizeSheetTabName,
+  sanitizeTsvCell,
+  toExcelColName,
+  XlsxCell,
+  XlsxSheetSpec,
+} from '../shared/ooxmlWorkbook.ts';
 import { sanitizeFileName } from '../shared/validation.ts';
 import { CalendarDate, toIsoDateKey } from './calendarPanel.ts';
 import { BiometricTrendSeries } from './trendsCharts.ts';
 import { RangeTrendsComputation } from './trendsEngine.ts';
 
-interface XlsxCell {
-  kind: 'text' | 'number' | 'formula';
-  value: string | number;
-  styleIndex: number;
-}
-
-interface XlsxSheetSpec {
-  name: string;
-  colWidths: number[];
-  rows: XlsxCell[][];
-}
-
-/** Strips invalid XML 1.0 control characters and escapes XML entities. */
-export function escapeTrendsXml(str: string): string {
-  return str
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-/** Prefixes text cells starting with spreadsheet formula triggers to prevent formula injection. */
-export function guardSpreadsheetFormulaText(raw: string): string {
-  return /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-}
-
-function escapeXml(str: string): string {
-  return escapeTrendsXml(str);
-}
-
-function toExcelColName(indexZeroBased: number): string {
-  let n = indexZeroBased + 1;
-  let out = '';
-  while (n > 0) {
-    const rem = (n - 1) % 26;
-    out = String.fromCharCode(65 + rem) + out;
-    n = Math.floor((n - 1) / 26);
-  }
-  return out;
-}
-
-function sanitizeSheetTabName(raw: string): string {
-  const cleaned = raw.replace(/[\\/?*[\]:]/g, ' ').replace(/\s+/g, ' ').trim();
-  return (cleaned || 'Trends').slice(0, 31);
-}
-
-function sanitizeTsvCell(raw: string): string {
-  const cleaned = raw.replace(/[\t\r\n]+/g, ' ').trim();
-  return /^[=+\-@]/.test(cleaned) ? `'${cleaned}` : cleaned;
-}
+export { escapeTrendsXml, guardSpreadsheetFormulaText };
 
 function roundNum(value: number, decimals = 2): number {
   if (!Number.isFinite(value)) return 0;
@@ -208,42 +166,6 @@ function buildStylesXml(): string {
     '<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
     '</cellXfs>' +
     '</styleSheet>'
-  );
-}
-
-function buildWorksheetXml(spec: XlsxSheetSpec): string {
-  const colsXml = spec.colWidths
-    .map(
-      (width, idx) =>
-        `<col min="${idx + 1}" max="${idx + 1}" width="${width}" customWidth="1"/>`
-    )
-    .join('');
-
-  const rowsXml = spec.rows
-    .map((cells, rIdx) => {
-      const rowNum = rIdx + 1;
-      const cellsXml = cells
-        .map((cell, cIdx) => {
-          const ref = `${toExcelColName(cIdx)}${rowNum}`;
-          if (cell.kind === 'number') {
-            return `<c r="${ref}" s="${cell.styleIndex}"><v>${cell.value}</v></c>`;
-          }
-          if (cell.kind === 'formula') {
-            return `<c r="${ref}" s="${cell.styleIndex}"><f>${escapeXml(String(cell.value))}</f></c>`;
-          }
-          return `<c r="${ref}" t="inlineStr" s="${cell.styleIndex}"><is><t xml:space="preserve">${escapeXml(guardSpreadsheetFormulaText(String(cell.value)))}</t></is></c>`;
-        })
-        .join('');
-      return `<row r="${rowNum}">${cellsXml}</row>`;
-    })
-    .join('');
-
-  return (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-    `<cols>${colsXml}</cols>` +
-    `<sheetData>${rowsXml}</sheetData>` +
-    '</worksheet>'
   );
 }
 
@@ -583,70 +505,5 @@ export function buildTrendsWorkbookXlsx(params: {
     sheets.push(buildBiometricsSheet(params.computation, biometricSeries));
   }
 
-  const encoder = new TextEncoder();
-  const contentTypeOverrides = sheets
-    .map(
-      (_s, idx) =>
-        `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
-    )
-    .join('');
-
-  const contentTypesXml =
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
-    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml"/>' +
-    '<Default Extension="xml" ContentType="application/xml"/>' +
-    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
-    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
-    contentTypeOverrides +
-    '</Types>';
-
-  const rootRelsXml =
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
-    '</Relationships>';
-
-  const workbookSheetsXml = sheets
-    .map(
-      (s, idx) =>
-        `<sheet name="${escapeXml(s.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
-    )
-    .join('');
-
-  const workbookXml =
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
-    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-    `<sheets>${workbookSheetsXml}</sheets>` +
-    '</workbook>';
-
-  const sheetRelsXml = sheets
-    .map(
-      (_s, idx) =>
-        `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
-    )
-    .join('');
-  const stylesRelId = `rId${sheets.length + 1}`;
-
-  const workbookRelsXml =
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-    sheetRelsXml +
-    `<Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
-    '</Relationships>';
-
-  const entries = [
-    { name: '[Content_Types].xml', data: encoder.encode(contentTypesXml) },
-    { name: '_rels/.rels', data: encoder.encode(rootRelsXml) },
-    { name: 'xl/workbook.xml', data: encoder.encode(workbookXml) },
-    { name: 'xl/_rels/workbook.xml.rels', data: encoder.encode(workbookRelsXml) },
-    { name: 'xl/styles.xml', data: encoder.encode(buildStylesXml()) },
-    ...sheets.map((s, idx) => ({
-      name: `xl/worksheets/sheet${idx + 1}.xml`,
-      data: encoder.encode(buildWorksheetXml(s)),
-    })),
-  ];
-
-  return createStoreZip(entries);
+  return buildXlsxWorkbook(sheets, buildStylesXml());
 }

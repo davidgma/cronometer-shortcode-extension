@@ -3,16 +3,13 @@
 
 /**
  * Purpose: Composition root for the Ocado content script (ocado_content.js),
- * wiring OcadoOrderScraper and infrastructure adapters into GrocerySidebarController
- * using a blue/green/red palette.
+ * delegating service wiring, single-instance guard, and pagehide disposal to mountGrocerySidebar().
+ * Docs:
+ * - Chrome Content Scripts: https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts
+ * - MDN pagehide Event: https://developer.mozilla.org/en-US/docs/Web/API/Window/pagehide_event
  */
 
-import { getChromeApi } from '../shared/chromeEnv.ts';
-import { IndexedDbFolderStore } from '../infrastructure/folderHandleStore.ts';
-import { ExtensionImageFetcher } from '../infrastructure/imageFetcher.ts';
-import { ChromeMessageBus } from '../infrastructure/messageBus.ts';
-import { ChromeStorageRepository } from '../infrastructure/storageRepository.ts';
-import { GrocerySidebarController } from './grocerySidebar.ts';
+import { mountGrocerySidebar } from './grocerySidebar.ts';
 import { OcadoOrderScraper } from './ocadoScraper.ts';
 import { GrocerySiteConfig } from './types.ts';
 
@@ -44,25 +41,4 @@ const OCADO_CONFIG: GrocerySiteConfig = {
   },
 };
 
-function createOcadoSidebar(): GrocerySidebarController {
-  const chromeApi = getChromeApi();
-  const messageBus = new ChromeMessageBus(chromeApi);
-  const storage = new ChromeStorageRepository(chromeApi);
-  const folderStore = new IndexedDbFolderStore();
-  const imageFetcher = new ExtensionImageFetcher(OCADO_CONFIG.origin, messageBus);
-  const scraper = new OcadoOrderScraper();
-  return new GrocerySidebarController(
-    OCADO_CONFIG,
-    scraper,
-    storage,
-    folderStore,
-    imageFetcher,
-    messageBus
-  );
-}
-
-const win = window as unknown as Record<string, unknown>;
-if (!win[OCADO_CONFIG.windowGuardKey]) {
-  win[OCADO_CONFIG.windowGuardKey] = true;
-  createOcadoSidebar().start();
-}
+mountGrocerySidebar(OCADO_CONFIG, new OcadoOrderScraper());
